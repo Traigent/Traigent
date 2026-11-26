@@ -209,8 +209,8 @@ store.rotate_credential("DATABASE_PASSWORD", "<NEW_DATABASE_PASSWORD>")
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.32.x (latest) | :white_check_mark: |
-| < 0.32  | :x:                |
+| 0.34.x (latest) | :white_check_mark: |
+| < 0.34  | :x:                |
 
 Traigent is pre-1.0: security fixes are released for the latest 0.x minor release.
 

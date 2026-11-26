@@ -49,7 +49,7 @@ from traigent.generation import BackendGuidanceProvider
 
 # 1. Your own LLM — any callable fn(prompt) -> str, or a client with .complete()
 def my_llm(prompt: str) -> str:
-    return openai_client.responses.create(model="gpt-4o", input=prompt).output_text
+    return openai_client.responses.create(model="gpt-5.2", input=prompt).output_text
 
 # 2. A provider bound to your Traigent session (async client bridged to sync)
 provider = BackendGuidanceProvider.from_async_post(session_id, my_authed_post)
@@ -75,9 +75,14 @@ my_agent.optimize_with_guidance(provider, rewrite_llm=my_llm, prompt_param="prom
 
 ## Privacy & IP boundary
 
-- **Your content stays local** — generation runs on your LLM; only the opaque
-  plan request (plan kind + budget + scope) and your existing numeric metrics
-  cross the wire.
+- **Guidance plan request is content-free** — it carries only the plan kind,
+  budget and scope. `privacy_mode` is currently unused for guidance: the request
+  is identical for either value, so it is not a privacy control here.
+- **Your LLM may be hosted** — the generation prompt (and seeds) go to the
+  `rewrite_llm` you supply, which is your provider's service if it is hosted.
+- **Connected tracking can send content** — in connected mode, expanded prompt
+  choices can be sent at session creation and selected prompts in trial
+  results, per your backend tracking settings.
 - **Our signals stay server-side** — the plan is a lossy, opaque projection of
   the tuning signals; it carries no signal names, values, formulas, or per-seed
   counts.

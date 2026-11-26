@@ -367,6 +367,7 @@ def _session_request(
     evaluator_id_source = context["evaluator_id_source"]
     content_identity = context["content_identity"]
     content_less = context["content_less"]
+    crew_declaration = context["crew_declaration"]
     evaluator_code_digest = context["evaluator_code_digest"]
     snapshot_g1_required = context["snapshot_g1_required"]
     snapshot_g1_deadline_days = context["snapshot_g1_deadline_days"]
@@ -420,6 +421,7 @@ def _session_request(
         task_type=task_type,
         dataset_id=dataset_id,
         content_less=content_less,
+        crew_declaration=crew_declaration,
         evaluator_code_digest=evaluator_code_digest,
         snapshot_g1_required=snapshot_g1_required is True,
         snapshot_g1_deadline_days=snapshot_g1_deadline_days,
@@ -595,6 +597,7 @@ def _complete_session_creation(
         agent_id=bound_agent_id,
         agent_ref=bound_agent_ref,
         content_less=session_content_less,
+        crew_binding=getattr(session_api_result, "crew_binding", None),
     )
 
 
@@ -1104,6 +1107,7 @@ class SessionOperations:
         evaluator_id_source: EvaluatorIdSource | None = None,
         content_identity: dict[str, Any] | None = None,
         content_less: Any = None,
+        crew_declaration: Any = None,
         evaluator_code_digest: str | None = None,
         snapshot_g1_required: bool = False,
         snapshot_g1_deadline_days: int | None = None,
@@ -1179,6 +1183,7 @@ class SessionOperations:
             "content_identity": content_identity,
             "content_less": content_less,
             "cost_limit": cost_limit,
+            "crew_declaration": crew_declaration,
             "dataset_id": dataset_id,
             "default_config": default_config,
             "evaluator_code_digest": evaluator_code_digest,
@@ -1393,7 +1398,7 @@ class SessionOperations:
 
         except aiohttp.ClientError as e:
             await self._reset_client_session("create_hybrid_session network error")
-            logger.error(f"Network error creating hybrid session: {e}")
+            logger.exception(f"Network error creating hybrid session: {e}")
             raise_detached(CloudServiceError(f"Network error: {e}"))
 
     async def get_hybrid_session_status(self, session_id: str) -> dict[str, Any]:
@@ -1445,7 +1450,7 @@ class SessionOperations:
 
         except aiohttp.ClientError as e:
             await self._reset_client_session("get_hybrid_session_status network error")
-            logger.error(f"Network error getting session status: {e}")
+            logger.exception(f"Network error getting session status: {e}")
             raise_detached(CloudServiceError(f"Network error: {e}"))
 
     async def finalize_hybrid_session(self, session_id: str) -> dict[str, Any]:
@@ -1504,7 +1509,7 @@ class SessionOperations:
 
         except aiohttp.ClientError as e:
             await self._reset_client_session("finalize_hybrid_session network error")
-            logger.error(f"Network error finalizing session: {e}")
+            logger.exception(f"Network error finalizing session: {e}")
             raise_detached(CloudServiceError(f"Network error: {e}"))
 
     async def finalize_session(
@@ -2194,7 +2199,7 @@ class SessionOperations:
 
         except aiohttp.ClientError as e:
             await self._reset_client_session("delete_session network error")
-            logger.error(f"Network error deleting session: {e}")
+            logger.exception(f"Network error deleting session: {e}")
             raise_detached(CloudServiceError(f"Network error: {e}"))
 
     def finalize_session_sync(

@@ -6,6 +6,10 @@ Request line::
 
     seq, ts (UTC ISO), kind="request", method, route, route_source, bytes, sha256
 
+``route_source`` is ``"allowlist"``: the route keeps only words from a fixed list (logs
+written by the first version say ``"heuristic"``; readers do not use the field, so both
+stay readable and ``schema_version`` is still 1).
+
 Response line (same ``seq``)::
 
     seq, ts, kind="response", status, bytes   [, outcome]
@@ -38,13 +42,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from traigent._fsutil import open_verified
+from traigent.egress.route_words import ROUTE_WORDS
+
 try:  # POSIX
     import fcntl
 except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
 
 SCHEMA_VERSION = 1
-ROUTE_SOURCE_HEURISTIC = "heuristic"
+ROUTE_SOURCE_ALLOWLIST = "allowlist"
+_LOG_UNOPENABLE_MESSAGE = "the egress relay log cannot be opened"
 DEFAULT_LOG_PATH = Path(".traigent") / "egress" / "relay.jsonl"
 METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 OTHER_METHOD = "OTHER"
@@ -52,10 +60,7 @@ OUTCOMES = frozenset(
     {"upstream_unreachable", "upstream_error", "relay_stopped", "upstream_unsupported"}
 )
 
-_LITERAL_SEGMENT = re.compile(r"^[a-z_-]+$")
-_VERSION_SEGMENT = re.compile(r"^v\d+[a-z]*$")
-#: A literal-looking segment longer than this is more likely a token than a word.
-_MAX_LITERAL_LEN = 32
+_VERSION_SEGMENT = re.compile(r"^v\d+((alpha|beta)\d*)?$")
 _MAX_ROUTE_LEN = 512
 
 
@@ -76,18 +81,18 @@ class RelayLogLockedError(RelayLogError):
 def route_shape(path: str) -> str:
     """Return the route shape of a request target.
 
-    The query string and fragment are dropped. Every path segment that is not
-    purely lowercase ASCII letters, ``_`` or ``-`` (at most 32 characters), and not
-    a version marker such as ``v1`` or ``v1beta``, becomes ``{}``. This is a
-    heuristic: a contract-derived route table can replace this one function.
+    The query string and fragment are dropped. A path segment is kept only when it is
+    in the fixed allowlist :data:`traigent.egress.route_words.ROUTE_WORDS` or is a
+    version marker such as ``v1`` or ``v1beta``; every other segment becomes ``{}``,
+    including a lowercase word the customer chose (an id or a name).
     """
     target = path.split("?", 1)[0].split("#", 1)[0]
     shaped: list[str] = []
     for segment in target.split("/"):
         if (
             segment == ""
-            or _VERSION_SEGMENT.match(segment)
-            or (len(segment) <= _MAX_LITERAL_LEN and _LITERAL_SEGMENT.match(segment))
+            or _VERSION_SEGMENT.fullmatch(segment)
+            or segment in ROUTE_WORDS
         ):
             shaped.append(segment)
         else:
@@ -102,19 +107,57 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def operator_log_path(path: str | os.PathLike[str]) -> Path:
+    """Resolve the log path the operator chose, refusing anything that is not a plain file.
+
+    The path comes from the operator (``--log`` on the egress CLI or the caller of
+    :class:`RelayLog`), never from a request or a server response, so its *location* is
+    trusted: any directory the operator can write is acceptable.  What is refused is a
+    path that is not what it looks like: a NUL byte, a symlink at the file itself (it
+    could redirect an append-only audit log elsewhere), or an existing entry that is not
+    a regular file.  Errors carry no path.
+    """
+    if "\0" in os.fspath(path):
+        raise RelayLogError(_LOG_UNOPENABLE_MESSAGE)
+    candidate = Path(path)
+    try:
+        if candidate.is_symlink():
+            raise RelayLogError(_LOG_UNOPENABLE_MESSAGE)
+        # Only the directory is resolved; the final component is never followed.
+        resolved = candidate.parent.resolve() / candidate.name
+        if resolved.exists() and not resolved.is_file():
+            raise RelayLogError(_LOG_UNOPENABLE_MESSAGE)
+    except (OSError, RuntimeError, ValueError):
+        raise RelayLogError(_LOG_UNOPENABLE_MESSAGE) from None
+    return resolved
+
+
+def _open_log_fd(path: Path, flags: int, mode: int = 0o600) -> int:
+    """Open ``path`` as given, without following a symlink; verify the descriptor.
+
+    ``O_NOFOLLOW`` is used where available, and the opened descriptor is always
+    checked to be a regular file that is the one the path names now, so a swap after
+    ``operator_log_path`` ran is refused on every platform.  The checks that follow
+    (lock, ``fchmod``) act on this verified descriptor only.
+    """
+    return open_verified(path, flags, mode)
+
+
 class RelayLog:
     """Writer for the relay log. Thread-safe."""
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
-        self.path = Path(path)
+        self.path = operator_log_path(path)
         self._lock = threading.Lock()
         self._failed = False
         self._closed = False
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            self._fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            self._fd = _open_log_fd(
+                self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600
+            )
         except OSError:
-            raise RelayLogError("the egress relay log cannot be opened") from None
+            raise RelayLogError(_LOG_UNOPENABLE_MESSAGE) from None
         try:
             if fcntl is not None:
                 try:
@@ -127,9 +170,7 @@ class RelayLog:
                 try:
                     os.fchmod(self._fd, 0o600)
                 except OSError:
-                    raise RelayLogError(
-                        "the egress relay log cannot be opened"
-                    ) from None
+                    raise RelayLogError(_LOG_UNOPENABLE_MESSAGE) from None
             self._require_clean_tail()
             self._seq = max((e["seq"] for e in iter_lines(self.path)), default=0)
         except BaseException:
@@ -143,14 +184,13 @@ class RelayLog:
         invalid line for a request that was forwarded.
         """
         try:
-            with open(self.path, "rb") as handle:
-                handle.seek(0, os.SEEK_END)
-                if handle.tell() == 0:
-                    return
-                handle.seek(-1, os.SEEK_END)
-                last = handle.read(1)
+            size = os.fstat(self._fd).st_size
+            if size == 0:
+                return
+            os.lseek(self._fd, size - 1, os.SEEK_SET)  # appends still go to the end
+            last = os.read(self._fd, 1)
         except OSError:
-            raise RelayLogError("the egress relay log cannot be opened") from None
+            raise RelayLogError(_LOG_UNOPENABLE_MESSAGE) from None
         if last != b"\n":
             raise RelayLogError(MSG_TORN_LOG)
 
@@ -186,7 +226,7 @@ class RelayLog:
                     "kind": "request",
                     "method": method if method in METHODS else OTHER_METHOD,
                     "route": route_shape(target),
-                    "route_source": ROUTE_SOURCE_HEURISTIC,
+                    "route_source": ROUTE_SOURCE_ALLOWLIST,
                     "bytes": size,
                     "sha256": sha256,
                 }
@@ -225,8 +265,11 @@ class RelayLog:
 def iter_lines(path: str | os.PathLike[str]) -> Iterator[dict[str, Any]]:
     """Yield the well-formed entries of a log file; torn or foreign lines are skipped."""
     try:
-        handle = open(path, encoding="utf-8")  # noqa: SIM115 - generator scope
-    except OSError:
+        handle = os.fdopen(
+            _open_log_fd(operator_log_path(path), os.O_RDONLY),
+            encoding="utf-8",
+        )
+    except (OSError, RelayLogError):
         return
     with handle:
         for raw in handle:

@@ -3,6 +3,7 @@ draining attempts and path components."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -18,6 +19,7 @@ from traigent.tuning.code_version import CODE_VERSION_ENV, resolve_code_version
 from traigent.tuning.controller import Controller
 from traigent.tuning.errors import TuningError
 
+from .conftest import tvl_free
 from .test_controller import (  # noqa: F401  (_holdout is an autouse fixture)
     APPROVERS,
     KIT,
@@ -52,6 +54,7 @@ def _clock(monkeypatch: pytest.MonkeyPatch, start: Any) -> list[Any]:
 
 
 # -- the resolved callable itself needs readable source -----------------------------
+@tvl_free
 def test_generated_functions_without_source_do_not_share_the_module_digest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -64,7 +67,9 @@ def test_generated_functions_without_source_do_not_share_the_module_digest(
         with pytest.raises(TuningError) as err:
             resolve_code_version(None, fn)
         assert err.value.code == "E_NO_CODE_VERSION"
-    assert resolve_code_version("explicit-1", namespace["one"]) == "explicit-1"
+    assert resolve_code_version("explicit-1", namespace["one"]) == (
+        "tag:" + hashlib.sha256(b"explicit-1").hexdigest()
+    )
 
 
 # -- effect-time checks come AFTER authentication and replay ------------------------
@@ -176,6 +181,7 @@ def test_a_per_call_dataset_equal_to_the_holdout_is_refused(tmp_path: Path) -> N
     )
 
 
+@tvl_free
 def test_the_real_adapter_records_the_digest_of_every_dataset_it_loaded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -208,6 +214,7 @@ def test_the_real_adapter_records_the_digest_of_every_dataset_it_loaded(
 
 
 # -- a newly created directory entry is durable before the optimizer starts ---------
+@tvl_free
 def test_a_new_directory_is_fsynced_into_its_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -220,7 +227,7 @@ def test_a_new_directory_is_fsynced_into_its_parent(
         real(fd)
 
     monkeypatch.setattr(os, "fsync", spy)
-    controller_module._write_json(tmp_path / "attempts" / "m.json", {"a": 1})
+    controller_module._write_json(tmp_path, tmp_path / "attempts" / "m.json", {"a": 1})
     assert str(tmp_path / "attempts") in synced  # the rename inside it
     assert str(tmp_path) in synced  # the new "attempts" entry itself
 
@@ -255,6 +262,7 @@ def test_a_closed_attempt_with_a_saved_finish_marker_is_recorded(
 
 # -- reserved path components -----------------------------------------------------
 @pytest.mark.parametrize("bad", [".", "..", ""])
+@tvl_free
 def test_dot_components_are_refused_in_the_default_store_path(bad: str) -> None:
     from traigent.tuning.controller import default_store_dir
 
@@ -336,8 +344,8 @@ def test_a_scope_that_ends_while_the_start_marker_is_written_does_not_start_the_
     c.approve_optimization(e_ref("E1"), "approver-1", at(40))
     real = controller_module._write_json
 
-    def delayed(path: Path, value: Any) -> None:
-        real(path, value)
+    def delayed(base: Path, path: Path, value: Any) -> None:
+        real(base, path, value)
         if value.get("state") == "started":  # the marker write was slow
             clock[0] = _scope_end() + timedelta(seconds=1)
 
@@ -362,8 +370,8 @@ def test_a_revoked_approver_at_the_start_marker_does_not_start_the_run(
     c.approve_optimization(e_ref("E1"), "approver-1", at(10))
     real = controller_module._write_json
 
-    def revoke(path: Path, value: Any) -> None:
-        real(path, value)
+    def revoke(base: Path, path: Path, value: Any) -> None:
+        real(base, path, value)
         if value.get("state") == "started":
             c.authority = ApproverAuthority(frozenset({"someone-else"}))
 
@@ -494,8 +502,8 @@ def test_a_crash_between_the_start_marker_and_the_start_fact_is_abandonable(
     c.approve_optimization(e_ref("E1"), "approver-1", at(10))
     real = controller_module._prepare_append
 
-    def crashing_prepare(path: Path) -> Any:
-        append = real(path)
+    def crashing_prepare(base: Path, path: Path) -> Any:
+        append = real(base, path)
 
         def crash(value: Any) -> None:
             if (value.get("record") or {}).get("fact") == "started":

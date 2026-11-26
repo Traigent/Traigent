@@ -27,6 +27,7 @@ from traigent.tuning.errors import (
     TuningError,
 )
 
+from .conftest import tvl_free
 from .test_controller import (  # noqa: F401  (_holdout is an autouse fixture)
     APPROVERS,
     FakeOptimizer,
@@ -107,6 +108,7 @@ def test_the_cli_accept_command_refuses_and_creates_no_store(
     assert not store.exists()  # nothing was read, nothing was created
 
 
+@tvl_free
 def test_the_cli_accept_command_refuses_first_whatever_its_options_name(
     tmp_path: Path,
 ) -> None:
@@ -204,15 +206,15 @@ class _GateSpy:
             finally:
                 spy.authenticated = spy.sampled = False
 
-        def scan(path: Path) -> Any:
+        def scan(base: Path, path: Path) -> Any:
             if spy.sampled:
                 spy.scans_after_sample.append(Path(path).name)
-            return real_scan(path)
+            return real_scan(base, path)
 
-        def repair(path: Path) -> None:
+        def repair(base: Path, path: Path) -> None:
             if spy.sampled:
                 spy.scans_after_sample.append(Path(path).name)
-            real_repair(path)
+            real_repair(base, path)
 
         monkeypatch.setattr(Controller, "_gated_effect", gated)
         monkeypatch.setattr(controller_module, "_scan_lines", scan)
@@ -258,11 +260,11 @@ def test_a_revocation_during_the_tail_repair_is_seen_by_the_final_authentication
     c.approve_optimization(e_ref("E1"), "approver-1", at(10))
     real = controller_module._prepare_append
 
-    def prepare(path: Path) -> Any:
-        appender = real(path)  # the tail repair happens here
+    def prepare(base: Path, path: Path) -> Any:
+        appender = real(base, path)  # the tail repair happens here
         approved = any(
             ln["category"] == "optimizations" and ln["record"].get("fact") == "approval"
-            for ln in controller_module._read_lines(path)
+            for ln in controller_module._read_lines(base, path)
         )
         if approved:  # the preparation of the spend, not the approval's own append
             revoked[0] = True
