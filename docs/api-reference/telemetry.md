@@ -281,10 +281,13 @@ is what decides whether Traigent receives anything at all.
 
 **No-egress runs** (`offline=True`): Traigent receives no new sessions, trials or analytics from the SDK (see *Complete Opt-Out* for two exceptions). Everything above
 is written to your disk and used by your own run. There is nothing here for
-Traigent to use. `TRAIGENT_DISABLE_TELEMETRY=true` is a different lever: it
-silences SDK observability-telemetry emission but does not stop portal-backed
-session and trial egress. Use `offline=True` when the requirement is no
-Traigent backend egress at all.
+Traigent to use. `TRAIGENT_DISABLE_TELEMETRY=true` is a different lever, with the
+narrower scope listed under *Complete Opt-Out*: it does not stop portal-backed
+session and trial egress, the tracing add-on or the workflow trace client. The
+legacy `ObservabilityClient` reads it only when its default config is created,
+so an existing client, or one given an explicitly online config, can still send.
+Use `offline=True` to stop new backend sessions, trials and analytics, and set
+it before creating clients.
 
 **Portal-backed runs**: Traigent receives the data described in *What Data is
 Collected* above, minus the content listed in *What is NOT Collected*. That

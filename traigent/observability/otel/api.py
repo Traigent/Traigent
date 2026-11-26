@@ -986,8 +986,8 @@ def observe(name: Any = None, **options: Any) -> Any:
 
     Content: by default (``metadata``) inputs and outputs are NOT placed on the
     span at all.  ``content_mode`` may only tighten the client's mode.  In
-    ``record`` mode the current receiver still drops content (see docs); the SDK
-    sends it only because you asked for ``record``.
+    ``record`` mode the SDK sends the captured content, and the backend may
+    retain it as sent, depending on project storage settings (see docs).
 
     ``name`` is NOT a content channel: outside ``record`` mode a name that is not
     identifier-shaped (letters, digits and ``_ . - / :``, at most 80 characters)
