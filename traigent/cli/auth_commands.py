@@ -2149,8 +2149,9 @@ def logout() -> None:
 
     This command clears locally stored credentials.
 
-    Logout does NOT revoke the API key on the backend (no revocation endpoint
-    exists yet), so the key stays valid until you revoke it elsewhere.
+    Logout clears stored credentials locally and makes no revocation call, so
+    the API key stays valid on the backend. To revoke it, delete the key in
+    the portal or through the API keys endpoint; keys can also expire.
 
     Examples:
         traigent auth logout

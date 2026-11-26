@@ -39,12 +39,11 @@ can only tighten):
 | `record` | content sent after secret scrubbing, 64 KiB per attribute cap |
 
 The SDK declares its mode as the resource attribute `traigent.content_mode.v1`.
-The declaration never grants permission. **The current receiver drops content
-attributes in every mode**, so `record` sends content that is then discarded
-server-side; storing content will require a future authenticated project
-policy. The SDK still transmits the content in `record` mode: the discard is
-server-side, not a client-side control. The same statement applies to
-`record` in [telemetry](../api-reference/telemetry.md).
+The declaration never grants permission. In `record` mode the SDK sends the
+captured content. Whether the backend stores it depends on the project's storage
+settings, and it can be retained as sent; do not treat `record` as safe for
+sensitive content. The same statement applies to `record` in
+[telemetry](../api-reference/telemetry.md).
 
 ### Boundaries you must know
 
