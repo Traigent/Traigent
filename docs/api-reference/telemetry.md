@@ -4,7 +4,7 @@ This document describes what telemetry data Traigent SDK collects, how it's used
 
 ## Overview
 
-Traigent SDK collects telemetry data to improve the optimization experience and help diagnose issues. In offline mode (`offline=True`) the SDK starts no new backend sessions, trials or usage analytics; see *Complete Opt-Out* for two exceptions. In portal-backed (connected) mode, session and trial data is sent to the backend. `TRAIGENT_DISABLE_TELEMETRY` is narrower than offline mode and does not stop portal-backed session and trial egress (see *Opting Out of Telemetry*).
+Traigent SDK collects telemetry data to improve the optimization experience and help diagnose issues. In offline mode (`offline=True`) the SDK starts no new backend sessions, trials or usage analytics. In portal-backed (connected) mode, session and trial data is sent to the backend. `TRAIGENT_DISABLE_TELEMETRY` is narrower than offline mode and does not stop portal-backed session and trial egress (see *Opting Out of Telemetry*).
 
 ## What Data is Collected
 
@@ -76,7 +76,7 @@ keyword is deprecated and emits a warning. Use `offline=True` instead when the
 requirement is that tuned string values — including at session creation —
 never leave.
 
-Use `offline=True` when your policy requires no new Traigent backend sessions, trials or analytics (see *Complete Opt-Out* for two exceptions):
+Use `offline=True` when your policy requires no new Traigent backend sessions, trials or analytics:
 
 ```python
 @traigent.optimize(
@@ -279,15 +279,12 @@ calling telemetry local-only, so the file gave two answers and a reader could
 pick either. Both are rewritten here and below, scoped by path, because the path
 is what decides whether Traigent receives anything at all.
 
-**No-egress runs** (`offline=True`): Traigent receives no new sessions, trials or analytics from the SDK (see *Complete Opt-Out* for two exceptions). Everything above
+**No-egress runs** (`offline=True`): Traigent receives no new sessions, trials or analytics from the SDK. Everything above
 is written to your disk and used by your own run. There is nothing here for
 Traigent to use. `TRAIGENT_DISABLE_TELEMETRY=true` is a different lever, with the
 narrower scope listed under *Complete Opt-Out*: it does not stop portal-backed
-session and trial egress, the tracing add-on or the workflow trace client. The
-legacy `ObservabilityClient` reads it only when its default config is created,
-so an existing client, or one given an explicitly online config, can still send.
-Use `offline=True` to stop new backend sessions, trials and analytics, and set
-it before creating clients.
+session and trial egress. Use `offline=True` to stop new backend sessions,
+trials and analytics.
 
 **Portal-backed runs**: Traigent receives the data described in *What Data is
 Collected* above, minus the content listed in *What is NOT Collected*. That
@@ -349,18 +346,12 @@ paraphrase it.
 
 - suppresses usage analytics (see *Usage Analytics* below)
 - stops `traigent.observability.otel.init()` from building an exporter
-- puts an `ObservabilityClient` created after the variable is set into offline mode
+- suppresses `ObservabilityClient` delivery, checked at send time
+- suppresses the optimization tracing add-on (`TRAIGENT_TRACE_ENABLED`) and the workflow trace client, checked at send time
 
-It does **not** stop these:
+It does **not** stop portal-backed session and trial submissions in connected mode (tuned config-space values, configuration IDs/schema and numeric metrics keep going to the Traigent backend).
 
-- the optimization tracing add-on (`TRAIGENT_TRACE_ENABLED`), which ignores it
-- the workflow trace client, which ignores it
-- portal-backed session and trial submissions in connected mode (tuned config-space values, configuration IDs/schema and numeric metrics keep going to the Traigent backend)
-
-`offline=True` (or `TRAIGENT_OFFLINE_MODE=true`) stops new backend sessions, trials and usage analytics. It is not a guarantee that nothing leaves the process:
-
-- an `ObservabilityClient` that already exists keeps the offline flag it captured when it was constructed, so set offline mode before creating clients.
-- the tracing add-on's send-time gate checks `optimization_only`, not offline mode, so do not rely on offline mode to drop spans that are already queued.
+`offline=True` (or `TRAIGENT_OFFLINE_MODE=true`) stops new backend sessions, trials and usage analytics, and the same send-time checks suppress observability, tracing and workflow-trace delivery.
 
 To disable these emissions, set the environment variable:
 
@@ -512,7 +503,7 @@ Telemetry failures never crash your optimization:
 
 For HIPAA compliance or handling sensitive data:
 
-1. **Use `offline=True` to stop new backend sessions, trials and analytics** (set it before creating clients; see *Complete Opt-Out* for the exceptions):
+1. **Use `offline=True` to stop new backend sessions, trials and analytics** :
    ```python
    @traigent.optimize(
        algorithm="grid",
@@ -521,7 +512,7 @@ For HIPAA compliance or handling sensitive data:
    )
    ```
 
-2. **Optionally also set `TRAIGENT_DISABLE_TELEMETRY`**: this suppresses usage analytics and `otel.init()` export, but does not stop portal-backed session and trial egress or the tracing add-on, so it is not a substitute for `offline=True`:
+2. **Optionally also set `TRAIGENT_DISABLE_TELEMETRY`**: this suppresses usage analytics, `otel.init()` export and observability, tracing and workflow-trace delivery, but does not stop portal-backed session and trial egress, so it is not a substitute for `offline=True`:
    ```bash
    export TRAIGENT_DISABLE_TELEMETRY=true
    ```
