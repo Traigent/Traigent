@@ -43,8 +43,7 @@
 # It is also installed as a git pre-push hook (see `make install-hooks`).
 #
 # SonarQube: required for main-bound branches (release/*, hotfix/*). The cloud
-#   'SonarQube Quality Gate' check (sonarqube-local.yml) is REQUIRED on main and
-#   optional on develop. Set SONAR_HOST_URL (your persistent SonarQube) +
+#   SonarCloud check is REQUIRED on main and optional on develop. Set SONAR_HOST_URL (your persistent SonarQube) +
 #   SONAR_TOKEN. Needs Docker (or a local sonar-scanner). It runs with
 #   -Dsonar.qualitygate.wait=true so a failing gate fails the push.
 #
