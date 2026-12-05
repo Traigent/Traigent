@@ -211,7 +211,7 @@ ROUTE_CASES: list[tuple[str, str, Any, Any]] = [
     ),
     (
         "PUT",
-        "/experiment-runs/runs/r1",
+        "/experiment-runs/runs/r1/status",
         {"status": "COMPLETED", "error_message": "free text"},
         oo.PHASE_CONFIGURATION_RUN,
     ),

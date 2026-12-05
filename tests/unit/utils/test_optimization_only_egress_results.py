@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -626,6 +627,16 @@ def test_configuration_run_mode_off_is_untouched() -> None:
 async def _drive_api(call: Any) -> list[tuple[str, Any]]:
     """Run ``call(ops)`` on a real ``ApiOperations`` (mode on) against a capturing session;
     return ``(url, json body)`` for every PUT/POST sent."""
+    session = await _drive_api_session(call)
+    sent = []
+    for method in (session.put, session.post):
+        sent += [(c.args[0], c.kwargs["json"]) for c in method.call_args_list]
+    assert sent, "producer sent nothing"
+    return sent
+
+
+async def _drive_api_session(call: Any) -> Any:
+    """Same as ``_drive_api`` but returns the capturing session so a test can assert the verb."""
     from traigent.cloud.api_operations import ApiOperations
 
     session, _ = _post_mocks()
@@ -647,11 +658,7 @@ async def _drive_api(call: Any) -> list[tuple[str, Any]]:
     ):
         outcome = await call(ops)
     assert outcome is not False, "the real producer's send was refused"
-    sent = []
-    for method in (session.put, session.post):
-        sent += [(c.args[0], c.kwargs["json"]) for c in method.call_args_list]
-    assert sent, "producer sent nothing"
-    return sent
+    return session
 
 
 def _judge_put(url: str, body: Any) -> None:
@@ -694,8 +701,54 @@ async def test_real_experiment_run_status_body_is_accepted() -> None:
         lambda ops: ops.update_experiment_run_status_on_completion("run_1", "completed")
     )
     url, body = sent[0]
-    assert url.endswith("/experiment-runs/runs/run_1")
+    assert url.endswith("/experiment-runs/runs/run_1/status")
     _judge_put(url, body)
+
+
+@pytest.mark.asyncio
+async def test_experiment_run_status_is_one_put_to_the_exact_status_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    session = await _drive_api_session(
+        lambda ops: ops.update_experiment_run_status_on_completion("run_1", "completed")
+    )
+    assert [c.args[0] for c in session.put.call_args_list] == [
+        f"{API}/experiment-runs/runs/run_1/status"
+    ]
+    session.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_run_status_put_goes_to_v1_project_path_when_project_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_1")
+    session = await _drive_api_session(
+        lambda ops: ops.update_experiment_run_status_on_completion("run_1", "completed")
+    )
+    assert [c.args[0] for c in session.put.call_args_list] == [
+        "https://api.example.test/api/v1/projects/proj_1/experiment-runs/runs/run_1/status"
+    ]
+    session.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_run_status_put_leaves_v1beta_project_base_on_v1(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "API",
+        "https://api.example.test/api/v1beta/projects/proj_2",
+    )
+    session = await _drive_api_session(
+        lambda ops: ops.update_experiment_run_status_on_completion("run_1", "completed")
+    )
+    assert [c.args[0] for c in session.put.call_args_list] == [
+        "https://api.example.test/api/v1/projects/proj_2/experiment-runs/runs/run_1/status"
+    ]
 
 
 @pytest.mark.asyncio

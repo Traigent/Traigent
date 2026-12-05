@@ -103,7 +103,7 @@ def print_integration_summary():
     print("-" * 60)
     print("POST /experiments - Create experiment with privacy metadata")
     print("POST /experiment-runs/{id}/runs - Create experiment run")
-    print("POST /experiment-runs/runs/{id}/configurations - Create config run")
+    print("POST /experiment-runs/{id}/configuration-runs - Create config run")
     print("PUT /configuration-runs/{id}/status - Update run status")
     print("PUT /configuration-runs/{id}/measures - Submit metrics")
 
