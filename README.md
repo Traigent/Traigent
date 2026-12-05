@@ -8,7 +8,9 @@
   <a href="https://github.com/Traigent/Traigent/blob/main/docs/getting-started/GETTING_STARTED.md"><img src="https://img.shields.io/badge/docs-getting%20started-brightgreen.svg" alt="Docs"></a>
 </p>
 
-**Traigent is an AI Agent infrastructure that allows companies to take AI agents out of the lab and deploy them at high scale with high confidence.**
+**Tune your AI agent for accuracy and cost, with proof before you ship.**
+
+Traigent tests model and parameter configurations on your eval dataset. Set accuracy and cost as objectives to compare the trade-off.
 
 Our mission: **Anything you can measure, we can improve.** Whether it's accuracy, speed of response, cost, or any other business metric — we bring strong results that deliver real business value.
 
@@ -125,6 +127,14 @@ Works with any LLM provider — [OpenAI](https://platform.openai.com/docs), [Ant
   <a href="https://github.com/Traigent/Traigent/blob/main/docs/agent-skill.md">Skill</a> &middot;
   <a href="https://github.com/Traigent/Traigent/blob/main/docs/walkthrough.md">Walkthrough</a>
 </p>
+
+---
+
+## Integrations
+
+Traigent ships integration modules for these providers and frameworks:
+
+[OpenAI](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/openai_plugin.py), [Azure OpenAI](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/azure_openai_plugin.py), [Anthropic](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/anthropic_plugin.py), [Gemini](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/gemini_plugin.py), [Mistral](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/mistral_plugin.py), [Cohere](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/cohere_plugin.py), [AWS Bedrock](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/bedrock_plugin.py), [Hugging Face](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/huggingface_plugin.py), [LiteLLM](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/litellm_plugin.py), [LangChain](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/langchain_plugin.py), [LlamaIndex](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/llamaindex_plugin.py), [Pydantic AI](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/pydantic_ai/plugin.py), [DSPy](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/dspy_adapter.py)
 
 ---
 

@@ -447,7 +447,7 @@ def _atomic_write(path: Path, rows: Iterable[dict[str, Any]]) -> None:
     fd = os.open(
         tmp_path,
         os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-        0o666 if existing_mode is None else 0o600,
+        0o600,
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

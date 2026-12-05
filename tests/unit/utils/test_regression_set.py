@@ -956,3 +956,68 @@ def test_same_id_different_content_twice_in_one_call_is_a_conflict(
         for line in (tmp_path / "regression.jsonl").read_text().splitlines()
     ]
     assert len(ids) == len(set(ids)) == 2 and keep.rows_added == 2
+
+
+# ------------------------------------------------------------ file modes
+
+
+def _one_row() -> list[dict[str, Any]]:
+    from traigent.utils.regression_set import _new_row
+
+    return [
+        _new_row(
+            _ds(("q0", "a0")).examples[0], "0", content_digest({"q": "q0"}, "a0"), {}
+        )
+    ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("umask", [0o000, 0o022])
+def test_a_new_regression_file_has_no_group_or_other_access_under_common_umasks(
+    tmp_path: Path, umask: int
+) -> None:
+    from traigent.utils.regression_set import _atomic_write
+
+    path = tmp_path / "regression.jsonl"
+    old = os.umask(umask)
+    try:
+        _atomic_write(path, _one_row())
+    finally:
+        os.umask(old)
+    assert (path.stat().st_mode & 0o777) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("mode", [0o644, 0o640])
+def test_rewriting_an_existing_regression_file_keeps_its_mode(
+    tmp_path: Path, mode: int
+) -> None:
+    from traigent.utils.regression_set import _atomic_write
+
+    path = tmp_path / "regression.jsonl"
+    path.write_text("old\n")
+    path.chmod(mode)
+    old = os.umask(0o077)
+    try:
+        _atomic_write(path, _one_row())
+    finally:
+        os.umask(old)
+    assert (path.stat().st_mode & 0o777) == mode
+    assert path.read_text() != "old\n"
+
+
+def test_a_failing_write_leaves_no_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from traigent.utils import regression_set
+    from traigent.utils.regression_set import _atomic_write
+
+    def boom(fd: int) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(regression_set.os, "fsync", boom)
+    path = tmp_path / "regression.jsonl"
+    with pytest.raises(OSError):
+        _atomic_write(path, _one_row())
+    assert not path.exists()
+    assert not list(tmp_path.glob(".*.tmp"))

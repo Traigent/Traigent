@@ -21,8 +21,8 @@ def _symlink_or_skip(link: Path, target: Path) -> None:
 def _swap_after_open(monkeypatch: pytest.MonkeyPatch, swap) -> None:
     real_open = os.open
 
-    def opening(path, flags, mode=0o777):
-        fd = real_open(path, flags, mode)
+    def opening(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
         swap()
         return fd
 
@@ -116,8 +116,8 @@ def _swap_once(monkeypatch: pytest.MonkeyPatch, swap) -> list[int]:
     real_open = os.open
     calls: list[int] = []
 
-    def opening(path, flags, mode=0o777):
-        fd = real_open(path, flags, mode)
+    def opening(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
         calls.append(fd)
         if len(calls) == 1:
             swap()
@@ -181,9 +181,9 @@ def test_a_reader_gives_up_after_bounded_attempts(
     real_open = os.open
     count = 0
 
-    def opening(path, flags, mode=0o777):
+    def opening(path, flags, *args, **kwargs):
         nonlocal count
-        fd = real_open(path, flags, mode)
+        fd = real_open(path, flags, *args, **kwargs)
         count += 1
         new = tmp_path / "new"
         new.write_text("new")
@@ -228,12 +228,12 @@ def test_missing_after_an_observed_replacement_is_a_verification_error(
     real_open = os.open
     count = 0
 
-    def opening(path, flags, mode=0o777):
+    def opening(path, flags, *args, **kwargs):
         nonlocal count
         count += 1
         if count == 2:
             raise FileNotFoundError(2, "gone")
-        fd = real_open(path, flags, mode)
+        fd = real_open(path, flags, *args, **kwargs)
         new = tmp_path / "new"
         new.write_text("new")
         os.replace(new, f)
@@ -266,12 +266,12 @@ def test_replacement_then_missing_is_an_error_on_every_platform(
     real_lstat = os.lstat
     opens = 0
 
-    def opening(path, flags, mode=0o777):
+    def opening(path, flags, *args, **kwargs):
         nonlocal opens
         opens += 1
         if opens == 2:
             raise FileNotFoundError(2, "gone")
-        return real_open(path, flags, mode)
+        return real_open(path, flags, *args, **kwargs)
 
     def lstat(path, *a, **k):
         # The path now names a different regular file than the opened descriptor.
