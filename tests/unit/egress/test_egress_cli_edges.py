@@ -6,8 +6,10 @@ import json
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from traigent.cli.egress_commands import RELAY_ENV_VAR, _export_line, egress
@@ -158,3 +160,53 @@ def test_exported_no_proxy_survives_commas_and_spaces_in_a_posix_shell():
     ).stdout
     assert out == value
     assert shlex.split(line)[0] == "export"
+
+
+_HOSTILE_VALUES = [
+    "corp.example, internal.example",
+    "a;echo PWNED",
+    "$(id)",
+    "`id`",
+    "it's",
+    'say "hi"',
+    "line1\nline2",
+    "a&&b",
+    "mix ;$(id)`id`'\"\n&&",
+]
+
+
+def _relay_export_lines(upstream, log_path, monkeypatch, value):
+    from traigent.egress import relay as relay_module
+
+    monkeypatch.setattr(relay_module.EgressRelay, "serve_forever", lambda self: None)
+    # The CLI prints ``<value>,127.0.0.1`` for each spelling; the hostile text is
+    # the pre-existing value, so it is carried through the command end to end.
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, value)
+    result = CliRunner().invoke(
+        egress, ["relay", "--upstream", upstream.url, "--log", str(log_path)]
+    )
+    assert result.exit_code == 0
+    return result.output
+
+
+@pytest.mark.parametrize("value", _HOSTILE_VALUES)
+def test_every_printed_proxy_export_is_shell_safe(
+    upstream, log_path, monkeypatch, value
+):
+    output = _relay_export_lines(upstream, log_path, monkeypatch, value)
+    # A multi-line value spans printed lines: split on the export keyword boundary.
+    expected_value = ",".join(
+        [t for t in value.split(",") if t.strip()] + ["127.0.0.1"]
+    )
+    for name in ("NO_PROXY", "no_proxy"):
+        line = f"export {name}={shlex.quote(expected_value)}"
+        assert line in output
+        out = subprocess.run(
+            ["sh", "-c", line + f'; printf %s "${name}"'],
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=tempfile.gettempdir(),
+        ).stdout
+        assert out == expected_value

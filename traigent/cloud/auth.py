@@ -1848,7 +1848,7 @@ class AuthManager:
             except Exception as exc:  # pragma: no cover - defensive thread boundary
                 logger.debug(
                     _VALIDATE_TRANSPORT_ERROR_EVENT,
-                    extra={"error": str(exc)},
+                    extra={"error": exc.__class__.__name__},
                 )
                 return f"transport error: {exc.__class__.__name__}"
 
@@ -1894,10 +1894,10 @@ class AuthManager:
         except TimeoutError:
             return "backend validation timed out"
         except Exception as exc:  # pragma: no cover - exercised via unit tests
-            # Note: log the exception type/message but never the key.
+            # Note: log the exception type only; its text may quote a header value (the key).
             logger.debug(
                 _VALIDATE_TRANSPORT_ERROR_EVENT,
-                extra={"error": str(exc)},
+                extra={"error": exc.__class__.__name__},
             )
             return f"transport error: {exc.__class__.__name__}"
 
@@ -2095,7 +2095,7 @@ class AuthManager:
         except requests.RequestException as exc:
             logger.debug(
                 _VALIDATE_TRANSPORT_ERROR_EVENT,
-                extra={"error": str(exc)},
+                extra={"error": exc.__class__.__name__},
             )
             return f"transport error: {exc.__class__.__name__}"
 

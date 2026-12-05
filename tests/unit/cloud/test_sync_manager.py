@@ -1464,8 +1464,8 @@ class TestSyncManager:
 
         assert result["success"] is False
         assert "TRAIGENT_PROJECT_ID" in result["error"]
-        assert "SECRET-VALUE" not in result["error"]
-        assert bad not in result["error"]
+        found = "SECRET-VALUE" in result["error"] or bad in result["error"]
+        assert not found, "secret value present in error text"
 
     def test_invalid_api_key_header_error_does_not_echo_the_value(
         self, sync_manager: SyncManager
@@ -1476,8 +1476,8 @@ class TestSyncManager:
 
         result = sync_manager._sync_next_trial("sess-1")
 
-        assert "LEAK" not in result["error"]
-        assert "sk-test" not in result["error"]
+        found = "LEAK" in result["error"] or "sk-test" in result["error"]
+        assert not found, "secret value present in error text"
 
     def test_sync_session_results_next_trial_failure(
         self, sync_manager: SyncManager

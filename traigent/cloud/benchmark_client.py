@@ -28,6 +28,11 @@ from traigent.utils.exceptions import (
     TraigentConnectionError,
 )
 
+_INVALID_HEADER_TEXT = (
+    f"A configured request header value (X-API-Key or {TENANT_HEADER_NAME}) "
+    "contains characters not allowed in an HTTP header"
+)
+
 
 @dataclass
 class BenchmarkClientConfig:
@@ -191,6 +196,13 @@ class BenchmarkClient:
             raise TraigentConnectionError(
                 f"Cannot reach backend at {self.config.backend_origin}: {e.reason}"
             ) from e
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise
+        except ValueError:
+            # http.client rejects a header value with control characters and quotes
+            # the value in its message; the values here are the API key and tenant id,
+            # so name only the headers, never the text, and never chain.
+            raise ClientError(_INVALID_HEADER_TEXT) from None
 
     @staticmethod
     def _response_to_dataset(response: dict[str, Any], description: str) -> Dataset:
