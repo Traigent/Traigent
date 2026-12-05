@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -12,7 +11,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from traigent.cli.egress_commands import RELAY_ENV_VAR, _export_line, egress
+from traigent.cli.egress_commands import RELAY_ENV_VAR, egress
 from traigent.egress.log import RelayLog
 
 
@@ -149,19 +148,6 @@ def test_show_reports_a_missing_seq_on_stderr_and_exits_1(log_path):
     assert "no logged request with seq 7" in result.output
 
 
-def test_exported_no_proxy_survives_commas_and_spaces_in_a_posix_shell():
-    value = "corp.example, internal.example"
-    line = _export_line("no_proxy", value)
-    out = subprocess.run(
-        ["bash", "-c", f'{line}; printf %s "$no_proxy"'],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    assert out == value
-    assert shlex.split(line)[0] == "export"
-
-
 _HOSTILE_VALUES = [
     "corp.example, internal.example",
     "a;echo PWNED",
@@ -175,38 +161,46 @@ _HOSTILE_VALUES = [
 ]
 
 
-def _relay_export_lines(upstream, log_path, monkeypatch, value):
+def _relay_export_block(upstream, log_path, monkeypatch, value):
+    """The export block exactly as the CLI prints it (everything after the banner)."""
     from traigent.egress import relay as relay_module
 
     monkeypatch.setattr(relay_module.EgressRelay, "serve_forever", lambda self: None)
-    # The CLI prints ``<value>,127.0.0.1`` for each spelling; the hostile text is
-    # the pre-existing value, so it is carried through the command end to end.
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.setenv(name, value)
     result = CliRunner().invoke(
         egress, ["relay", "--upstream", upstream.url, "--log", str(log_path)]
     )
     assert result.exit_code == 0
-    return result.output
+    banner, block = result.output.split("\n", 1)
+    assert banner.startswith("egress relay listening on ")
+    assert block.startswith("export ")
+    return block
 
 
 @pytest.mark.parametrize("value", _HOSTILE_VALUES)
-def test_every_printed_proxy_export_is_shell_safe(
+def test_printed_export_block_round_trips_through_sh(
     upstream, log_path, monkeypatch, value
 ):
-    output = _relay_export_lines(upstream, log_path, monkeypatch, value)
-    # A multi-line value spans printed lines: split on the export keyword boundary.
-    expected_value = ",".join(
+    block = _relay_export_block(upstream, log_path, monkeypatch, value)
+    names = ("TRAIGENT_BACKEND_URL", RELAY_ENV_VAR, "NO_PROXY", "no_proxy")
+    # Execute exactly the captured text; then print each variable NUL-terminated.
+    script = block + "\n" + "".join(f'printf "%s\\0" "${n}"\n' for n in names)
+    proc = subprocess.run(
+        ["sh", "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=tempfile.gettempdir(),
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    assert proc.stderr == ""
+    got = proc.stdout.split("\0")
+    assert got.pop() == "", "sh printed output beyond the four variables"
+    expected_no_proxy = ",".join(
         [t for t in value.split(",") if t.strip()] + ["127.0.0.1"]
     )
-    for name in ("NO_PROXY", "no_proxy"):
-        line = f"export {name}={shlex.quote(expected_value)}"
-        assert line in output
-        out = subprocess.run(
-            ["sh", "-c", line + f'; printf %s "${name}"'],
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=tempfile.gettempdir(),
-        ).stdout
-        assert out == expected_value
+    assert got[0].startswith("http://127.0.0.1:")
+    assert got[1] == "1"
+    assert got[2] == expected_no_proxy
+    assert got[3] == expected_no_proxy

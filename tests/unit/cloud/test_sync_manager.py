@@ -1479,6 +1479,79 @@ class TestSyncManager:
         found = "LEAK" in result["error"] or "sk-test" in result["error"]
         assert not found, "secret value present in error text"
 
+    @staticmethod
+    def _invalid_header_error(canary: str) -> requests.exceptions.InvalidHeader:
+        return requests.exceptions.InvalidHeader(
+            f"Invalid return character or leading space in header: X-Project-Id={canary!r}"
+        )
+
+    def test_create_session_catch_does_not_echo_the_header_value(
+        self, sync_manager: SyncManager
+    ) -> None:
+        canary = "CANARY-create\nINJECT"
+        sync_manager._session.post.side_effect = self._invalid_header_error(canary)
+
+        result = sync_manager._sync_create_session({})
+
+        assert result["success"] is False
+        found = "CANARY-create" in result["error"]
+        assert not found, "secret value present in error text"
+        assert "TRAIGENT_PROJECT_ID" in result["error"]
+
+    def test_next_trial_catch_does_not_echo_the_header_value(
+        self, sync_manager: SyncManager
+    ) -> None:
+        canary = "CANARY-next\nINJECT"
+        sync_manager._session.post.side_effect = self._invalid_header_error(canary)
+
+        result = sync_manager._sync_next_trial("sess-1")
+
+        found = "CANARY-next" in result["error"]
+        assert not found, "secret value present in error text"
+        assert "TRAIGENT_PROJECT_ID" in result["error"]
+
+    def test_session_results_post_catch_does_not_echo_the_header_value(
+        self, sync_manager: SyncManager
+    ) -> None:
+        canary = "CANARY-results\nINJECT"
+        router = results_flow_router(["backend-trial-1"])
+
+        def _post(url: str, *args: Any, **kwargs: Any) -> Any:
+            if url.endswith("/results"):
+                raise self._invalid_header_error(canary)
+            return router(url, *args, **kwargs)
+
+        sync_manager._session.post.side_effect = _post
+        runs = [
+            {
+                "trial_id": 1,
+                "experiment_parameters": {"a": 1},
+                "measures": {"score": 0.1},
+                "status": "COMPLETED",
+            }
+        ]
+
+        result = sync_manager._sync_session_results("sess-1", runs)
+
+        assert result["success"] is False
+        text = "\n".join(result["errors"])
+        found = "CANARY-results" in text
+        assert not found, "secret value present in error text"
+        assert "TRAIGENT_PROJECT_ID" in text
+
+    def test_finalize_catch_does_not_echo_the_header_value(
+        self, sync_manager: SyncManager
+    ) -> None:
+        canary = "CANARY-finalize\nINJECT"
+        sync_manager._session.post.side_effect = self._invalid_header_error(canary)
+
+        result = sync_manager._sync_finalize_session("sess-1", "run-1")
+
+        assert result["success"] is False
+        found = "CANARY-finalize" in result["error"]
+        assert not found, "secret value present in error text"
+        assert "TRAIGENT_PROJECT_ID" in result["error"]
+
     def test_sync_session_results_next_trial_failure(
         self, sync_manager: SyncManager
     ) -> None:

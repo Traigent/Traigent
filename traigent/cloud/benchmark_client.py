@@ -6,6 +6,7 @@ describe a task, optionally provide seed examples, get a Dataset back.
 
 from __future__ import annotations
 
+import http.client
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,6 +33,28 @@ _INVALID_HEADER_TEXT = (
     f"A configured request header value (X-API-Key or {TENANT_HEADER_NAME}) "
     "contains characters not allowed in an HTTP header"
 )
+
+
+def _is_header_value_rejection(exc: BaseException) -> bool:
+    """True when ``exc`` was raised by ``http.client`` while encoding or validating a header *value*.
+
+    ``HTTPConnection.putheader`` raises ``UnicodeEncodeError`` (value is not
+    Latin-1) and ``ValueError`` (illegal characters) for a bad value, and quotes the
+    value in the latter. The same function also rejects bad header *names*; those are
+    not value rejections. The frame's ``one_value`` loop variable only exists once the
+    name check has passed and the value loop has started, which tells the two apart. Any other exception, including a
+    ``ValueError`` from elsewhere (for example a malformed proxy URL), is not matched.
+    """
+    if not isinstance(exc, (UnicodeEncodeError, ValueError)):
+        return False
+    putheader_code = http.client.HTTPConnection.putheader.__code__
+    tb = exc.__traceback__
+    origin = None
+    while tb is not None:
+        if tb.tb_frame.f_code is putheader_code:
+            origin = tb.tb_frame
+        tb = tb.tb_next
+    return origin is not None and "one_value" in origin.f_locals
 
 
 @dataclass
@@ -196,12 +219,12 @@ class BenchmarkClient:
             raise TraigentConnectionError(
                 f"Cannot reach backend at {self.config.backend_origin}: {e.reason}"
             ) from e
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            raise
-        except ValueError:
-            # http.client rejects a header value with control characters and quotes
-            # the value in its message; the values here are the API key and tenant id,
-            # so name only the headers, never the text, and never chain.
+        except (UnicodeEncodeError, ValueError) as e:
+            if not _is_header_value_rejection(e):
+                raise
+            # http.client rejects a header value (non-Latin-1 or control characters)
+            # and quotes it in its message; the values here are the API key and tenant
+            # id, so name only the headers, never the text, and never chain.
             raise ClientError(_INVALID_HEADER_TEXT) from None
 
     @staticmethod

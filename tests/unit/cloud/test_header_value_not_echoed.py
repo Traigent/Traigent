@@ -70,17 +70,44 @@ def test_benchmark_non_latin1_header_is_not_echoed(monkeypatch):
     assert not found, "secret value present in error text"
 
 
-def test_benchmark_value_error_text_is_replaced_at_the_boundary(monkeypatch):
+def test_benchmark_plain_value_error_from_the_opener_propagates(monkeypatch):
+    """Only http.client's header-value rejection is rewritten; other errors are not."""
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
-    err = ValueError(f"Invalid header value {BAD_KEY.encode()!r}")
+    err = ValueError("something else went wrong")
     with (
         patch.object(bc_module, "open_no_redirect", side_effect=err),
-        pytest.raises(ClientError) as info,
+        pytest.raises(ValueError) as info,
     ):
-        _generate(_client(BAD_KEY))
+        _generate(_client("k"))
 
-    found = SECRET in str(info.value)
-    assert not found, "secret value present in error text"
+    assert not isinstance(info.value, ClientError)
+    assert info.value is err
+
+
+def test_benchmark_malformed_proxy_url_keeps_its_own_diagnostic(monkeypatch):
+    """A bad proxy URL raised by the urllib opener is not a header rejection."""
+    monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.setenv(name, "http:/no-authority")
+    with pytest.raises(ValueError) as info:
+        _generate(_client("k"))
+
+    assert not isinstance(info.value, ClientError)
+    assert "proxy URL with no authority" in str(info.value)
+
+
+def test_header_name_rejection_is_not_treated_as_a_value_rejection():
+    import http.client
+
+    conn = http.client.HTTPConnection("127.0.0.1", 1)
+    conn.putrequest("GET", "/")
+    with pytest.raises(ValueError) as info:
+        conn.putheader("Bad:Name", "v")
+
+    assert not bc_module._is_header_value_rejection(info.value)
 
 
 def test_benchmark_malformed_json_response_is_not_swallowed(monkeypatch):
@@ -129,5 +156,56 @@ def test_requests_fallback_validation_log_does_not_echo_the_key(caplog):
         record.getMessage() + repr(getattr(record, "error", ""))
         for record in caplog.records
     )
+    found = SECRET in text
+    assert not found, "secret value present in log text"
+
+
+def _public_auth_manager() -> AuthManager:
+    manager = AuthManager()
+    manager.config.backend_base_url = "https://backend.example.test"
+    return manager
+
+
+def _log_text(caplog) -> str:
+    return "\n".join(
+        record.getMessage() + repr(getattr(record, "error", ""))
+        for record in caplog.records
+    )
+
+
+async def test_async_thread_boundary_catch_logs_exception_type_only(caplog):
+    """auth.py thread-boundary catch around the requests fallback executor."""
+    manager = _public_auth_manager()
+    api_key = "tg_" + SECRET + "x" * 40  # pragma: allowlist secret
+    err = RuntimeError(f"Invalid header value {api_key!r}")
+
+    with (
+        patch("traigent.cloud.auth.AIOHTTP_AVAILABLE", False),
+        patch.object(manager, "_validate_api_key_with_backend_sync", side_effect=err),
+        caplog.at_level(logging.DEBUG, logger="traigent.cloud.auth"),
+    ):
+        reason = await manager._validate_api_key_with_backend(api_key)
+
+    assert reason == "transport error: RuntimeError"
+    text = _log_text(caplog)
+    found = SECRET in text
+    assert not found, "secret value present in log text"
+
+
+async def test_async_aiohttp_catch_logs_exception_type_only(caplog):
+    """auth.py aiohttp-path catch around the validation POST."""
+    manager = _public_auth_manager()
+    api_key = "tg_" + SECRET + "x" * 40  # pragma: allowlist secret
+    err = ValueError(f"Invalid header value {api_key!r}")
+
+    with (
+        patch("traigent.cloud.auth.AIOHTTP_AVAILABLE", True),
+        patch("traigent.cloud.auth.gate_session", side_effect=err),
+        caplog.at_level(logging.DEBUG, logger="traigent.cloud.auth"),
+    ):
+        reason = await manager._validate_api_key_with_backend(api_key)
+
+    assert reason == "transport error: ValueError"
+    text = _log_text(caplog)
     found = SECRET in text
     assert not found, "secret value present in log text"
