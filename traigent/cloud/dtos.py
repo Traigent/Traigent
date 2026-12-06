@@ -181,15 +181,11 @@ class ExampleMeasure:
         """Validate the nested measure structure."""
         # example_id must be string if present
         if self.example_id is not None and not isinstance(self.example_id, str):
-            raise ValueError(
-                f"example_id must be a string, got {type(self.example_id).__name__}"
-            )
+            raise ValueError("example_id must be a string")
 
         # metrics must be a dict
         if not isinstance(self.metrics, dict):
-            raise ValueError(
-                f"metrics must be a dict, got {type(self.metrics).__name__}"
-            )
+            raise ValueError("metrics must be a dict")
 
         # Check max keys
         if len(self.metrics) > self.MAX_METRICS:
@@ -391,7 +387,7 @@ class MeasuresDict(UserDict):
                 self[key] = value  # Use __setitem__ for validation
         else:
             raise TypeError(
-                f"unsupported operand type(s) for |=: 'MeasuresDict' and '{type(other).__name__}'"
+                "unsupported operand type for |=: MeasuresDict requires a mapping"
             )
         return self
 

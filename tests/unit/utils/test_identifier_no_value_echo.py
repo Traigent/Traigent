@@ -249,6 +249,28 @@ def test_composite_collision_error_omits_prefix_and_key() -> None:
     assert _absent("secret_metric", ei.value)
 
 
+@pytest.mark.parametrize("case", ["example_id", "metrics", "ior"])
+def test_dto_type_errors_omit_class_name(case: str) -> None:
+    from traigent.cloud.dtos import ExampleMeasure, MeasuresDict
+
+    private = type("PrivateName", (), {})()
+    exc_type: type[BaseException]
+    if case == "example_id":
+        exc_type = ValueError
+        with pytest.raises(exc_type) as ei:
+            ExampleMeasure({"example_id": private, "metrics": {}})
+    elif case == "metrics":
+        exc_type = ValueError
+        with pytest.raises(exc_type) as ei:
+            ExampleMeasure({"example_id": "e", "metrics": private})
+    else:
+        exc_type = TypeError
+        with pytest.raises(exc_type) as ei:
+            target = MeasuresDict()
+            target |= private  # type: ignore[operator]
+    assert "PrivateName" not in str(ei.value)
+
+
 @pytest.mark.parametrize("bad", [0, 0.0, None, False, b"", ()])
 def test_falsy_non_string_agent_id_is_rejected(bad: object) -> None:
     from traigent.metrics.agent_metrics import AgentMetricsSummary
