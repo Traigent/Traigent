@@ -24,6 +24,7 @@ from traigent.cloud.url_security import validate_cloud_base_url_async
 from traigent.core.constants import MAX_RETRIES
 from traigent.labels.transport_gate import TransportGateRefusal, gate_session
 from traigent.utils.exceptions import NonRetryableError, RateLimitError
+from traigent.utils.optimization_only_egress import OptimizationOnlyRefusal
 
 if TYPE_CHECKING:
     from traigent.cloud.auth import AuthResult
@@ -336,7 +337,7 @@ class PasswordAuthHandler:
         async def login_refusal_terminal():
             try:
                 return await perform_login()
-            except TransportGateRefusal:
+            except (TransportGateRefusal, OptimizationOnlyRefusal):
                 raise LoginRefused("Backend authentication refused") from None
 
         try:

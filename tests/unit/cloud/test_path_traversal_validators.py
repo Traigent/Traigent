@@ -139,8 +139,6 @@ ENTRY_POINTS = [
 @pytest.mark.parametrize(("name", "call"), ENTRY_POINTS)
 @pytest.mark.parametrize("url", PARSER_RAISING)
 def test_parser_failures_have_fixed_text(dev_env, name, call, url):
-    if name == "backend_config" and "[" not in url:
-        pytest.skip("origin extraction never reads the port")
     try:
         call(url)
     except ValueError as exc:

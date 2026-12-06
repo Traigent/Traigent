@@ -162,6 +162,7 @@ class BackendConfig:
             parsed = urlparse(value)
             if not parsed.netloc and parsed.path:
                 parsed = urlparse(f"https://{parsed.path}")
+            _ = parsed.port  # a malformed port raises ValueError here
         except ValueError:
             raise ValueError("configured backend URL could not be parsed") from None
 

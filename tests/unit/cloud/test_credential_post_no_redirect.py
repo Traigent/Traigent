@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,7 +45,10 @@ class _Loopback:
     """A loopback server recording every request path it receives."""
 
     def __init__(
-        self, respond: Any, truncate_body: bool | tuple[str, ...] = False
+        self,
+        respond: Any,
+        truncate_body: bool | tuple[str, ...] = False,
+        stall_body: float = 0.0,
     ) -> None:
         self.hits: list[str] = []
         outer = self
@@ -67,6 +71,18 @@ class _Loopback:
                     self.end_headers()
                     self.wfile.write(b"x")
                     self.wfile.flush()
+                    self.close_connection = True
+                    return
+                if stall_body and 300 <= status < 400:
+                    # Promise more bytes, send one, then stall past the client timeout.
+                    self.send_header("Content-Length", "1000")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(stall_body)
+                    except OSError:
+                        pass
                     self.close_connection = True
                     return
                 self.send_header("Content-Length", str(len(body)))
@@ -130,12 +146,12 @@ def _holder(creds: AuthCredentials) -> dict:
     return {"creds": creds}
 
 
-def _manager(base: str, holder: dict) -> TokenManager:
+def _manager(base: str, holder: dict, cache: Any = None) -> TokenManager:
     manager = TokenManager(UnifiedAuthConfig(cloud_base_url=base, auto_refresh=False))
     manager.set_callbacks(
         get_credentials=lambda: holder["creds"],
         set_credentials=lambda creds, _s: holder.update(creds=creds),
-        cache_credentials=MagicMock(),
+        cache_credentials=cache if cache is not None else MagicMock(),
         auth_lock=asyncio.Lock(),
     )
     return manager
@@ -184,11 +200,18 @@ async def test_oauth2_refresh_post_does_not_follow_redirect(
                 client_secret=SECRET,
             )
         )
-        manager = _manager(origin.url, holder)
+        original = holder["creds"]
+        cache = MagicMock()
+        manager = _manager(origin.url, holder, cache)
         result = await manager.refresh_oauth2()
         assert result.success is False
         assert len(origin.hits) == 1
         assert target.hits == []
+        # no credential/token write on a 3xx
+        assert holder["creds"] is original
+        assert original.refresh_token == "old_oauth_refresh"  # pragma: allowlist secret
+        assert original.jwt_token is None
+        cache.assert_not_called()
     finally:
         origin.close()
 
@@ -303,6 +326,41 @@ async def test_password_redirect_with_failing_body_is_still_terminal(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 307])
+async def test_password_redirect_under_optimization_only_is_terminal_with_mock_auth(
+    target, monkeypatch, status
+):
+    origin = _redirecting(target, status, True)
+    try:
+        monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
+        monkeypatch.setenv("TRAIGENT_ALLOW_MOCK_PASSWORD_AUTH", "true")
+        monkeypatch.setenv("TRAIGENT_DEV_MODE", "1")
+        monkeypatch.setenv("TRAIGENT_OPTIMIZATION_ONLY", "1")
+        monkeypatch.delenv("TRAIGENT_TRANSPORT_GATE")
+        monkeypatch.setenv("TRAIGENT_ALLOW_PRIVATE_BACKEND", origin.url)
+        handler = PasswordAuthHandler()
+        stored = _login(handler)
+        assert handler._is_mock_auth_fallback_enabled() is True
+        with patch.object(
+            handler, "_build_dev_token_payload", side_effect=AssertionError("mock")
+        ) as mock_payload:
+            with pytest.raises(LoginRefused) as err:
+                await handler._perform_authentication(
+                    {"email": "a@example.com", "password": SECRET}
+                )
+            result = await handler.authenticate(
+                {"email": "a@example.com", "password": SECRET}
+            )
+        mock_payload.assert_not_called()
+        assert result.success is False
+        assert stored == []
+        assert target.hits == []
+        assert SECRET not in str(err.value)
+    finally:
+        origin.close()
+
+
+@pytest.mark.asyncio
 async def test_password_gate_refusal_is_terminal_even_with_mock_auth(monkeypatch):
     monkeypatch.setenv("TRAIGENT_BACKEND_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("TRAIGENT_ALLOW_MOCK_PASSWORD_AUTH", "true")
@@ -371,6 +429,7 @@ def test_sync_manager_posts_do_not_follow_redirect(
         elif site == "finalize":
             result = manager._sync_finalize_session("s1", None)
         else:
+            on_synced = MagicMock()
             result = manager._sync_session_results(
                 "s1",
                 [
@@ -380,8 +439,11 @@ def test_sync_manager_posts_do_not_follow_redirect(
                         "measures": {"score": 0.1},
                     }
                 ],
+                on_synced=on_synced,
             )
             assert result["synced"] == 0 and result["success"] is False
+            on_synced.assert_not_called()  # completion never persisted on a 3xx
+            assert result["configuration_run_ids"] == []
             assert origin.hits[-1].endswith("/results")
             assert len(origin.hits) == 2  # next-trial once, results once
         if site != "results":
@@ -507,6 +569,39 @@ def test_sync_redirect_with_truncated_body_returns_the_fixed_text(
         manager = _sync_manager(origin.url, tmp_path)
         expected = "trial 1: " if site == "results" else ""
         assert _run_sync_site(manager, site) == expected + "Backend redirect refused"
+        assert origin.hits[-1].endswith(suffix)
+        assert target.hits == []
+    finally:
+        origin.close()
+
+
+@pytest.mark.parametrize("site", SYNC_SITES)
+def test_sync_redirect_with_stalled_body_is_refused_before_the_body_is_read(
+    target, tmp_path, site
+):
+    """302 with a valid Location, then a body that stalls past the read timeout."""
+    suffix = {
+        "create": "/sessions",
+        "next_trial": "/next-trial",
+        "results": "/results",
+        "finalize": "/finalize",
+    }[site]
+
+    def respond(path: str) -> tuple[int, dict[str, str], bytes]:
+        if site == "results" and path.endswith("/next-trial"):
+            return 200, {"Content-Type": "application/json"}, _NEXT
+        return 302, {"Location": f"{target.url}/stolen"}, b""
+
+    # Stall far longer than the client read timeout; shutdown waits on handlers,
+    # so keep the stall bounded.
+    origin = _Loopback(respond, truncate_body=(), stall_body=3.0)
+    try:
+        manager = _sync_manager(origin.url, tmp_path)
+        manager._request_timeout = 0.5
+        started = time.monotonic()
+        expected = "trial 1: " if site == "results" else ""
+        assert _run_sync_site(manager, site) == expected + "Backend redirect refused"
+        assert time.monotonic() - started < 2.5
         assert origin.hits[-1].endswith(suffix)
         assert target.hits == []
     finally:

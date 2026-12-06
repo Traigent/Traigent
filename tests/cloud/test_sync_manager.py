@@ -15,7 +15,7 @@ import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 import requests
@@ -735,6 +735,7 @@ class TestSyncManager:
             timeout=self.sync_manager._request_timeout,
             allow_redirects=False,
             stream=True,
+            hooks=ANY,
         )
 
     def test_sync_create_session_context_in_metadata(self):
@@ -955,6 +956,7 @@ class TestSyncManager:
             timeout=self.sync_manager._request_timeout,
             allow_redirects=False,
             stream=True,
+            hooks=ANY,
         )
 
     def test_sync_finalize_session_failure(self):

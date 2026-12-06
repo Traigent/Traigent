@@ -79,6 +79,14 @@ _BACKEND_NAME_SPACES = re.compile(r"\s+")
 _REDIRECT_REFUSED_TEXT = "Backend redirect refused"
 
 
+class _RedirectRefused(Exception):
+    """Private sentinel: a 3xx was seen and closed before its body was read."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__("redirect refused")
+        self.status_code = status_code
+
+
 def _http_error_text(response: Any) -> str:
     """Error text for a failed POST; a 3xx never reads or reflects the body."""
     status = int(response.status_code)
@@ -1876,22 +1884,44 @@ class SyncManager:
     def _post_no_redirect(self, url: str, **kwargs: Any) -> requests.Response:
         """POST that never follows a redirect and never reads a 3xx body.
 
-        ``stream=True`` keeps ``requests`` from reading the body inside ``post()``
-        (a truncated body would otherwise raise library text from there). A 3xx
-        is closed unread; any other response is read in full here, as before, so
-        its connection is released. This is the single sync send point, so it
-        carries the egress policy guard itself (fail closed before any send).
+        ``requests`` reads a redirect body inside ``Session.send`` (to prepare
+        ``Response.next``) even with ``allow_redirects=False``. A response hook
+        runs before that step: on a 3xx it closes the raw connection unread and
+        raises a private sentinel, which is returned as a closed, bodyless
+        response so callers report the fixed refusal text. Any other response is
+        read in full here so its connection is released. This is the single sync
+        send point, so it carries the egress policy guard itself (fail closed
+        before any send).
         """
         self._raise_if_backend_egress_disabled("sync POST")
-        response = self._session.post(url, allow_redirects=False, stream=True, **kwargs)
+
+        def _refuse_3xx(resp: requests.Response, *_a: Any, **_k: Any) -> None:
+            if 300 <= int(resp.status_code) < 400:
+                try:
+                    resp.close()
+                finally:
+                    raise _RedirectRefused(int(resp.status_code))
+
+        try:
+            response = self._session.post(
+                url,
+                allow_redirects=False,
+                stream=True,
+                hooks={"response": [_refuse_3xx]},
+                **kwargs,
+            )
+        except _RedirectRefused as refused:
+            response = requests.Response()
+            response.status_code = refused.status_code
+            return response
         if 300 <= int(response.status_code) < 400:
+            response.close()  # defence in depth: never read a 3xx body
+            return response
+        try:
+            response.content  # noqa: B018 - read fully; releases the connection
+        except BaseException:
             response.close()
-        else:
-            try:
-                response.content  # noqa: B018 - read fully; releases the connection
-            except BaseException:
-                response.close()
-                raise
+            raise
         return response
 
     @staticmethod
