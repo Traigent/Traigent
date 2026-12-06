@@ -19,13 +19,10 @@ import pytest
 
 from traigent._version import get_version
 from traigent.api.types import OptimizationStatus
-from traigent.config.backend_config import DEFAULT_CLOUD_URL
 from traigent.config.types import ExecutionMode, TraigentConfig
 from traigent.storage.local_storage import LocalStorageManager, OptimizationSession
 from traigent.utils.local_analytics import (
-    DEFAULT_ANALYTICS_ENDPOINT,
     LocalAnalytics,
-    collect_and_submit_analytics,
     get_enhanced_cloud_incentives,
 )
 
@@ -46,7 +43,6 @@ class TestLocalAnalyticsInitialization:
             execution_mode=ExecutionMode.LOCAL.value,
             enable_usage_analytics=True,
             local_storage_path=temp_storage_path,
-            analytics_endpoint="http://localhost:5000/analytics",
             anonymous_user_id=None,
         )
 
@@ -58,7 +54,6 @@ class TestLocalAnalyticsInitialization:
 
         assert analytics.config == edge_analytics_config
         assert analytics.enabled is True
-        assert analytics.analytics_endpoint == "http://localhost:5000/analytics"
         assert isinstance(analytics.storage, LocalStorageManager)
         assert analytics.user_id is not None
         assert len(analytics.user_id) > 0
@@ -86,19 +81,6 @@ class TestLocalAnalyticsInitialization:
         analytics = LocalAnalytics(config)
 
         assert analytics.enabled is False
-
-    def test_initialization_with_default_endpoint(self, temp_storage_path: str) -> None:
-        """Test initialization uses default analytics endpoint when not specified."""
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
-            local_storage_path=temp_storage_path,
-            analytics_endpoint=None,
-        )
-        analytics = LocalAnalytics(config)
-
-        assert analytics.analytics_endpoint == DEFAULT_ANALYTICS_ENDPOINT
-        assert analytics.analytics_endpoint == f"{DEFAULT_CLOUD_URL}/v1/local-usage"
 
     def test_initialization_with_provided_user_id(self, temp_storage_path: str) -> None:
         """Test initialization uses provided anonymous user ID."""
@@ -574,294 +556,6 @@ class TestGetDaysSinceFirstUse:
             assert days == 0
 
 
-# Connected mode: submit_usage_stats is gated off under the default offline lane (#3184).
-@pytest.mark.backend_online
-class TestSubmitUsageStats:
-    """Tests for submit_usage_stats method."""
-
-    @pytest.fixture
-    def analytics_instance(self, temp_storage_path: str) -> LocalAnalytics:
-        """Create LocalAnalytics instance for testing."""
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
-            local_storage_path=temp_storage_path,
-        )
-        return LocalAnalytics(config)
-
-    @pytest.fixture
-    def temp_storage_path(self) -> Generator[str, None, None]:
-        """Create temporary storage directory."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            yield temp_dir
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_stats_disabled(self, temp_storage_path: str) -> None:
-        """Test submit_usage_stats returns error when analytics disabled."""
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=False,
-            local_storage_path=temp_storage_path,
-        )
-        analytics = LocalAnalytics(config)
-
-        result = await analytics.submit_usage_stats()
-
-        assert result["success"] is False
-        assert result["reason"] == "Analytics disabled"
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_stats_not_due(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test submit_usage_stats skips when submission not due."""
-        with patch.object(analytics_instance, "_is_submission_due", return_value=False):
-            result = await analytics_instance.submit_usage_stats()
-
-            assert result["success"] is False
-            assert result["reason"] == "Submission not due yet"
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_stats_force_submission(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test submit_usage_stats with force=True bypasses due check."""
-        with patch.object(analytics_instance, "_is_submission_due", return_value=False):
-            with patch.object(
-                analytics_instance, "collect_usage_stats", return_value={}
-            ):
-                result = await analytics_instance.submit_usage_stats(force=True)
-
-                # Should attempt submission even if not due
-                assert result["success"] is False
-                assert result["reason"] == "No stats to submit"
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_stats_no_stats(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test submit_usage_stats handles empty stats."""
-        with patch.object(analytics_instance, "_is_submission_due", return_value=True):
-            with patch.object(
-                analytics_instance, "collect_usage_stats", return_value={}
-            ):
-                result = await analytics_instance.submit_usage_stats()
-
-                assert result["success"] is False
-                assert result["reason"] == "No stats to submit"
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_stats_no_api_key(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test submit_usage_stats handles missing API key."""
-        with patch.object(analytics_instance, "_is_submission_due", return_value=True):
-            with patch.object(
-                analytics_instance,
-                "collect_usage_stats",
-                return_value={"total_sessions": 5},
-            ):
-                with patch(
-                    "traigent.config.backend_config.BackendConfig.get_api_key",
-                    return_value=None,
-                ):
-                    result = await analytics_instance.submit_usage_stats()
-
-                    assert result["success"] is False
-                    assert result["reason"] == "No API key available"
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_stats_invalid_api_key(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test submit_usage_stats handles invalid API key."""
-        with patch.object(analytics_instance, "_is_submission_due", return_value=True):
-            with patch.object(
-                analytics_instance,
-                "collect_usage_stats",
-                return_value={"total_sessions": 5},
-            ):
-                with patch(
-                    "traigent.config.backend_config.BackendConfig.get_api_key",
-                    return_value="short",
-                ):
-                    result = await analytics_instance.submit_usage_stats()
-
-                    assert result["success"] is False
-                    assert result["reason"] == "API key invalid"
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_stats_timeout(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test submit_usage_stats handles timeout error."""
-        with patch.object(analytics_instance, "_is_submission_due", return_value=True):
-            with patch.object(
-                analytics_instance,
-                "collect_usage_stats",
-                return_value={"total_sessions": 5},
-            ):
-                with patch(
-                    "traigent.config.backend_config.BackendConfig.get_api_key",
-                    return_value="tg_" + "a" * 61,
-                ):
-                    with patch(
-                        "traigent.cloud.backend_client.get_backend_client"
-                    ) as mock_client:
-                        mock_client.return_value.__aenter__.side_effect = TimeoutError()
-
-                        result = await analytics_instance.submit_usage_stats()
-
-                        assert result["success"] is False
-                        assert result["reason"] == "Request timeout"
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_stats_import_error(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test submit_usage_stats handles ImportError."""
-        with patch.object(analytics_instance, "_is_submission_due", return_value=True):
-            with patch.object(
-                analytics_instance,
-                "collect_usage_stats",
-                return_value={"total_sessions": 5},
-            ):
-                with patch(
-                    "traigent.config.backend_config.BackendConfig.get_api_key",
-                    return_value="tg_" + "a" * 61,
-                ):
-                    with patch(
-                        "traigent.cloud.backend_client.get_backend_client",
-                        side_effect=ImportError("Module not found"),
-                    ):
-                        result = await analytics_instance.submit_usage_stats()
-
-                        assert result["success"] is False
-                        assert result["reason"] == "Backend client not available"
-
-
-class TestSubmissionDueCheck:
-    """Tests for _is_submission_due method."""
-
-    @pytest.fixture
-    def analytics_instance(self, temp_storage_path: str) -> LocalAnalytics:
-        """Create LocalAnalytics instance for testing."""
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
-            local_storage_path=temp_storage_path,
-        )
-        return LocalAnalytics(config)
-
-    @pytest.fixture
-    def temp_storage_path(self) -> Generator[str, None, None]:
-        """Create temporary storage directory."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            yield temp_dir
-
-    def test_is_submission_due_no_previous_submission(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test _is_submission_due returns True when no previous submission."""
-        assert analytics_instance._is_submission_due() is True
-
-    def test_is_submission_due_recent_submission(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test _is_submission_due returns False for recent submission."""
-        # Simulate recent submission
-        last_submission_file = (
-            Path(analytics_instance.storage.storage_path) / ".last_analytics"
-        )
-        last_submission_file.write_text(datetime.now(UTC).isoformat())
-
-        assert analytics_instance._is_submission_due() is False
-
-    def test_is_submission_due_old_submission(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test _is_submission_due returns True for old submission."""
-        # Simulate old submission (more than 1 day ago)
-        old_date = datetime.now(UTC) - timedelta(days=2)
-        last_submission_file = (
-            Path(analytics_instance.storage.storage_path) / ".last_analytics"
-        )
-        last_submission_file.write_text(old_date.isoformat())
-
-        assert analytics_instance._is_submission_due() is True
-
-    def test_is_submission_due_naive_datetime(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test _is_submission_due handles naive datetime correctly."""
-        # Simulate submission with naive datetime (no timezone)
-        old_date = datetime.now() - timedelta(days=2)
-        last_submission_file = (
-            Path(analytics_instance.storage.storage_path) / ".last_analytics"
-        )
-        last_submission_file.write_text(old_date.isoformat())
-
-        # Should handle gracefully and return True
-        assert analytics_instance._is_submission_due() is True
-
-    def test_is_submission_due_file_read_error(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test _is_submission_due handles file read errors."""
-        last_submission_file = (
-            Path(analytics_instance.storage.storage_path) / ".last_analytics"
-        )
-        last_submission_file.write_text("invalid-date-format")
-
-        # Should return True on error
-        assert analytics_instance._is_submission_due() is True
-
-
-class TestUpdateLastSubmission:
-    """Tests for _update_last_submission method."""
-
-    @pytest.fixture
-    def analytics_instance(self, temp_storage_path: str) -> LocalAnalytics:
-        """Create LocalAnalytics instance for testing."""
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
-            local_storage_path=temp_storage_path,
-        )
-        return LocalAnalytics(config)
-
-    @pytest.fixture
-    def temp_storage_path(self) -> Generator[str, None, None]:
-        """Create temporary storage directory."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            yield temp_dir
-
-    def test_update_last_submission(self, analytics_instance: LocalAnalytics) -> None:
-        """Test _update_last_submission creates/updates timestamp file."""
-        before = datetime.now(UTC)
-        analytics_instance._update_last_submission()
-        after = datetime.now(UTC)
-
-        last_submission_file = (
-            Path(analytics_instance.storage.storage_path) / ".last_analytics"
-        )
-        assert last_submission_file.exists()
-
-        timestamp = datetime.fromisoformat(last_submission_file.read_text().strip())
-        assert before <= timestamp <= after
-
-    def test_update_last_submission_file_write_error(
-        self, analytics_instance: LocalAnalytics
-    ) -> None:
-        """Test _update_last_submission handles file write errors gracefully."""
-        with patch(
-            "pathlib.Path.write_text", side_effect=PermissionError("Access denied")
-        ):
-            # Should not raise exception - just verify it completes without error
-            result = analytics_instance._update_last_submission()
-            assert result is None  # Method returns None on success or failure
-
-
 class TestCloudIncentiveData:
     """Tests for get_cloud_incentive_data method."""
 
@@ -1068,93 +762,6 @@ class TestConvenienceFunctions:
         """Create temporary storage directory."""
         with tempfile.TemporaryDirectory() as temp_dir:
             yield temp_dir
-
-    def test_collect_and_submit_analytics_disabled(
-        self, temp_storage_path: str
-    ) -> None:
-        """Test collect_and_submit_analytics when analytics disabled."""
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=False,
-            local_storage_path=temp_storage_path,
-        )
-
-        # Should not raise exception - verify it completes successfully
-        result = collect_and_submit_analytics(config)
-        assert result is None  # Function returns None
-
-    def test_collect_and_submit_analytics_wrong_mode(
-        self, temp_storage_path: str
-    ) -> None:
-        """Test collect_and_submit_analytics in wrong execution mode."""
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.HYBRID.value,
-            enable_usage_analytics=True,
-            local_storage_path=temp_storage_path,
-        )
-
-        # Should not raise exception - verify it completes successfully
-        result = collect_and_submit_analytics(config)
-        assert result is None  # Function returns None
-
-    def test_collect_and_submit_analytics_skips_mock_mode(
-        self, temp_storage_path: str
-    ) -> None:
-        """Mock walkthroughs must not schedule remote analytics auth."""
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
-            local_storage_path=temp_storage_path,
-        )
-
-        with (
-            patch("traigent.utils.env_config.is_mock_llm", return_value=True),
-            patch("traigent.utils.local_analytics.LocalAnalytics") as mock_analytics,
-        ):
-            result = collect_and_submit_analytics(config)
-
-        assert result is None
-        mock_analytics.assert_not_called()
-
-    def test_collect_and_submit_analytics_in_async_context(
-        self, temp_storage_path: str
-    ) -> None:
-        """Test collect_and_submit_analytics from async context."""
-        import asyncio
-
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
-            local_storage_path=temp_storage_path,
-        )
-
-        async def test_async() -> bool:
-            # Should not raise exception even in async context
-            result = collect_and_submit_analytics(config)
-            # Add await to make this properly async
-            await asyncio.sleep(0)
-            return result is None
-
-        completed = asyncio.run(test_async())
-        assert completed  # Verify the async context completed successfully
-
-    def test_collect_and_submit_analytics_error_handling(
-        self, temp_storage_path: str
-    ) -> None:
-        """Test collect_and_submit_analytics handles errors gracefully."""
-        config = TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
-            local_storage_path=temp_storage_path,
-        )
-
-        with patch(
-            "traigent.utils.local_analytics.LocalAnalytics",
-            side_effect=Exception("Init error"),
-        ):
-            # Should not raise exception - verify it completes successfully
-            result = collect_and_submit_analytics(config)
-            assert result is None  # Function returns None even on error
 
     def test_get_enhanced_cloud_incentives(self, temp_storage_path: str) -> None:
         """Test get_enhanced_cloud_incentives function."""

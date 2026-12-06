@@ -114,11 +114,9 @@ def _snapshot(name):
     config = MagicMock()
     config.enable_usage_analytics = analytics
     config.get_local_storage_path.return_value = "/store"
-    collect = MagicMock(side_effect=RuntimeError("net") if analytics_err else None)
     with (
         patch(f"{MOD}.TraigentConfig") as cfg_cls,
         patch(f"{MOD}.LocalStorageManager", return_value=storage) as storage_cls,
-        patch(f"{MOD}.collect_and_submit_analytics", collect),
     ):
         cfg_cls.from_environment.return_value = config
         result = CliRunner().invoke(list_sessions, args)
@@ -130,10 +128,6 @@ def _snapshot(name):
                 storage_cls.call_args,
                 storage.list_sessions.call_args,
                 storage.get_session_summary.call_args_list,
-                [
-                    c.args == (config,) and c.kwargs == {}
-                    for c in collect.call_args_list
-                ],
             )
         ),
     }
@@ -143,7 +137,7 @@ GOLDEN: dict = {
     "table_empty": {
         "exit": 0,
         "output": "No sessions found.\n",
-        "calls": "(call('/store'), call(status=None), [], [])",
+        "calls": "(call('/store'), call(status=None), [])",
     },
     "table_rows": {
         "exit": 0,
@@ -155,7 +149,7 @@ GOLDEN: dict = {
         "s1                             fn1                  completed    "
         "1        N/A          2025-01-02\n",
         "calls": "(call('/store'), call(status=None), [call('s0'), call('s1'), "
-        "call('s2')], [])",
+        "call('s2')])",
     },
     "table_limit": {
         "exit": 0,
@@ -164,7 +158,7 @@ GOLDEN: dict = {
         "----------------------------------------------------------------------------------------------------\n"
         "s0                             fn0                  completed    "
         "0        0.500        2025-01-02\n",
-        "calls": "(call('/store'), call(status=None), [call('s0')], [])",
+        "calls": "(call('/store'), call(status=None), [call('s0')])",
     },
     "table_status": {
         "exit": 0,
@@ -175,7 +169,7 @@ GOLDEN: dict = {
         "0        0.500        2025-01-02\n"
         "s1                             fn1                  completed    "
         "1        0.500        2025-01-02\n",
-        "calls": "(call('/store'), call(status='failed'), [call('s0'), call('s1')], [])",
+        "calls": "(call('/store'), call(status='failed'), [call('s0'), call('s1')])",
     },
     "table_missing_created": {
         "exit": 0,
@@ -184,7 +178,7 @@ GOLDEN: dict = {
         "----------------------------------------------------------------------------------------------------\n"
         "s0                             fn0                  "
         "completed    0        0.500        None\n",
-        "calls": "(call('/store'), call(status=None), [call('s0')], [])",
+        "calls": "(call('/store'), call(status=None), [call('s0')])",
     },
     "table_no_created_key": {
         "exit": 0,
@@ -193,7 +187,7 @@ GOLDEN: dict = {
         "----------------------------------------------------------------------------------------------------\n"
         "s0                             fn0                  "
         "completed    0        0.500        \n",
-        "calls": "(call('/store'), call(status=None), [call('s0')], [])",
+        "calls": "(call('/store'), call(status=None), [call('s0')])",
     },
     "json_rows": {
         "exit": 0,
@@ -215,13 +209,12 @@ GOLDEN: dict = {
         '    "session_id": "s2"\n'
         "  }\n"
         "]\n",
-        "calls": "(call('/store'), call(status=None), [call('s0'), call('s1'), call('s2')], "
-        "[])",
+        "calls": "(call('/store'), call(status=None), [call('s0'), call('s1'), call('s2')])",
     },
     "json_empty": {
         "exit": 0,
         "output": "[]\n",
-        "calls": "(call('/store'), call(status=None), [], [])",
+        "calls": "(call('/store'), call(status=None), [])",
     },
     "analytics_on": {
         "exit": 0,
@@ -232,7 +225,7 @@ GOLDEN: dict = {
         "0        0.500        2025-01-02\n"
         "s1                             fn1                  completed    "
         "1        0.500        2025-01-02\n",
-        "calls": "(call('/store'), call(status=None), [call('s0'), call('s1')], [True])",
+        "calls": "(call('/store'), call(status=None), [call('s0'), call('s1')])",
     },
     "analytics_on_json": {
         "exit": 0,
@@ -246,12 +239,12 @@ GOLDEN: dict = {
         '    "session_id": "s0"\n'
         "  }\n"
         "]\n",
-        "calls": "(call('/store'), call(status=None), [call('s0')], [True])",
+        "calls": "(call('/store'), call(status=None), [call('s0')])",
     },
     "analytics_on_no_sessions": {
         "exit": 0,
         "output": "No sessions found.\n",
-        "calls": "(call('/store'), call(status=None), [], [])",
+        "calls": "(call('/store'), call(status=None), [])",
     },
     "analytics_fails": {
         "exit": 0,
@@ -260,12 +253,12 @@ GOLDEN: dict = {
         "----------------------------------------------------------------------------------------------------\n"
         "s0                             fn0                  completed    "
         "0        0.500        2025-01-02\n",
-        "calls": "(call('/store'), call(status=None), [call('s0')], [True])",
+        "calls": "(call('/store'), call(status=None), [call('s0')])",
     },
     "storage_error": {
         "exit": 1,
         "output": "Error listing sessions: disk\n",
-        "calls": "(call('/store'), call(status=None), [], [])",
+        "calls": "(call('/store'), call(status=None), [])",
     },
     "missing_best_score_key": {
         "exit": 1,
@@ -273,7 +266,7 @@ GOLDEN: dict = {
         "Status       Trials   Best Score   Created\n"
         "----------------------------------------------------------------------------------------------------\n"
         "Error listing sessions: 'best_score'\n",
-        "calls": "(call('/store'), call(status=None), [call('s0')], [])",
+        "calls": "(call('/store'), call(status=None), [call('s0')])",
     },
 }
 

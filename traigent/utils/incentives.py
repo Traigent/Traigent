@@ -16,7 +16,7 @@ from ..config.types import TraigentConfig
 from ..storage.local_storage import LocalStorageManager
 from ..utils.logging import get_logger
 from .env_config import is_mock_llm
-from .local_analytics import LocalAnalytics, collect_and_submit_analytics
+from .local_analytics import LocalAnalytics
 
 logger = get_logger(__name__)
 
@@ -51,7 +51,7 @@ class IncentiveManager:
         self._state_file = Path(storage_path_str) / "incentive_state.json"
         self._state: dict[str, Any] = self._load_state()
 
-        # Initialize analytics integration
+        # Local statistics for the upgrade hints (never sent anywhere)
         self.analytics: LocalAnalytics | None = (
             LocalAnalytics(config) if config.enable_usage_analytics else None
         )
@@ -115,13 +115,6 @@ class IncentiveManager:
 
         # Check for achievements
         self._check_achievements(completed_sessions)
-
-        # Submit analytics in background if enabled
-        if self.analytics:
-            try:
-                collect_and_submit_analytics(self.config)
-            except Exception as e:
-                logger.debug(f"Analytics submission failed: {e}")
 
         self._save_state()
 

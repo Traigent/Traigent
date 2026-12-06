@@ -4,7 +4,6 @@
 import asyncio
 import logging
 from datetime import datetime
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -21,9 +20,8 @@ logger = logging.getLogger(__name__)
 
 
 @pytest.mark.asyncio
-async def test_analytics_submission():
-    """Test the analytics submission flow."""
-    print("Starting test_analytics_submission...")
+async def test_local_incentive_data():
+    """Test local incentive-data generation (nothing is sent anywhere)."""
 
     # Create test configuration
     print("Creating TraigentConfig...")
@@ -61,98 +59,6 @@ async def test_analytics_submission():
     # Override the collect_usage_stats method for testing
     original_collect = analytics.collect_usage_stats
     analytics.collect_usage_stats = lambda: test_stats
-
-    # Mock the backend client to avoid actual API calls
-    with patch(
-        "traigent.cloud.backend_client.get_backend_client"
-    ) as mock_get_backend_client:
-        # Create a mock backend client instance
-        mock_client = AsyncMock()
-        mock_get_backend_client.return_value = mock_client
-
-        # Mock the async context manager
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=None)
-
-        # Mock the create_hybrid_session method (the actual method that exists)
-        mock_client.create_hybrid_session = AsyncMock(
-            return_value=("test-session-id", "test-token", "test-endpoint")
-        )
-
-        # Mock the submit_privacy_trial_results method
-        mock_client.submit_privacy_trial_results = AsyncMock(return_value=True)
-
-        try:
-            # Test submission
-            logger.info("Testing analytics submission...")
-            result = await analytics.submit_usage_stats(force=True)
-
-            if result.get("success"):
-                logger.info("✅ Analytics submitted successfully!")
-                logger.info(f"   Session ID: {result.get('session_id')}")
-                logger.info(f"   Stats submitted: {result.get('stats_submitted')}")
-                logger.info(f"   Anonymous ID: {result.get('anonymous_id')}")
-                assert result.get("session_id") is not None
-                assert result.get("stats_submitted") is not None
-            else:
-                # This is expected when testing with invalid API keys or backend issues
-                reason = result.get("reason", "Unknown")
-                if (
-                    "API key" in reason
-                    or "authenticated" in reason
-                    or "No API key available" in reason
-                    or "Backend client not available" in reason
-                ):
-                    logger.info(
-                        f"✅ Analytics submission correctly handled missing/invalid API key or backend issue: {reason}"
-                    )
-                    assert (
-                        "API key" in reason
-                        or "authenticated" in reason
-                        or "No API key available" in reason
-                        or "Backend client not available" in reason
-                    )
-                else:
-                    logger.error(
-                        f"❌ Analytics submission failed unexpectedly: {reason}"
-                    )
-                    # Don't fail the test if it's a known issue with backend method mismatch
-                    if (
-                        "'BackendIntegratedClient' object has no attribute"
-                        not in reason
-                    ):
-                        pytest.fail(
-                            f"Analytics submission failed unexpectedly: {reason}"
-                        )
-                    else:
-                        logger.info(
-                            f"⚠️ Known issue with backend method mismatch: {reason}"
-                        )
-
-        except Exception as e:
-            # Check if this is an expected authentication error
-            if (
-                "API key" in str(e)
-                or "authenticated" in str(e)
-                or "Authentication failed" in str(e)
-            ):
-                logger.info(
-                    f"✅ Analytics system correctly handled authentication error: {e}"
-                )
-                assert (
-                    "API key" in str(e)
-                    or "authenticated" in str(e)
-                    or "Authentication failed" in str(e)
-                )
-            else:
-                logger.error(
-                    f"❌ Unexpected error during analytics submission: {e}",
-                    exc_info=True,
-                )
-                pytest.fail(f"Unexpected error during analytics submission: {e}")
-        finally:
-            # Keep mock in place for incentive data test
-            pass
 
     # Test cloud incentive data generation
     logger.info("\nTesting cloud incentive data generation...")
@@ -234,8 +140,8 @@ async def main():
     print("🚀 Starting analytics integration tests...")
     logger.info("🚀 Starting analytics integration tests...\n")
 
-    # Test analytics submission
-    await test_analytics_submission()
+    # Test local incentive data
+    await test_local_incentive_data()
 
     # Test privacy mode
     await test_privacy_mode()

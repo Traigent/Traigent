@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
-from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urlparse
 
@@ -166,21 +165,6 @@ class TestSecondaryEndpointsDisabled:
     def test_signup_hint_in_default_mode(self, default_env: None) -> None:
         assert get_signup_url() == "https://portal.traigent.ai"
         assert "portal.traigent.ai" in get_no_credentials_hint()
-
-    def test_analytics_endpoint_has_no_vendor_default(self, strict_env: None) -> None:
-        from traigent.utils.local_analytics import LocalAnalytics
-
-        cfg = SimpleNamespace(
-            analytics_endpoint=None,
-            enable_usage_analytics=True,
-            execution_mode="local",
-            get_local_storage_path=lambda: None,
-        )
-        with (
-            patch("traigent.utils.local_analytics.LocalStorageManager"),
-            patch.object(LocalAnalytics, "_get_or_create_user_id", return_value="u"),
-        ):
-            assert LocalAnalytics(cfg).analytics_endpoint is None  # type: ignore[arg-type]
 
     def test_dataset_converter_requires_endpoint(self, strict_env: None) -> None:
         from traigent.cloud.dataset_converter import DatasetConverter

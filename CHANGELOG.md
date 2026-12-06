@@ -12,6 +12,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Usage analytics are no longer sent at run end. The end-of-run submission, the upgrade-hint submission, the `traigent local list` submission, `LocalAnalytics.submit_usage_stats`, `collect_and_submit_analytics` and the `TraigentConfig.analytics_endpoint` field are removed, so a run no longer waits on an analytics call. Local statistics for the upgrade hints stay on disk and nothing is sent: `incentive_state.json` is still written after local runs unless `TRAIGENT_DISABLE_HINTS=1`, and `enable_usage_analytics=False` only stops the local statistics helper (and so the anonymous `.analytics_id`). A separate, reviewed design may reintroduce analytics later.
 - On POSIX systems, newly created regression set files request mode `0o600`, as filtered by the process umask.
 - Since 0.34.0, running the keyless quickstart inside CI requires the same approval as any other run: set `TRAIGENT_RUN_APPROVED=1` (optionally `TRAIGENT_APPROVED_BY`). 0.34.0 shipped this change without a note.
 
