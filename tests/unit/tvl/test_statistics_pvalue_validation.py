@@ -57,11 +57,21 @@ def test_p_bounds_zero_and_one_are_accepted(fn) -> None:
     assert fn([1.0]) == [1.0]
 
 
+# Input shapes for the no-echo check: single item, two items with the bad value
+# second, and two items with the bad value first.
+ECHO_SHAPES = [
+    pytest.param(lambda bad: [bad], id="single"),
+    pytest.param(lambda bad: [bad, 0.01], id="bad-first"),
+    pytest.param(lambda bad: [0.01, bad], id="bad-second"),
+]
+
+
 @pytest.mark.parametrize("fn", ADJ)
+@pytest.mark.parametrize("make_input", ECHO_SHAPES)
 @pytest.mark.parametrize("bad", ECHO_P_VALUES, ids=repr)
-def test_invalid_p_value_error_never_echoes_value(fn, bad) -> None:
+def test_invalid_p_value_error_never_echoes_value(fn, make_input, bad) -> None:
     with pytest.raises(ValueError) as excinfo:
-        fn([0.01, bad])
+        fn(make_input(bad))
     message = str(excinfo.value)
     found = repr(bad) in message
     assert not found
