@@ -7,13 +7,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from traigent.cloud._credential_post import CredentialRedirectRefused
 from traigent.cloud.auth import (
     AuthCredentials,
     AuthMode,
     AuthStatus,
     UnifiedAuthConfig,
 )
-from traigent.cloud.password_auth_handler import PasswordAuthHandler, RedirectRefused
+from traigent.cloud.password_auth_handler import PasswordAuthHandler
 from traigent.cloud.token_manager import TokenManager
 
 pytestmark = pytest.mark.backend_online
@@ -138,7 +139,7 @@ async def test_real_429_response_follows_rate_limit_path():
     with pytest.raises(RateLimitError):
         await TokenManager._parse_jwt_refresh_response(_response(429), "tok")
     with pytest.raises(RateLimitError):
-        await PasswordAuthHandler._check_login_response(_response(429), ValueError)
+        await PasswordAuthHandler._read_login_response(_response(429), ValueError)
 
     calls = 0
 
@@ -146,7 +147,7 @@ async def test_real_429_response_follows_rate_limit_path():
         nonlocal calls
         calls += 1
         if calls < 3:
-            await PasswordAuthHandler._check_login_response(_response(429), ValueError)
+            await PasswordAuthHandler._read_login_response(_response(429), ValueError)
         return "ok"
 
     result = await ResilientClient(max_retries=3).execute_with_retry(
@@ -337,12 +338,11 @@ async def test_auth_posts_disable_redirects_and_3xx_is_not_retried():
     assert result.success is False
     assert session.post.call_count == 1
     assert session.post.call_args.kwargs["allow_redirects"] is False
-    assert holder["creds"] is None
-    assert manager.refresh_token_secure is None
+    assert holder["creds"] is not None  # a refused redirect writes nothing
 
     factory, session = _session_with_response(_response(308))
     with patch("traigent.cloud.password_auth_handler.aiohttp.ClientSession", factory):
-        with pytest.raises(RedirectRefused):
+        with pytest.raises(CredentialRedirectRefused):
             await PasswordAuthHandler()._perform_authentication(
                 {"email": "a@example.com", "password": "pw"}  # pragma: allowlist secret
             )

@@ -16,6 +16,11 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
+from traigent.cloud._credential_post import (
+    REDIRECT_REFUSED_TEXT,
+    CredentialRedirectRefused,
+    post_no_redirect_async,
+)
 from traigent.cloud.url_security import validate_cloud_base_url_async
 from traigent.core.constants import MAX_RETRIES
 from traigent.labels.transport_gate import gate_session
@@ -54,6 +59,17 @@ def _oauth2_credentials_failure(
             error_message="OAuth2 client credentials missing",
         )
     return None
+
+
+def _redirect_refusal_result() -> AuthResult:
+    """Fixed, terminal failure for a refused 3xx: stored credentials stay as they are."""
+    from traigent.cloud.auth import AuthResult, AuthStatus
+
+    return AuthResult(
+        success=False,
+        status=AuthStatus.INVALID,
+        error_message=REDIRECT_REFUSED_TEXT,
+    )
 
 
 async def _oauth2_non_200_outcome(response: Any) -> tuple[AuthResult, bool]:
@@ -468,18 +484,21 @@ class TokenManager:
             async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
                 if cloud_backend_egress_disabled(self.no_egress):
                     return egress_refusal()
-                async with session.post(
-                    refresh_url,
-                    json={"refresh_token": refresh_token_value},
-                    headers={"Content-Type": "application/json"},
-                    timeout=aiohttp.ClientTimeout(total=30),
-                    # A 307/308 would make aiohttp replay the POST (and the
-                    # refresh token) elsewhere; a 3xx is a failure (#1975).
-                    allow_redirects=False,
-                ) as response:
-                    return await TokenManager._parse_jwt_refresh_response(
-                        response, refresh_token_value
+                try:
+                    return await post_no_redirect_async(
+                        session,
+                        refresh_url,
+                        read=lambda response: TokenManager._parse_jwt_refresh_response(
+                            response, refresh_token_value
+                        ),
+                        operation="JWT token refresh",
+                        no_egress=self.no_egress,
+                        json={"refresh_token": refresh_token_value},
+                        headers={"Content-Type": "application/json"},
+                        timeout=aiohttp.ClientTimeout(total=30),
                     )
+                except CredentialRedirectRefused:
+                    return _redirect_refusal_result()
 
         token_data: dict[str, Any] | None = None
         try:
@@ -741,21 +760,28 @@ class TokenManager:
         ambiguous_status = False
 
         async def perform_refresh() -> AuthResult | dict[str, Any]:
-            nonlocal ambiguous_status
             async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
-                async with session.post(
-                    token_url,
-                    data=data,
-                    # A 307/308 would replay the POST (and the refresh token
-                    # and client secret) elsewhere (#1975).
-                    allow_redirects=False,
-                ) as response:
+
+                async def read(response: Any) -> AuthResult | dict[str, Any]:
+                    nonlocal ambiguous_status
                     if response.status != 200:
                         rejection, ambiguous_status = await _oauth2_non_200_outcome(
                             response
                         )
                         return rejection
                     return cast(dict[str, Any], await response.json())
+
+                try:
+                    return await post_no_redirect_async(
+                        session,
+                        token_url,
+                        read=read,
+                        operation="OAuth2 token refresh",
+                        no_egress=self.no_egress,
+                        data=data,
+                    )
+                except CredentialRedirectRefused:
+                    return _redirect_refusal_result()
 
         client = ResilientClient(
             max_retries=MAX_RETRIES,

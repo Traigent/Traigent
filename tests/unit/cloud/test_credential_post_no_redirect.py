@@ -1,9 +1,17 @@
-"""Credential-bearing POSTs never follow a redirect and treat a 3xx as failure.
+"""Every credential POST refuses any 3xx before reading its body.
 
-Each test talks to a real loopback HTTP server that answers the credential POST
-with a redirect to a second loopback endpoint. The transport gate is OFF, so only
-the call site's own ``allow_redirects=False`` protects the request. The original
-endpoint must be hit exactly once and the redirect target never.
+One table over the public entry points an SDK user reaches (password login, JWT
+and OAuth2 refresh, OAuth2 client credentials, API-key validation, the four
+backend-sync POSTs). A real loopback server answers the first POST with
+301/302/303/307/308 and a complete, truncated or stalled body, and points
+``Location`` at a second loopback endpoint. For each case:
+
+* the original endpoint was hit exactly once and the redirect target never;
+* the failure text is the fixed refusal text (no server text);
+* nothing was written: no credential, token, cache, completion or mock payload;
+* a stalled body does not stall the caller (the body is never read).
+
+The transport gate is exercised both on and off where it applies.
 """
 
 from __future__ import annotations
@@ -12,7 +20,9 @@ import asyncio
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -21,17 +31,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import requests
 
+from traigent.cloud._credential_post import (
+    REDIRECT_REFUSED_TEXT,
+    CredentialRedirectRefused,
+    post_no_redirect_async,
+    post_no_redirect_sync,
+)
 from traigent.cloud.auth import (
     AuthCredentials,
     AuthManager,
     AuthMode,
     UnifiedAuthConfig,
 )
-from traigent.cloud.password_auth_handler import (
-    LoginRefused,
-    PasswordAuthHandler,
-    RedirectRefused,
-)
+from traigent.cloud.password_auth_handler import LoginRefused, PasswordAuthHandler
 from traigent.cloud.sync_manager import SyncManager
 from traigent.cloud.token_manager import TokenManager
 from traigent.labels.transport_gate import TransportGateRefusal
@@ -39,17 +51,18 @@ from traigent.labels.transport_gate import TransportGateRefusal
 pytestmark = pytest.mark.backend_online
 
 SECRET = "sekret-value-do-not-leak"  # pragma: allowlist secret
+SERVER_TEXT = "SERVER-SUPPLIED-TEXT-CANARY"
+STALL_SECONDS = 4.0
+FAST_SECONDS = 2.5  # a stalled body must not hold the caller anywhere near this long
+
+STATUSES = [301, 302, 303, 307, 308]
+BODIES = ["complete", "truncated", "stalled"]
 
 
 class _Loopback:
     """A loopback server recording every request path it receives."""
 
-    def __init__(
-        self,
-        respond: Any,
-        truncate_body: bool | tuple[str, ...] = False,
-        stall_body: float = 0.0,
-    ) -> None:
+    def __init__(self, respond: Callable[[str], tuple[int, dict[str, str], bytes]]):
         self.hits: list[str] = []
         outer = self
 
@@ -63,24 +76,16 @@ class _Loopback:
                 self.send_response(status)
                 for k, v in headers.items():
                     self.send_header(k, v)
-                if truncate_body is True or (
-                    truncate_body and self.path.endswith(truncate_body)
-                ):
-                    # Promise more bytes than are sent, then drop the connection.
-                    self.send_header("Content-Length", "1000")
-                    self.end_headers()
-                    self.wfile.write(b"x")
-                    self.wfile.flush()
-                    self.close_connection = True
-                    return
-                if stall_body and 300 <= status < 400:
-                    # Promise more bytes, send one, then stall past the client timeout.
+                mode = headers.get("X-Body-Mode", "complete")
+                if status >= 300 and status < 400 and mode != "complete":
+                    # Promise more bytes than are sent.
                     self.send_header("Content-Length", "1000")
                     self.end_headers()
                     try:
                         self.wfile.write(b"x")
                         self.wfile.flush()
-                        time.sleep(stall_body)
+                        if mode == "stalled":
+                            time.sleep(STALL_SECONDS)
                     except OSError:
                         pass
                     self.close_connection = True
@@ -94,15 +99,47 @@ class _Loopback:
             def log_message(self, *_a: Any) -> None:
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+
+        self.server = Server(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
         self._thread.start()
 
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
         self._thread.join(timeout=5)
+
+
+@dataclass
+class Origin:
+    server: _Loopback
+    target: _Loopback
+
+    @property
+    def url(self) -> str:
+        return self.server.url
+
+
+def _origin_for(
+    target: _Loopback, status: int, body: str, ok: dict[str, bytes] | None = None
+) -> _Loopback:
+    ok = ok or {}
+
+    def respond(path: str) -> tuple[int, dict[str, str], bytes]:
+        for suffix, payload in ok.items():
+            if path.endswith(suffix):
+                return 200, {"Content-Type": "application/json"}, payload
+        headers = {"Location": f"{target.url}/stolen", "X-Body-Mode": body}
+        return status, headers, SERVER_TEXT.encode()
+
+    return _Loopback(respond)
 
 
 @pytest.fixture
@@ -112,252 +149,387 @@ def target() -> Iterator[_Loopback]:
     srv.close()
 
 
-def _redirecting(
-    target: _Loopback,
-    status: int,
-    with_location: bool,
-    ok_suffixes: dict[str, bytes] | None = None,
-) -> _Loopback:
-    ok_suffixes = ok_suffixes or {}
-
-    def respond(path: str) -> tuple[int, dict[str, str], bytes]:
-        for suffix, body in ok_suffixes.items():
-            if path.endswith(suffix):
-                return 200, {"Content-Type": "application/json"}, body
-        headers = {"Location": f"{target.url}/stolen"} if with_location else {}
-        return status, headers, b""
-
-    return _Loopback(respond)
-
-
-REDIRECTS = [(302, True), (302, False), (307, True), (308, True)]
-
-
 @pytest.fixture(autouse=True)
 def _loopback_env(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.setenv("TRAIGENT_TRANSPORT_GATE", "off")
-    monkeypatch.delenv("TRAIGENT_API_URL", raising=False)
-    monkeypatch.delenv("TRAIGENT_ALLOW_MOCK_PASSWORD_AUTH", raising=False)
-    monkeypatch.delenv("TRAIGENT_OFFLINE_MODE", raising=False)
+    for name in (
+        "TRAIGENT_API_URL",
+        "TRAIGENT_API_KEY",
+        "TRAIGENT_ALLOW_MOCK_PASSWORD_AUTH",
+        "TRAIGENT_OFFLINE_MODE",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
 
-def _holder(creds: AuthCredentials) -> dict:
-    return {"creds": creds}
+# --- write spies ---------------------------------------------------------------
 
 
-def _manager(base: str, holder: dict, cache: Any = None) -> TokenManager:
-    manager = TokenManager(UnifiedAuthConfig(cloud_base_url=base, auto_refresh=False))
+class Writes:
+    """Spies on the real write functions; every one must stay at zero calls."""
+
+    def __init__(self, stack: ExitStack) -> None:
+        self.spies: dict[str, Any] = {}
+        for cls, name in (
+            (AuthManager, "_set_credentials_and_status"),
+            (AuthManager, "_cache_credentials"),
+            (AuthManager, "_store_secure_tokens"),
+            (AuthManager, "_persist_api_key"),
+            (AuthManager, "_set_api_key_token"),
+            (TokenManager, "store_tokens"),
+            (TokenManager, "_invalidate_refresh_state"),
+            (TokenManager, "_commit_refreshed_jwt"),
+            (TokenManager, "_apply_oauth2_token_response"),
+            (PasswordAuthHandler, "_build_dev_token_payload"),
+            (SyncManager, "_record_synced_result"),
+        ):
+            original = getattr(cls, name)
+            self.spies[f"{cls.__name__}.{name}"] = stack.enter_context(
+                patch.object(cls, name, autospec=True, side_effect=original)
+            )
+
+    def reset(self) -> None:
+        for spy in self.spies.values():
+            spy.reset_mock()
+
+    def assert_none(self) -> None:
+        called = {k: v.call_count for k, v in self.spies.items() if v.call_count}
+        assert not called, f"writes happened on a refused redirect: {called}"
+
+
+@pytest.fixture
+def writes() -> Iterator[Writes]:
+    with ExitStack() as stack:
+        yield Writes(stack)
+
+
+# --- scenarios: one per public entry point ---------------------------------------
+
+
+@dataclass
+class Scenario:
+    name: str
+    run: Callable[..., Any]  # (origin_url, monkeypatch, tmp_path, writes) -> Outcome
+    expected_paths: tuple[str, ...]  # path suffixes the origin must see, in order
+    gate: str = "off"  # "off" | "on" | "optimization-only"
+    # The optimization-only gate refuses the 3xx answer itself, before the
+    # helper sees it: still one fixed text, still no body read.
+    text: str = REDIRECT_REFUSED_TEXT
+    ok: dict[str, bytes] | None = None
+
+
+@dataclass
+class Outcome:
+    text: str
+    unchanged: bool = True
+
+
+def _mock_auth_env(monkeypatch, origin_url: str) -> None:
+    monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin_url)
+    monkeypatch.setenv("TRAIGENT_ALLOW_MOCK_PASSWORD_AUTH", "true")
+    monkeypatch.setenv("TRAIGENT_DEV_MODE", "1")
+
+
+async def _password(origin_url, monkeypatch, tmp_path, writes) -> Outcome:
+    _mock_auth_env(monkeypatch, origin_url)
+    manager = AuthManager(
+        UnifiedAuthConfig(
+            backend_base_url=origin_url, cache_credentials=False, auto_refresh=False
+        )
+    )
+    assert manager._password_auth_handler._is_mock_auth_fallback_enabled() is True
+    result = await manager.authenticate(
+        {"email": "a@example.com", "password": SECRET}  # type: ignore[arg-type]
+    )
+    assert result.success is False
+    return Outcome(
+        result.error_message or "",
+        manager._credentials is None and manager._authenticated is False,
+    )
+
+
+async def _api_key(origin_url, monkeypatch, tmp_path, writes) -> Outcome:
+    monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin_url)
+    manager = AuthManager(
+        UnifiedAuthConfig(
+            backend_base_url=origin_url, cache_credentials=False, auto_refresh=False
+        )
+    )
+    key = "tg_" + "a" * 61  # pragma: allowlist secret
+    result = await manager.authenticate(
+        AuthCredentials(mode=AuthMode.API_KEY, api_key=key)
+    )
+    assert result.success is False
+    return Outcome(
+        result.error_message or "",
+        manager._credentials is None and manager._authenticated is False,
+    )
+
+
+async def _client_credentials(origin_url, monkeypatch, tmp_path, writes) -> Outcome:
+    monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin_url)
+    manager = AuthManager(
+        UnifiedAuthConfig(
+            cloud_base_url=origin_url, cache_credentials=False, auto_refresh=False
+        )
+    )
+    creds = AuthCredentials(
+        mode=AuthMode.OAUTH2, client_id="client-id", client_secret=SECRET
+    )
+    result = await manager.authenticate(creds)
+    assert result.success is False
+    return Outcome(
+        result.error_message or "",
+        creds.jwt_token is None
+        and creds.refresh_token is None
+        and manager._credentials is None,
+    )
+
+
+async def _jwt_refresh(origin_url, monkeypatch, tmp_path, writes) -> Outcome:
+    monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin_url)
+    manager = AuthManager(
+        UnifiedAuthConfig(
+            backend_base_url=origin_url, cache_credentials=False, auto_refresh=False
+        )
+    )
+    original = AuthCredentials(
+        mode=AuthMode.JWT_TOKEN,
+        jwt_token="old_access",
+        refresh_token="old_refresh_token",  # pragma: allowlist secret
+    )
+    manager._credentials = original
+    manager._token_manager.store_tokens(  # setup write, before the spies exist
+        {"access_token": "old_access", "refresh_token": "old_refresh_token"}
+    )
+    writes.reset()  # setup writes above are not the refusal's
+    result = await manager.refresh_authentication()
+    assert result.success is False
+    return Outcome(
+        result.error_message or "",
+        manager._credentials is original
+        and original.jwt_token == "old_access"
+        and original.refresh_token == "old_refresh_token",  # pragma: allowlist secret
+    )
+
+
+async def _oauth2_refresh(origin_url, monkeypatch, tmp_path, writes) -> Outcome:
+    original = AuthCredentials(
+        mode=AuthMode.OAUTH2,
+        refresh_token="old_oauth_refresh",  # pragma: allowlist secret
+        client_id="client-id",
+        client_secret=SECRET,
+    )
+    holder = {"creds": original}
+    cache, set_creds = MagicMock(), MagicMock()
+    manager = TokenManager(
+        UnifiedAuthConfig(cloud_base_url=origin_url, auto_refresh=False)
+    )
     manager.set_callbacks(
         get_credentials=lambda: holder["creds"],
-        set_credentials=lambda creds, _s: holder.update(creds=creds),
-        cache_credentials=cache if cache is not None else MagicMock(),
+        set_credentials=set_creds,
+        cache_credentials=cache,
         auth_lock=asyncio.Lock(),
     )
+    result = await manager.refresh_oauth2()
+    assert result.success is False
+    cache.assert_not_called()
+    set_creds.assert_not_called()
+    return Outcome(
+        result.error_message or "",
+        holder["creds"] is original
+        and original.refresh_token == "old_oauth_refresh"  # pragma: allowlist secret
+        and original.jwt_token is None,
+    )
+
+
+def _sync_manager(base: str, tmp_path: Path) -> SyncManager:
+    config = MagicMock()
+    config.get_local_storage_path.return_value = str(tmp_path / "storage")
+    config.custom_params = {}
+    with patch("traigent.cloud.sync_manager.LocalStorageManager"):
+        manager = SyncManager(
+            config=config,
+            api_key="tg_" + "a" * 61,  # pragma: allowlist secret
+        )
+    manager.base_url = base
+    manager._session = requests.Session()
     return manager
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "with_location"), REDIRECTS)
-async def test_jwt_refresh_post_does_not_follow_redirect(
-    target, monkeypatch, status, with_location
-):
-    origin = _redirecting(target, status, with_location)
-    try:
-        monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
-        holder = _holder(
-            AuthCredentials(
-                mode=AuthMode.JWT_TOKEN,
-                jwt_token="old_access",
-                refresh_token="old_refresh_token",  # pragma: allowlist secret
-            )
-        )
-        manager = _manager(origin.url, holder)
-        manager.store_tokens(
-            {"access_token": "old_access", "refresh_token": "old_refresh_token"}
-        )
-        result = await manager.refresh_access_token()
-        assert result.success is False
-        assert len(origin.hits) == 1
-        assert target.hits == []
-        assert holder["creds"] is None  # state invalidated, nothing minted
-    finally:
-        origin.close()
+_RESULT_ROWS = [
+    {"trial_id": 1, "experiment_parameters": {"a": 1}, "measures": {"score": 0.1}}
+]
+_NEXT = json.dumps({"suggestion": {"trial_id": "t1"}}).encode()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "with_location"), REDIRECTS)
-async def test_oauth2_refresh_post_does_not_follow_redirect(
-    target, status, with_location
-):
-    origin = _redirecting(target, status, with_location)
-    try:
-        holder = _holder(
-            AuthCredentials(
-                mode=AuthMode.OAUTH2,
-                refresh_token="old_oauth_refresh",  # pragma: allowlist secret
-                client_id="client-id",
-                client_secret=SECRET,
-            )
-        )
-        original = holder["creds"]
-        cache = MagicMock()
-        manager = _manager(origin.url, holder, cache)
-        result = await manager.refresh_oauth2()
-        assert result.success is False
-        assert len(origin.hits) == 1
-        assert target.hits == []
-        # no credential/token write on a 3xx
-        assert holder["creds"] is original
-        assert original.refresh_token == "old_oauth_refresh"  # pragma: allowlist secret
-        assert original.jwt_token is None
-        cache.assert_not_called()
-    finally:
-        origin.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "with_location"), REDIRECTS)
-async def test_oauth2_client_credentials_post_does_not_follow_redirect(
-    target, status, with_location
-):
-    origin = _redirecting(target, status, with_location)
-    try:
-        auth = AuthManager(UnifiedAuthConfig(cloud_base_url=origin.url))
-        creds = AuthCredentials(
-            mode=AuthMode.OAUTH2, client_id="client-id", client_secret=SECRET
-        )
-        with pytest.raises(RuntimeError) as err:
-            await auth._oauth2_client_credentials_flow(creds)
-        found = SECRET in str(err.value) or origin.url in str(err.value)
-        assert not found
-        assert len(origin.hits) == 1
-        assert target.hits == []
-    finally:
-        origin.close()
-
-
-def _login(handler: PasswordAuthHandler):
-    stored: list[Any] = []
-    handler.set_callbacks(build_credentials=lambda d: None, store_tokens=stored.append)
-    return stored
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("gate", ["off", "on"])
-@pytest.mark.parametrize(("status", "with_location"), REDIRECTS)
-async def test_password_post_redirect_is_terminal_even_with_mock_auth(
-    target, monkeypatch, gate, status, with_location
-):
-    origin = _redirecting(target, status, with_location)
-    try:
-        monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
-        monkeypatch.setenv("TRAIGENT_ALLOW_MOCK_PASSWORD_AUTH", "true")
-        monkeypatch.setenv("TRAIGENT_DEV_MODE", "1")
-        if gate == "on":
-            monkeypatch.delenv("TRAIGENT_TRANSPORT_GATE")
-            monkeypatch.setenv("TRAIGENT_ALLOW_PRIVATE_BACKEND", origin.url)
-        handler = PasswordAuthHandler()
-        stored = _login(handler)
-        assert handler._is_mock_auth_fallback_enabled() is True
-        with patch.object(
-            handler, "_build_dev_token_payload", side_effect=AssertionError("mock")
-        ) as mock_payload:
-            with pytest.raises(Exception) as err:
-                await handler._perform_authentication(
-                    {"email": "a@example.com", "password": SECRET}
-                )
-            result = await handler.authenticate(
-                {"email": "a@example.com", "password": SECRET}
-            )
-        assert not isinstance(err.value, AssertionError)
-        mock_payload.assert_not_called()
-        assert result.success is False
-        assert stored == []
-        assert target.hits == []
-        found = SECRET in str(err.value) or origin.url in str(err.value)
-        assert not found
-        found = SECRET in str(result.error_message) or origin.url in str(
-            result.error_message
-        )
-        assert not found
-        if gate == "off":
-            assert isinstance(err.value, RedirectRefused)
-            assert len(origin.hits) == 2  # one per call above
-    finally:
-        origin.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status", [302, 307])
-async def test_password_redirect_with_failing_body_is_still_terminal(
-    target, monkeypatch, status
-):
-    """A truncated 3xx body must not downgrade the redirect to a retryable error."""
-    origin = _Loopback(
-        lambda _p: (status, {"Location": f"{target.url}/stolen"}, b""),
-        truncate_body=True,
+async def _sync(site: str, origin_url, monkeypatch, tmp_path, writes) -> Outcome:
+    manager = _sync_manager(origin_url, tmp_path)
+    if site == "create":
+        out = manager._sync_create_session({"name": "x"})
+        assert out["success"] is False
+        return Outcome(out["error"])
+    if site == "next_trial":
+        out = manager._sync_next_trial("s1")
+        assert out["success"] is False
+        return Outcome(out["error"])
+    if site == "finalize":
+        out = manager._sync_finalize_session("s1", None)
+        assert out["success"] is False
+        return Outcome(out["error"])
+    on_synced = MagicMock()
+    out = manager._sync_session_results("s1", _RESULT_ROWS, on_synced=on_synced)
+    assert out["success"] is False and out["synced"] == 0
+    return Outcome(
+        out["errors"][0].split(": ", 1)[1],
+        not on_synced.called and out["configuration_run_ids"] == [],
     )
-    try:
-        monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
-        monkeypatch.setenv("TRAIGENT_ALLOW_MOCK_PASSWORD_AUTH", "true")
-        monkeypatch.setenv("TRAIGENT_DEV_MODE", "1")
-        handler = PasswordAuthHandler()
-        stored = _login(handler)
-        assert handler._is_mock_auth_fallback_enabled() is True
-        with patch.object(
-            handler, "_build_dev_token_payload", side_effect=AssertionError("mock")
-        ) as mock_payload:
-            with pytest.raises(LoginRefused) as err:
-                await handler._perform_authentication(
-                    {"email": "a@example.com", "password": SECRET}
-                )
-            result = await handler.authenticate(
-                {"email": "a@example.com", "password": SECRET}
-            )
-        mock_payload.assert_not_called()
-        assert isinstance(err.value, RedirectRefused)
-        assert result.success is False
-        assert stored == []
-        assert target.hits == []
-        assert len(origin.hits) == 2
-    finally:
-        origin.close()
+
+
+def _sync_scenario(site: str, paths: tuple[str, ...]) -> Scenario:
+    async def run(origin_url, monkeypatch, tmp_path, writes):
+        return await _sync(site, origin_url, monkeypatch, tmp_path, writes)
+
+    return Scenario(
+        f"sync-{site}",
+        run,
+        paths,
+        ok={"/next-trial": _NEXT} if site == "results" else None,
+    )
+
+
+SCENARIOS = [
+    Scenario("password-gate-off", _password, ("/auth/login",)),
+    Scenario("password-gate-on", _password, ("/auth/login",), gate="on"),
+    Scenario(
+        "password-optimization-only",
+        _password,
+        ("/auth/login",),
+        gate="optimization-only",
+        text="Backend authentication refused",
+    ),
+    Scenario("api-key-gate-off", _api_key, ("/keys/validate",)),
+    Scenario("api-key-gate-on", _api_key, ("/keys/validate",), gate="on"),
+    Scenario(
+        "oauth2-client-credentials-gate-off", _client_credentials, ("/oauth/token",)
+    ),
+    Scenario(
+        "oauth2-client-credentials-gate-on",
+        _client_credentials,
+        ("/oauth/token",),
+        gate="on",
+    ),
+    Scenario("jwt-refresh-gate-off", _jwt_refresh, ("/auth/refresh",)),
+    Scenario("jwt-refresh-gate-on", _jwt_refresh, ("/auth/refresh",), gate="on"),
+    Scenario("oauth2-refresh-gate-off", _oauth2_refresh, ("/oauth/token",)),
+    Scenario("oauth2-refresh-gate-on", _oauth2_refresh, ("/oauth/token",), gate="on"),
+    _sync_scenario("create", ("/sessions",)),
+    _sync_scenario("next_trial", ("/next-trial",)),
+    _sync_scenario("results", ("/next-trial", "/results")),
+    _sync_scenario("finalize", ("/finalize",)),
+]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [302, 307])
-async def test_password_redirect_under_optimization_only_is_terminal_with_mock_auth(
-    target, monkeypatch, status
+@pytest.mark.parametrize("body", BODIES)
+@pytest.mark.parametrize("status", STATUSES)
+@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s.name)
+async def test_credential_post_redirect_is_refused_before_any_body_read(
+    scenario, status, body, target, writes, monkeypatch, tmp_path
 ):
-    origin = _redirecting(target, status, True)
-    try:
-        monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
-        monkeypatch.setenv("TRAIGENT_ALLOW_MOCK_PASSWORD_AUTH", "true")
-        monkeypatch.setenv("TRAIGENT_DEV_MODE", "1")
-        monkeypatch.setenv("TRAIGENT_OPTIMIZATION_ONLY", "1")
+    if scenario.gate != "off":
         monkeypatch.delenv("TRAIGENT_TRANSPORT_GATE")
-        monkeypatch.setenv("TRAIGENT_ALLOW_PRIVATE_BACKEND", origin.url)
-        handler = PasswordAuthHandler()
-        stored = _login(handler)
-        assert handler._is_mock_auth_fallback_enabled() is True
-        with patch.object(
-            handler, "_build_dev_token_payload", side_effect=AssertionError("mock")
-        ) as mock_payload:
-            with pytest.raises(LoginRefused) as err:
-                await handler._perform_authentication(
-                    {"email": "a@example.com", "password": SECRET}
-                )
-            result = await handler.authenticate(
-                {"email": "a@example.com", "password": SECRET}
-            )
-        mock_payload.assert_not_called()
-        assert result.success is False
-        assert stored == []
+        if scenario.gate == "optimization-only":
+            monkeypatch.setenv("TRAIGENT_OPTIMIZATION_ONLY", "1")
+    origin = _origin_for(target, status, body, scenario.ok)
+    try:
+        if scenario.gate != "off":
+            monkeypatch.setenv("TRAIGENT_ALLOW_PRIVATE_BACKEND", origin.url)
+        started = time.monotonic()
+        outcome = await scenario.run(origin.url, monkeypatch, tmp_path, writes)
+        elapsed = time.monotonic() - started
+
+        # original endpoint hit exactly once per expected path; target never
+        assert len(origin.hits) == len(scenario.expected_paths), origin.hits
+        for hit, suffix in zip(origin.hits, scenario.expected_paths, strict=True):
+            assert hit.endswith(suffix), origin.hits
         assert target.hits == []
-        assert SECRET not in str(err.value)
+        # fixed text only: the refusal text, nothing the server said
+        assert outcome.text.endswith(scenario.text), outcome.text
+        not_echoed = SERVER_TEXT not in outcome.text and origin.url not in outcome.text
+        assert not_echoed
+        assert SECRET not in outcome.text
+        assert outcome.unchanged
+        writes.assert_none()
+        assert elapsed < FAST_SECONDS, f"body was read: {elapsed:.1f}s"
     finally:
         origin.close()
+
+
+# --- the shared helpers themselves: exception carries no server text ----------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", BODIES)
+@pytest.mark.parametrize("status", STATUSES)
+async def test_async_helper_refusal_is_terminal_and_detached(status, body, target):
+    import aiohttp
+
+    origin = _origin_for(target, status, body)
+    read = AsyncMock(side_effect=AssertionError("body read"))
+    try:
+        started = time.monotonic()
+        async with aiohttp.ClientSession() as session:
+            with pytest.raises(CredentialRedirectRefused) as err:
+                await post_no_redirect_async(
+                    session,
+                    f"{origin.url}/x",
+                    read=read,
+                    operation="test",
+                    no_egress=False,
+                    json={"k": SECRET},
+                )
+        assert time.monotonic() - started < FAST_SECONDS
+    finally:
+        origin.close()
+    read.assert_not_called()
+    assert str(err.value) == REDIRECT_REFUSED_TEXT
+    assert err.value.__cause__ is None and err.value.__context__ is None
+    assert origin.hits == ["/x"] and target.hits == []
+
+
+@pytest.mark.parametrize("body", BODIES)
+@pytest.mark.parametrize("status", STATUSES)
+def test_sync_helper_refusal_is_terminal_and_detached(status, body, target):
+    origin = _origin_for(target, status, body)
+    try:
+        started = time.monotonic()
+        with pytest.raises(CredentialRedirectRefused) as err:
+            post_no_redirect_sync(
+                requests.post,
+                f"{origin.url}/x",
+                operation="test",
+                no_egress=False,
+                json={"k": SECRET},
+                timeout=30,
+            )
+        assert time.monotonic() - started < FAST_SECONDS
+    finally:
+        origin.close()
+    assert str(err.value) == REDIRECT_REFUSED_TEXT
+    assert err.value.__cause__ is None and err.value.__context__ is None
+    assert origin.hits == ["/x"] and target.hits == []
+
+
+def test_helpers_fail_closed_when_egress_is_disabled():
+    from traigent.cloud.client import CloudEgressBlockedError
+
+    post = MagicMock()
+    with pytest.raises(CloudEgressBlockedError):
+        post_no_redirect_sync(
+            post, "http://127.0.0.1:9/x", operation="t", no_egress=True
+        )
+    post.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -388,221 +560,4 @@ async def test_password_gate_refusal_is_terminal_even_with_mock_auth(monkeypatch
             )
     mock_payload.assert_not_called()
     assert session.post.call_count == 1
-    found = SECRET in str(err.value)
-    assert not found
-
-
-def _sync_manager(base: str, tmp_path: Path) -> SyncManager:
-    config = MagicMock()
-    config.get_local_storage_path.return_value = str(tmp_path / "storage")
-    config.custom_params = {}
-    with patch("traigent.cloud.sync_manager.LocalStorageManager"):
-        manager = SyncManager(
-            config=config,
-            api_key="tg_" + "a" * 61,  # pragma: allowlist secret
-        )  # pragma: allowlist secret
-    manager.base_url = base
-    manager._session = requests.Session()
-    return manager
-
-
-_NEXT = json.dumps({"suggestion": {"trial_id": "t1"}}).encode()
-
-
-@pytest.mark.parametrize(("status", "with_location"), REDIRECTS)
-@pytest.mark.parametrize("site", ["create", "next_trial", "results", "finalize"])
-def test_sync_manager_posts_do_not_follow_redirect(
-    target, tmp_path, site, status, with_location
-):
-    origin = _redirecting(
-        target,
-        status,
-        with_location,
-        ok_suffixes={"/next-trial": _NEXT} if site == "results" else None,
-    )
-    try:
-        manager = _sync_manager(origin.url, tmp_path)
-        if site == "create":
-            result = manager._sync_create_session({"name": "x"})
-        elif site == "next_trial":
-            result = manager._sync_next_trial("s1")
-        elif site == "finalize":
-            result = manager._sync_finalize_session("s1", None)
-        else:
-            on_synced = MagicMock()
-            result = manager._sync_session_results(
-                "s1",
-                [
-                    {
-                        "trial_id": 1,
-                        "experiment_parameters": {"a": 1},
-                        "measures": {"score": 0.1},
-                    }
-                ],
-                on_synced=on_synced,
-            )
-            assert result["synced"] == 0 and result["success"] is False
-            on_synced.assert_not_called()  # completion never persisted on a 3xx
-            assert result["configuration_run_ids"] == []
-            assert origin.hits[-1].endswith("/results")
-            assert len(origin.hits) == 2  # next-trial once, results once
-        if site != "results":
-            assert result["success"] is False
-            assert len(origin.hits) == 1
-        assert target.hits == []
-    finally:
-        origin.close()
-
-
-# --- a 3xx never reads or reflects its body --------------------------------------
-
-_RESULT_ROWS = [
-    {
-        "trial_id": 1,
-        "experiment_parameters": {"a": 1},
-        "measures": {"score": 0.1},
-    }
-]
-
-
-def _run_sync_site(manager: SyncManager, site: str) -> str:
-    """Run one sync POST site and return its error text."""
-    if site == "create":
-        return manager._sync_create_session({"name": "x"})["error"]
-    if site == "next_trial":
-        return manager._sync_next_trial("s1")["error"]
-    if site == "finalize":
-        return manager._sync_finalize_session("s1", None)["error"]
-    return manager._sync_session_results("s1", _RESULT_ROWS)["errors"][0]
-
-
-class _FakeResponse:
-    def __init__(self, status: int, *, body_fails: bool, payload: Any = None) -> None:
-        self.status_code = status
-        self.headers: dict[str, str] = {}
-        self._body_fails = body_fails
-        self._payload = payload
-
-    @property
-    def text(self) -> str:
-        if self._body_fails:
-            raise RuntimeError("truncated body")
-        return json.dumps(self._payload)
-
-    @property
-    def content(self) -> bytes:
-        return self.text.encode()
-
-    def close(self) -> None:
-        pass
-
-    def json(self) -> Any:
-        return self._payload
-
-
-SYNC_SITES = ["create", "next_trial", "results", "finalize"]
-
-
-@pytest.mark.parametrize("site", SYNC_SITES)
-def test_sync_redirect_error_text_is_fixed_whatever_the_body(tmp_path, site):
-    """A 302 with a JSON error code, an empty body or a failing body: same text."""
-    texts = []
-    for body_fails, payload in (
-        (False, {"code": "forbidden"}),
-        (False, {}),
-        (True, None),
-    ):
-        manager = _sync_manager("http://127.0.0.1:9", tmp_path)
-
-        def post(url, *_a, _bf=body_fails, _pl=payload, **_k):
-            if url.endswith("/next-trial") and site == "results":
-                return _FakeResponse(200, body_fails=False, payload=json.loads(_NEXT))
-            return _FakeResponse(302, body_fails=_bf, payload=_pl)
-
-        with patch.object(manager._session, "post", side_effect=post):
-            texts.append(_run_sync_site(manager, site))
-    assert texts[0] == texts[1] == texts[2]
-    assert "forbidden" not in texts[0]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status", [302, 307])
-async def test_oauth2_redirect_with_failing_body_is_a_fixed_failure(target, status):
-    origin = _Loopback(
-        lambda _p: (status, {"Location": f"{target.url}/stolen"}, b""),
-        truncate_body=True,
-    )
-    try:
-        auth = AuthManager(UnifiedAuthConfig(cloud_base_url=origin.url))
-        creds = AuthCredentials(
-            mode=AuthMode.OAUTH2, client_id="client-id", client_secret=SECRET
-        )
-        with pytest.raises(RuntimeError) as err:
-            await auth._oauth2_client_credentials_flow(creds)
-        assert str(err.value) == "OAuth2 flow refused an HTTP redirect"
-        assert len(origin.hits) == 1
-        assert target.hits == []
-    finally:
-        origin.close()
-
-
-@pytest.mark.parametrize("status", [302, 307])
-@pytest.mark.parametrize("site", SYNC_SITES)
-def test_sync_redirect_with_truncated_body_returns_the_fixed_text(
-    target, tmp_path, site, status
-):
-    """Real server: 302 promising 1000 bytes, sending 1, then closing."""
-    suffix = {
-        "create": "/sessions",
-        "next_trial": "/next-trial",
-        "results": "/results",
-        "finalize": "/finalize",
-    }[site]
-
-    def respond(path: str) -> tuple[int, dict[str, str], bytes]:
-        if site == "results" and path.endswith("/next-trial"):
-            return 200, {"Content-Type": "application/json"}, _NEXT
-        return status, {"Location": f"{target.url}/stolen"}, b""
-
-    origin = _Loopback(respond, truncate_body=(suffix,))
-    try:
-        manager = _sync_manager(origin.url, tmp_path)
-        expected = "trial 1: " if site == "results" else ""
-        assert _run_sync_site(manager, site) == expected + "Backend redirect refused"
-        assert origin.hits[-1].endswith(suffix)
-        assert target.hits == []
-    finally:
-        origin.close()
-
-
-@pytest.mark.parametrize("site", SYNC_SITES)
-def test_sync_redirect_with_stalled_body_is_refused_before_the_body_is_read(
-    target, tmp_path, site
-):
-    """302 with a valid Location, then a body that stalls past the read timeout."""
-    suffix = {
-        "create": "/sessions",
-        "next_trial": "/next-trial",
-        "results": "/results",
-        "finalize": "/finalize",
-    }[site]
-
-    def respond(path: str) -> tuple[int, dict[str, str], bytes]:
-        if site == "results" and path.endswith("/next-trial"):
-            return 200, {"Content-Type": "application/json"}, _NEXT
-        return 302, {"Location": f"{target.url}/stolen"}, b""
-
-    # Stall far longer than the client read timeout; shutdown waits on handlers,
-    # so keep the stall bounded.
-    origin = _Loopback(respond, truncate_body=(), stall_body=3.0)
-    try:
-        manager = _sync_manager(origin.url, tmp_path)
-        manager._request_timeout = 0.5
-        started = time.monotonic()
-        expected = "trial 1: " if site == "results" else ""
-        assert _run_sync_site(manager, site) == expected + "Backend redirect refused"
-        assert time.monotonic() - started < 2.5
-        assert origin.hits[-1].endswith(suffix)
-        assert target.hits == []
-    finally:
-        origin.close()
+    assert SECRET not in str(err.value)

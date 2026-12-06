@@ -27,6 +27,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
+from traigent.cloud._credential_post import (
+    REDIRECT_REFUSED_TEXT,
+    CredentialRedirectRefused,
+    post_no_redirect_async,
+    post_no_redirect_sync,
+)
 from traigent.cloud.api_key_manager import APIKeyManager
 from traigent.cloud.credential_resolver import CredentialResolver
 from traigent.cloud.password_auth_handler import PasswordAuthHandler
@@ -1861,38 +1867,21 @@ class AuthManager:
             ) as session:
                 if (reason := self._key_validation_egress_reason()) is not None:
                     return reason
-                async with session.post(
+                return await post_no_redirect_async(
+                    session,
                     url,
+                    read=lambda response: self._read_key_validation_response(
+                        response, url, headers
+                    ),
+                    operation="backend key validation",
+                    no_egress=self.no_egress,
                     headers=headers,
                     json=validation_payload,
-                    allow_redirects=False,
-                ) as response:
-                    logger.debug(
-                        "auth.api_key.validate_response method=POST url=%s status=%s",
-                        url,
-                        response.status,
-                    )
-                    if response.status == 200:
-                        try:
-                            data = await response.json(content_type=None)
-                        except Exception:
-                            return "backend returned non-JSON success body"
-                        return AuthManager._key_validation_success(
-                            self, url, headers, data, response
-                        )
-                    try:
-                        raw_body = await response.text()
-                    except Exception:
-                        raw_body = None
-                    return self._interpret_backend_key_validation_response(
-                        response.status,
-                        None,
-                        raw_body=raw_body,
-                        headers=response.headers,
-                        url=url,
-                    )
+                )
         except TimeoutError:
             return "backend validation timed out"
+        except CredentialRedirectRefused:
+            return REDIRECT_REFUSED_TEXT
         except Exception as exc:  # pragma: no cover - exercised via unit tests
             # Note: log the exception type/message but never the key.
             logger.debug(
@@ -1900,6 +1889,35 @@ class AuthManager:
                 extra={"error": str(exc)},
             )
             return f"transport error: {exc.__class__.__name__}"
+
+    async def _read_key_validation_response(
+        self, response: Any, url: str, headers: dict[str, str]
+    ) -> str | None:
+        """Interpret a non-3xx key-validation answer (a 3xx is refused earlier)."""
+        logger.debug(
+            "auth.api_key.validate_response method=POST url=%s status=%s",
+            url,
+            response.status,
+        )
+        if response.status == 200:
+            try:
+                data = await response.json(content_type=None)
+            except Exception:
+                return "backend returned non-JSON success body"
+            return AuthManager._key_validation_success(
+                self, url, headers, data, response
+            )
+        try:
+            raw_body = await response.text()
+        except Exception:
+            raw_body = None
+        return self._interpret_backend_key_validation_response(
+            response.status,
+            None,
+            raw_body=raw_body,
+            headers=response.headers,
+            url=url,
+        )
 
     @staticmethod
     def _backend_egress_reason(offline: bool) -> str:
@@ -2077,12 +2095,14 @@ class AuthManager:
                 return reason
             preflight_requests("POST", url, json=validation_payload)
             response = (
-                requests.post(
+                post_no_redirect_sync(
+                    requests.post,
                     url,
+                    operation="backend key validation",
+                    no_egress=self.no_egress,
                     headers=headers,
                     json=validation_payload,
                     timeout=15,
-                    allow_redirects=False,
                 )
                 if (reason := self._key_validation_egress_reason()) is None
                 else None
@@ -2090,6 +2110,8 @@ class AuthManager:
             if response is None:
                 return reason
             observe_requests_response(response)
+        except CredentialRedirectRefused:
+            return REDIRECT_REFUSED_TEXT
         except requests.Timeout:
             return "backend validation timed out"
         except requests.RequestException as exc:
@@ -2221,19 +2243,22 @@ class AuthManager:
                 trust_env=True,
             )
         ) as session:
-            # The client secret is in the body: never follow a redirect (a 307/308
-            # would re-send it elsewhere). A 3xx is a failure, not a token.
-            async with session.post(
-                token_url, data=data, allow_redirects=False
-            ) as response:
+            # The client secret is in the body: a 3xx is refused before any body
+            # read (CredentialRedirectRefused), never followed, never a token.
+            async def read(response: Any) -> dict[str, Any]:
                 if response.status == 200:
                     return cast(dict[str, Any], await response.json())
-                if 300 <= response.status < 400:
-                    # Fixed failure before any body read: a failing or hostile
-                    # redirect body must not change the outcome.
-                    raise RuntimeError("OAuth2 flow refused an HTTP redirect")
                 await response.text()  # drain body; do not propagate upstream content
                 raise RuntimeError(f"OAuth2 flow failed with HTTP {response.status}")
+
+            return await post_no_redirect_async(
+                session,
+                token_url,
+                read=read,
+                operation="OAuth2 client credentials",
+                no_egress=self.no_egress,
+                data=data,
+            )
 
     async def _refresh_token(self) -> AuthResult:
         """Refresh authentication token.
