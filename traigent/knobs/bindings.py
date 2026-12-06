@@ -63,8 +63,10 @@ class Ref:
     field: str | None = None
 
     def __post_init__(self) -> None:
-        if not _IDENT_RE.match(self.knob):
-            raise ValueError(f"Ref.knob is not a valid identifier: {self.knob!r}")
+        if not _IDENT_RE.fullmatch(self.knob):
+            raise ValueError(
+                "Ref.knob is not a valid identifier (^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$)"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,8 +120,10 @@ class Knob[TValue]:
     description: str | None = None
 
     def __post_init__(self) -> None:
-        if not _IDENT_RE.match(self.name):
-            raise ValueError(f"Knob.name is not a valid identifier: {self.name!r}")
+        if not _IDENT_RE.fullmatch(self.name):
+            raise ValueError(
+                "Knob.name is not a valid identifier (^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$)"
+            )
         if not isinstance(self.binding, (Tuned, Fixed, Calibrated)):
             raise TypeError(
                 f"Knob binding must be Tuned, Fixed, or Calibrated; "

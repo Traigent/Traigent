@@ -70,7 +70,7 @@ logger = get_logger(__name__)
 #: live in the separate FIFO cache bounded by ``_idempotency_cache_max_size``.
 MAX_INFLIGHT_REQUESTS = 512
 
-_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*\Z")
+_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*\Z", re.ASCII)
 _ESTIMATED_INPUT_TOKENS_ENV = "TRAIGENT_ESTIMATED_INPUT_TOKENS_PER_EXAMPLE"
 _ESTIMATED_OUTPUT_TOKENS_ENV = "TRAIGENT_ESTIMATED_OUTPUT_TOKENS_PER_EXAMPLE"
 
@@ -495,10 +495,9 @@ class TraigentService:
                 "evaluation_kwargs entries must be dicts or EvaluationKwargDefinition instances"
             )
 
-        if not _IDENTIFIER_RE.match(definition.name):
+        if not _IDENTIFIER_RE.fullmatch(definition.name):
             raise ValueError(
-                f"Invalid evaluation kwarg name '{definition.name}': "
-                "must be a valid Python identifier"
+                "Invalid evaluation kwarg name: must be a valid Python identifier (ASCII only)"
             )
         if definition.description is not None and not isinstance(
             definition.description, str
@@ -815,10 +814,10 @@ class TraigentService:
         """Normalize TVAR definitions to TVL format."""
         normalized: dict[str, dict[str, Any]] = {}
         for name, spec in tvars.items():
-            if not _IDENTIFIER_RE.match(name):
+            if not _IDENTIFIER_RE.fullmatch(name):
                 raise ValueError(
-                    f"Invalid TVAR name '{name}': must be a valid Python identifier "
-                    f"(pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$)"
+                    "Invalid TVAR name: must be a valid Python identifier (ASCII only) "
+                    "(pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$)"
                 )
             normalized[name] = self._normalize_single_tvar(spec)
         return normalized
