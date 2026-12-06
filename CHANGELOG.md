@@ -15,6 +15,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On POSIX systems, newly created regression set files request mode `0o600`, as filtered by the process umask.
 - Since 0.34.0, running the keyless quickstart inside CI requires the same approval as any other run: set `TRAIGENT_RUN_APPROVED=1` (optionally `TRAIGENT_APPROVED_BY`). 0.34.0 shipped this change without a note.
 
+### Fixed
+
+- `traigent egress relay` now shell-quotes every `export` line it prints, so a value such as `no_proxy=corp.example, internal.example` is no longer cut at the first space.
+- Errors from the sync manager for an invalid HTTP header no longer include the header value. They name `TRAIGENT_PROJECT_ID` and the API key as the possible source instead. Limit: a malformed header in a server response also gets this generic message.
+- `BenchmarkClient` reports a header value rejected by the HTTP stack with a fixed message that names only the header, and the `requests` key-validation fallback no longer logs the raw transport error text.
+
 ### Known issues
 
 - With litellm 1.111.0, importing `litellm` before `traigent` on a host without network access can make the process exit non-zero. It can exit with status 134 (observed intermittently; in one run of 10 fresh processes, 10 of 10 did). To reproduce, with the two LiteLLM variables unset, start a fresh Python process for each of 10 iterations of `import litellm` in a `python:3.12` container started with `--network none`, with litellm 1.111.0 installed from a local wheel directory (`pip install --no-index --find-links /wh litellm==1.111.0`), and check each exit status. In the same setup, importing `traigent` first with default settings, and setting `LITELLM_LOCAL_MODEL_COST_MAP=True` and `LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS=True` before the first `litellm` import, each gave 0 aborts in 10 runs. litellm accepts only `true` (any case) for these two variables, so `1` or `yes` do not count, and importing `traigent` first does not replace such a value.

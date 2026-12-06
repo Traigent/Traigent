@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import shlex
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from traigent.cli.egress_commands import RELAY_ENV_VAR, egress
@@ -143,3 +147,82 @@ def test_show_reports_a_missing_seq_on_stderr_and_exits_1(log_path):
     result = CliRunner().invoke(egress, ["show", "7", "--log", str(log_path)])
     assert result.exit_code == 1
     assert "no logged request with seq 7" in result.output
+
+
+_HOSTILE_VALUES = [
+    "corp.example, internal.example",
+    "a;echo PWNED",
+    "$(id)",
+    "`id`",
+    "it's",
+    'say "hi"',
+    "line1\nline2",
+    "a&&b",
+    "mix ;$(id)`id`'\"\n&&",
+]
+
+
+def _relay_export_block(upstream, log_path, monkeypatch, value):
+    """The export block exactly as the CLI prints it (everything after the banner)."""
+    from traigent.egress import relay as relay_module
+
+    monkeypatch.setattr(relay_module.EgressRelay, "serve_forever", lambda self: None)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, value)
+    result = CliRunner().invoke(
+        egress, ["relay", "--upstream", upstream.url, "--log", str(log_path)]
+    )
+    assert result.exit_code == 0
+    banner, block = result.output.split("\n", 1)
+    assert banner.startswith("egress relay listening on ")
+    assert block.startswith("export ")
+    return block
+
+
+@pytest.mark.parametrize("value", _HOSTILE_VALUES)
+def test_printed_export_block_round_trips_through_sh(
+    upstream, log_path, monkeypatch, value
+):
+    block = _relay_export_block(upstream, log_path, monkeypatch, value)
+    expected_no_proxy = ",".join(
+        [t for t in value.split(",") if t.strip()] + ["127.0.0.1"]
+    )
+    # Run the captured text, then replace the shell with a CHILD process: ``env -0``
+    # lists only variables that were exported, so a dropped ``export`` fails here.
+    proc = subprocess.run(
+        ["sh", "-c", block + "\nexec env -0\n"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=tempfile.gettempdir(),
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    assert proc.stderr == ""
+    child_env = dict(entry.split("=", 1) for entry in proc.stdout.split("\0") if entry)
+    backend_url = child_env.get("TRAIGENT_BACKEND_URL", "")
+    assert backend_url.startswith("http://127.0.0.1:"), (
+        "TRAIGENT_BACKEND_URL not exported"
+    )
+    assert child_env.get(RELAY_ENV_VAR) == "1", "relay flag not exported"
+    assert child_env.get("NO_PROXY") == expected_no_proxy, "NO_PROXY not exported"
+    assert child_env.get("no_proxy") == expected_no_proxy, "no_proxy not exported"
+    expected_block = (
+        f"export TRAIGENT_BACKEND_URL={shlex.quote(backend_url)}\n"
+        f"export {RELAY_ENV_VAR}=1\n"
+        f"export NO_PROXY={shlex.quote(expected_no_proxy)}\n"
+        f"export no_proxy={shlex.quote(expected_no_proxy)}\n"
+    )
+    assert block == expected_block, (
+        "printed block differs from the exact expected lines"
+    )
+    assert set(child_env) <= {
+        "PATH",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+        "TRAIGENT_BACKEND_URL",
+        RELAY_ENV_VAR,
+        "NO_PROXY",
+        "no_proxy",
+    }, "child saw unexpected variables"

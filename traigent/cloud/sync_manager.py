@@ -19,6 +19,7 @@ from urllib.parse import quote, urlencode
 import requests  # Always needed for synchronous operations
 
 from traigent.cloud.api_operations import _typed_configuration_space
+from traigent.cloud.benchmark_client import _is_header_value_rejection
 from traigent.cloud.client import raise_if_cloud_egress_disabled
 from traigent.cloud.models import (
     DECLARED_DATASET_IDENTITY_METADATA_KEY,
@@ -130,6 +131,27 @@ def sanitize_backend_name(value: str, fallback: str = "Local Dataset") -> str:
     sanitized = _BACKEND_NAME_DISALLOWED.sub(" ", value)
     sanitized = _BACKEND_NAME_SPACES.sub(" ", sanitized).strip()
     return sanitized or fallback
+
+
+_INVALID_PROJECT_HEADER_TEXT = (
+    "A configured header value (TRAIGENT_PROJECT_ID or the API key) contains "
+    "characters not allowed in an HTTP header"
+)
+
+
+def _safe_error_text(exc: BaseException) -> str:
+    """``str(exc)``, except an invalid header is named without quoting its value.
+
+    ``requests`` quotes the offending header value in ``InvalidHeader``; the
+    header values are the project id (``TRAIGENT_PROJECT_ID``) and the API key.
+    """
+    if isinstance(exc, requests.exceptions.InvalidHeader):
+        return _INVALID_PROJECT_HEADER_TEXT
+    # A non-Latin-1 value passes requests' own check and is rejected later by
+    # http.client.putheader, whose UnicodeEncodeError carries the character.
+    if _is_header_value_rejection(exc):
+        return _INVALID_PROJECT_HEADER_TEXT
+    return str(exc)
 
 
 class SyncManager:
@@ -1619,7 +1641,7 @@ class SyncManager:
                 "tenant_id": tenant_id,
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": _safe_error_text(e)}
 
     @staticmethod
     def _optional_context_id(value: Any) -> str | None:
@@ -1662,7 +1684,7 @@ class SyncManager:
                 **self._project_request_kwargs(),
             )
         except Exception as exc:
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": _safe_error_text(exc)}
         if response.status_code not in (200, 201):
             return {
                 "success": False,
@@ -1755,7 +1777,7 @@ class SyncManager:
                     **self._project_request_kwargs(),
                 )
             except Exception as exc:
-                errors.append(f"trial {ordinal}: {exc}")
+                errors.append(f"trial {ordinal}: {_safe_error_text(exc)}")
                 continue
 
             if response.status_code in (200, 201):
@@ -1864,7 +1886,7 @@ class SyncManager:
                 "error": safe_http_error_summary(response.status_code, response.text),
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": _safe_error_text(e)}
 
     @staticmethod
     def _response_json(response: requests.Response) -> Any:
