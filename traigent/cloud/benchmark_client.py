@@ -13,6 +13,7 @@ from typing import Any
 from urllib import error, request
 from urllib.parse import quote
 
+from traigent.cloud._detached_raise import raise_detached
 from traigent.cloud.url_security import (
     open_no_redirect,
     validate_cloud_base_url,
@@ -224,8 +225,8 @@ class BenchmarkClient:
                 raise
             # http.client rejects a header value (non-Latin-1 or control characters)
             # and quotes it in its message; the values here are the API key and tenant
-            # id, so name only the headers, never the text, and never chain.
-            raise ClientError(_INVALID_HEADER_TEXT) from None
+            # id, so name only the headers, never the text, and leave no chain.
+            raise_detached(ClientError(_INVALID_HEADER_TEXT))
 
     @staticmethod
     def _response_to_dataset(response: dict[str, Any], description: str) -> Dataset:

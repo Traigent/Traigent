@@ -14,7 +14,11 @@ import requests
 
 import traigent.cloud.benchmark_client as bc_module
 from traigent.cloud.auth import AuthManager
-from traigent.cloud.benchmark_client import BenchmarkClient, BenchmarkClientConfig
+from traigent.cloud.benchmark_client import (
+    _INVALID_HEADER_TEXT,
+    BenchmarkClient,
+    BenchmarkClientConfig,
+)
 from traigent.utils.exceptions import ClientError
 
 pytestmark = pytest.mark.backend_online
@@ -50,6 +54,7 @@ def test_benchmark_invalid_api_key_header_is_not_echoed_real_http_client(monkeyp
     names_header = "X-API-Key" in msg
     assert names_header, "fixed message does not name the header"
     assert info.value.__cause__ is None
+    assert info.value.__context__ is None
     assert info.value.__suppress_context__ is True
 
 
@@ -67,8 +72,13 @@ def test_benchmark_non_latin1_header_is_not_echoed(monkeypatch):
     with pytest.raises(ClientError) as info:
         _generate(_client(SECRET + "☃"))
 
-    found = SECRET in str(info.value)
-    assert not found, "secret value present in error text"
+    msg = str(info.value)
+    found = SECRET in msg or "☃" in msg or "position" in msg
+    assert not found, "rejected value, character or position present in error text"
+    has_fixed = msg == _INVALID_HEADER_TEXT
+    assert has_fixed, "error text is not the fixed message"
+    assert info.value.__cause__ is None
+    assert info.value.__context__ is None
 
 
 def test_benchmark_plain_value_error_from_the_opener_propagates(monkeypatch):
