@@ -19,6 +19,7 @@ from urllib.parse import quote, urlencode
 import requests  # Always needed for synchronous operations
 
 from traigent.cloud.api_operations import _typed_configuration_space
+from traigent.cloud.benchmark_client import _is_header_value_rejection
 from traigent.cloud.client import raise_if_cloud_egress_disabled
 from traigent.cloud.models import (
     DECLARED_DATASET_IDENTITY_METADATA_KEY,
@@ -145,6 +146,10 @@ def _safe_error_text(exc: BaseException) -> str:
     header values are the project id (``TRAIGENT_PROJECT_ID``) and the API key.
     """
     if isinstance(exc, requests.exceptions.InvalidHeader):
+        return _INVALID_PROJECT_HEADER_TEXT
+    # A non-Latin-1 value passes requests' own check and is rejected later by
+    # http.client.putheader, whose UnicodeEncodeError carries the character.
+    if _is_header_value_rejection(exc):
         return _INVALID_PROJECT_HEADER_TEXT
     return str(exc)
 

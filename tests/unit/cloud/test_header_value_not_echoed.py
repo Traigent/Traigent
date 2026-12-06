@@ -209,3 +209,102 @@ async def test_async_aiohttp_catch_logs_exception_type_only(caplog):
     text = _log_text(caplog)
     found = SECRET in text
     assert not found, "secret value present in log text"
+
+
+# --- sync_manager: non-Latin-1 header values rejected by http.client ---------
+
+NON_LATIN1_PROJECT = "proj-LEAKCANARY-☃"
+NON_LATIN1_KEY = "sk-LEAKCANARY-☃"  # pragma: allowlist secret
+
+
+class _NoNetworkSocket:
+    """Stands in for a connected socket; nothing is ever sent or read."""
+
+    def settimeout(self, *_a, **_k):
+        return None
+
+    def setsockopt(self, *_a, **_k):
+        return None
+
+    def sendall(self, *_a, **_k):
+        return None
+
+    def close(self):
+        return None
+
+    def makefile(self, *_a, **_k):
+        raise OSError("no network in this test")
+
+
+def _real_sync_manager(monkeypatch, api_key: str, project_id: str | None):
+    """SyncManager over a REAL requests.Session; only the socket is faked."""
+    import socket
+
+    from traigent.cloud.sync_manager import SyncManager
+    from traigent.config.types import TraigentConfig
+
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: _NoNetworkSocket())
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NO_PROXY", "*")
+    if project_id is None:
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    else:
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", project_id)
+    manager = SyncManager(config=TraigentConfig(), api_key=api_key)
+    manager.base_url = "http://127.0.0.1:1"
+    session = requests.Session()
+    session.trust_env = False
+    session.headers.update({"X-API-Key": api_key})
+    manager._session = session
+    return manager
+
+
+def _assert_fixed_text(text: str, canaries: tuple[str, ...]) -> None:
+    assert "TRAIGENT_PROJECT_ID" in text
+    for canary in canaries:
+        found = canary in text
+        assert not found, "header value present in error text"
+
+
+_CANARIES = ("LEAKCANARY", "☃", "\\u2603", "u2603", "position")
+
+
+@pytest.mark.parametrize(
+    ("api_key", "project_id"),
+    [("k", NON_LATIN1_PROJECT), (NON_LATIN1_KEY, None)],
+    ids=["project-id", "api-key"],
+)
+def test_sync_next_trial_non_latin1_header_is_not_echoed(
+    monkeypatch, api_key, project_id
+):
+    manager = _real_sync_manager(monkeypatch, api_key, project_id)
+
+    result = manager._sync_next_trial("sess-1")
+
+    assert result["success"] is False
+    _assert_fixed_text(result["error"], _CANARIES)
+
+
+@pytest.mark.parametrize(
+    ("api_key", "project_id"),
+    [("k", NON_LATIN1_PROJECT), (NON_LATIN1_KEY, None)],
+    ids=["project-id", "api-key"],
+)
+def test_sync_finalize_non_latin1_header_is_not_echoed(
+    monkeypatch, api_key, project_id
+):
+    manager = _real_sync_manager(monkeypatch, api_key, project_id)
+
+    result = manager._sync_finalize_session("sess-1", "run-1")
+
+    assert result["success"] is False
+    _assert_fixed_text(result["error"], _CANARIES)
+
+
+def test_sync_other_unicode_encode_error_keeps_its_text():
+    from traigent.cloud.sync_manager import _safe_error_text
+
+    exc = UnicodeEncodeError("ascii", "abc☃", 3, 4, "ordinal not in range")
+    assert _safe_error_text(exc) == str(exc)
+    assert _safe_error_text(ValueError("plain")) == "plain"
