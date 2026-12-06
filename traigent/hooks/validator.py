@@ -333,7 +333,7 @@ class AgentValidator:
                     ValidationIssue(
                         severity="error",
                         code="COST_EXCEEDED",
-                        message=f"Estimated cost ${estimated_cost:.4f}/query exceeds max_cost_per_query (${cost_constraints.max_cost_per_query})",
+                        message=f"Estimated cost ${estimated_cost:.4f}/query exceeds the configured max_cost_per_query",
                         suggestion="Use a more cost-effective model or reduce max_tokens",
                     )
                 )
@@ -346,7 +346,7 @@ class AgentValidator:
                     ValidationIssue(
                         severity="warning",
                         code="COST_WARNING",
-                        message=f"Estimated cost ${estimated_cost:.4f}/query is close to limit (${cost_constraints.max_cost_per_query})",
+                        message=f"Estimated cost ${estimated_cost:.4f}/query is close to the configured max_cost_per_query",
                         suggestion="Consider cost optimization for production",
                     )
                 )

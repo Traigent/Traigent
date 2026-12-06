@@ -15,6 +15,7 @@ from typing import Any
 from traigent.invokers.base import (
     InvocationResult,
     StreamingChunk,
+    _exceeds_timeout_cap,
     _timeout_as_float,
 )
 from traigent.invokers.local import LocalInvoker
@@ -424,7 +425,9 @@ class StreamingInvoker(LocalInvoker):
             raise InvocationError("chunk_timeout must be a number, not NaN")
         if timeout_value <= 0:
             raise InvocationError("chunk_timeout must be greater than zero seconds")
-        if timeout_value > self.MAX_TIMEOUT_SECONDS:
+        if timeout_value > self.MAX_TIMEOUT_SECONDS or _exceeds_timeout_cap(
+            timeout, self.MAX_TIMEOUT_SECONDS
+        ):
             raise InvocationError(
                 f"chunk_timeout exceeds maximum allowed {self.MAX_TIMEOUT_SECONDS}s"
             )

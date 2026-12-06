@@ -24,6 +24,7 @@ from traigent.core.objective_directions import (
     CANONICAL_OBJECTIVE_ORIENTATIONS,
     resolve_objective_orientation,
 )
+from traigent.utils.validation import exceeds_float_range
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,9 @@ class AggregationMode(Enum):
 
 
 def _check_dict_bounds(raw_bounds: Any, path: str) -> None:
-    if raw_bounds and (
+    # Only an absent/None bound means "no bounds"; False, 0, "" and [] are
+    # malformed, not silently dropped.
+    if raw_bounds is not None and (
         not isinstance(raw_bounds, (list, tuple))
         or len(raw_bounds) != 2
         or any(
@@ -59,6 +62,21 @@ def _check_dict_bounds(raw_bounds: Any, path: str) -> None:
         )
     ):
         raise ValueError(f"{path}.bounds must be a [low, high] pair of numbers")
+
+
+def _check_explicit_bound(bound: Any, field_name: str) -> None:
+    """Reject a caller-supplied normalization bound that is not a usable number.
+
+    Fixed messages: the rejected value is never echoed.
+    """
+    if bound is None:
+        return
+    if isinstance(bound, bool) or not isinstance(bound, numbers.Real):
+        raise TypeError(f"{field_name} must be a real number")
+    if not isinstance(bound, numbers.Rational) and not math.isfinite(bound):
+        raise ValueError(f"{field_name} must be finite")
+    if exceeds_float_range(bound):
+        raise ValueError(f"{field_name} exceeds the maximum supported value")
 
 
 def _check_dict_orientation_and_weight(data: dict[str, Any], path: str) -> None:
@@ -181,6 +199,8 @@ class ObjectiveDefinition:
                 # raises OverflowError on an int too large for a float.
                 if not isinstance(bound, numbers.Rational) and not math.isfinite(bound):
                     raise ValueError("Bounds must be finite numbers")
+                if exceeds_float_range(bound):
+                    raise ValueError("Bounds exceed the maximum supported value")
             if not self.bounds[0] < self.bounds[1]:
                 raise ValueError("Invalid bounds: min must be less than max")
 
@@ -267,7 +287,7 @@ class ObjectiveDefinition:
 
     @classmethod
     def _from_dict_unchecked(cls, data: dict[str, Any]) -> ObjectiveDefinition:
-        bounds = tuple(data["bounds"]) if data.get("bounds") else None
+        bounds = tuple(data["bounds"]) if data.get("bounds") is not None else None
 
         # Handle banded objective
         band = None
@@ -554,10 +574,13 @@ class ObjectiveSchema:
         """
         obj = self.get_objective(objective_name)
         if obj is None:
-            raise ValueError(f"Objective '{objective_name}' not found")
+            raise ValueError("Objective not found")
 
         if obj.orientation == "band":
             return _normalize_band_value(obj, objective_name, value)
+
+        _check_explicit_bound(min_val, "min_val")
+        _check_explicit_bound(max_val, "max_val")
 
         # Use provided bounds or objective's bounds
         if min_val is None or max_val is None:
@@ -568,9 +591,7 @@ class ObjectiveSchema:
                 if max_val is None:
                     max_val = obj.bounds[1]
             else:
-                raise ValueError(
-                    f"No bounds provided for normalization of '{objective_name}'"
-                )
+                raise ValueError("No bounds provided for normalization")
 
         # Handle zero-range case
         if abs(max_val - min_val) < epsilon:

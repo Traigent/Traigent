@@ -9,6 +9,7 @@ import numbers
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any
 
 from traigent.utils.exceptions import InvocationError
@@ -28,6 +29,18 @@ def _timeout_as_float(timeout: Any) -> float:
         return float(timeout)
     except OverflowError:
         return math.inf if timeout > 0 else -math.inf
+
+
+def _exceeds_timeout_cap(timeout: Any, cap: float) -> bool:
+    """Exact ``timeout > cap`` (no rounding through float).
+
+    A value just above the cap (e.g. ``Fraction(3600) + Fraction(1, 10**15)``)
+    rounds to the cap when converted to float, so compare before converting.
+    """
+    try:
+        return bool(timeout > cap)
+    except TypeError:
+        return Fraction(timeout) > Fraction(cap)
 
 
 @dataclass
@@ -390,7 +403,9 @@ class BaseInvoker(ABC):
         if timeout_value <= 0:
             raise InvocationError("Timeout must be greater than zero seconds")
 
-        if timeout_value > cls.MAX_TIMEOUT_SECONDS:
+        if timeout_value > cls.MAX_TIMEOUT_SECONDS or _exceeds_timeout_cap(
+            timeout, cls.MAX_TIMEOUT_SECONDS
+        ):
             raise InvocationError(
                 f"Timeout exceeds maximum allowed {cls.MAX_TIMEOUT_SECONDS}s"
             )

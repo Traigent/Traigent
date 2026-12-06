@@ -288,7 +288,7 @@ class TestOverrideConfig:
         with pytest.raises(ValueError, match="timeout must be > 0"):
             override_config(timeout=0)
 
-        with pytest.raises(ValueError, match="timeout must be > 0"):
+        with pytest.raises(ValueError, match="timeout must be non-negative"):
             override_config(timeout=-100)
 
     def test_override_config_max_total_examples(self):

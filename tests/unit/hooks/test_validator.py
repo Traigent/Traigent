@@ -513,6 +513,28 @@ class TestAgentValidator:
         assert errors[0].severity == "error"
         assert errors[0].code == "COST_EXCEEDED"
 
+    def test_cost_messages_never_echo_the_configured_ceiling(
+        self, validator: AgentValidator
+    ) -> None:
+        """COST_EXCEEDED / COST_WARNING text is fixed; the ceiling is not echoed."""
+        agent = AgentInfo(
+            name="test",
+            file_path="test.py",
+            configuration_space={"model": "gpt-4o", "max_tokens": 5000},
+            objectives=[],
+            constraints=[],
+        )
+        validator.config.constraints.cost.max_cost_per_query = 0.000987654321
+        errors, _ = validator._validate_cost(agent)
+        assert [e.code for e in errors] == ["COST_EXCEEDED"]
+        assert "987654321" not in errors[0].message
+        validator.config.constraints.cost.max_cost_per_query = 0.0123456789
+        validator.config.constraints.cost.warn_threshold_pct = 0.1
+        agent.configuration_space["max_tokens"] = 1400  # ~0.00875
+        _, warnings = validator._validate_cost(agent)
+        assert [w.code for w in warnings] == ["COST_WARNING"]
+        assert "123456789" not in warnings[0].message
+
     def test_validate_cost_near_threshold_creates_warning(
         self, validator: AgentValidator
     ) -> None:

@@ -22,6 +22,7 @@ from traigent.utils.secure_path import (
     safe_write_text,
     validate_path,
 )
+from traigent.utils.validation import exceeds_float_range
 
 logger = get_logger(__name__)
 
@@ -115,6 +116,10 @@ class CostConstraints:
                 or not (isinstance(value, numbers.Rational) or math.isfinite(value))
             ):
                 raise ValueError(f"constraints.cost.{name} must be a finite number")
+            if exceeds_float_range(value):
+                raise ValueError(
+                    f"constraints.cost.{name} exceeds the maximum supported value"
+                )
 
 
 @dataclass

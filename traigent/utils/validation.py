@@ -209,6 +209,19 @@ def _exact_less(left: Any, right: Any) -> bool:
         return Fraction(left) < Fraction(right)
 
 
+def exceeds_float_range(value: Any) -> bool:
+    """True when a finite real number cannot be represented as a float.
+
+    Callers check finiteness first. Huge ints/Decimals/Fractions that overflow
+    ``float`` are reported as ``True`` (so they are rejected at validation)
+    instead of raising ``OverflowError`` downstream.
+    """
+    try:
+        return math.isinf(float(value))
+    except OverflowError:
+        return True
+
+
 def validate_max_trials_value(value: Any) -> None:
     """Reject a ``max_trials`` that is not ``None`` or a positive integer.
 
@@ -218,11 +231,11 @@ def validate_max_trials_value(value: Any) -> None:
     if value is None:
         return
     if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-        raise TypeError(
-            f"max_trials must be a positive integer, got {type(value).__name__}"
-        )
+        raise TypeError("max_trials must be a positive integer")
     if value <= 0:
         raise ValueError("max_trials must be a positive integer")
+    if exceeds_float_range(value):
+        raise ValueError("max_trials exceeds the maximum supported value")
 
 
 def validate_timeout_value(value: Any) -> None:
@@ -235,15 +248,14 @@ def validate_timeout_value(value: Any) -> None:
     if value is None:
         return
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        raise TypeError(
-            "timeout must be a non-negative number of seconds, got "
-            f"{type(value).__name__}"
-        )
+        raise TypeError("timeout must be a non-negative number of seconds")
     # ints and Fractions are always finite (math.isfinite overflows on a huge
     # int); only float-like values can be NaN or infinite.
     finite = isinstance(value, numbers.Rational) or math.isfinite(value)
     if not finite or value < 0:
         raise ValueError("timeout must be non-negative and finite (seconds)")
+    if exceeds_float_range(value):
+        raise ValueError("timeout exceeds the maximum supported value")
 
 
 class Validators:
@@ -357,7 +369,7 @@ class Validators:
         if isinstance(value, bool) or not isinstance(value, numbers.Real):
             result.add_error(
                 field_name,
-                f"Expected number, got {type(value).__name__}",
+                "Expected a number",
                 error_code="TYPE_ERROR",
             )
             return result
@@ -374,22 +386,31 @@ class Validators:
             )
             return result
 
+        if exceeds_float_range(value):
+            result.add_error(
+                field_name,
+                "Value exceeds the maximum supported value",
+                error_code="RANGE_ERROR",
+                suggestions=["Use a smaller number"],
+            )
+            return result
+
         # Compare exactly: ints/Fractions/Decimals must not be rounded through
         # float (2**53 + 1 would otherwise compare equal to 2**53).
         if min_value is not None and _exact_less(value, min_value):
             result.add_error(
                 field_name,
-                f"Value is below minimum {min_value}",
+                "Value must be at least the configured minimum",
                 error_code="RANGE_ERROR",
-                suggestions=[f"Use a value >= {min_value}"],
+                suggestions=["Use a value at or above the configured minimum"],
             )
 
         if max_value is not None and _exact_less(max_value, value):
             result.add_error(
                 field_name,
-                f"Value exceeds maximum {max_value}",
+                "Value must be at most the configured maximum",
                 error_code="RANGE_ERROR",
-                suggestions=[f"Use a value <= {max_value}"],
+                suggestions=["Use a value at or below the configured maximum"],
             )
 
         return result

@@ -85,14 +85,22 @@ def test_validate_number_still_rejects_bool_nan_inf(bad) -> None:
     assert not Validators.validate_number(bad, "x").is_valid
 
 
-def test_validate_number_huge_int_is_finite() -> None:
-    assert Validators.validate_number(10**400, "x").is_valid
-    assert not Validators.validate_number(10**400, "x", max_value=10**399).is_valid
-    assert Validators.validate_number(10**400, "x", min_value=10**399).is_valid
+def test_validate_number_huge_int_is_rejected_with_fixed_text() -> None:
+    for huge in (10**400, -(10**400)):
+        result = Validators.validate_number(huge, "x")
+        assert not result.is_valid
+        assert "400" not in str(result.errors)
+    assert Validators.validate_number(10**300, "x").is_valid
+    assert not Validators.validate_number(10**300, "x", max_value=10**299).is_valid
     assert not Validators.validate_number(True, "x").is_valid
     assert not Validators.validate_number(float("inf"), "x").is_valid
     assert not Validators.validate_number(float("nan"), "x").is_valid
 
 
-def test_cost_constraints_accepts_huge_int() -> None:
-    CostConstraints(max_monthly_budget=10**400)
+def test_cost_constraints_rejects_huge_int_with_fixed_text() -> None:
+    for field in ("max_cost_per_query", "max_monthly_budget"):
+        with pytest.raises(ValueError, match="maximum supported value") as ei:
+            CostConstraints(**{field: 10**400})
+        assert "400" not in str(ei.value)
+        assert not isinstance(ei.value, OverflowError)
+    CostConstraints(max_monthly_budget=10**300)

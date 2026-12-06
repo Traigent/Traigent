@@ -41,7 +41,12 @@ from traigent.utils.numeric_validation import (
     validate_positive_int,
     validate_token_count,
 )
-from traigent.utils.validation import Validators, validate_or_raise
+from traigent.utils.validation import (
+    Validators,
+    validate_max_trials_value,
+    validate_or_raise,
+    validate_timeout_value,
+)
 
 logger = get_logger(__name__)
 
@@ -683,11 +688,11 @@ def override_config(
         override["constraints"] = constraints
 
     if max_trials is not None:
-        if max_trials <= 0:
-            raise ValueError("max_trials must be a positive integer")
+        validate_max_trials_value(max_trials)
         override["max_trials"] = max_trials
 
     if timeout is not None:
+        validate_timeout_value(timeout)
         if timeout <= 0:
             raise ValueError("timeout must be > 0")
         override["timeout"] = timeout

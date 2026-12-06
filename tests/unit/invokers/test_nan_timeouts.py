@@ -117,9 +117,29 @@ def test_over_maximum_timeout_error_never_echoes_the_value(build) -> None:
         lambda v: StreamingInvoker(chunk_timeout=v),
     ],
 )
+def test_timeout_just_over_one_hour_is_rejected_exactly(build) -> None:
+    """Fraction(3600) + 1e-15 rounds to 3600.0 as a float; compare exactly."""
+    from fractions import Fraction
+
+    with pytest.raises(InvocationError, match="exceeds maximum"):
+        build(Fraction(3600) + Fraction(1, 10**15))
+    build(Fraction(3600))
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda v: LocalInvoker(timeout=v),
+        lambda v: BatchInvoker(batch_timeout=v),
+        lambda v: StreamingInvoker(chunk_timeout=v),
+    ],
+)
 @pytest.mark.parametrize("value", [HUGE, -HUGE])
 def test_huge_int_timeout_is_rejected_with_fixed_text(build, value) -> None:
     """float(10**400) overflows; it must be a fixed-text InvocationError."""
+    # distinctive digits appended so a leak of the value cannot hide
+    canary = value + (987654321 if value > 0 else -987654321)
     with pytest.raises(InvocationError) as ei:
-        build(value)
-    assert "400" not in str(ei.value)
+        build(canary)
+    assert "987654321" not in str(ei.value)
+    assert not isinstance(ei.value.__context__, OverflowError)
