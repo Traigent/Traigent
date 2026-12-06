@@ -79,20 +79,23 @@ async def test_call_time_overrides_validated_with_field_name(kw):
         await fn.optimize(algorithm="random", **kw)
 
 
-def test_timeout_too_large_for_a_float_names_the_field() -> None:
-    """math.isfinite(10**400) raises OverflowError; the error must name timeout."""
+def test_huge_int_timeout_is_a_finite_number() -> None:
+    """10**400 is finite: accepted; its negative is out of range, fixed text."""
     from traigent.utils.validation import validate_timeout_value
 
-    with pytest.raises(ValueError, match="timeout"):
-        validate_timeout_value(10**400)
+    validate_timeout_value(10**400)
+    with pytest.raises(ValueError, match="timeout") as ei:
+        validate_timeout_value(-(10**400))
+    assert "400" not in str(ei.value)
 
 
 def test_timeout_with_more_digits_than_str_allows_still_names_the_field() -> None:
     """repr() of an int past Python's 4300-digit limit raises; the message must not."""
     from traigent.utils.validation import Validators, validate_timeout_value
 
+    validate_timeout_value(10**5000)
     with pytest.raises(ValueError, match="timeout"):
-        validate_timeout_value(10**5000)
+        validate_timeout_value(-(10**5000))
     # ints are always finite: no bounds means accepted, and no message formats the value
     assert Validators.validate_number(10**5000, "x").is_valid
     assert not Validators.validate_number(10**5000, "x", max_value=1).is_valid

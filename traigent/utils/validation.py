@@ -239,10 +239,9 @@ def validate_timeout_value(value: Any) -> None:
             "timeout must be a non-negative number of seconds, got "
             f"{type(value).__name__}"
         )
-    try:
-        finite = math.isfinite(value)
-    except OverflowError:  # an int too large for a float
-        finite = False
+    # ints and Fractions are always finite (math.isfinite overflows on a huge
+    # int); only float-like values can be NaN or infinite.
+    finite = isinstance(value, numbers.Rational) or math.isfinite(value)
     if not finite or value < 0:
         raise ValueError("timeout must be non-negative and finite (seconds)")
 

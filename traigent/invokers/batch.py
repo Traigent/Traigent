@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from typing import Any, cast
 
-from traigent.invokers.base import InvocationResult
+from traigent.invokers.base import InvocationResult, _timeout_as_float
 from traigent.invokers.local import LocalInvoker
 from traigent.utils.exceptions import InvocationError
 from traigent.utils.logging import get_logger
@@ -286,14 +286,13 @@ class BatchInvoker(LocalInvoker):
             return None
         if isinstance(timeout, bool) or not isinstance(timeout, numbers.Real):
             raise InvocationError("batch_timeout must be numeric or None")
-        timeout_value = float(timeout)
+        timeout_value = _timeout_as_float(timeout)
         if math.isnan(timeout_value):
             raise InvocationError("batch_timeout must be a number, not NaN")
         if timeout_value <= 0:
             raise InvocationError("batch_timeout must be greater than zero seconds")
         if timeout_value > self.MAX_TIMEOUT_SECONDS:
             raise InvocationError(
-                f"batch_timeout {timeout_value}s exceeds maximum allowed "
-                f"{self.MAX_TIMEOUT_SECONDS}s"
+                f"batch_timeout exceeds maximum allowed {self.MAX_TIMEOUT_SECONDS}s"
             )
         return timeout_value

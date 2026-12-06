@@ -12,7 +12,11 @@ import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from traigent.invokers.base import InvocationResult, StreamingChunk
+from traigent.invokers.base import (
+    InvocationResult,
+    StreamingChunk,
+    _timeout_as_float,
+)
 from traigent.invokers.local import LocalInvoker
 from traigent.utils.exceptions import InvocationError
 from traigent.utils.logging import get_logger
@@ -415,15 +419,14 @@ class StreamingInvoker(LocalInvoker):
             return None
         if isinstance(timeout, bool) or not isinstance(timeout, numbers.Real):
             raise InvocationError("chunk_timeout must be numeric or None")
-        timeout_value = float(timeout)
+        timeout_value = _timeout_as_float(timeout)
         if math.isnan(timeout_value):
             raise InvocationError("chunk_timeout must be a number, not NaN")
         if timeout_value <= 0:
             raise InvocationError("chunk_timeout must be greater than zero seconds")
         if timeout_value > self.MAX_TIMEOUT_SECONDS:
             raise InvocationError(
-                f"chunk_timeout {timeout_value}s exceeds maximum allowed "
-                f"{self.MAX_TIMEOUT_SECONDS}s"
+                f"chunk_timeout exceeds maximum allowed {self.MAX_TIMEOUT_SECONDS}s"
             )
         return timeout_value
 

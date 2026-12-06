@@ -17,6 +17,19 @@ from traigent.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _timeout_as_float(timeout: Any) -> float:
+    """Convert a validated real number to float; a huge int becomes +/-inf.
+
+    ``float(10**400)`` raises OverflowError, which would escape the fixed-text
+    ``InvocationError`` checks; the caller then rejects inf as over the maximum
+    and -inf as not positive.
+    """
+    try:
+        return float(timeout)
+    except OverflowError:
+        return math.inf if timeout > 0 else -math.inf
+
+
 @dataclass
 class InvocationResult:
     """Result from a single function invocation.
@@ -371,7 +384,7 @@ class BaseInvoker(ABC):
         if isinstance(timeout, bool) or not isinstance(timeout, numbers.Real):
             raise InvocationError("Timeout must be a numeric value in seconds")
 
-        timeout_value = float(timeout)
+        timeout_value = _timeout_as_float(timeout)
         if math.isnan(timeout_value):
             raise InvocationError("Timeout must be a number, not NaN")
         if timeout_value <= 0:
@@ -379,8 +392,7 @@ class BaseInvoker(ABC):
 
         if timeout_value > cls.MAX_TIMEOUT_SECONDS:
             raise InvocationError(
-                f"Timeout {timeout_value}s exceeds maximum allowed "
-                f"{cls.MAX_TIMEOUT_SECONDS}s"
+                f"Timeout exceeds maximum allowed {cls.MAX_TIMEOUT_SECONDS}s"
             )
 
         return timeout_value

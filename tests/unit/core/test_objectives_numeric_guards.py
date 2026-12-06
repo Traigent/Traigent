@@ -72,3 +72,22 @@ def test_huge_int_bounds_still_ordered() -> None:
         ObjectiveDefinition(
             name="cost", orientation="minimize", weight=1.0, bounds=(10**400, 0)
         )
+
+
+def test_out_of_order_bounds_error_never_echoes_the_values() -> None:
+    with pytest.raises(ValueError, match="min must be less than max") as ei:
+        ObjectiveDefinition(
+            name="acc", orientation="maximize", weight=1.0, bounds=(987654321, 0)
+        )
+    assert "987654321" not in str(ei.value)
+
+
+def test_huge_int_bounds_are_finite_numbers() -> None:
+    ok = ObjectiveDefinition(
+        name="acc", orientation="maximize", weight=1.0, bounds=(-(10**400), 10**400)
+    )
+    assert ok.bounds == (-(10**400), 10**400)
+    with pytest.raises(ValueError, match="min must be less than max"):
+        ObjectiveDefinition(
+            name="acc", orientation="maximize", weight=1.0, bounds=(10**400, -(10**400))
+        )

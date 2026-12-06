@@ -88,3 +88,38 @@ def test_validate_number_huge_int_is_an_error_result_not_an_exception() -> None:
 
     result = Validators.validate_number(10**400, "x", 0, 1)
     assert not result.is_valid
+
+
+SECRET = 987654321.5
+HUGE = 10**400
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda v: LocalInvoker(timeout=v),
+        lambda v: BatchInvoker(batch_timeout=v),
+        lambda v: StreamingInvoker(chunk_timeout=v),
+    ],
+)
+def test_over_maximum_timeout_error_never_echoes_the_value(build) -> None:
+    with pytest.raises(InvocationError) as ei:
+        build(SECRET)
+    assert "987654321" not in str(ei.value)
+    assert "exceeds maximum" in str(ei.value)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda v: LocalInvoker(timeout=v),
+        lambda v: BatchInvoker(batch_timeout=v),
+        lambda v: StreamingInvoker(chunk_timeout=v),
+    ],
+)
+@pytest.mark.parametrize("value", [HUGE, -HUGE])
+def test_huge_int_timeout_is_rejected_with_fixed_text(build, value) -> None:
+    """float(10**400) overflows; it must be a fixed-text InvocationError."""
+    with pytest.raises(InvocationError) as ei:
+        build(value)
+    assert "400" not in str(ei.value)

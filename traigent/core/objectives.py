@@ -182,9 +182,7 @@ class ObjectiveDefinition:
                 if not isinstance(bound, numbers.Rational) and not math.isfinite(bound):
                     raise ValueError("Bounds must be finite numbers")
             if not self.bounds[0] < self.bounds[1]:
-                raise ValueError(
-                    f"Invalid bounds: min ({self.bounds[0]}) must be less than max ({self.bounds[1]})"
-                )
+                raise ValueError("Invalid bounds: min must be less than max")
 
     def _validate_normalization(self) -> None:
         # Validate normalization — only "min_max" is implemented.
