@@ -386,3 +386,88 @@ def test_sync_manager_posts_do_not_follow_redirect(
         assert target.hits == []
     finally:
         origin.close()
+
+
+# --- a 3xx never reads or reflects its body --------------------------------------
+
+_RESULT_ROWS = [
+    {
+        "trial_id": 1,
+        "experiment_parameters": {"a": 1},
+        "measures": {"score": 0.1},
+    }
+]
+
+
+def _run_sync_site(manager: SyncManager, site: str) -> str:
+    """Run one sync POST site and return its error text."""
+    if site == "create":
+        return manager._sync_create_session({"name": "x"})["error"]
+    if site == "next_trial":
+        return manager._sync_next_trial("s1")["error"]
+    if site == "finalize":
+        return manager._sync_finalize_session("s1", None)["error"]
+    return manager._sync_session_results("s1", _RESULT_ROWS)["errors"][0]
+
+
+class _FakeResponse:
+    def __init__(self, status: int, *, body_fails: bool, payload: Any = None) -> None:
+        self.status_code = status
+        self.headers: dict[str, str] = {}
+        self._body_fails = body_fails
+        self._payload = payload
+
+    @property
+    def text(self) -> str:
+        if self._body_fails:
+            raise RuntimeError("truncated body")
+        return json.dumps(self._payload)
+
+    def json(self) -> Any:
+        return self._payload
+
+
+SYNC_SITES = ["create", "next_trial", "results", "finalize"]
+
+
+@pytest.mark.parametrize("site", SYNC_SITES)
+def test_sync_redirect_error_text_is_fixed_whatever_the_body(tmp_path, site):
+    """A 302 with a JSON error code, an empty body or a failing body: same text."""
+    texts = []
+    for body_fails, payload in (
+        (False, {"code": "forbidden"}),
+        (False, {}),
+        (True, None),
+    ):
+        manager = _sync_manager("http://127.0.0.1:9", tmp_path)
+
+        def post(url, *_a, _bf=body_fails, _pl=payload, **_k):
+            if url.endswith("/next-trial") and site == "results":
+                return _FakeResponse(200, body_fails=False, payload=json.loads(_NEXT))
+            return _FakeResponse(302, body_fails=_bf, payload=_pl)
+
+        with patch.object(manager._session, "post", side_effect=post):
+            texts.append(_run_sync_site(manager, site))
+    assert texts[0] == texts[1] == texts[2]
+    assert "forbidden" not in texts[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 307])
+async def test_oauth2_redirect_with_failing_body_is_a_fixed_failure(target, status):
+    origin = _Loopback(
+        lambda _p: (status, {"Location": f"{target.url}/stolen"}, b""),
+        truncate_body=True,
+    )
+    try:
+        auth = AuthManager(UnifiedAuthConfig(cloud_base_url=origin.url))
+        creds = AuthCredentials(
+            mode=AuthMode.OAUTH2, client_id="client-id", client_secret=SECRET
+        )
+        with pytest.raises(RuntimeError) as err:
+            await auth._oauth2_client_credentials_flow(creds)
+        assert str(err.value) == "OAuth2 flow refused an HTTP redirect"
+        assert len(origin.hits) == 1
+        assert target.hits == []
+    finally:
+        origin.close()

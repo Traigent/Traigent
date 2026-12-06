@@ -76,6 +76,17 @@ _BACKEND_NAME_DISALLOWED = re.compile(r"[^a-zA-Z0-9 _-]+")
 _BACKEND_NAME_SPACES = re.compile(r"\s+")
 
 
+_REDIRECT_REFUSED_TEXT = "Backend redirect refused"
+
+
+def _http_error_text(response: Any) -> str:
+    """Error text for a failed POST; a 3xx never reads or reflects the body."""
+    status = int(response.status_code)
+    if 300 <= status < 400:
+        return _REDIRECT_REFUSED_TEXT
+    return safe_http_error_summary(status, response.text)
+
+
 def build_experiment_url(
     base_url: str,
     experiment_id: str,
@@ -1552,9 +1563,7 @@ class SyncManager:
             if response.status_code not in (200, 201):
                 return {
                     "success": False,
-                    "error": safe_http_error_summary(
-                        response.status_code, response.text
-                    ),
+                    "error": _http_error_text(response),
                 }
             payload = self._response_json(response)
             if not isinstance(payload, Mapping):
@@ -1668,7 +1677,7 @@ class SyncManager:
         if response.status_code not in (200, 201):
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _http_error_text(response),
             }
         payload = self._response_json(response)
         if not isinstance(payload, Mapping):
@@ -1768,9 +1777,7 @@ class SyncManager:
                 )
                 continue
 
-            errors.append(
-                f"trial {ordinal}: {safe_http_error_summary(response.status_code, response.text)}"
-            )
+            errors.append(f"trial {ordinal}: {_http_error_text(response)}")
 
         return {
             "success": not errors,
@@ -1865,7 +1872,7 @@ class SyncManager:
                 return {"success": True, "classification": "completed"}
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _http_error_text(response),
             }
         except Exception as e:
             return {"success": False, "error": str(e)}

@@ -2228,6 +2228,10 @@ class AuthManager:
             ) as response:
                 if response.status == 200:
                     return cast(dict[str, Any], await response.json())
+                if 300 <= response.status < 400:
+                    # Fixed failure before any body read: a failing or hostile
+                    # redirect body must not change the outcome.
+                    raise RuntimeError("OAuth2 flow refused an HTTP redirect")
                 await response.text()  # drain body; do not propagate upstream content
                 raise RuntimeError(f"OAuth2 flow failed with HTTP {response.status}")
 
