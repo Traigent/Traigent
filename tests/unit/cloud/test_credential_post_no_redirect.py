@@ -43,7 +43,9 @@ SECRET = "sekret-value-do-not-leak"  # pragma: allowlist secret
 class _Loopback:
     """A loopback server recording every request path it receives."""
 
-    def __init__(self, respond: Any, truncate_body: bool = False) -> None:
+    def __init__(
+        self, respond: Any, truncate_body: bool | tuple[str, ...] = False
+    ) -> None:
         self.hits: list[str] = []
         outer = self
 
@@ -57,7 +59,9 @@ class _Loopback:
                 self.send_response(status)
                 for k, v in headers.items():
                     self.send_header(k, v)
-                if truncate_body:
+                if truncate_body is True or (
+                    truncate_body and self.path.endswith(truncate_body)
+                ):
                     # Promise more bytes than are sent, then drop the connection.
                     self.send_header("Content-Length", "1000")
                     self.end_headers()
@@ -423,6 +427,13 @@ class _FakeResponse:
             raise RuntimeError("truncated body")
         return json.dumps(self._payload)
 
+    @property
+    def content(self) -> bytes:
+        return self.text.encode()
+
+    def close(self) -> None:
+        pass
+
     def json(self) -> Any:
         return self._payload
 
@@ -468,6 +479,35 @@ async def test_oauth2_redirect_with_failing_body_is_a_fixed_failure(target, stat
             await auth._oauth2_client_credentials_flow(creds)
         assert str(err.value) == "OAuth2 flow refused an HTTP redirect"
         assert len(origin.hits) == 1
+        assert target.hits == []
+    finally:
+        origin.close()
+
+
+@pytest.mark.parametrize("status", [302, 307])
+@pytest.mark.parametrize("site", SYNC_SITES)
+def test_sync_redirect_with_truncated_body_returns_the_fixed_text(
+    target, tmp_path, site, status
+):
+    """Real server: 302 promising 1000 bytes, sending 1, then closing."""
+    suffix = {
+        "create": "/sessions",
+        "next_trial": "/next-trial",
+        "results": "/results",
+        "finalize": "/finalize",
+    }[site]
+
+    def respond(path: str) -> tuple[int, dict[str, str], bytes]:
+        if site == "results" and path.endswith("/next-trial"):
+            return 200, {"Content-Type": "application/json"}, _NEXT
+        return status, {"Location": f"{target.url}/stolen"}, b""
+
+    origin = _Loopback(respond, truncate_body=(suffix,))
+    try:
+        manager = _sync_manager(origin.url, tmp_path)
+        expected = "trial 1: " if site == "results" else ""
+        assert _run_sync_site(manager, site) == expected + "Backend redirect refused"
+        assert origin.hits[-1].endswith(suffix)
         assert target.hits == []
     finally:
         origin.close()

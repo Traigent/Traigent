@@ -1553,11 +1553,10 @@ class SyncManager:
                 session_create,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions",
                 json=session_create,
                 timeout=self._request_timeout,
-                allow_redirects=False,
                 **self._project_request_kwargs(),
             )
             if response.status_code not in (200, 201):
@@ -1660,7 +1659,7 @@ class SyncManager:
         """
         self._raise_if_backend_egress_disabled("sync next trial")
         try:
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/next-trial",
                 json=oo_egress.project_for_send(
                     oo_egress.PHASE_NEXT_TRIAL,
@@ -1669,7 +1668,6 @@ class SyncManager:
                     session_id=session_id,
                 ),
                 timeout=self._request_timeout,
-                allow_redirects=False,
                 **self._project_request_kwargs(),
             )
         except Exception as exc:
@@ -1759,11 +1757,10 @@ class SyncManager:
                     explicit=self._optimization_only_policy(),
                     session_id=session_id,
                 )
-                response = self._session.post(
+                response = self._post_no_redirect(
                     f"{self.base_url}/sessions/{session_id}/results",
                     json=result_payload,
                     timeout=self._request_timeout,
-                    allow_redirects=False,
                     **self._project_request_kwargs(),
                 )
             except Exception as exc:
@@ -1861,11 +1858,10 @@ class SyncManager:
                 finalize_body,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/finalize",
                 json=finalize_body,
                 timeout=self._request_timeout,
-                allow_redirects=False,
                 **self._project_request_kwargs(),
             )
             if response.status_code in (200, 201):
@@ -1876,6 +1872,25 @@ class SyncManager:
             }
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    def _post_no_redirect(self, url: str, **kwargs: Any) -> requests.Response:
+        """POST that never follows a redirect and never reads a 3xx body.
+
+        ``stream=True`` keeps ``requests`` from reading the body inside ``post()``
+        (a truncated body would otherwise raise library text from there). A 3xx
+        is closed unread; any other response is read in full here, as before, so
+        its connection is released.
+        """
+        response = self._session.post(url, allow_redirects=False, stream=True, **kwargs)
+        if 300 <= int(response.status_code) < 400:
+            response.close()
+        else:
+            try:
+                response.content  # noqa: B018 - read fully; releases the connection
+            except BaseException:
+                response.close()
+                raise
+        return response
 
     @staticmethod
     def _response_json(response: requests.Response) -> Any:
