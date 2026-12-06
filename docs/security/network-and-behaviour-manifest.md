@@ -106,7 +106,7 @@ own audit.
 |---|---|---|
 | `./.traigent/optimization_logs/…` (cwd) | Run logs: `.json`, `.jsonl`, `.txt`, a `.gitignore`; atomic `*.json.tmp` + rename | `traigent/utils/optimization_logger.py:507,642,665-667,681,870` |
 | `~/.traigent/` | Usage records and local session storage, atomic write + rename | `traigent/cloud/billing.py:212`, `traigent/storage/local_storage.py:256,944`, `traigent/utils/secure_path.py:212` |
-| `local_storage_path` (per function), else `TRAIGENT_RESULTS_FOLDER`, else `~/.traigent/` | `incentive_state.json` (hint counters, kept locally; nothing is sent). Not written or updated when `TRAIGENT_DISABLE_HINTS` is `1`, `true`, `yes` or `on` (case-insensitive, surrounding spaces ignored); any other value, including `0` and `false`, leaves hints on | `traigent/utils/incentives.py` |
+| `local_storage_path` (per function), else `TRAIGENT_RESULTS_FOLDER`, else `~/.traigent/` | The upgrade-hint path writes two files here, kept locally; nothing is sent: `incentive_state.json` (hint counters) and `cache/session_summary_index.json` (session summary index). `TRAIGENT_DISABLE_HINTS` set to `1`, `true`, `yes` or `on` (case-insensitive, surrounding spaces ignored) stops both. Any other value, including `0` and `false`, or no value, leaves both written after a local run. `traigent local list` and `traigent local show` write no new files | `traigent/utils/incentives.py`, `traigent/storage/local_storage.py` |
 | System temp dir | A lock/staging dir created through `huggingface_hub`'s `filelock` when counting Llama tokens, also with `HF_HUB_OFFLINE=1` | via `traigent/utils/cost_calculator.py:397` |
 | `site-packages/…/__pycache__` | Ordinary Python bytecode cache on first import | the import system |
 

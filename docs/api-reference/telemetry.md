@@ -279,7 +279,7 @@ calling telemetry local-only, so the file gave two answers and a reader could
 pick either. Both are rewritten here and below, scoped by path, because the path
 is what decides whether Traigent receives anything at all.
 
-**No-egress runs** (`offline=True`): while the run is in flight, the SDK checks the offline scope at send time and does not send new sessions, trials or analytics. A request from another, connected run that already passed its send-time check before the offline scope began is not cancelled and may still reach the backend. The scope ends with the run, so set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. Everything above
+**No-egress runs** (`offline=True`): while the run is in flight, the SDK checks the offline scope at send time and does not send new sessions or trials. A request from another, connected run that already passed its send-time check before the offline scope began is not cancelled and may still reach the backend. The scope ends with the run, so set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. Everything above
 is written to your disk and used by your own run. There is nothing here for
 Traigent to use. `TRAIGENT_DISABLE_TELEMETRY=true` is a different lever, with the
 narrower scope listed under *Complete Opt-Out*: it does not stop portal-backed
@@ -327,9 +327,15 @@ paraphrase it.
 
 **No-egress runs**:
 - All data is stored **locally** on your machine
-- Data is kept in `~/.traigent/`, your specified `local_storage_path`, or `TRAIGENT_RESULTS_FOLDER`;
-  that includes `incentive_state.json` (hint counters), the only analytics-related file the SDK writes.
-  `TRAIGENT_DISABLE_HINTS` set to `1`, `true`, `yes` or `on` (case-insensitive, surrounding spaces ignored); any other value, including `0` and `false`, leaves hints on stops it from being written or updated
+- Data is kept in `~/.traigent/`, your specified `local_storage_path`, or `TRAIGENT_RESULTS_FOLDER`.
+  A measured local run writes only under that folder; nothing is written under your home directory
+  when the folder is set. The folder holds the run's own results (sessions, experiments,
+  trials and `index.json`), and the upgrade-hint path adds two files to it:
+  `incentive_state.json` (hint counters) and `cache/session_summary_index.json` (a session
+  summary index). Setting `TRAIGENT_DISABLE_HINTS` to `1`, `true`, `yes` or `on`
+  (case-insensitive, surrounding spaces ignored) stops the hint path, so neither of those two
+  files is written. Any other value, including `0` and `false`, or leaving it unset, keeps the
+  hint path on and both files are written
 - You control retention - delete files as needed
 - No data is sent to the Traigent backend
 
@@ -373,13 +379,17 @@ The SDK no longer sends usage analytics. A run end, the upgrade hint and
 `traigent local show` / `traigent local list` send no usage statistics to the
 Traigent backend, and a run never waits on analytics.
 
-One local file is still written on your machine in local mode, to drive the
-local upgrade hints. Nothing in it is sent anywhere.
+The upgrade hint still runs locally after a local-mode run, and it writes two files in
+your results folder. Nothing in either file is sent anywhere.
 
-- `incentive_state.json` (session and trial totals, hints shown, achievements).
-  It is written after every local-mode run. `TRAIGENT_DISABLE_HINTS` set to
-  `1`, `true`, `yes` or `on` (case-insensitive, surrounding spaces ignored); any other value, including `0` and `false`, leaves hints on stops it: with such a value the file is not
-  created or updated.
+- `incentive_state.json`: session and trial totals, hints shown, achievements.
+- `cache/session_summary_index.json`: an index of your local session summaries, refreshed
+  when the hint looks at your sessions.
+
+`TRAIGENT_DISABLE_HINTS` set to `1`, `true`, `yes` or `on` (case-insensitive, surrounding
+spaces ignored) stops the hint path, so neither file is created or updated. Any other value,
+including `0` and `false`, or no value at all, leaves the hint path on and both files are
+written. `traigent local list` and `traigent local show` write no new files.
 
 No anonymous id file is written, and there is no `TraigentConfig` setting that
 turns usage analytics on or off, because the SDK sends none.

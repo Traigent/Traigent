@@ -1,7 +1,9 @@
 """#3372: no SDK path sends usage analytics, and a run never waits on analytics.
 
 Each former send path is exercised on its own against a transport spy, then
-checked without sleeping: no new asyncio task, no new thread, zero sends:
+checked without sleeping: no thread ever started (even a short-lived one that has
+exited by assertion time), nothing queued on the event loop (``call_soon`` /
+``call_later`` / ``call_at``), no new asyncio task, zero sends:
 
 * the orchestrator finalizer (``_finalize_optimization``),
 * the run-end hint (``show_upgrade_hint`` / ``IncentiveManager.update_usage_stats``),
@@ -18,7 +20,6 @@ import asyncio
 import logging
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -88,24 +89,52 @@ def _config(tmp_path) -> TraigentConfig:
     )
 
 
-class _Baseline:
-    """Tasks and threads alive before a former send path runs."""
+_REAL_THREAD_START = threading.Thread.start
 
-    def __init__(self) -> None:
+
+class _Baseline:
+    """Tasks alive before a former send path runs, plus start/queue recorders.
+
+    ``Thread.start`` and the running loop's ``call_soon`` / ``call_later`` /
+    ``call_at`` are wrapped so a thread that starts and finishes inside the path,
+    or a callback queued for later, is still seen at assertion time.
+    """
+
+    def __init__(self, monkeypatch) -> None:
         self.tasks = set(asyncio.all_tasks())
-        self.threads = set(threading.enumerate())
+        self.thread_starts: list[str] = []
+        self.loop_calls: list[str] = []
+        starts = self.thread_starts
+
+        def recording_start(thread: threading.Thread) -> None:
+            if not getattr(thread, "_3372_helper", False):
+                starts.append(thread.name)
+            _REAL_THREAD_START(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", recording_start)
+        loop = asyncio.get_running_loop()
+        calls = self.loop_calls
+        for name in ("call_soon", "call_later", "call_at"):
+            real = getattr(loop, name)
+
+            def recording(*a: Any, _real=real, _name=name, **k: Any):
+                calls.append(_name)
+                return _real(*a, **k)
+
+            monkeypatch.setattr(loop, name, recording)
 
 
 def _assert_no_send(baseline: _Baseline, caplog) -> None:
     """Deterministic zero-send check: nothing may be scheduled or spawned.
 
     No sleeps: a send that would only reach the spy later has to be carried by a
-    new asyncio task or a new thread, and either one fails here immediately.
+    new asyncio task, a queued loop callback or a thread start, and each one is
+    recorded and fails here immediately, even if it has already finished.
     """
     leftover_tasks = set(asyncio.all_tasks()) - baseline.tasks
     assert leftover_tasks == set(), f"pending tasks left behind: {leftover_tasks}"
-    extra_threads = set(threading.enumerate()) - baseline.threads
-    assert extra_threads == set(), f"threads started: {extra_threads}"
+    assert baseline.thread_starts == [], f"threads started: {baseline.thread_starts}"
+    assert baseline.loop_calls == [], f"loop callbacks queued: {baseline.loop_calls}"
     assert _Spy.calls == []
     text = "\n".join(r.getMessage().lower() for r in caplog.records)
     assert "analytics submitted" not in text
@@ -120,6 +149,7 @@ def _call_in_joined_thread(fn, *args):
         out["value"] = fn(*args)
 
     thread = threading.Thread(target=target)
+    thread._3372_helper = True  # type: ignore[attr-defined]
     thread.start()
     thread.join(timeout=30)
     assert not thread.is_alive()
@@ -143,36 +173,52 @@ async def test_finalizer_sends_nothing_and_schedules_nothing(
     orchestrator = _egress_orchestrator(
         _RecordingBackend(), _TraceTracker(), [], execution_mode="local"
     )
-    baseline = _Baseline()
+    baseline = _Baseline(monkeypatch)
     started = asyncio.get_running_loop().time()
-    await asyncio.wait_for(
-        orchestrator._finalize_optimization(result, "session-3372", None), timeout=5
-    )
+    # No timeout wrapper: asyncio.timeout/wait_for would queue loop callbacks of their own.
+    await orchestrator._finalize_optimization(result, "session-3372", None)
     assert asyncio.get_running_loop().time() - started < 5
     _assert_no_send(baseline, caplog)
 
 
 @pytest.mark.asyncio
-async def test_run_end_hint_update_usage_stats_sends_nothing(transport, caplog):
+async def test_run_end_hint_update_usage_stats_sends_nothing(
+    transport, monkeypatch, caplog
+):
     from traigent.utils.incentives import IncentiveManager
 
     caplog.set_level(logging.DEBUG)
     manager = IncentiveManager(_config(transport))
-    baseline = _Baseline()
+    baseline = _Baseline(monkeypatch)
     manager.update_usage_stats()
     _assert_no_send(baseline, caplog)
 
 
 @pytest.mark.asyncio
-async def test_run_end_show_upgrade_hint_sends_nothing(transport, caplog):
+async def test_run_end_show_upgrade_hint_sends_nothing(transport, monkeypatch, caplog):
     from traigent.utils.incentives import show_upgrade_hint
 
     caplog.set_level(logging.DEBUG)
-    baseline = _Baseline()
+    baseline = _Baseline(monkeypatch)
     show_upgrade_hint(
         "session_complete", config=_config(transport), trial_count=3, best_score=0.5
     )
     _assert_no_send(baseline, caplog)
+
+
+def _completed_session(storage_root: Path) -> str:
+    """A real, completed, due session: the old collector would have sent for it."""
+    from traigent.storage.local_storage import LocalStorageManager
+
+    storage = LocalStorageManager(str(storage_root))
+    session_id = storage.create_session(
+        "fn_3372", optimization_config={"max_trials": 2}, metadata={}
+    )
+    storage.add_trial_result(session_id, {"m": "a"}, 0.4)
+    storage.add_trial_result(session_id, {"m": "b"}, 0.5)
+    storage.finalize_session(session_id, "completed")
+    assert not (storage_root / ".last_analytics").exists()  # submission is due
+    return session_id
 
 
 @pytest.mark.asyncio
@@ -180,25 +226,17 @@ async def test_local_show_sends_nothing(transport, monkeypatch, caplog):
     from traigent.cli import local_commands
 
     config = _config(transport)
-    session = SimpleNamespace(
-        function_name="fn",
-        status="completed",
-        completed_trials=3,
-        best_score=0.5,
-        best_config={"m": "a"},
-    )
+    session_id = _completed_session(transport / "store")
     monkeypatch.setattr(
         local_commands.TraigentConfig, "from_environment", staticmethod(lambda: config)
     )
-    monkeypatch.setattr(
-        local_commands.LocalStorageManager, "load_session", lambda self, sid: session
-    )
     caplog.set_level(logging.DEBUG)
-    baseline = _Baseline()
+    baseline = _Baseline(monkeypatch)
     result = _call_in_joined_thread(
-        CliRunner().invoke, local_commands.show_session, ["s0"]
+        CliRunner().invoke, local_commands.show_session, [session_id]
     )
     assert result.exit_code == 0, result.output
+    assert "Status: completed" in result.output
     _assert_no_send(baseline, caplog)
 
 
@@ -207,18 +245,17 @@ async def test_local_list_sends_nothing(transport, monkeypatch, caplog):
     from traigent.cli import local_commands
 
     config = _config(transport)
+    session_id = _completed_session(transport / "store")
     monkeypatch.setattr(
         local_commands.TraigentConfig, "from_environment", staticmethod(lambda: config)
     )
-    monkeypatch.setattr(
-        local_commands.LocalStorageManager,
-        "list_sessions",
-        lambda self, status=None: [SimpleNamespace(completed_trials=1)],
-    )
-    monkeypatch.setattr(local_commands, "_echo_sessions_table", lambda *a: None)
     caplog.set_level(logging.DEBUG)
-    baseline = _Baseline()
-    _call_in_joined_thread(local_commands.list_sessions.callback, None, 10, "table")
+    baseline = _Baseline(monkeypatch)
+    result = _call_in_joined_thread(
+        CliRunner().invoke, local_commands.list_sessions, []
+    )
+    assert result.exit_code == 0, result.output
+    assert session_id in result.output
     _assert_no_send(baseline, caplog)
 
 
