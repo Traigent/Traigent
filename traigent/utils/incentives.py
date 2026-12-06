@@ -16,7 +16,6 @@ from ..config.types import TraigentConfig
 from ..storage.local_storage import LocalStorageManager
 from ..utils.logging import get_logger
 from .env_config import is_mock_llm
-from .local_analytics import LocalAnalytics
 
 logger = get_logger(__name__)
 
@@ -50,11 +49,6 @@ class IncentiveManager:
         self.storage = LocalStorageManager(storage_path_str)
         self._state_file = Path(storage_path_str) / "incentive_state.json"
         self._state: dict[str, Any] = self._load_state()
-
-        # Local statistics for the upgrade hints (never sent anywhere)
-        self.analytics: LocalAnalytics | None = (
-            LocalAnalytics(config) if config.enable_usage_analytics else None
-        )
 
         # Save initial state if file doesn't exist
         if not self._state_file.exists():
@@ -285,17 +279,6 @@ class IncentiveManager:
         completed_count = int(self._state.get("completed_sessions", 0) or 0)
         total_trials = int(self._state.get("total_trials", 0) or 0)
 
-        # Get enhanced analytics data if available
-        if self.analytics:
-            try:
-                analytics_data = self.analytics.get_cloud_incentive_data()
-                if analytics_data:
-                    # Return analytics-enhanced value proposition
-                    return analytics_data
-            except Exception as e:
-                logger.debug(f"Failed to get analytics-enhanced value proposition: {e}")
-
-        # Fallback to basic value proposition calculation
         avg_trials_per_session = total_trials / max(completed_count, 1)
         estimated_time_saved_hours = (
             completed_count * 0.5

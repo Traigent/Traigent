@@ -168,7 +168,7 @@ def _egress_orchestrator(
     from traigent.evaluators.base import BaseEvaluator  # noqa: F401
     from traigent.optimizers.base import BaseOptimizer  # noqa: F401
 
-    config = TraigentConfig(enable_usage_analytics=True)
+    config = TraigentConfig()
     config.offline = False
     config.no_egress = False
     config.execution_mode = execution_mode

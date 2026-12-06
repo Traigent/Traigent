@@ -818,12 +818,6 @@ class TraigentConfig:
     # explicit bool overrides it. Never serialized by to_dict().
     content_identity: bool | None = None
 
-    # Analytics and telemetry settings
-    enable_usage_analytics: bool = (
-        True  # Local usage statistics for upgrade hints only; nothing is sent
-    )
-    anonymous_user_id: str | None = None  # Anonymous identifier (auto-generated)
-
     # Execution-policy runtime state. These fields are intentionally omitted
     # from to_dict()/from_dict() so persisted user config does not capture
     # run-specific provenance or no-egress decisions.
@@ -1186,8 +1180,6 @@ class TraigentConfig:
             value = self._coerce_flag_assignment(key, value, warn_legacy_assignment)
         elif key == "comparability_mode":
             value = _coerce_comparability_mode(value)
-        elif key == "enable_usage_analytics":
-            value = bool(value)
 
         return value
 

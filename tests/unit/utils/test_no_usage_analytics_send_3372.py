@@ -1,21 +1,20 @@
 """#3372: no SDK path sends usage analytics, and a run never waits on analytics.
 
-Each former send path is exercised on its own, with usage analytics enabled, due
-stats seeded and scheduled work drained, against a transport spy:
+Each former send path is exercised on its own against a transport spy, then
+checked without sleeping: no new asyncio task, no new thread, zero sends:
 
 * the orchestrator finalizer (``_finalize_optimization``),
 * the run-end hint (``show_upgrade_hint`` / ``IncentiveManager.update_usage_stats``),
 * ``traigent local show`` and ``traigent local list``.
 
-A static check pins that nothing in the package calls a usage-analytics submit
-function and that ``LocalAnalytics`` has no network-capable code left.
+Static checks pin that the removed local-analytics code, its anonymous id and the
+``enable_usage_analytics`` setting no longer exist anywhere in the package.
 """
 
 from __future__ import annotations
 
 import ast
 import asyncio
-import inspect
 import logging
 import threading
 from pathlib import Path
@@ -27,11 +26,8 @@ from click.testing import CliRunner
 
 import traigent
 from traigent.config.types import ExecutionMode, TraigentConfig
-from traigent.utils import local_analytics
-from traigent.utils.local_analytics import LocalAnalytics
 
 KEY = "tg_" + "k" * 61  # synthetic
-SEEDED_STATS = {"total_sessions": 3, "total_trials": 9, "sdk_version": "x"}
 
 
 class _Spy:
@@ -82,45 +78,56 @@ def transport(monkeypatch, tmp_path):
         "traigent.config.backend_config.BackendConfig.get_api_key",
         staticmethod(lambda: KEY),
     )
-    # Due, non-empty stats: the old send would have fired.
-    monkeypatch.setattr(
-        LocalAnalytics, "collect_usage_stats", lambda self: dict(SEEDED_STATS)
-    )
     return tmp_path
 
 
 def _config(tmp_path) -> TraigentConfig:
-    config = TraigentConfig(
+    return TraigentConfig(
         execution_mode=ExecutionMode.LOCAL.value,
         local_storage_path=str(tmp_path / "store"),
-        enable_usage_analytics=True,
     )
-    assert config.enable_usage_analytics is True
-    return config
 
 
-async def _drain() -> None:
-    """Let scheduled tasks and daemon threads finish before asserting zero sends."""
-    for _ in range(3):
-        await asyncio.sleep(0.2)
-        current = asyncio.current_task()
-        pending = [t for t in asyncio.all_tasks() if t is not current]
-        if pending:
-            await asyncio.wait(pending, timeout=1.0)
-    for thread in threading.enumerate():
-        if thread is not threading.main_thread() and thread.daemon:
-            thread.join(timeout=1.0)
+class _Baseline:
+    """Tasks and threads alive before a former send path runs."""
+
+    def __init__(self) -> None:
+        self.tasks = set(asyncio.all_tasks())
+        self.threads = set(threading.enumerate())
 
 
-def _assert_no_send(caplog) -> None:
+def _assert_no_send(baseline: _Baseline, caplog) -> None:
+    """Deterministic zero-send check: nothing may be scheduled or spawned.
+
+    No sleeps: a send that would only reach the spy later has to be carried by a
+    new asyncio task or a new thread, and either one fails here immediately.
+    """
+    leftover_tasks = set(asyncio.all_tasks()) - baseline.tasks
+    assert leftover_tasks == set(), f"pending tasks left behind: {leftover_tasks}"
+    extra_threads = set(threading.enumerate()) - baseline.threads
+    assert extra_threads == set(), f"threads started: {extra_threads}"
     assert _Spy.calls == []
     text = "\n".join(r.getMessage().lower() for r in caplog.records)
     assert "analytics submitted" not in text
     assert "analytics submission" not in text
 
 
+def _call_in_joined_thread(fn, *args):
+    """Run a sync callable (which may use its own event loop) and join it."""
+    out: dict[str, Any] = {}
+
+    def target() -> None:
+        out["value"] = fn(*args)
+
+    thread = threading.Thread(target=target)
+    thread.start()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    return out.get("value")
+
+
 @pytest.mark.asyncio
-async def test_finalizer_sends_nothing_and_never_builds_analytics(
+async def test_finalizer_sends_nothing_and_schedules_nothing(
     transport, monkeypatch, caplog
 ):
     from tests.unit.core.test_example_consistency_egress import (
@@ -131,28 +138,18 @@ async def test_finalizer_sends_nothing_and_never_builds_analytics(
         _TraceTracker,
     )
 
-    built: list[str] = []
-    real_init = LocalAnalytics.__init__
-
-    def blocked_init(self, *a: Any, **k: Any) -> None:
-        built.append("built")
-        raise AssertionError("finalizer must not construct LocalAnalytics")
-
-    monkeypatch.setattr(LocalAnalytics, "__init__", blocked_init)
     caplog.set_level(logging.DEBUG)
     result = await _run(5, _SCRIPT)
     orchestrator = _egress_orchestrator(
         _RecordingBackend(), _TraceTracker(), [], execution_mode="local"
     )
+    baseline = _Baseline()
     started = asyncio.get_running_loop().time()
     await asyncio.wait_for(
         orchestrator._finalize_optimization(result, "session-3372", None), timeout=5
     )
     assert asyncio.get_running_loop().time() - started < 5
-    await _drain()
-    monkeypatch.setattr(LocalAnalytics, "__init__", real_init)
-    assert built == []
-    _assert_no_send(caplog)
+    _assert_no_send(baseline, caplog)
 
 
 @pytest.mark.asyncio
@@ -161,9 +158,9 @@ async def test_run_end_hint_update_usage_stats_sends_nothing(transport, caplog):
 
     caplog.set_level(logging.DEBUG)
     manager = IncentiveManager(_config(transport))
+    baseline = _Baseline()
     manager.update_usage_stats()
-    await _drain()
-    _assert_no_send(caplog)
+    _assert_no_send(baseline, caplog)
 
 
 @pytest.mark.asyncio
@@ -171,11 +168,11 @@ async def test_run_end_show_upgrade_hint_sends_nothing(transport, caplog):
     from traigent.utils.incentives import show_upgrade_hint
 
     caplog.set_level(logging.DEBUG)
+    baseline = _Baseline()
     show_upgrade_hint(
         "session_complete", config=_config(transport), trial_count=3, best_score=0.5
     )
-    await _drain()
-    _assert_no_send(caplog)
+    _assert_no_send(baseline, caplog)
 
 
 @pytest.mark.asyncio
@@ -197,12 +194,12 @@ async def test_local_show_sends_nothing(transport, monkeypatch, caplog):
         local_commands.LocalStorageManager, "load_session", lambda self, sid: session
     )
     caplog.set_level(logging.DEBUG)
-    result = await asyncio.to_thread(
+    baseline = _Baseline()
+    result = _call_in_joined_thread(
         CliRunner().invoke, local_commands.show_session, ["s0"]
     )
     assert result.exit_code == 0, result.output
-    await _drain()
-    _assert_no_send(caplog)
+    _assert_no_send(baseline, caplog)
 
 
 @pytest.mark.asyncio
@@ -220,50 +217,60 @@ async def test_local_list_sends_nothing(transport, monkeypatch, caplog):
     )
     monkeypatch.setattr(local_commands, "_echo_sessions_table", lambda *a: None)
     caplog.set_level(logging.DEBUG)
-    await asyncio.to_thread(local_commands.list_sessions.callback, None, 10, "table")
-    await _drain()
-    _assert_no_send(caplog)
+    baseline = _Baseline()
+    _call_in_joined_thread(local_commands.list_sessions.callback, None, 10, "table")
+    _assert_no_send(baseline, caplog)
 
 
 # ---- static pins -----------------------------------------------------------
 
 _PACKAGE = Path(traigent.__file__).resolve().parent
-_FORBIDDEN_CALLS = {"submit_usage_stats", "collect_and_submit_analytics"}
+_FORBIDDEN_NAMES = {
+    "submit_usage_stats",
+    "collect_and_submit_analytics",
+    "_submit_usage_analytics",
+    "LocalAnalytics",
+    "get_enhanced_cloud_incentives",
+    "collect_usage_stats",
+    "get_cloud_incentive_data",
+}
 
 
-def test_no_module_calls_a_usage_analytics_submit_function():
+def _names_in(tree: ast.AST) -> list[tuple[int, str]]:
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+            found.append((node.lineno, name or ""))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            found.append((node.lineno, node.name))
+        elif isinstance(node, ast.ImportFrom):
+            found.append((node.lineno, node.module or ""))
+            found.extend((node.lineno, a.name) for a in node.names)
+        elif isinstance(node, ast.Import):
+            found.extend((node.lineno, a.name) for a in node.names)
+    return found
+
+
+def test_no_module_references_a_removed_usage_analytics_name():
     offenders = []
     for path in _PACKAGE.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            name = None
-            if isinstance(node, ast.Call):
-                fn = node.func
-                name = (
-                    fn.attr
-                    if isinstance(fn, ast.Attribute)
-                    else getattr(fn, "id", None)
-                )
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                name = node.name
-            if name in _FORBIDDEN_CALLS | {"_submit_usage_analytics"}:
-                offenders.append(f"{path.relative_to(_PACKAGE)}:{node.lineno}:{name}")
+        for lineno, name in _names_in(tree):
+            if name in _FORBIDDEN_NAMES or name.endswith("local_analytics"):
+                offenders.append(f"{path.relative_to(_PACKAGE)}:{lineno}:{name}")
     assert offenders == []
 
 
-def test_local_analytics_has_no_network_capable_code():
-    assert not [
-        name
-        for name, member in inspect.getmembers(LocalAnalytics)
-        if inspect.iscoroutinefunction(member) or "submit" in name.lower()
-    ]
-    tree = ast.parse(Path(local_analytics.__file__).read_text(encoding="utf-8"))
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.update(a.name for a in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            imported.add(node.module or "")
-            imported.update(a.name for a in node.names)
-    banned = ("asyncio", "threading", "aiohttp", "requests", "httpx", "backend_client")
-    assert [i for i in imported if any(b in i for b in banned)] == []
+def test_local_analytics_module_and_ids_are_gone():
+    assert not (_PACKAGE / "utils" / "local_analytics.py").exists()
+    offenders = []
+    for path in _PACKAGE.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        for token in ("anonymous_user_id", ".analytics_id", "enable_usage_analytics"):
+            if token in text:
+                offenders.append(f"{path.relative_to(_PACKAGE)}:{token}")
+    assert offenders == []
+    assert not hasattr(TraigentConfig(), "enable_usage_analytics")
+    assert not hasattr(TraigentConfig(), "anonymous_user_id")

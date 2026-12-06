@@ -2763,7 +2763,6 @@ _EXISTING_HANDOFFS = {
         "_cached_result_in_session/get _cached_result_in_session/get "
         "_session_dataset_name/get _session_dataset_name/get"
     ),
-    "utils/local_analytics.py": "_average_config_space_size/get",
     "utils/optimization_analyzer.py": (
         "_append_index_session/get _append_index_session/get _append_index_session/get "
         "_append_index_session/get get_run_summary/get get_run_summary/get "

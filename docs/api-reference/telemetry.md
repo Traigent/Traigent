@@ -328,8 +328,8 @@ paraphrase it.
 **No-egress runs**:
 - All data is stored **locally** on your machine
 - Data is kept in `~/.traigent/`, your specified `local_storage_path`, or `TRAIGENT_RESULTS_FOLDER`;
-  that includes `incentive_state.json` (hint counters) and `.analytics_id` (anonymous id; not created when `enable_usage_analytics=False`).
-  `TRAIGENT_DISABLE_HINTS=1` writes no `incentive_state.json` at all (and skips the hint-path usage-stats update)
+  that includes `incentive_state.json` (hint counters), the only analytics-related file the SDK writes.
+  `TRAIGENT_DISABLE_HINTS` set to `1`, `true`, `yes` or `on` (case-insensitive, surrounding spaces ignored); any other value, including `0` and `false`, leaves hints on stops it from being written or updated
 - You control retention - delete files as needed
 - No data is sent to the Traigent backend
 
@@ -373,21 +373,16 @@ The SDK no longer sends usage analytics. A run end, the upgrade hint and
 `traigent local show` / `traigent local list` send no usage statistics to the
 Traigent backend, and a run never waits on analytics.
 
-Two local files are still written on your machine in local mode, to drive the
-local upgrade hints. Nothing in either is sent anywhere.
+One local file is still written on your machine in local mode, to drive the
+local upgrade hints. Nothing in it is sent anywhere.
 
 - `incentive_state.json` (session and trial totals, hints shown, achievements).
-  It is written after every local-mode run, whatever `enable_usage_analytics` is.
-  Only `TRAIGENT_DISABLE_HINTS=1` stops it: with that set, the file is not
+  It is written after every local-mode run. `TRAIGENT_DISABLE_HINTS` set to
+  `1`, `true`, `yes` or `on` (case-insensitive, surrounding spaces ignored); any other value, including `0` and `false`, leaves hints on stops it: with such a value the file is not
   created or updated.
-- `.analytics_id` (an anonymous random id). `TraigentConfig(enable_usage_analytics=False)`
-  stops the local statistics helper from being created, so this file is not
-  created by it and the extra statistics-based hint text is skipped. It does
-  not stop `incentive_state.json`. An `.analytics_id` that already exists is
-  left in place; delete it yourself if you want it gone.
 
-`TraigentConfig(enable_usage_analytics=False)` therefore does not turn off all
-local counters; to write no hint state at all, set `TRAIGENT_DISABLE_HINTS=1`.
+No anonymous id file is written, and there is no `TraigentConfig` setting that
+turns usage analytics on or off, because the SDK sends none.
 
 ### Accepted Values
 
@@ -449,7 +444,7 @@ During a run with `offline=True`, data is stored locally:
 └── .locks/
 ```
 
-`incentive_state.json` and `.analytics_id` are written next to `sessions/`, in the same
+`incentive_state.json` is written next to `sessions/`, in the same
 folder. You can customize the storage location:
 
 ```python

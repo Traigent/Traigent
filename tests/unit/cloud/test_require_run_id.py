@@ -20,10 +20,10 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
+import traigent.cloud.client as _client_module
 from traigent.api.types import OptimizationStatus
 from traigent.cloud.api_operations import ApiOperations
 from traigent.cloud.backend_client import BackendIntegratedClient
-import traigent.cloud.client as _client_module
 from traigent.cloud.session_types import (
     SessionCreationFailureReason,
     SessionCreationResult,
@@ -234,7 +234,8 @@ class TestFinalizeSessionAddressed:
     def client(self) -> BackendIntegratedClient:
         with patch("traigent.cloud.backend_client.AIOHTTP_AVAILABLE", True):
             client = BackendIntegratedClient(
-                api_key="test-api-key", base_url="http://localhost:5000"
+                api_key="test-api-key",  # pragma: allowlist secret
+                base_url="http://localhost:5000",
             )
             client.auth_manager = Mock()
             client.auth_manager.augment_headers = AsyncMock(
@@ -608,7 +609,7 @@ class TestRequireRunIdBackendSessionManager:
     def test_offline_no_egress_raises_without_creating_local_session(self) -> None:
         """A no-egress/offline run never contacts the backend and can never
         mint a run id -- fail closed before any local session is created."""
-        config = TraigentConfig(no_egress=True, enable_usage_analytics=False)
+        config = TraigentConfig(no_egress=True)
         manager = _make_manager(None, config, require_run_id=True)
         func, descriptor = _make_descriptor()
 
@@ -790,7 +791,7 @@ class TestRequireRunIdOrchestratorEndToEnd:
         client.get_session_mapping = Mock(return_value=None)
         orchestrator, evaluator = self._build(
             client,
-            TraigentConfig(enable_usage_analytics=False),
+            TraigentConfig(),
             require_run_id=True,
         )
 
@@ -809,9 +810,7 @@ class TestRequireRunIdOrchestratorEndToEnd:
             return_value=SessionCreationResult.connected(session_id="sess-e2e-2")
         )
         client.get_session_mapping = Mock(return_value=None)
-        orchestrator, evaluator = self._build(
-            client, TraigentConfig(enable_usage_analytics=False)
-        )
+        orchestrator, evaluator = self._build(client, TraigentConfig())
 
         with pytest.raises(_run_id_missing_error_cls()):
             await orchestrator.optimize(self._func, self._dataset())
@@ -828,7 +827,7 @@ class TestRequireRunIdOrchestratorEndToEnd:
         monkeypatch.setenv("TRAIGENT_REQUIRE_RUN_ID", "true")
         orchestrator, evaluator = self._build(
             None,
-            TraigentConfig(no_egress=True, enable_usage_analytics=False),
+            TraigentConfig(no_egress=True),
             require_run_id=False,
         )
 

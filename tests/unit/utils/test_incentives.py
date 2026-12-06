@@ -41,16 +41,6 @@ class TestIncentiveManagerInitialization:
         """Create edge analytics configuration."""
         return TraigentConfig(
             execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
-            local_storage_path=temp_storage_path,
-        )
-
-    @pytest.fixture
-    def config_without_analytics(self, temp_storage_path: str) -> TraigentConfig:
-        """Create configuration without analytics enabled."""
-        return TraigentConfig(
-            execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=False,
             local_storage_path=temp_storage_path,
         )
 
@@ -61,22 +51,11 @@ class TestIncentiveManagerInitialization:
         manager = IncentiveManager(edge_analytics_config)
 
         assert manager.config == edge_analytics_config
-        assert manager.analytics is not None
         assert manager.storage is not None
         assert manager._state is not None
         assert "first_use" in manager._state
         assert "total_sessions" in manager._state
         assert "total_trials" in manager._state
-
-    def test_initialization_with_analytics_disabled(
-        self, config_without_analytics: TraigentConfig
-    ) -> None:
-        """Test initialization with analytics disabled."""
-        manager = IncentiveManager(config_without_analytics)
-
-        assert manager.config == config_without_analytics
-        assert manager.analytics is None
-        assert manager.storage is not None
 
     def test_initialization_with_custom_storage_path(
         self, temp_storage_path: str
@@ -142,7 +121,6 @@ class TestIncentiveManagerStateManagement:
         """Create edge analytics configuration."""
         return TraigentConfig(
             execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
             local_storage_path=temp_storage_path,
         )
 
@@ -259,7 +237,6 @@ class TestUpdateUsageStats:
         """Create edge analytics configuration."""
         return TraigentConfig(
             execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
             local_storage_path=temp_storage_path,
         )
 
@@ -863,7 +840,6 @@ class TestGetUpgradeValueProposition:
         """Create edge analytics configuration."""
         return TraigentConfig(
             execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
             local_storage_path=temp_storage_path,
         )
 
@@ -883,21 +859,6 @@ class TestGetUpgradeValueProposition:
 
         assert isinstance(result, dict)
 
-    def test_get_upgrade_value_proposition_with_analytics_data(
-        self, manager: IncentiveManager
-    ) -> None:
-        """Test get_upgrade_value_proposition uses analytics data when available."""
-        manager._state["completed_sessions"] = 10
-        manager._state["total_trials"] = 100
-
-        analytics_data = {"custom": "data"}
-        with patch.object(
-            manager.analytics, "get_cloud_incentive_data", return_value=analytics_data
-        ):
-            result = manager.get_upgrade_value_proposition()
-
-        assert result == analytics_data
-
     def test_get_upgrade_value_proposition_fallback_structure(
         self, manager: IncentiveManager
     ) -> None:
@@ -905,10 +866,7 @@ class TestGetUpgradeValueProposition:
         manager._state["completed_sessions"] = 10
         manager._state["total_trials"] = 100
 
-        with patch.object(
-            manager.analytics, "get_cloud_incentive_data", return_value=None
-        ):
-            result = manager.get_upgrade_value_proposition()
+        result = manager.get_upgrade_value_proposition()
 
         assert "time_savings" in result
         assert "performance_gains" in result
@@ -921,10 +879,7 @@ class TestGetUpgradeValueProposition:
         manager._state["completed_sessions"] = 10
         manager._state["total_trials"] = 100
 
-        with patch.object(
-            manager.analytics, "get_cloud_incentive_data", return_value=None
-        ):
-            result = manager.get_upgrade_value_proposition()
+        result = manager.get_upgrade_value_proposition()
 
         time_savings = result["time_savings"]
         assert "current_time_investment" in time_savings
@@ -937,10 +892,7 @@ class TestGetUpgradeValueProposition:
         manager._state["completed_sessions"] = 10
         manager._state["total_trials"] = 100
 
-        with patch.object(
-            manager.analytics, "get_cloud_incentive_data", return_value=None
-        ):
-            result = manager.get_upgrade_value_proposition()
+        result = manager.get_upgrade_value_proposition()
 
         performance = result["performance_gains"]
         assert "current_avg_trials" in performance
@@ -954,32 +906,12 @@ class TestGetUpgradeValueProposition:
         manager._state["completed_sessions"] = 10
         manager._state["total_trials"] = 100
 
-        with patch.object(
-            manager.analytics, "get_cloud_incentive_data", return_value=None
-        ):
-            result = manager.get_upgrade_value_proposition()
+        result = manager.get_upgrade_value_proposition()
 
         scale = result["scale_benefits"]
         assert "current_sessions" in scale
         assert scale["current_sessions"] == 10
         assert "collaboration_value" in scale
-
-    def test_get_upgrade_value_proposition_handles_analytics_error(
-        self, manager: IncentiveManager
-    ) -> None:
-        """Test get_upgrade_value_proposition handles analytics errors gracefully."""
-        manager._state["completed_sessions"] = 10
-        manager._state["total_trials"] = 100
-
-        with patch.object(
-            manager.analytics,
-            "get_cloud_incentive_data",
-            side_effect=Exception("Analytics error"),
-        ):
-            result = manager.get_upgrade_value_proposition()
-
-        # Should fallback to basic calculation
-        assert "time_savings" in result
 
     def test_get_upgrade_value_proposition_handles_zero_sessions(
         self, manager: IncentiveManager
@@ -988,10 +920,7 @@ class TestGetUpgradeValueProposition:
         manager._state["completed_sessions"] = 0
         manager._state["total_trials"] = 0
 
-        with patch.object(
-            manager.analytics, "get_cloud_incentive_data", return_value=None
-        ):
-            result = manager.get_upgrade_value_proposition()
+        result = manager.get_upgrade_value_proposition()
 
         # Should not crash with division by zero
         assert isinstance(result, dict)
@@ -1003,10 +932,7 @@ class TestGetUpgradeValueProposition:
         manager._state["completed_sessions"] = None
         manager._state["total_trials"] = None
 
-        with patch.object(
-            manager.analytics, "get_cloud_incentive_data", return_value=None
-        ):
-            result = manager.get_upgrade_value_proposition()
+        result = manager.get_upgrade_value_proposition()
 
         # Should handle None gracefully
         assert isinstance(result, dict)
@@ -1481,7 +1407,6 @@ class TestUsageStatsDoNotRescanHistory:
 
         config = TraigentConfig(
             execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=False,
             local_storage_path=str(tmp_path),
         )
         manager = IncentiveManager(config)
@@ -1762,7 +1687,7 @@ class TestHintEligibilityEnvOptOut:
 
 
 class TestLocalStoragePathKeepsHintStateOutOfHome:
-    """#2874: hint state and the analytics id follow ``local_storage_path``.
+    """#2874: hint state follows ``local_storage_path``.
 
     Every write is asserted against a throwaway HOME, so a regression shows up
     as files under it rather than as a silent write to the developer's real home.
@@ -1783,7 +1708,6 @@ class TestLocalStoragePathKeepsHintStateOutOfHome:
     def _config(project: Path) -> TraigentConfig:
         return TraigentConfig(
             execution_mode=ExecutionMode.LOCAL.value,
-            enable_usage_analytics=True,
             local_storage_path=str(project / ".traigent"),
         )
 
@@ -1796,7 +1720,6 @@ class TestLocalStoragePathKeepsHintStateOutOfHome:
 
         assert list(fake_home.rglob("*")) == []
         assert (project / ".traigent" / "incentive_state.json").exists()
-        assert (project / ".traigent" / ".analytics_id").exists()
 
     def test_show_achievement_with_config_writes_only_project(
         self, tmp_path, fake_home
@@ -1860,7 +1783,6 @@ class TestLocalStoragePathKeepsHintStateOutOfHome:
 
         assert list(fake_home.rglob("*")) == []
         assert (project / ".traigent" / "incentive_state.json").exists()
-        assert (project / ".traigent" / ".analytics_id").exists()
 
     def test_offline_run_disable_hints_writes_no_incentive_state(
         self, tmp_path, fake_home, monkeypatch

@@ -952,7 +952,7 @@ class TestOptimizationOrchestrator:
             optimizer=optimizer,
             evaluator=evaluator,
             max_trials=10,
-            config=TraigentConfig(no_egress=True, enable_usage_analytics=False),
+            config=TraigentConfig(no_egress=True),
         )
 
         with pytest.raises(OptimizationError) as exc_info:
@@ -992,7 +992,7 @@ class TestOptimizationOrchestrator:
             optimizer=optimizer,
             evaluator=evaluator,
             max_trials=3,
-            config=TraigentConfig(no_egress=True, enable_usage_analytics=False),
+            config=TraigentConfig(no_egress=True),
         )
 
         result = await orchestrator.optimize(mock_function, sample_dataset)
@@ -1017,7 +1017,7 @@ class TestOptimizationOrchestrator:
             optimizer=optimizer,
             evaluator=evaluator,
             max_trials=3,
-            config=TraigentConfig(no_egress=True, enable_usage_analytics=False),
+            config=TraigentConfig(no_egress=True),
         )
 
         result = await orchestrator.optimize(mock_function, sample_dataset)

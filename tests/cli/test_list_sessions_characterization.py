@@ -112,7 +112,6 @@ def _snapshot(name):
     if storage_err:
         storage.list_sessions.side_effect = RuntimeError("disk")
     config = MagicMock()
-    config.enable_usage_analytics = analytics
     config.get_local_storage_path.return_value = "/store"
     with (
         patch(f"{MOD}.TraigentConfig") as cfg_cls,
