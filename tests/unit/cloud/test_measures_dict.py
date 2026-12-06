@@ -323,31 +323,31 @@ class TestMeasuresDictKeyPattern:
 
     def test_rejects_hyphenated_keys(self):
         """Should reject keys with hyphens (not Python identifiers)."""
-        with pytest.raises(
-            ValueError, match=r"Measure key 'my-metric' must match pattern"
-        ):
+        with pytest.raises(ValueError, match=r"Measure key must match pattern") as exc:
             MeasuresDict({"my-metric": 0.95})
+        # The message names the rule but never echoes the supplied key.
+        assert "my-metric" not in str(exc.value).split("Invalid:")[0]
 
     def test_rejects_keys_starting_with_digit(self):
         """Should reject keys starting with digits."""
-        with pytest.raises(
-            ValueError, match=r"Measure key '123abc' must match pattern"
-        ):
+        with pytest.raises(ValueError, match=r"Measure key must match pattern") as exc:
             MeasuresDict({"123abc": 0.95})
+        # The message names the rule but never echoes the supplied key.
+        assert "123abc" not in str(exc.value).split("Invalid:")[0]
 
     def test_rejects_keys_with_spaces(self):
         """Should reject keys with spaces."""
-        with pytest.raises(
-            ValueError, match=r"Measure key 'my metric' must match pattern"
-        ):
+        with pytest.raises(ValueError, match=r"Measure key must match pattern") as exc:
             MeasuresDict({"my metric": 0.95})
+        # The message names the rule but never echoes the supplied key.
+        assert "my metric" not in str(exc.value).split("Invalid:")[0]
 
     def test_rejects_keys_with_special_chars(self):
         """Should reject keys with special characters."""
-        with pytest.raises(
-            ValueError, match=r"Measure key 'my@metric' must match pattern"
-        ):
+        with pytest.raises(ValueError, match=r"Measure key must match pattern") as exc:
             MeasuresDict({"my@metric": 0.95})
+        # The message names the rule but never echoes the supplied key.
+        assert "my@metric" not in str(exc.value).split("Invalid:")[0]
 
     def test_error_message_provides_examples(self):
         """Error message should show valid and invalid examples."""
