@@ -124,9 +124,7 @@ def test_non_numeric_metric_value_errors_omit_a_valid_key() -> None:
 
     errors: list[BaseException] = []
     for build in (
-        lambda: ExampleMeasure(
-            {"example_id": "e", "metrics": {CANARY_KEY: "text"}}
-        ),
+        lambda: ExampleMeasure({"example_id": "e", "metrics": {CANARY_KEY: "text"}}),
         lambda: MeasuresDict({CANARY_KEY: True}),
         lambda: _validate_metric_entry(CANARY_KEY, "text", 0),
     ):
