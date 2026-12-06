@@ -1252,8 +1252,8 @@ class TestHandleEvaluate:
 
         assert exc_info.value.error_code == "INVALID_EVALUATION_KWARGS"
         assert exc_info.value.details == {
-            "invalid_keys": ["unexpected"],
-            "invalid_values": {},
+            "invalid_key_count": 1,
+            "invalid_value_count": 0,
             "allowed_keys": ["strict_mode"],
             "allowed_values": {},
         }

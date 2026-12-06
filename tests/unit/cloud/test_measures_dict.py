@@ -72,7 +72,7 @@ class TestMeasuresDictValidation:
     def test_rejects_non_string_keys(self):
         """Should reject non-string keys."""
         measures = MeasuresDict()
-        with pytest.raises(TypeError, match="Key must be string"):
+        with pytest.raises(TypeError, match="Measure key must be a string"):
             measures[123] = "value"
 
     def test_enforces_cardinality_limit_on_init(self):
@@ -408,13 +408,12 @@ class TestMeasuresDictNumericEnforcement:
             MeasuresDict({"scores": [0.9, 0.8, 0.7]})
 
     def test_error_message_says_why_and_what_to_do(self):
-        """The error must name the key and type, the reason, and the remedy."""
+        """The error gives the reason and the remedy, never the key or type."""
         with pytest.raises(TypeError) as excinfo:
             MeasuresDict({"model_name": "gpt-4o"})
 
         message = str(excinfo.value)
-        assert "model_name" in message
-        assert "str" in message
+        assert "model_name" not in message
         # WHY: the numeric-only contract is what keeps content off the wire.
         assert "Traigent backend" in message
         assert "no text content ever leaves" in message

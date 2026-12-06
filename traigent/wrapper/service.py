@@ -495,7 +495,9 @@ class TraigentService:
                 "evaluation_kwargs entries must be dicts or EvaluationKwargDefinition instances"
             )
 
-        if not _IDENTIFIER_RE.fullmatch(definition.name):
+        if not isinstance(definition.name, str) or not _IDENTIFIER_RE.fullmatch(
+            definition.name
+        ):
             raise ValueError(
                 "Invalid evaluation kwarg name: must be a valid Python identifier (ASCII only)"
             )
@@ -653,8 +655,8 @@ class TraigentService:
                 "This service does not accept evaluation kwargs",
                 error_code="INVALID_EVALUATION_KWARGS",
                 details={
-                    "invalid_keys": sorted(effective_kwargs),
-                    "invalid_values": {},
+                    "invalid_key_count": len(effective_kwargs),
+                    "invalid_value_count": 0,
                     "allowed_keys": [],
                     "allowed_values": {},
                 },
@@ -663,10 +665,10 @@ class TraigentService:
         definitions_by_name = {
             definition.name: definition for definition in declared_kwargs
         }
-        invalid_keys = sorted(
-            key for key in effective_kwargs if key not in definitions_by_name
+        invalid_key_count = sum(
+            1 for key in effective_kwargs if key not in definitions_by_name
         )
-        invalid_values: dict[str, ScalarValue] = {}
+        invalid_value_count = 0
         for key, value in effective_kwargs.items():
             definition = definitions_by_name.get(key)
             if definition is None:
@@ -674,9 +676,9 @@ class TraigentService:
             try:
                 self._validate_evaluation_kwarg_value(definition, value)
             except ValueError:
-                invalid_values[key] = value
+                invalid_value_count += 1
 
-        if invalid_keys or invalid_values:
+        if invalid_key_count or invalid_value_count:
             allowed_values = {
                 definition.name: definition.domain["values"]
                 for definition in declared_kwargs
@@ -686,8 +688,8 @@ class TraigentService:
                 "Invalid evaluation kwargs provided for this service",
                 error_code="INVALID_EVALUATION_KWARGS",
                 details={
-                    "invalid_keys": invalid_keys,
-                    "invalid_values": invalid_values,
+                    "invalid_key_count": invalid_key_count,
+                    "invalid_value_count": invalid_value_count,
                     "allowed_keys": sorted(definitions_by_name),
                     "allowed_values": allowed_values,
                 },
@@ -814,11 +816,20 @@ class TraigentService:
         """Normalize TVAR definitions to TVL format."""
         normalized: dict[str, dict[str, Any]] = {}
         for name, spec in tvars.items():
-            if not _IDENTIFIER_RE.fullmatch(name):
-                raise ValueError(
-                    "Invalid TVAR name: must be a valid Python identifier (ASCII only) "
-                    "(pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$)"
-                )
+            # The emitted tunable name is the spec's own ``name`` when present
+            # (get_config_space spreads the spec over the dict key), so
+            # validate both.
+            emitted = [name]
+            if isinstance(spec, dict) and "name" in spec:
+                emitted.append(spec["name"])
+            for candidate in emitted:
+                if not isinstance(candidate, str) or not _IDENTIFIER_RE.fullmatch(
+                    candidate
+                ):
+                    raise ValueError(
+                        "Invalid TVAR name: must be a valid Python identifier "
+                        "(ASCII only) (pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$)"
+                    )
             normalized[name] = self._normalize_single_tvar(spec)
         return normalized
 

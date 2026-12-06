@@ -225,7 +225,7 @@ class ExampleMeasure:
         )
 
 
-def _non_numeric_measure_error(key: str, value: Any) -> TypeError:
+def _non_numeric_measure_error() -> TypeError:
     """Build the TypeError raised when a measure value is not numeric.
 
     This guard is a privacy boundary, not a typing nicety. Measures cross to the
@@ -239,12 +239,11 @@ def _non_numeric_measure_error(key: str, value: Any) -> TypeError:
     and the warning shipped for eight months while the leak stayed open.
     """
     return TypeError(
-        f"Measure '{key}' must be numeric (int, float, or None), got "
-        f"{type(value).__name__}. Metrics cross to the Traigent backend and are "
-        f"numeric-only by contract, so that no text content ever leaves your "
-        f"machine. Return numbers only from evaluators; keep any "
-        f"rationale/explanation text local -- in the on-disk trial logs or your "
-        f"own logging. Do not put text in metrics or metadata."
+        "Measure value must be numeric (int, float, or None). Metrics cross to the Traigent backend and are "
+        "numeric-only by contract, so that no text content ever leaves your "
+        "machine. Return numbers only from evaluators; keep any "
+        "rationale/explanation text local -- in the on-disk trial logs or your "
+        "own logging. Do not put text in metrics or metadata."
     )
 
 
@@ -313,7 +312,7 @@ class MeasuresDict(UserDict):
 
         for key, value in data.items():
             if not isinstance(key, str):
-                raise TypeError(f"Measure key must be string, got {type(key).__name__}")
+                raise TypeError("Measure key must be a string")
 
             # NEW: Validate key pattern (Python identifier syntax)
             if not self.KEY_PATTERN.fullmatch(key):
@@ -333,7 +332,7 @@ class MeasuresDict(UserDict):
             # Numeric-only is enforced, not warned about: see
             # ``_non_numeric_measure_error``.
             if not isinstance(value, (int, float, type(None))):
-                raise _non_numeric_measure_error(key, value)
+                raise _non_numeric_measure_error()
 
     def __setitem__(self, key: str, value: Any) -> None:
         """Validate on assignment.
@@ -350,7 +349,7 @@ class MeasuresDict(UserDict):
             raise ValueError(f"Measures cannot exceed {self.MAX_KEYS} keys")
 
         if not isinstance(key, str):
-            raise TypeError(f"Key must be string, got {type(key).__name__}")
+            raise TypeError("Measure key must be a string")
 
         # NEW: Validate key pattern (Python identifier syntax)
         if not self.KEY_PATTERN.fullmatch(key):
@@ -369,7 +368,7 @@ class MeasuresDict(UserDict):
         # Numeric-only is enforced, not warned about: see
         # ``_non_numeric_measure_error``.
         if not isinstance(value, (int, float, type(None))):
-            raise _non_numeric_measure_error(key, value)
+            raise _non_numeric_measure_error()
 
         self.data[key] = value
 

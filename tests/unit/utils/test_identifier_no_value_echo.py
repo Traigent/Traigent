@@ -139,3 +139,125 @@ def test_non_numeric_metric_value_errors_omit_a_valid_key() -> None:
     assert len(errors) >= 4
     for err in errors:
         assert _absent(CANARY_KEY, err)
+
+
+# --- Review blockers: class names, list values, TVAR inner name, /evaluate
+# --- kwarg names, composite collisions, falsy agent ids -------------------
+
+PRIVATE_CLASS = "PrivateName"
+PRIVATE_METRIC = "private_metric"
+
+
+def _private_key() -> object:
+    return type(PRIVATE_CLASS, (), {})()
+
+
+def test_non_string_key_errors_omit_class_name() -> None:
+    from traigent.cloud.dtos import MeasuresDict
+    from traigent.cloud.validators import _validate_metric_entries
+    from traigent.core.metadata_helpers import _validate_metric_entry
+    from traigent.wrapper.service import TraigentService
+
+    key = _private_key()
+    errors: list[BaseException] = []
+    for build in (
+        lambda: MeasuresDict({key: 1.0}),
+        lambda: MeasuresDict().__setitem__(key, 1.0),
+        lambda: _validate_metric_entries({key: 1.0}, "measure", "Measure"),
+        lambda: _validate_metric_entry(key, 1.0, 0),  # type: ignore[arg-type]
+        lambda: TraigentService()._normalize_evaluation_kwarg_definition(
+            {"name": key, "type": "str", "domain": {"values": ["a"]}}
+        ),
+        lambda: TraigentService()._normalize_tvars(
+            {key: {"type": "float", "domain": {"range": [0.0, 1.0]}}}
+        ),
+    ):
+        with pytest.raises((ValueError, TypeError)) as ei:
+            build()
+        errors.append(ei.value)
+    assert len(errors) == 6
+    for err in errors:
+        assert _absent(PRIVATE_CLASS, err)
+        assert err.__context__ is None or _absent(PRIVATE_CLASS, err.__context__)
+
+
+def test_non_numeric_value_errors_omit_key_and_type() -> None:
+    from traigent.cloud.dtos import MeasuresDict
+
+    class PrivateValue:
+        pass
+
+    for value in ([1], PrivateValue(), "text"):
+        with pytest.raises(TypeError) as ei:
+            MeasuresDict({PRIVATE_METRIC: value})
+        assert _absent(PRIVATE_METRIC, ei.value)
+        assert _absent("PrivateValue", ei.value)
+        with pytest.raises(TypeError) as ei2:
+            MeasuresDict()[PRIVATE_METRIC] = value
+        assert _absent(PRIVATE_METRIC, ei2.value)
+        assert _absent("PrivateValue", ei2.value)
+
+
+def test_tvar_inner_name_is_validated() -> None:
+    from traigent.wrapper.service import TraigentService
+
+    svc = TraigentService()
+    with pytest.raises(ValueError) as ei:
+        svc._normalize_tvars(
+            {
+                "safe": {
+                    "name": "private-name",
+                    "type": "float",
+                    "domain": {"range": [0.0, 1.0]},
+                }
+            }
+        )
+    assert _absent("private-name", ei.value)
+    assert "TVAR name" in str(ei.value)
+
+
+def test_evaluation_kwarg_rejection_response_omits_names_and_values() -> None:
+    from traigent.hybrid.protocol import EvaluationKwargDefinition as EKD
+    from traigent.wrapper.service import BadRequestError, TraigentService
+
+    svc = TraigentService()
+    declared = [EKD(name="x", type="int")]
+    with pytest.raises(BadRequestError) as ei:
+        svc._validate_effective_evaluation_kwargs(
+            {"private_kwarg": "p", "x": "private-value"}, declared
+        )
+    rendered = str(ei.value) + repr(ei.value.details)
+    assert "private_kwarg" not in rendered
+    assert "private-value" not in rendered
+    assert ei.value.details["invalid_key_count"] == 1
+    assert ei.value.details["invalid_value_count"] == 1
+    with pytest.raises(BadRequestError) as ei2:
+        svc._validate_effective_evaluation_kwargs({"private_kwarg": 1}, None)
+    assert "private_kwarg" not in str(ei2.value) + repr(ei2.value.details)
+
+
+def test_composite_collision_error_omits_prefix_and_key() -> None:
+    from traigent.knobs.runtime import CompositeRunResult, ResultKind
+    from traigent.knobs.telemetry import merge_composite_measures
+
+    run = CompositeRunResult(
+        output=None, result_kind=ResultKind.NO_ACCEPT, measures={"rate": 1.0}
+    )
+    with pytest.raises(ValueError) as ei:
+        merge_composite_measures({"privpfx_secret_metric": 1.0}, run, prefix="privpfx")
+    assert _absent("privpfx", ei.value)
+    assert _absent("secret_metric", ei.value)
+
+
+@pytest.mark.parametrize("bad", [0, 0.0, None, False, b"", ()])
+def test_falsy_non_string_agent_id_is_rejected(bad: object) -> None:
+    from traigent.metrics.agent_metrics import AgentMetricsSummary
+
+    with pytest.raises(ValueError, match="Invalid agent_id"):
+        AgentMetricsSummary(agent_id=bad)  # type: ignore[arg-type]
+
+
+def test_empty_agent_id_remains_the_global_sentinel() -> None:
+    from traigent.metrics.agent_metrics import AgentMetricsSummary
+
+    assert AgentMetricsSummary(agent_id="").agent_id == ""

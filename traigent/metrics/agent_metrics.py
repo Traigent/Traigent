@@ -167,7 +167,7 @@ class AgentMetricsSummary:
     def __post_init__(self) -> None:
         """Validate agent_id on construction."""
         # Empty agent_id is allowed (for global metrics)
-        if self.agent_id and not validate_agent_id(self.agent_id):
+        if self.agent_id != "" and not validate_agent_id(self.agent_id):
             raise ValueError(
                 "Invalid agent_id. "
                 "Agent IDs must be valid Python identifiers "

@@ -223,9 +223,9 @@ def merge_composite_measures(
     collisions = sorted(k for k in metrics if str(k).startswith(reserved_prefix))
     if collisions:
         raise ValueError(
-            f"metrics dict carries key(s) in the reserved '{reserved_prefix}*' "
-            f"namespace {collisions[:5]} — rename the user metric(s) or choose "
-            "another prefix"
+            "metrics dict carries key(s) in the reserved composite "
+            f"namespace ({len(collisions)} collision(s)) — rename the user "
+            "metric(s) or choose another prefix"
         )
 
     if len(metrics) > TOTAL_MEASURES_CEILING:
