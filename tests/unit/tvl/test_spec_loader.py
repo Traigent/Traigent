@@ -2945,6 +2945,53 @@ objectives:
         with pytest.raises(TVLValidationError, match="'ti10'.*positive integer"):
             self._load(tmp_path, "      range: [0, 100]\n      resolution: 2.5\n")
 
+    def _load_float(self, tmp_path: Path, domain_block: str):
+        spec_file = tmp_path / "float-grid.tvl.yml"
+        spec_file.write_text(
+            "tvars:\n"
+            "  - name: tf\n"
+            "    type: float\n"
+            "    domain:\n" + domain_block + self._OBJECTIVES
+        )
+        return load_tvl_spec(spec_path=spec_file)
+
+    def test_float_tvar_with_int_looking_bounds_and_fractional_resolution_loads(
+        self, tmp_path: Path
+    ) -> None:
+        """Only an int TVAR gets the int-grid rules; a float TVAR keeps the float grid."""
+        artifact = self._load_float(
+            tmp_path, "      range: [0, 1]\n      resolution: 0.1\n"
+        )
+
+        entry = artifact.configuration_space["tf"]
+        assert isinstance(entry, list)
+        assert len(entry) == 11
+        assert entry[0] == 0.0 and entry[1] == pytest.approx(0.1)
+        assert entry[-1] == pytest.approx(1.0)
+
+    def test_float_tvar_integer_bounds_half_resolution_loads(
+        self, tmp_path: Path
+    ) -> None:
+        artifact = self._load_float(
+            tmp_path, "      range: [0, 10]\n      resolution: 0.5\n"
+        )
+
+        entry = artifact.configuration_space["tf"]
+        assert isinstance(entry, list)
+        assert len(entry) == 21
+        assert entry[-1] == pytest.approx(10.0)
+
+    def test_float_tvar_integer_resolution_stays_a_float_grid(
+        self, tmp_path: Path
+    ) -> None:
+        artifact = self._load_float(
+            tmp_path, "      range: [0, 10]\n      resolution: 2\n"
+        )
+
+        entry = artifact.configuration_space["tf"]
+        assert isinstance(entry, list)
+        assert entry == [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+
 
 class TestBandAlphaMustBeNumber:
     """A banded objective's alpha must be a real number, not a quoted string (#3243).

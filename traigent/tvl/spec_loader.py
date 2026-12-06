@@ -393,11 +393,6 @@ def _validate_choice_membership(
     return issues
 
 
-def _is_int_bound(value: Any) -> bool:
-    """True for an int bound (not a bool): the domain is an int range."""
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def _range_bounds_from_domain(domain: dict[str, Any]) -> tuple[Any, Any] | None:
     if "range" in domain:
         range_value = domain["range"]
@@ -443,8 +438,8 @@ def _validate_range_membership(
         issues.append(f"TVAR '{name}' range resolution must be a positive number")
     elif (
         resolution is not None
-        and _is_int_bound(lower)
-        and _is_int_bound(upper)
+        and raw_type is not None
+        and normalize_tvar_type(raw_type) == "int"
         and not float(resolution).is_integer()
     ):
         issues.append(
