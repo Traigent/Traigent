@@ -21,6 +21,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The multiple-testing adjusters in `traigent.tvl.statistics` reject NaN, infinite, negative and non-numeric p-values with `ValueError`. P-values above 1 are still accepted and capped at 1.0.
 - The playbook validator checks that `provenance.created_at` is a parseable ISO date-time.
 - Small inputs fail closed: `traigent plan` validates `--dataset-size`, `--max-trials` and `--cost-limit` locally with fixed error text that does not echo the value (#2929); `validate_and_suggest` keeps the wrapped function's name, signature and coroutine-ness (#3085); a dataset path containing a NUL byte returns a validation error instead of raising (#3112).
+- Numeric inputs fail closed: `validate_number` rejects NaN, infinity and bool and compares ints exactly (#2893); `max_trials` and `timeout` reject NaN, bool and non-numeric values (#2894, #2917); objective bounds reject NaN, infinity and bool, and an explicit zero bound is honoured by `normalize_value` (#3135, #3120); invoker timeouts, hook cost limits and `coverage_ratio` reject NaN (#3132). Validation errors name the field, never the supplied value.
 
 ### Known issues
 

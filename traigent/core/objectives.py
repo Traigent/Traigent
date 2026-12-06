@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import numbers
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -137,7 +138,7 @@ class ObjectiveDefinition:
             if not isinstance(self.bounds, (tuple, list)):
                 raise ValueError("bounds must be a (min, max) pair of numbers")
             if len(self.bounds) == 2 and any(
-                isinstance(b, bool) or not isinstance(b, (int, float))
+                isinstance(b, bool) or not isinstance(b, numbers.Real)
                 for b in self.bounds
             ):
                 raise TypeError("bounds must contain only real numbers (no None/str)")
@@ -173,7 +174,14 @@ class ObjectiveDefinition:
         if self.bounds is not None:
             if len(self.bounds) != 2:
                 raise ValueError("Bounds must be a tuple of (min, max)")
-            if self.bounds[0] >= self.bounds[1]:
+            for bound in self.bounds:
+                # bool and non-real types are already rejected (TypeError) by
+                # ``_validate_field_types``; NaN and infinity are rejected here.
+                # ints and Fractions are always finite, and math.isfinite
+                # raises OverflowError on an int too large for a float.
+                if not isinstance(bound, numbers.Rational) and not math.isfinite(bound):
+                    raise ValueError("Bounds must be finite numbers")
+            if not self.bounds[0] < self.bounds[1]:
                 raise ValueError(
                     f"Invalid bounds: min ({self.bounds[0]}) must be less than max ({self.bounds[1]})"
                 )
@@ -556,8 +564,11 @@ class ObjectiveSchema:
         # Use provided bounds or objective's bounds
         if min_val is None or max_val is None:
             if obj.bounds:
-                min_val = min_val or obj.bounds[0]
-                max_val = max_val or obj.bounds[1]
+                # ``is None`` per argument: an explicit 0.0 is a real bound.
+                if min_val is None:
+                    min_val = obj.bounds[0]
+                if max_val is None:
+                    max_val = obj.bounds[1]
             else:
                 raise ValueError(
                     f"No bounds provided for normalization of '{objective_name}'"

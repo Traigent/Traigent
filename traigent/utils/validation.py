@@ -23,6 +23,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -195,6 +196,57 @@ def ensure_finite_config_space(config_space: Any) -> None:
             )
 
 
+def _exact_less(left: Any, right: Any) -> bool:
+    """``left < right`` without rounding ints/Fractions/Decimals to float.
+
+    Python compares int/float, int/Fraction and float/Fraction exactly. Types
+    that cannot be compared directly (numpy scalars against a Fraction bound,
+    Decimal against float) fall back to an exact ``Fraction`` conversion.
+    """
+    try:
+        return bool(left < right)
+    except TypeError:
+        return Fraction(left) < Fraction(right)
+
+
+def validate_max_trials_value(value: Any) -> None:
+    """Reject a ``max_trials`` that is not ``None`` or a positive integer.
+
+    bool (``True`` would silently become a 1-trial run), float/NaN/inf and
+    non-numbers are rejected with a message naming ``max_trials``.
+    """
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise TypeError(
+            f"max_trials must be a positive integer, got {type(value).__name__}"
+        )
+    if value <= 0:
+        raise ValueError("max_trials must be a positive integer")
+
+
+def validate_timeout_value(value: Any) -> None:
+    """Reject a ``timeout`` that is not ``None`` or a finite number >= 0.
+
+    NaN would silently disable the wall-clock cap and bool would become a
+    1-second limit, so both are rejected with a message naming ``timeout``.
+    ``0`` stays valid (it cancels the run before the first trial).
+    """
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(
+            "timeout must be a non-negative number of seconds, got "
+            f"{type(value).__name__}"
+        )
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        finite = False
+    if not finite or value < 0:
+        raise ValueError("timeout must be non-negative and finite (seconds)")
+
+
 class Validators:
     """Core validation functions with consistent interface."""
 
@@ -301,7 +353,9 @@ class Validators:
         """Validate numeric value with optional range."""
         result = ValidationResult()
 
-        if not isinstance(value, (int, float)):
+        # bool is an int subclass (True would pass as 1) and NaN fails every
+        # comparison below, so both must be rejected explicitly.
+        if isinstance(value, bool) or not isinstance(value, numbers.Real):
             result.add_error(
                 field_name,
                 f"Expected number, got {type(value).__name__}",
@@ -309,18 +363,32 @@ class Validators:
             )
             return result
 
-        if min_value is not None and value < min_value:
+        # ints and Fractions are always finite (and math.isfinite overflows on
+        # huge ints); only float-like values can be NaN or infinite.
+        finite = isinstance(value, numbers.Rational) or math.isfinite(value)
+        if not finite:
             result.add_error(
                 field_name,
-                f"Value {value} is below minimum {min_value}",
+                "Expected a finite number (not NaN or infinity)",
+                error_code="RANGE_ERROR",
+                suggestions=["Use a finite number (not NaN or infinity)"],
+            )
+            return result
+
+        # Compare exactly: ints/Fractions/Decimals must not be rounded through
+        # float (2**53 + 1 would otherwise compare equal to 2**53).
+        if min_value is not None and _exact_less(value, min_value):
+            result.add_error(
+                field_name,
+                f"Value is below minimum {min_value}",
                 error_code="RANGE_ERROR",
                 suggestions=[f"Use a value >= {min_value}"],
             )
 
-        if max_value is not None and value > max_value:
+        if max_value is not None and _exact_less(max_value, value):
             result.add_error(
                 field_name,
-                f"Value {value} exceeds maximum {max_value}",
+                f"Value exceeds maximum {max_value}",
                 error_code="RANGE_ERROR",
                 suggestions=[f"Use a value <= {max_value}"],
             )
