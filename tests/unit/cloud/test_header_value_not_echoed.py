@@ -45,9 +45,10 @@ def test_benchmark_invalid_api_key_header_is_not_echoed_real_http_client(monkeyp
         _generate(_client(BAD_KEY))
 
     msg = str(info.value)
-    assert "X-API-Key" in msg
     found = SECRET in msg or "X-Injected" in msg
     assert not found, "secret value present in error text"
+    names_header = "X-API-Key" in msg
+    assert names_header, "fixed message does not name the header"
     assert info.value.__cause__ is None
     assert info.value.__suppress_context__ is True
 
@@ -261,10 +262,11 @@ def _real_sync_manager(monkeypatch, api_key: str, project_id: str | None):
 
 
 def _assert_fixed_text(text: str, canaries: tuple[str, ...]) -> None:
-    assert "TRAIGENT_PROJECT_ID" in text
     for canary in canaries:
         found = canary in text
         assert not found, "header value present in error text"
+    has_fixed = "TRAIGENT_PROJECT_ID" in text
+    assert has_fixed, "fixed message missing"
 
 
 _CANARIES = ("LEAKCANARY", "☃", "\\u2603", "u2603", "position")
@@ -308,3 +310,46 @@ def test_sync_other_unicode_encode_error_keeps_its_text():
     exc = UnicodeEncodeError("ascii", "abc☃", 3, 4, "ordinal not in range")
     assert _safe_error_text(exc) == str(exc)
     assert _safe_error_text(ValueError("plain")) == "plain"
+
+
+def test_sync_response_side_invalid_header_keeps_its_own_text(monkeypatch):
+    """urllib3 rejecting a *response* header (conflicting Content-Length) is re-wrapped
+    by the requests adapter as InvalidHeader; it carries no configured value, so it is
+    not rewritten to the request-header message."""
+    from urllib3.connectionpool import HTTPConnectionPool
+    from urllib3.exceptions import InvalidHeader as Urllib3InvalidHeader
+
+    from traigent.cloud.sync_manager import _INVALID_PROJECT_HEADER_TEXT
+
+    def _urlopen(self, *args, **kwargs):
+        raise Urllib3InvalidHeader(
+            "Content-Length contained multiple unmatching values (5 | 7)"
+        )
+
+    manager = _real_sync_manager(monkeypatch, "k", None)
+    monkeypatch.setattr(HTTPConnectionPool, "urlopen", _urlopen)
+
+    result = manager._sync_next_trial("sess-1")
+
+    assert result["success"] is False
+    text = result["error"]
+    rewritten = _INVALID_PROJECT_HEADER_TEXT in text
+    assert not rewritten, "response-side InvalidHeader was rewritten"
+    keeps_own = "Content-Length" in text
+    assert keeps_own, "response-side InvalidHeader lost its own text"
+
+
+def test_sync_request_side_invalid_header_from_real_requests_is_fixed_text(
+    monkeypatch,
+):
+    from traigent.cloud.sync_manager import _INVALID_PROJECT_HEADER_TEXT
+
+    manager = _real_sync_manager(monkeypatch, "k", "proj-LEAKCANARY\nX: 1")
+
+    result = manager._sync_next_trial("sess-1")
+
+    text = result["error"]
+    found = "LEAKCANARY" in text
+    assert not found, "header value present in error text"
+    has_fixed = _INVALID_PROJECT_HEADER_TEXT in text
+    assert has_fixed, "fixed message missing"

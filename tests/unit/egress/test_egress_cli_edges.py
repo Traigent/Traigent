@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -183,11 +184,13 @@ def test_printed_export_block_round_trips_through_sh(
     upstream, log_path, monkeypatch, value
 ):
     block = _relay_export_block(upstream, log_path, monkeypatch, value)
-    names = ("TRAIGENT_BACKEND_URL", RELAY_ENV_VAR, "NO_PROXY", "no_proxy")
-    # Execute exactly the captured text; then print each variable NUL-terminated.
-    script = block + "\n" + "".join(f'printf "%s\\0" "${n}"\n' for n in names)
+    expected_no_proxy = ",".join(
+        [t for t in value.split(",") if t.strip()] + ["127.0.0.1"]
+    )
+    # Run the captured text, then replace the shell with a CHILD process: ``env -0``
+    # lists only variables that were exported, so a dropped ``export`` fails here.
     proc = subprocess.run(
-        ["sh", "-c", script],
+        ["sh", "-c", block + "\nexec env -0\n"],
         capture_output=True,
         text=True,
         check=True,
@@ -195,12 +198,31 @@ def test_printed_export_block_round_trips_through_sh(
         env={"PATH": "/usr/bin:/bin"},
     )
     assert proc.stderr == ""
-    got = proc.stdout.split("\0")
-    assert got.pop() == "", "sh printed output beyond the four variables"
-    expected_no_proxy = ",".join(
-        [t for t in value.split(",") if t.strip()] + ["127.0.0.1"]
+    child_env = dict(entry.split("=", 1) for entry in proc.stdout.split("\0") if entry)
+    backend_url = child_env.get("TRAIGENT_BACKEND_URL", "")
+    assert backend_url.startswith("http://127.0.0.1:"), (
+        "TRAIGENT_BACKEND_URL not exported"
     )
-    assert got[0].startswith("http://127.0.0.1:")
-    assert got[1] == "1"
-    assert got[2] == expected_no_proxy
-    assert got[3] == expected_no_proxy
+    assert child_env.get(RELAY_ENV_VAR) == "1", "relay flag not exported"
+    assert child_env.get("NO_PROXY") == expected_no_proxy, "NO_PROXY not exported"
+    assert child_env.get("no_proxy") == expected_no_proxy, "no_proxy not exported"
+    expected_block = (
+        f"export TRAIGENT_BACKEND_URL={shlex.quote(backend_url)}\n"
+        f"export {RELAY_ENV_VAR}=1\n"
+        f"export NO_PROXY={shlex.quote(expected_no_proxy)}\n"
+        f"export no_proxy={shlex.quote(expected_no_proxy)}\n"
+    )
+    assert block == expected_block, (
+        "printed block differs from the exact expected lines"
+    )
+    assert set(child_env) <= {
+        "PATH",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+        "TRAIGENT_BACKEND_URL",
+        RELAY_ENV_VAR,
+        "NO_PROXY",
+        "no_proxy",
+    }, "child saw unexpected variables"

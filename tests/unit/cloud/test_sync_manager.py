@@ -1463,9 +1463,10 @@ class TestSyncManager:
         result = sync_manager._sync_next_trial("sess-1")
 
         assert result["success"] is False
-        assert "TRAIGENT_PROJECT_ID" in result["error"]
         found = "SECRET-VALUE" in result["error"] or bad in result["error"]
         assert not found, "secret value present in error text"
+        has_fixed = "TRAIGENT_PROJECT_ID" in result["error"]
+        assert has_fixed, "fixed message missing"
 
     def test_invalid_api_key_header_error_does_not_echo_the_value(
         self, sync_manager: SyncManager
@@ -1496,7 +1497,8 @@ class TestSyncManager:
         assert result["success"] is False
         found = "CANARY-create" in result["error"]
         assert not found, "secret value present in error text"
-        assert "TRAIGENT_PROJECT_ID" in result["error"]
+        has_fixed = "TRAIGENT_PROJECT_ID" in result["error"]
+        assert has_fixed, "fixed message missing"
 
     def test_next_trial_catch_does_not_echo_the_header_value(
         self, sync_manager: SyncManager
@@ -1508,7 +1510,8 @@ class TestSyncManager:
 
         found = "CANARY-next" in result["error"]
         assert not found, "secret value present in error text"
-        assert "TRAIGENT_PROJECT_ID" in result["error"]
+        has_fixed = "TRAIGENT_PROJECT_ID" in result["error"]
+        assert has_fixed, "fixed message missing"
 
     def test_session_results_post_catch_does_not_echo_the_header_value(
         self, sync_manager: SyncManager
@@ -1537,7 +1540,8 @@ class TestSyncManager:
         text = "\n".join(result["errors"])
         found = "CANARY-results" in text
         assert not found, "secret value present in error text"
-        assert "TRAIGENT_PROJECT_ID" in text
+        has_fixed = "TRAIGENT_PROJECT_ID" in text
+        assert has_fixed, "fixed message missing"
 
     def test_finalize_catch_does_not_echo_the_header_value(
         self, sync_manager: SyncManager
@@ -1550,7 +1554,8 @@ class TestSyncManager:
         assert result["success"] is False
         found = "CANARY-finalize" in result["error"]
         assert not found, "secret value present in error text"
-        assert "TRAIGENT_PROJECT_ID" in result["error"]
+        has_fixed = "TRAIGENT_PROJECT_ID" in result["error"]
+        assert has_fixed, "fixed message missing"
 
     def test_sync_session_results_next_trial_failure(
         self, sync_manager: SyncManager
