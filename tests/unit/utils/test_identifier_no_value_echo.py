@@ -97,3 +97,47 @@ def test_validator_measure_key_and_value_errors_omit_key() -> None:
     with pytest.raises(ValueError) as ei2:
         _validate_metric_entries({"CANARY_ok": [1]}, "measure", "Measure")
     assert _absent("CANARY", ei2.value)
+
+
+CANARY_KEY = "CANARY_ALICE_HAS_DIABETES"
+
+
+def test_agent_id_errors_omit_the_rejected_id() -> None:
+    from traigent.metrics.agent_metrics import (
+        AgentMetricsSummary,
+        _ensure_valid_agent_ids,
+    )
+
+    bad = CANARY_KEY + "-x"
+    with pytest.raises(ValueError, match="Invalid agent IDs") as ei:
+        _ensure_valid_agent_ids([bad], "ctx")
+    assert _absent(CANARY_KEY, ei.value)
+    with pytest.raises(ValueError, match="Invalid agent_id") as ei:
+        AgentMetricsSummary(agent_id=bad)
+    assert _absent(CANARY_KEY, ei.value)
+
+
+def test_non_numeric_metric_value_errors_omit_a_valid_key() -> None:
+    """A valid metric key can still be customer content; value errors omit it."""
+    from traigent.cloud.dtos import ExampleMeasure, MeasuresDict
+    from traigent.core.metadata_helpers import _validate_metric_entry
+
+    errors: list[BaseException] = []
+    for build in (
+        lambda: ExampleMeasure(
+            {"example_id": "e", "metrics": {CANARY_KEY: "text"}}
+        ),
+        lambda: MeasuresDict({CANARY_KEY: True}),
+        lambda: _validate_metric_entry(CANARY_KEY, "text", 0),
+    ):
+        try:
+            build()
+        except (ValueError, TypeError, KeyError) as exc:
+            errors.append(exc)
+    md = MeasuresDict()
+    with pytest.raises(TypeError) as ei:
+        md[CANARY_KEY] = True
+    errors.append(ei.value)
+    assert len(errors) >= 4
+    for err in errors:
+        assert _absent(CANARY_KEY, err)

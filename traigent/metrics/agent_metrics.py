@@ -101,7 +101,7 @@ def _ensure_valid_agent_ids(agents: Sequence[str], context: str = "") -> None:
     if invalid:
         context_msg = f" in {context}" if context else ""
         raise ValueError(
-            f"Invalid agent IDs{context_msg}: {invalid}. "
+            f"Invalid agent IDs{context_msg} ({len(invalid)} rejected). "
             f"Agent IDs must be valid Python identifiers "
             f"(letters, digits, underscores, not starting with digit)."
         )
@@ -169,9 +169,9 @@ class AgentMetricsSummary:
         # Empty agent_id is allowed (for global metrics)
         if self.agent_id and not validate_agent_id(self.agent_id):
             raise ValueError(
-                f"Invalid agent_id: '{self.agent_id}'. "
-                f"Agent IDs must be valid Python identifiers "
-                f"(letters, digits, underscores, not starting with digit)."
+                "Invalid agent_id. "
+                "Agent IDs must be valid Python identifiers "
+                "(letters, digits, underscores, not starting with digit)."
             )
 
     def to_measures_dict(self, prefix: str = "") -> dict[str, float]:

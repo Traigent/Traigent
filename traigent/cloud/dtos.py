@@ -211,7 +211,7 @@ class ExampleMeasure:
                 isinstance(value, bool) or not isinstance(value, (int, float))
             ):
                 raise ValueError(
-                    f"metric '{key}' must be numeric, got {type(value).__name__}"
+                    f"metric value must be numeric, got {type(value).__name__}"
                 )
 
     def to_dict(self) -> dict[str, Any]:
@@ -329,7 +329,7 @@ class MeasuresDict(UserDict):
             # bool is not treated as numeric for contract parity with JSON Schema
             if isinstance(value, bool):
                 raise TypeError(
-                    f"Measure '{key}' must be numeric type (int, float, None), got bool"
+                    "Measure value must be numeric type (int, float, None), got bool"
                 )
 
             # Numeric-only is enforced, not warned about: see
@@ -365,7 +365,7 @@ class MeasuresDict(UserDict):
         # bool is not treated as numeric for contract parity with JSON Schema
         if isinstance(value, bool):
             raise TypeError(
-                f"Value for measure '{key}' must be numeric type (int, float, None), got bool"
+                "Value for measure must be numeric type (int, float, None), got bool"
             )
 
         # Numeric-only is enforced, not warned about: see
