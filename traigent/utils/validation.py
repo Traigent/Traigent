@@ -18,6 +18,7 @@ import inspect
 import json
 import math
 import numbers
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -980,6 +981,42 @@ class Validators:
 
 # ===== Dataset validation helpers =====
 
+_DATASET_PATH_NUL_MSG = "Dataset path contains a null byte"
+_DATASET_BASE_NUL_MSG = "Dataset base directory contains a null byte"
+_DATASET_PATH_UNRESOLVED_MSG = "Dataset path cannot be resolved"
+_DATASET_BASE_UNRESOLVED_MSG = "Dataset base directory cannot be resolved"
+
+
+def _contains_nul(value: Any) -> bool:
+    """Return True when a path-like value has a NUL byte (checked pre-resolution)."""
+    try:
+        text = os.fspath(value)
+    except TypeError:
+        return False
+    if isinstance(text, bytes):
+        return b"\x00" in text
+    return "\x00" in text
+
+
+def _reject_nul_inputs(
+    result: ValidationResult,
+    paths: list[Any],
+    base_dir: str | Path | None,
+) -> bool:
+    """Record fixed-text errors for NUL bytes; True when any was found.
+
+    Runs before any Path resolution so platform-specific normalization
+    (e.g. Windows ``..`` collapsing) cannot hide the NUL byte.
+    """
+    found = False
+    if any(_contains_nul(p) for p in paths):
+        result.add_error("dataset", _DATASET_PATH_NUL_MSG, error_code="SECURITY_ERROR")
+        found = True
+    if base_dir is not None and _contains_nul(base_dir):
+        result.add_error("dataset", _DATASET_BASE_NUL_MSG, error_code="SECURITY_ERROR")
+        found = True
+    return found
+
 
 def _resolve_dataset_base(
     result: ValidationResult, base_dir: str | Path | None
@@ -988,16 +1025,22 @@ def _resolve_dataset_base(
 
     Records a ``SECURITY_ERROR`` and returns ``None`` when it cannot be used.
     """
+    if base_dir is not None and _contains_nul(base_dir):
+        result.add_error("dataset", _DATASET_BASE_NUL_MSG, error_code="SECURITY_ERROR")
+        return None
+    dataset_base: Path | None = None
     try:
         dataset_base = (
             Path(Path.cwd() if base_dir is None else base_dir)
             .expanduser()
             .resolve(strict=True)
         )
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError):
+        dataset_base = None
+    if dataset_base is None:
         result.add_error(
             "dataset",
-            f"Dataset base directory cannot be resolved: {exc}",
+            _DATASET_BASE_UNRESOLVED_MSG,
             error_code="SECURITY_ERROR",
         )
         return None
@@ -1015,6 +1058,9 @@ def _resolve_dataset_base(
 def _resolve_dataset_path(
     result: ValidationResult, raw_path: Path, dataset_base: Path | None
 ) -> Path | None:
+    if _contains_nul(raw_path):
+        result.add_error("dataset", _DATASET_PATH_NUL_MSG, error_code="SECURITY_ERROR")
+        return None
     if raw_path.is_absolute():
         candidate = raw_path
     else:
@@ -1027,21 +1073,26 @@ def _resolve_dataset_path(
             return None
         candidate = dataset_base / raw_path
 
+    resolved: Path | None = None
     try:
         try:
-            return candidate.resolve(strict=True)
+            resolved = candidate.resolve(strict=True)
         except FileNotFoundError:
             # Keep the public validator's established NOT_FOUND result for a
             # missing in-base target while strictly resolving existing paths.
-            return candidate.resolve()
-    except (OSError, RuntimeError, ValueError) as exc:
-        # ValueError covers an embedded NUL byte in the path.
+            resolved = candidate.resolve()
+    except (OSError, RuntimeError, ValueError):
+        resolved = None
+    if resolved is None:
+        # Fixed text, raised outside the except block: the interpreter's
+        # message and exception context can carry the supplied path.
         result.add_error(
             "dataset",
-            f"Dataset path cannot be resolved: {exc}",
+            _DATASET_PATH_UNRESOLVED_MSG,
             error_code="SECURITY_ERROR",
         )
         return None
+    return resolved
 
 
 def _validate_dataset_file(
@@ -1118,6 +1169,9 @@ def _validate_dataset_list(
         )
         return
 
+    if _reject_nul_inputs(result, dataset_path, base_dir):
+        return
+
     dataset_base: Path | None = None
     relative_paths = [path for path in dataset_path if not Path(path).is_absolute()]
     if relative_paths:
@@ -1139,6 +1193,9 @@ def _validate_single_dataset(
     dataset_path: str | Path,
     base_dir: str | Path | None,
 ) -> None:
+    if _reject_nul_inputs(result, [dataset_path], base_dir):
+        return
+
     raw_dataset_path = Path(dataset_path)
     dataset_base: Path | None = None
     if not raw_dataset_path.is_absolute():
