@@ -76,6 +76,25 @@ _BACKEND_NAME_DISALLOWED = re.compile(r"[^a-zA-Z0-9 _-]+")
 _BACKEND_NAME_SPACES = re.compile(r"\s+")
 
 
+_REDIRECT_REFUSED_TEXT = "Backend redirect refused"
+
+
+class _RedirectRefused(Exception):
+    """Private sentinel: a 3xx was seen and closed before its body was read."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__("redirect refused")
+        self.status_code = status_code
+
+
+def _http_error_text(response: Any) -> str:
+    """Error text for a failed POST; a 3xx never reads or reflects the body."""
+    status = int(response.status_code)
+    if 300 <= status < 400:
+        return _REDIRECT_REFUSED_TEXT
+    return safe_http_error_summary(status, response.text)
+
+
 def build_experiment_url(
     base_url: str,
     experiment_id: str,
@@ -1542,7 +1561,7 @@ class SyncManager:
                 session_create,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions",
                 json=session_create,
                 timeout=self._request_timeout,
@@ -1551,9 +1570,7 @@ class SyncManager:
             if response.status_code not in (200, 201):
                 return {
                     "success": False,
-                    "error": safe_http_error_summary(
-                        response.status_code, response.text
-                    ),
+                    "error": _http_error_text(response),
                 }
             payload = self._response_json(response)
             if not isinstance(payload, Mapping):
@@ -1650,7 +1667,7 @@ class SyncManager:
         """
         self._raise_if_backend_egress_disabled("sync next trial")
         try:
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/next-trial",
                 json=oo_egress.project_for_send(
                     oo_egress.PHASE_NEXT_TRIAL,
@@ -1666,7 +1683,7 @@ class SyncManager:
         if response.status_code not in (200, 201):
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _http_error_text(response),
             }
         payload = self._response_json(response)
         if not isinstance(payload, Mapping):
@@ -1748,7 +1765,7 @@ class SyncManager:
                     explicit=self._optimization_only_policy(),
                     session_id=session_id,
                 )
-                response = self._session.post(
+                response = self._post_no_redirect(
                     f"{self.base_url}/sessions/{session_id}/results",
                     json=result_payload,
                     timeout=self._request_timeout,
@@ -1765,9 +1782,7 @@ class SyncManager:
                 )
                 continue
 
-            errors.append(
-                f"trial {ordinal}: {safe_http_error_summary(response.status_code, response.text)}"
-            )
+            errors.append(f"trial {ordinal}: {_http_error_text(response)}")
 
         return {
             "success": not errors,
@@ -1851,7 +1866,7 @@ class SyncManager:
                 finalize_body,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/finalize",
                 json=finalize_body,
                 timeout=self._request_timeout,
@@ -1861,10 +1876,53 @@ class SyncManager:
                 return {"success": True, "classification": "completed"}
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _http_error_text(response),
             }
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    def _post_no_redirect(self, url: str, **kwargs: Any) -> requests.Response:
+        """POST that never follows a redirect and never reads a 3xx body.
+
+        ``requests`` reads a redirect body inside ``Session.send`` (to prepare
+        ``Response.next``) even with ``allow_redirects=False``. A response hook
+        runs before that step: on a 3xx it closes the raw connection unread and
+        raises a private sentinel, which is returned as a closed, bodyless
+        response so callers report the fixed refusal text. Any other response is
+        read in full here so its connection is released. This is the single sync
+        send point, so it carries the egress policy guard itself (fail closed
+        before any send).
+        """
+        self._raise_if_backend_egress_disabled("sync POST")
+
+        def _refuse_3xx(resp: requests.Response, *_a: Any, **_k: Any) -> None:
+            if 300 <= int(resp.status_code) < 400:
+                try:
+                    resp.close()
+                finally:
+                    raise _RedirectRefused(int(resp.status_code))
+
+        try:
+            response = self._session.post(
+                url,
+                allow_redirects=False,
+                stream=True,
+                hooks={"response": [_refuse_3xx]},
+                **kwargs,
+            )
+        except _RedirectRefused as refused:
+            response = requests.Response()
+            response.status_code = refused.status_code
+            return response
+        if 300 <= int(response.status_code) < 400:
+            response.close()  # defence in depth: never read a 3xx body
+            return response
+        try:
+            response.content  # noqa: B018 - read fully; releases the connection
+        except BaseException:
+            response.close()
+            raise
+        return response
 
     @staticmethod
     def _response_json(response: requests.Response) -> Any:

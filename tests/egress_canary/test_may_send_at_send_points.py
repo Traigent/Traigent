@@ -2866,8 +2866,7 @@ _EXISTING_HANDOFFS = {
     "cloud/sync_manager.py": (
         "_session_identity/get _session_identity/get _session_identity/get "
         "_session_labels/get _session_labels/get _sync_create_session/get "
-        "_sync_create_session/post _sync_finalize_session/post _sync_next_trial/post "
-        "_sync_session_results/post convert_session_to_traigent_format/get "
+        "_post_no_redirect/post convert_session_to_traigent_format/get "
         "convert_session_to_traigent_format/get"
     ),
     "cloud/token_manager.py": "perform_refresh/post perform_refresh/post",

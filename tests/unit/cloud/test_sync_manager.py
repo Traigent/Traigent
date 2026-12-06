@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 import requests
@@ -1285,6 +1285,9 @@ class TestSyncManager:
             f"{sync_manager.base_url}/sessions",
             json={"function_name": "fn"},
             timeout=sync_manager._request_timeout,
+            allow_redirects=False,
+            stream=True,
+            hooks=ANY,
         )
 
     def test_sync_create_session_threads_stripped_context(
@@ -1491,6 +1494,9 @@ class TestSyncManager:
                 "experiment_run_id": "run-1",
             },
             timeout=sync_manager._request_timeout,
+            allow_redirects=False,
+            stream=True,
+            hooks=ANY,
         )
 
     def test_sync_finalize_session_http_failure(

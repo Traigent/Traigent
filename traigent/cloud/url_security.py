@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import os
+import re
 import socket
 import urllib.request
 from typing import Any
@@ -698,7 +699,7 @@ def validate_cloud_base_url(base_url: str, *, purpose: str = _CLOUD_REQUEST) -> 
 
     _reject_unsafe_whitespace(candidate, purpose=purpose)
 
-    parsed = urlparse(candidate)
+    parsed = _parse_url_fixed_error(candidate, purpose=purpose, check_port=False)
     hostname = _validate_cloud_url_parts(parsed, purpose=purpose)
     _reject_always_blocked_hostname(hostname, purpose=purpose)
 
@@ -755,27 +756,53 @@ def _validate_cloud_url_parts(parsed: ParseResult, *, purpose: str) -> str:
     return hostname
 
 
-def _reject_cloud_path_traversal(path: str, *, purpose: str) -> None:
-    # Decode to a fixed point (bounded) so multiply-encoded traversal
-    # (e.g. %25252e) cannot survive a fixed two-pass decode. Mirrors the
-    # explicit-api_base_url guard in backend_client.py.
-    decoded_path = path
-    for _ in range(8):
-        next_path = unquote(decoded_path)
-        if next_path == decoded_path:
+_PATH_DECODE_BOUND = 8
+
+
+def path_has_traversal(path: str) -> bool:
+    """True if ``path`` contains a ``..`` segment, however it is encoded.
+
+    The one shared traversal check for every cloud URL and path validator.
+    Percent-decodes up to a fixed bound; a value still changing after the bound
+    (non-convergence) counts as traversal. The decoded value is split on ``/`` and
+    ``\\`` and any segment that is ``..`` once whitespace is stripped is traversal
+    (fail closed: whitespace-padded ``..`` is rejected). A ``.`` segment is not.
+    """
+    decoded = path or ""
+    for _ in range(_PATH_DECODE_BOUND):
+        nxt = unquote(decoded)
+        if nxt == decoded:
             break
-        decoded_path = next_path
+        decoded = nxt
     else:
-        # Still changing after 8 decodes — pathologically encoded; reject.
+        if unquote(decoded) != decoded:
+            return True
+    return any(seg.strip() == ".." for seg in re.split(r"[/\\]", decoded))
+
+
+def _reject_cloud_path_traversal(path: str, *, purpose: str) -> None:
+    if path_has_traversal(path):
         raise ValueError(
             f"{purpose} base URL must not contain path traversal"
         ) from None
 
-    path_segments = [part for part in decoded_path.split("/") if part]
-    if any(part in {".", ".."} for part in path_segments):
-        raise ValueError(
-            f"{purpose} base URL must not contain path traversal"
-        ) from None
+
+def _parse_url_fixed_error(
+    candidate: str, *, purpose: str, check_port: bool
+) -> ParseResult:
+    """``urlparse`` whose parser failures become one fixed-text error.
+
+    The parser's own messages can quote the offending host or port, so they are
+    never propagated.
+    """
+    try:
+        parsed = urlparse(candidate)
+        parsed.hostname  # noqa: B018 - may raise for a malformed authority
+        if check_port:
+            parsed.port  # noqa: B018 - may raise for a non-numeric port
+    except ValueError:
+        raise ValueError(f"{purpose} base URL could not be parsed") from None
+    return parsed
 
 
 def validate_always_blocked_cloud_url(
@@ -797,9 +824,11 @@ def validate_always_blocked_cloud_url(
     and resolve immediately before the credential-bearing request.
     """
     candidate = (base_url or "").strip().rstrip("/")
-    parsed = urlparse(candidate)
+    parsed = _parse_url_fixed_error(candidate, purpose=purpose, check_port=True)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError(f"{purpose} base URL must be http(s) with a host") from None
+    # One traversal check on the common path, before dev-HTTP / HTTPS / relay branching.
+    _reject_cloud_path_traversal(parsed.path, purpose=purpose)
     if parsed.scheme != "https" and not _is_development_environment():
         if not _egress_relay_decision(candidate):
             raise ValueError(
@@ -809,7 +838,6 @@ def validate_always_blocked_cloud_url(
         # The relay exception must not skip checks that used to run for this URL:
         # the production http refusal stopped whitespace and traversal paths here.
         _reject_unsafe_whitespace(candidate, purpose=purpose)
-        _reject_cloud_path_traversal(parsed.path, purpose=purpose)
 
     normalized = _normalize_hostname(parsed.hostname)
     if normalized in _METADATA_HOSTNAMES:

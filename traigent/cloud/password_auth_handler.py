@@ -22,13 +22,25 @@ from typing import TYPE_CHECKING, Any, cast
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
 from traigent.cloud.url_security import validate_cloud_base_url_async
 from traigent.core.constants import MAX_RETRIES
-from traigent.labels.transport_gate import gate_session
-from traigent.utils.exceptions import RateLimitError
+from traigent.labels.transport_gate import TransportGateRefusal, gate_session
+from traigent.utils.exceptions import NonRetryableError, RateLimitError
+from traigent.utils.optimization_only_egress import OptimizationOnlyRefusal
 
 if TYPE_CHECKING:
     from traigent.cloud.auth import AuthResult
 
 logger = logging.getLogger(__name__)
+
+
+class LoginRefused(NonRetryableError):
+    """The login POST was refused before or instead of a normal answer.
+
+    Terminal: the development mock-token fallback never runs after it.
+    """
+
+
+class RedirectRefused(LoginRefused):
+    """The login endpoint answered with a 3xx; the credentials were not replayed."""
 
 
 class PasswordAuthHandler:
@@ -322,17 +334,23 @@ class PasswordAuthHandler:
                     token_data["expires_in"] = expires_in
                     return token_data
 
+        async def login_refusal_terminal():
+            try:
+                return await perform_login()
+            except (TransportGateRefusal, OptimizationOnlyRefusal):
+                raise LoginRefused("Backend authentication refused") from None
+
         try:
             # Login is a non-idempotent POST with no Idempotency-Key: never
             # replay it on an ambiguous failure (#1975).
             result = await client.execute_with_retry(
                 single_shot_unkeyed_auth_call(
-                    perform_login, passthrough=(InvalidCredentialsError,)
+                    login_refusal_terminal, passthrough=(InvalidCredentialsError,)
                 ),
                 operation_name="backend_authentication",
             )
             return cast(dict[str, Any] | None, result)
-        except InvalidCredentialsError:
+        except (InvalidCredentialsError, LoginRefused):
             raise
         except Exception as exc:
             if self._is_mock_auth_fallback_enabled():
@@ -365,6 +383,10 @@ class PasswordAuthHandler:
         if response.status == 429:
             await response.text()
             raise RateLimitError("Backend authentication rate limited")
+        if 300 <= response.status < 400:
+            # Terminal before the body is touched: a failing body read must not
+            # turn the redirect into a generic, mock-fallback-eligible error.
+            raise RedirectRefused("Backend authentication refused an HTTP redirect")
         if response.status != 200:
             await response.text()
             raise RuntimeError(

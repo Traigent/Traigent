@@ -77,6 +77,10 @@ class _Resp:
     def __init__(self, status: int, body: Any) -> None:
         self.status_code = status
         self._body = body
+        self.content = b""
+
+    def close(self) -> None:
+        pass
 
     def json(self) -> Any:
         return self._body

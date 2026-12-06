@@ -370,6 +370,10 @@ def test_offline_run_then_sync_map_equals_synced_payload_ids(tmp_path, monkeypat
     class _Resp:
         status_code = 200
         text = ""
+        content = b""
+
+        def close(self):
+            return None
 
         def json(self):
             return {"id": "r1"}
@@ -681,6 +685,10 @@ def _sync_posted_ids(tmp_path, monkeypatch, session):
     class _Resp:
         status_code = 200
         text = ""
+        content = b""
+
+        def close(self):
+            return None
 
         def json(self):
             return {"id": "r1"}
@@ -951,6 +959,10 @@ def test_synced_map_omits_trials_sync_skips_for_empty_config(tmp_path, monkeypat
     class _Resp:
         status_code = 200
         text = ""
+        content = b""
+
+        def close(self):
+            return None
 
         def json(self):
             return {"id": "r"}
