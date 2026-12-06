@@ -125,9 +125,7 @@ class TestPathLists:
     def test_base_dir_missing(self, tmp_path: Path) -> None:
         result = Validators.validate_dataset(["a.jsonl"], base_dir=tmp_path / "nope")
         assert _errs(result) == [("dataset", "SECURITY_ERROR")]
-        assert result.errors[0].message.startswith(
-            "Dataset base directory cannot be resolved: "
-        )
+        assert result.errors[0].message == "Dataset base directory cannot be resolved"
 
     def test_base_dir_is_file(self, tmp_path: Path) -> None:
         f = tmp_path / "file.txt"
@@ -163,7 +161,7 @@ class TestPathLists:
         )
         # Only the resolution error; the second entry is never examined.
         assert _errs(result) == [("dataset", "SECURITY_ERROR")]
-        assert result.errors[0].message.startswith("Dataset path cannot be resolved: ")
+        assert result.errors[0].message == "Dataset path cannot be resolved"
 
     def test_mixed_relative_and_absolute(self, tmp_path: Path) -> None:
         base = tmp_path / "base"
@@ -212,9 +210,7 @@ class TestSinglePathStructure:
     def test_base_dir_missing(self, tmp_path: Path) -> None:
         result = Validators.validate_dataset("d.jsonl", base_dir=tmp_path / "nope")
         assert _errs(result) == [("dataset", "SECURITY_ERROR")]
-        assert result.errors[0].message.startswith(
-            "Dataset base directory cannot be resolved: "
-        )
+        assert result.errors[0].message == "Dataset base directory cannot be resolved"
         assert result.metadata == {}
 
     def test_base_dir_is_file(self, tmp_path: Path) -> None:
@@ -270,7 +266,7 @@ class TestSinglePathStructure:
         os.symlink(a, b)
         result = Validators.validate_dataset("loop_a", base_dir=tmp_path)
         assert _errs(result) == [("dataset", "SECURITY_ERROR")]
-        assert result.errors[0].message.startswith("Dataset path cannot be resolved: ")
+        assert result.errors[0].message == "Dataset path cannot be resolved"
 
     def test_relative_symlink_resolved_to_target(self, tmp_path: Path) -> None:
         real = _write_lines(tmp_path / "real.jsonl", _good(2))
