@@ -59,11 +59,9 @@ def _validate_comparability_coverage_ratio(comparability: dict) -> None:
     if "coverage_ratio" not in comparability:
         return
     ratio = comparability["coverage_ratio"]
-    if not isinstance(ratio, (int, float)):
-        raise ValueError(
-            f"comparability.coverage_ratio must be numeric, got {type(ratio)}"
-        )
-    if not 0 <= ratio <= 1:  # also rejects NaN
+    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)):
+        raise ValueError("comparability.coverage_ratio must be numeric")
+    if not 0 <= ratio <= 1:  # also rejects NaN and infinities
         raise ValueError("comparability.coverage_ratio must be between 0 and 1")
 
 

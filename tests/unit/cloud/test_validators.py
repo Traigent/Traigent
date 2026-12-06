@@ -890,3 +890,25 @@ class TestValidateConfigurationRunSubmission:
             ValueError, match="comparability.ranking_eligible must be boolean"
         ):
             validate_configuration_run_submission(data)
+
+
+class TestCoverageRatioRejectsBoolAndNonFinite:
+    """coverage_ratio must be a real number: bool and non-finite are rejected."""
+
+    @pytest.mark.parametrize(
+        "value", [True, False, float("nan"), float("inf"), float("-inf")]
+    )
+    def test_rejected_with_fixed_text(self, value):
+        from traigent.cloud.validators import validate_comparability_metadata
+
+        with pytest.raises(ValueError) as excinfo:
+            validate_comparability_metadata({"coverage_ratio": value})
+        text = str(excinfo.value)
+        assert text.startswith("comparability.coverage_ratio must be")
+        assert str(value) not in text
+
+    def test_valid_numbers_still_accepted(self):
+        from traigent.cloud.validators import validate_comparability_metadata
+
+        assert validate_comparability_metadata({"coverage_ratio": 0}) is True
+        assert validate_comparability_metadata({"coverage_ratio": 0.5}) is True
