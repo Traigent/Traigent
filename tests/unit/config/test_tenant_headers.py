@@ -146,3 +146,26 @@ def test_project_scope_helpers_normalize_paths_and_blank_env(monkeypatch) -> Non
         "/api/v1beta/projects/project_alpha/experiments"
     )
     assert scope_api_path("/api/v1/experiments", None) == "/api/v1/experiments"
+
+
+def test_moved_experiment_run_tails_scope_to_v1_projects() -> None:
+    run = "/api/v1/experiment-runs/runs/run_1/status"
+    assert scope_api_path(run, "project_alpha") == (
+        "/api/v1/projects/project_alpha/experiment-runs/runs/run_1/status"
+    )
+    # same result from the v1beta root and from an already project-scoped v1beta path
+    assert scope_api_path("/api/v1beta/experiment-runs/runs/run_1/results", "p1") == (
+        "/api/v1/projects/p1/experiment-runs/runs/run_1/results"
+    )
+    assert scope_api_path(
+        "/api/v1beta/projects/p1/experiment-runs/runs/run_1/traces", None
+    ) == ("/api/v1/projects/p1/experiment-runs/runs/run_1/traces")
+    # no project: root path unchanged
+    assert scope_api_path(run, None) == run
+    # a non-moved tail still maps to v1beta
+    assert scope_api_path("/api/v1/experiment-runs/runs/run_1/other", "p1") == (
+        "/api/v1beta/projects/p1/experiment-runs/runs/run_1/other"
+    )
+    assert scope_api_path("/api/v1/experiments", "p1") == (
+        "/api/v1beta/projects/p1/experiments"
+    )

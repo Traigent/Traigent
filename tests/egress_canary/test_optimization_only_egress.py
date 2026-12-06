@@ -36,7 +36,7 @@ ROUTES: list[tuple[str, str, str]] = [
         r"/configuration-runs/[^/]+/(status|measures|summary-stats)$",
         oo.PHASE_CONFIGURATION_RUN,
     ),
-    ("PUT", r"/experiment-runs/runs/[^/]+$", oo.PHASE_CONFIGURATION_RUN),
+    ("PUT", r"/experiment-runs/runs/[^/]+/status$", oo.PHASE_CONFIGURATION_RUN),
     ("POST", r"/hybrid/optimizer/[^/]+(/batch)?$", oo.PHASE_OPTIMIZER_METRICS),
 ]
 FORBIDDEN_PATH = re.compile(

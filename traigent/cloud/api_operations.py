@@ -51,6 +51,11 @@ from traigent.config.backend_config import (
     EndpointNotConfiguredError,
     endpoint_missing_message,
 )
+from traigent.config.project import (
+    PROJECT_HEADER,
+    read_optional_project_env,
+    scope_api_url,
+)
 from traigent.config.types import _warn_deprecated_once
 from traigent.core.session_types import (
     PROJECT_CONTEXT_REQUIRED_MESSAGE,
@@ -1801,7 +1806,21 @@ class ApiOperations:
                     self.client.backend_config.api_base_url
                     or BackendConfig.get_backend_api_url()
                 )
-                url = f"{api_base}/experiment-runs/runs/{experiment_run_id}"
+                project_id = (
+                    next(
+                        (
+                            v
+                            for k, v in headers.items()
+                            if k.lower() == PROJECT_HEADER.lower()
+                        ),
+                        None,
+                    )
+                    or read_optional_project_env()
+                )
+                url = scope_api_url(
+                    f"{api_base}/experiment-runs/runs/{experiment_run_id}/status",
+                    project_id,
+                )
                 run_status_body = oo_egress.project_for_send(
                     oo_egress.PHASE_CONFIGURATION_RUN,
                     {"status": backend_status},
