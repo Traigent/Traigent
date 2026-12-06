@@ -770,7 +770,7 @@ class TestSyncManager:
         assert result["tenant_id"] is None
 
     def test_sync_create_session_failure(self):
-        """A non-2xx create response is an error with the HTTP status/text."""
+        """A non-2xx create response is a closed error: HTTP status and code only, never the body."""
         with patch.object(self.sync_manager.session, "post") as mock_post:
             mock_post.return_value = backend_response(
                 status_code=400, text="Validation error"
@@ -779,7 +779,8 @@ class TestSyncManager:
             result = self.sync_manager._sync_create_session({"function_name": "fn"})
 
         assert result["success"] is False
-        assert "HTTP 400: Validation error" in result["error"]
+        assert result["error"] == "HTTP 400 | unknown"
+        assert "Validation error" not in result["error"]
 
     def test_sync_create_session_exception(self):
         """A network exception during create is captured as an error."""
@@ -957,7 +958,7 @@ class TestSyncManager:
         )
 
     def test_sync_finalize_session_failure(self):
-        """A non-2xx finalize response is an error with the HTTP status/text."""
+        """A non-2xx finalize response is a closed error: HTTP status and code only, never the body."""
         with patch.object(self.sync_manager.session, "post") as mock_post:
             mock_post.return_value = backend_response(
                 status_code=400, text="Bad Request"
@@ -966,7 +967,8 @@ class TestSyncManager:
             result = self.sync_manager._sync_finalize_session("sess-id", "run-id")
 
         assert result["success"] is False
-        assert "HTTP 400: Bad Request" in result["error"]
+        assert result["error"] == "HTTP 400 | unknown"
+        assert "Bad Request" not in result["error"]
 
     def test_get_cloud_analytics_preview_empty(self):
         """Test getting analytics preview with no completed sessions."""

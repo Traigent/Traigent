@@ -1879,8 +1879,10 @@ class SyncManager:
         ``stream=True`` keeps ``requests`` from reading the body inside ``post()``
         (a truncated body would otherwise raise library text from there). A 3xx
         is closed unread; any other response is read in full here, as before, so
-        its connection is released.
+        its connection is released. This is the single sync send point, so it
+        carries the egress policy guard itself (fail closed before any send).
         """
+        self._raise_if_backend_egress_disabled("sync POST")
         response = self._session.post(url, allow_redirects=False, stream=True, **kwargs)
         if 300 <= int(response.status_code) < 400:
             response.close()
