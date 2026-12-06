@@ -428,9 +428,11 @@ class TestBatchInvoker:
         max_timeout = BatchInvoker.MAX_TIMEOUT_SECONDS
         with pytest.raises(
             InvocationError,
-            match=f"batch_timeout .* exceeds maximum allowed {max_timeout}",
-        ):
+            match=f"batch_timeout exceeds maximum allowed {max_timeout}",
+        ) as exc_info:
             BatchInvoker(batch_timeout=max_timeout + 1)
+        # The message names the rule but never echoes the supplied value.
+        assert str(max_timeout + 1) not in str(exc_info.value)
 
     def test_validate_batch_timeout_not_numeric(self) -> None:
         """Test validation fails for non-numeric batch_timeout."""

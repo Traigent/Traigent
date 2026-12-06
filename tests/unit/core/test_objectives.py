@@ -57,13 +57,18 @@ class TestObjectiveDefinition:
     def test_invalid_bounds_validation(self):
         """Test bounds validation."""
         # Min >= Max
-        with pytest.raises(ValueError, match="min .* must be less than max"):
+        with pytest.raises(
+            ValueError, match="Invalid bounds: min must be less than max"
+        ) as exc_info:
             ObjectiveDefinition(
                 name="accuracy",
                 orientation="maximize",
                 weight=1.0,
                 bounds=(1.0, 0.0),  # Invalid: min > max
             )
+        # The message names the rule but never echoes the supplied bounds.
+        assert "1.0" not in str(exc_info.value)
+        assert "0.0" not in str(exc_info.value)
 
         # Wrong tuple size
         with pytest.raises(ValueError, match="Bounds must be a tuple"):
