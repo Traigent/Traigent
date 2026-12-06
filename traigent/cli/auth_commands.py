@@ -42,6 +42,11 @@ except ImportError:
 from rich.prompt import Prompt
 from rich.table import Table
 
+from traigent.cloud._credential_post import (
+    REDIRECT_REFUSED_TEXT,
+    CredentialRedirectRefused,
+    post_no_redirect_async,
+)
 from traigent.cloud.auth import (
     AuthenticationError,
     AuthManager,
@@ -145,6 +150,31 @@ async def _read_json_body(response: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise AuthenticationError("Backend response must be a JSON object")
     return data
+
+
+async def _post_credential(
+    session: Any, url: str, *, read: Callable[[Any], Any], **kwargs: Any
+) -> Any:
+    """Send a credential-bearing CLI POST; a 3xx is refused with fixed text.
+
+    ``read`` runs only on a non-3xx answer. A refusal surfaces as the CLI's
+    ``AuthenticationError`` (no server text), so callers write nothing.
+    """
+    try:
+        return await post_no_redirect_async(
+            session,
+            url,
+            read=read,
+            operation="CLI authentication",
+            no_egress=False,
+            **kwargs,
+        )
+    except CredentialRedirectRefused:
+        raise AuthenticationError(REDIRECT_REFUSED_TEXT) from None
+
+
+async def _read_status_headers_text(response: Any) -> tuple[int, Any, str]:
+    return response.status, response.headers, await response.text()
 
 
 def _format_backend_error_message(
@@ -714,7 +744,8 @@ class TraigentAuthCLI:
                     trust_env=True,
                 )
             ) as session:
-                async with session.post(url, headers=headers) as response:
+
+                async def read(response: Any) -> KeyCheckResult:
                     response_text = await response.text()
 
                     if verbose:
@@ -723,6 +754,16 @@ class TraigentAuthCLI:
                     return _key_check_from_response(
                         response.status, response_text, response.headers
                     )
+
+                return cast(
+                    KeyCheckResult,
+                    await _post_credential(session, url, read=read, headers=headers),
+                )
+        except AuthenticationError:
+            # Refused redirect: says nothing about the key; nothing is deleted.
+            return KeyCheckResult(
+                KeyCheckState.INDETERMINATE, reason=REDIRECT_REFUSED_TEXT
+            )
         except (TimeoutError, aiohttp.ClientError) as e:
             logger.debug(f"API key validation failed: {e}")
             if verbose:
@@ -772,12 +813,8 @@ class TraigentAuthCLI:
             "Content-Type": _APPLICATION_JSON,
             "User-Agent": _TRAIGENT_SDK_CLI_1_0,
         }
-        async with session.post(
-            url,
-            json={"client_id": DEVICE_LOGIN_CLIENT_ID},
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=30) if aiohttp else None,
-        ) as response:
+
+        async def read(response: Any) -> dict[str, Any]:
             data = await _read_json_body(response)
             if response.status != 200:
                 raise AuthenticationError(
@@ -786,6 +823,18 @@ class TraigentAuthCLI:
                     )
                 )
             return self._validate_device_authorize_payload(data)
+
+        return cast(
+            dict[str, Any],
+            await _post_credential(
+                session,
+                url,
+                read=read,
+                json={"client_id": DEVICE_LOGIN_CLIENT_ID},
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=30) if aiohttp else None,
+            ),
+        )
 
     def _validate_device_token_success(self, data: dict[str, Any]) -> dict[str, Any]:
         """Validate and normalize a successful device token envelope."""
@@ -871,8 +920,16 @@ class TraigentAuthCLI:
             "Content-Type": _APPLICATION_JSON,
             "User-Agent": _TRAIGENT_SDK_CLI_1_0,
         }
-        async with session.post(
+
+        async def read(response: Any) -> tuple[int, dict[str, Any], int | None]:
+            if response.status == 429:
+                return 429, {}, _retry_after_seconds(response.headers)
+            return response.status, await _read_json_body(response), None
+
+        status_code, data, retry_after = await _post_credential(
+            session,
             url,
+            read=read,
             json={
                 "grant_type": DEVICE_CODE_GRANT_TYPE,
                 "device_code": device_code,
@@ -880,11 +937,9 @@ class TraigentAuthCLI:
             },
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=request_timeout) if aiohttp else None,
-        ) as response:
-            status_code = response.status
-            if status_code == 429:
-                return "rate_limited", None, _retry_after_seconds(response.headers)
-            data = await _read_json_body(response)
+        )
+        if status_code == 429:
+            return "rate_limited", None, retry_after
 
         if data.get("success") is True:
             if status_code != 200:
@@ -1250,57 +1305,57 @@ class TraigentAuthCLI:
         console.print(f"[dim]POST {login_url}[/dim]")
 
         async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
-            async with session.post(
+            status, resp_headers, response_text = await _post_credential(
+                session,
                 login_url,
+                read=_read_status_headers_text,
                 json={"email": email, "password": password},
                 headers=login_headers,
                 timeout=aiohttp.ClientTimeout(total=30),
-            ) as response:
-                response_text = await response.text()
+            )
+            # Show response details on failure
+            if status != 200:
+                console.print(BACKEND_RESPONSE_HEADER)
+                console.print(f"[red]Status Code: {status}[/red]")
+                safe_headers = {
+                    k: v
+                    for k, v in resp_headers.items()
+                    if k.lower() in ("content-type", "x-request-id", "x-trace-id")
+                }
+                console.print(f"[red]Headers: {safe_headers}[/red]")
+                console.print("[red]Body: <suppressed>[/red]")
+                raise AuthenticationError(
+                    f"Authentication failed (HTTP {status})"
+                ) from None
 
-                # Show response details on failure
-                if response.status != 200:
-                    console.print(BACKEND_RESPONSE_HEADER)
-                    console.print(f"[red]Status Code: {response.status}[/red]")
-                    safe_headers = {
-                        k: v
-                        for k, v in response.headers.items()
-                        if k.lower() in ("content-type", "x-request-id", "x-trace-id")
-                    }
-                    console.print(f"[red]Headers: {safe_headers}[/red]")
-                    console.print("[red]Body: <suppressed>[/red]")
-                    raise AuthenticationError(
-                        f"Authentication failed (HTTP {response.status})"
-                    ) from None
+            try:
+                login_data = json.loads(response_text)
+            except json.JSONDecodeError:
+                console.print(BACKEND_RESPONSE_HEADER)
+                console.print(f"[red]Status Code: {status}[/red]")
+                console.print("[red]Body (not JSON): <suppressed>[/red]")
+                raise AuthenticationError(
+                    "Invalid JSON response from backend"
+                ) from None
 
-                try:
-                    login_data = json.loads(response_text)
-                except json.JSONDecodeError:
-                    console.print(BACKEND_RESPONSE_HEADER)
-                    console.print(f"[red]Status Code: {response.status}[/red]")
-                    console.print("[red]Body (not JSON): <suppressed>[/red]")
-                    raise AuthenticationError(
-                        "Invalid JSON response from backend"
-                    ) from None
+            if not login_data.get("success"):
+                console.print(BACKEND_RESPONSE_HEADER)
+                error_msg = login_data.get("error", "Unknown error")
+                console.print(f"[red]Error: {error_msg}[/red]")
+                raise InvalidCredentialsError(
+                    f"Authentication failed: {error_msg}"
+                ) from None
 
-                if not login_data.get("success"):
-                    console.print(BACKEND_RESPONSE_HEADER)
-                    error_msg = login_data.get("error", "Unknown error")
-                    console.print(f"[red]Error: {error_msg}[/red]")
-                    raise InvalidCredentialsError(
-                        f"Authentication failed: {error_msg}"
-                    ) from None
+            token_data = login_data.get("data", {})
+            jwt_token = token_data.get("access_token")
+            refresh_token = token_data.get("refresh_token")
 
-                token_data = login_data.get("data", {})
-                jwt_token = token_data.get("access_token")
-                refresh_token = token_data.get("refresh_token")
+            if not jwt_token:
+                console.print(BACKEND_RESPONSE_HEADER)
+                raise AuthenticationError("No access_token in response") from None
 
-                if not jwt_token:
-                    console.print(BACKEND_RESPONSE_HEADER)
-                    raise AuthenticationError("No access_token in response") from None
-
-                # Show truncated token
-                console.print("[green]✓ JWT Token received[/green]")
+            # Show truncated token
+            console.print("[green]✓ JWT Token received[/green]")
 
         # Step 2: Create API key using JWT token
         api_key = None
@@ -1338,17 +1393,17 @@ class TraigentAuthCLI:
         console.print(f"[dim]Creating API key: {key_name}[/dim]")
 
         async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
-            async with session.post(
+            key_status, _key_headers_in, key_text = await _post_credential(
+                session,
                 api_key_url,
+                read=_read_status_headers_text,
                 json=key_payload,
                 headers=key_headers,
                 timeout=aiohttp.ClientTimeout(total=30),
-            ) as response:
-                response_text = await response.text()
-
-                api_key, api_key_expires_at = _interpret_api_key_response(
-                    response.status, response_text
-                )
+            )
+            api_key, api_key_expires_at = _interpret_api_key_response(
+                key_status, key_text
+            )
 
         # Get user info from stored token data (if available)
         # Note: SecureAuthManager doesn't expose user info directly
@@ -2600,11 +2655,8 @@ async def _check_api_key(backend_api_url: str, key: str) -> bool:
                 trust_env=True,
             )
         ) as session:
-            async with session.post(
-                url,
-                headers=headers,
-                json={"api_key": key},
-            ) as response:
+
+            async def read(response: Any) -> bool:
                 if response.status == 200:
                     return _handle_200_response(
                         await _safe_parse_json(response), api_key=key
@@ -2622,6 +2674,20 @@ async def _check_api_key(backend_api_url: str, key: str) -> bool:
                     full_body=full_body,
                 )
                 return False
+
+            return cast(
+                bool,
+                await _post_credential(
+                    session,
+                    url,
+                    read=read,
+                    headers=headers,
+                    json={"api_key": key},
+                ),
+            )
+    except AuthenticationError as exc:
+        err_console.print(f"[red]❌ {exc}[/red]")
+        return False
     except (TimeoutError, aiohttp.ClientError) as exc:
         err_console.print("[red]❌ Cannot reach backend to validate API key[/red]")
         err_console.print("[yellow]Category:[/yellow] connectivity_error")

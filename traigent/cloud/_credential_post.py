@@ -47,10 +47,7 @@ def _raise_if_egress_disabled(operation: str, no_egress: Any) -> None:
 
 
 def _is_redirect(status: Any) -> bool:
-    try:
-        return 300 <= int(status) < 400
-    except (TypeError, ValueError):
-        return False
+    return isinstance(status, int) and 300 <= status < 400
 
 
 async def post_no_redirect_async[T](

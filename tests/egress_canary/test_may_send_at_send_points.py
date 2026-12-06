@@ -2808,11 +2808,6 @@ _EXISTING_HANDOFFS = {
     "certification/bind.py": "_post/request check_g1_readiness/request",
     "certification/client_keys.py": "enroll_client_key/request",
     "certification/transport.py": "request/request",
-    "cli/auth_commands.py": (
-        "_authenticate_with_backend/post _authenticate_with_backend/post "
-        "_check_api_key/post _check_api_key_state/post _poll_device_token_once/post "
-        "_start_device_authorization/post"
-    ),
     "cli/local_commands.py": "_sync_all_sessions/get",
     "cloud/_credential_post.py": "post_no_redirect_async/post post_no_redirect_sync/post",
     "cloud/analytics_client.py": "_get_json/get _post_json/post compare_runs/post",

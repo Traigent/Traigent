@@ -561,3 +561,138 @@ async def test_password_gate_refusal_is_terminal_even_with_mock_auth(monkeypatch
     mock_payload.assert_not_called()
     assert session.post.call_count == 1
     assert SECRET not in str(err.value)
+
+
+# --- CLI credential POSTs (click commands driven with CliRunner) ---------------------
+
+_DEVICE_CODE = "d" * 43
+_AUTHORIZE_OK = json.dumps(
+    {
+        "success": True,
+        "message": "ok",
+        "data": {
+            "device_code": _DEVICE_CODE,
+            "user_code": "BCDF-GHJK",
+            "verification_uri": "https://app.example.test/device",
+            "verification_uri_complete": "https://app.example.test/device?c=1",
+            "expires_in": 600,
+            "interval": 1,
+        },
+    }
+).encode()
+_LOGIN_OK = json.dumps(
+    {"success": True, "data": {"access_token": "jwt-value", "refresh_token": "r"}}
+).encode()
+
+
+@dataclass
+class CliScenario:
+    name: str
+    args: tuple[str, ...]
+    expected_paths: tuple[str, ...]
+    ok: dict[str, bytes] | None = None
+    env_api_key: bool = False
+
+
+CLI_SCENARIOS = [
+    CliScenario("cli-login-password", ("login", "--non-interactive"), ("/auth/login",)),
+    CliScenario(
+        "cli-login-api-key-creation",
+        ("login", "--non-interactive"),
+        ("/auth/login", "/keys"),
+        ok={"/auth/login": _LOGIN_OK},
+    ),
+    CliScenario(
+        "cli-login-env-key-check",
+        ("login", "--non-interactive"),
+        ("/keys/validate", "/auth/login"),
+        env_api_key=True,
+    ),
+    CliScenario(
+        "cli-device-authorize",
+        ("device-login", "--no-env-file"),
+        ("/auth/device/authorize",),
+    ),
+    CliScenario(
+        "cli-device-token",
+        ("device-login", "--no-env-file"),
+        ("/auth/device/authorize", "/auth/device/token"),
+        ok={"/auth/device/authorize": _AUTHORIZE_OK},
+    ),
+    CliScenario(
+        "cli-whoami",
+        ("whoami", "tg_" + "a" * 61),  # pragma: allowlist secret
+        ("/keys/validate",),
+    ),
+]
+
+
+@pytest.mark.parametrize("body", BODIES)
+@pytest.mark.parametrize("status", [302, 307])
+@pytest.mark.parametrize("scenario", CLI_SCENARIOS, ids=lambda s: s.name)
+def test_cli_credential_post_redirect_is_refused_before_any_body_read(
+    scenario, status, body, target, monkeypatch, tmp_path
+):
+    from click.testing import CliRunner
+
+    from traigent.cli import auth_commands
+
+    config_dir = tmp_path / "traigent-config"
+    monkeypatch.setattr(auth_commands, "TRAIGENT_CONFIG_DIR", config_dir)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(
+        "TRAIGENT_MASTER_PASSWORD", "master-password-for-test"
+    )  # pragma: allowlist secret
+    monkeypatch.setenv("TRAIGENT_TENANT_ID", "tenant-1")
+    monkeypatch.setenv("TRAIGENT_AUTH_EMAIL", "a@example.com")
+    monkeypatch.setenv("TRAIGENT_AUTH_PASSWORD", SECRET)
+    monkeypatch.delenv("TRAIGENT_API_KEY", raising=False)
+    if scenario.env_api_key:
+        monkeypatch.setenv(
+            "TRAIGENT_API_KEY", "tg_" + "b" * 61
+        )  # pragma: allowlist secret
+
+    async def fast_sleep(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(auth_commands.asyncio, "sleep", fast_sleep)
+
+    origin = _origin_for(target, status, body, scenario.ok)
+    try:
+        monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
+        monkeypatch.setenv("TRAIGENT_API_URL", f"{origin.url}")
+        with ExitStack() as stack:
+            spies = {
+                name: stack.enter_context(
+                    patch.object(
+                        auth_commands.TraigentAuthCLI,
+                        name,
+                        autospec=True,
+                        side_effect=getattr(auth_commands.TraigentAuthCLI, name),
+                    )
+                )
+                for name in (
+                    "_save_credentials",
+                    "_persist_device_credentials",
+                    "_save_api_key_to_env_file",
+                    "_clear_credentials",
+                )
+            }
+            started = time.monotonic()
+            result = CliRunner().invoke(auth_commands.auth, list(scenario.args))
+            elapsed = time.monotonic() - started
+
+        assert result.exit_code != 0, result.output
+        assert REDIRECT_REFUSED_TEXT in result.output.replace("\n", " "), result.output
+        assert SERVER_TEXT not in result.output and SECRET not in result.output
+        assert len(origin.hits) == len(scenario.expected_paths), origin.hits
+        for hit, suffix in zip(origin.hits, scenario.expected_paths, strict=True):
+            assert hit.endswith(suffix), origin.hits
+        assert target.hits == []
+        called = {k: v.call_count for k, v in spies.items() if v.call_count}
+        assert not called, f"writes after a refused redirect: {called}"
+        assert not config_dir.exists() or not list(config_dir.rglob("*"))
+        assert not (tmp_path / ".env").exists()
+        assert elapsed < FAST_SECONDS + 2, f"body was read: {elapsed:.1f}s"
+    finally:
+        origin.close()
