@@ -383,7 +383,8 @@ class PasswordAuthHandler:
             await response.text()
             raise RateLimitError("Backend authentication rate limited")
         if 300 <= response.status < 400:
-            await response.text()
+            # Terminal before the body is touched: a failing body read must not
+            # turn the redirect into a generic, mock-fallback-eligible error.
             raise RedirectRefused("Backend authentication refused an HTTP redirect")
         if response.status != 200:
             await response.text()

@@ -43,7 +43,7 @@ SECRET = "sekret-value-do-not-leak"  # pragma: allowlist secret
 class _Loopback:
     """A loopback server recording every request path it receives."""
 
-    def __init__(self, respond: Any) -> None:
+    def __init__(self, respond: Any, truncate_body: bool = False) -> None:
         self.hits: list[str] = []
         outer = self
 
@@ -57,6 +57,14 @@ class _Loopback:
                 self.send_response(status)
                 for k, v in headers.items():
                     self.send_header(k, v)
+                if truncate_body:
+                    # Promise more bytes than are sent, then drop the connection.
+                    self.send_header("Content-Length", "1000")
+                    self.end_headers()
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -249,6 +257,43 @@ async def test_password_post_redirect_is_terminal_even_with_mock_auth(
         if gate == "off":
             assert isinstance(err.value, RedirectRefused)
             assert len(origin.hits) == 2  # one per call above
+    finally:
+        origin.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 307])
+async def test_password_redirect_with_failing_body_is_still_terminal(
+    target, monkeypatch, status
+):
+    """A truncated 3xx body must not downgrade the redirect to a retryable error."""
+    origin = _Loopback(
+        lambda _p: (status, {"Location": f"{target.url}/stolen"}, b""),
+        truncate_body=True,
+    )
+    try:
+        monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
+        monkeypatch.setenv("TRAIGENT_ALLOW_MOCK_PASSWORD_AUTH", "true")
+        monkeypatch.setenv("TRAIGENT_DEV_MODE", "1")
+        handler = PasswordAuthHandler()
+        stored = _login(handler)
+        assert handler._is_mock_auth_fallback_enabled() is True
+        with patch.object(
+            handler, "_build_dev_token_payload", side_effect=AssertionError("mock")
+        ) as mock_payload:
+            with pytest.raises(LoginRefused) as err:
+                await handler._perform_authentication(
+                    {"email": "a@example.com", "password": SECRET}
+                )
+            result = await handler.authenticate(
+                {"email": "a@example.com", "password": SECRET}
+            )
+        mock_payload.assert_not_called()
+        assert isinstance(err.value, RedirectRefused)
+        assert result.success is False
+        assert stored == []
+        assert target.hits == []
+        assert len(origin.hits) == 2
     finally:
         origin.close()
 
