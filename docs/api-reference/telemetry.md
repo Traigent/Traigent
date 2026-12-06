@@ -279,7 +279,7 @@ calling telemetry local-only, so the file gave two answers and a reader could
 pick either. Both are rewritten here and below, scoped by path, because the path
 is what decides whether Traigent receives anything at all.
 
-**No-egress runs** (`offline=True`): while the run is in flight, Traigent receives no new sessions, trials or analytics from the SDK; the scope ends with the run, so set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. Everything above
+**No-egress runs** (`offline=True`): while the run is in flight, the SDK checks the offline scope at send time and does not send new sessions, trials or analytics. A request from another, connected run that already passed its send-time check before the offline scope began is not cancelled and may still reach the backend. The scope ends with the run, so set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. Everything above
 is written to your disk and used by your own run. There is nothing here for
 Traigent to use. `TRAIGENT_DISABLE_TELEMETRY=true` is a different lever, with the
 narrower scope listed under *Complete Opt-Out*: it does not stop portal-backed
@@ -591,7 +591,7 @@ send tuned config-space values, configuration IDs/schema, and numeric metrics;
 session creation sends the configuration space itself, including tuned string
 choices, so privacy-mode redaction of per-trial configuration values does not
 keep those strings off the backend. Use `offline=True` to stop new Traigent backend
-egress during that run (`TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee).
+egress during that run; the send-time check and its one exception are described in the no-egress paragraph above (`TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee).
 
 ### Q: How do I verify telemetry is disabled?
 
@@ -624,7 +624,7 @@ contain the same trial metadata and metrics emitted to telemetry listeners.
 
 **A**: Only on the portal-backed path - see *What Data is Collected* and *What
 is NOT Collected* above for what that path sends. A no-egress run
-(`offline=True`) sends nothing while it is in flight; set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. This answer used to read "telemetry is local-only in the
+(`offline=True`) sends no new data while it is in flight, except a request from another connected run that already passed its send-time check before the scope began; set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. This answer used to read "telemetry is local-only in the
 open-source version", which was true of a no-egress run and wrong about the
 default portal-backed one, and it sat one page below a section listing what
 Traigent does with the data it receives. Two answers to one question is worse
