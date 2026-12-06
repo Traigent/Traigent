@@ -20,7 +20,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - TVL loading is stricter. A duplicate TVAR name or a repeated enum value is rejected instead of silently dropping a domain or repeating a trial. An int range with `resolution` above 1 is a discrete grid, given to the optimizers as a lazy `{"type": "int", "low", "high", "step"}` entry rather than a list; a fractional resolution is rejected and an integral float such as `2.0` is accepted. `promotion_policy.alpha` and a banded objective `alpha` must be a real number (a quoted number or a boolean is rejected).
 - The multiple-testing adjusters in `traigent.tvl.statistics` reject NaN, infinite, negative and non-numeric p-values with `ValueError`. P-values above 1 are still accepted and capped at 1.0.
 - The playbook validator checks that `provenance.created_at` is a parseable ISO date-time.
-- Identifiers follow the ASCII contract `^[a-zA-Z_][a-zA-Z0-9_]*$`: per-example metric names (#2965), measure keys, TVAR names, evaluation kwarg names, knob and ref identifiers, composite-measure prefixes and agent ids (#3006) reject Unicode letters and a trailing newline. The error names the field and rule, never the supplied identifier.
+- Identifiers follow the ASCII contract `^[a-zA-Z_][a-zA-Z0-9_]*$`: per-example metric names (#2965), measure keys, TVAR names, evaluation kwarg names, knob and ref identifiers (each dot-separated segment follows the pattern; dotted names such as `model.name` remain valid, per `traigent/knobs/bindings.py`), composite-measure prefixes and agent ids (#3006) reject Unicode letters and a trailing newline. The error names the field and rule, never the supplied identifier.
 
 ### Known issues
 

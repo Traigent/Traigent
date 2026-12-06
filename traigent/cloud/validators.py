@@ -154,9 +154,7 @@ def _validate_metric_entries(entries: dict, key_label: str, value_label: str) ->
                 f"Invalid {key_label} key: must match pattern ^[a-zA-Z_][a-zA-Z0-9_]*$"
             )
         if value is not None and not isinstance(value, (int, float, str)):
-            raise ValueError(
-                f"{value_label} value must be number, string, or null, got {type(value).__name__}"
-            )
+            raise ValueError(f"{value_label} value must be number, string, or null")
 
 
 def validate_measure_results(measure: Any) -> bool:

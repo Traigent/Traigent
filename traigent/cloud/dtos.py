@@ -201,7 +201,7 @@ class ExampleMeasure:
         for key, value in self.metrics.items():
             # Keys must be Python identifiers
             if not isinstance(key, str):
-                raise ValueError(f"metric key must be string, got {type(key).__name__}")
+                raise ValueError("metric key must be a string")
             if not self.KEY_PATTERN.fullmatch(key):
                 raise ValueError(
                     "metric key must match pattern ^[a-zA-Z_]\\w*$ (ASCII identifier)"
@@ -210,9 +210,7 @@ class ExampleMeasure:
             if value is not None and (
                 isinstance(value, bool) or not isinstance(value, (int, float))
             ):
-                raise ValueError(
-                    f"metric value must be numeric, got {type(value).__name__}"
-                )
+                raise ValueError("metric value must be numeric or None")
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dict for serialization."""

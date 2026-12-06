@@ -167,8 +167,8 @@ def _validate_metric_entry(key: str, value: Any, example_index: int) -> None:
         )
     if value is not None and not isinstance(value, (int, float)):
         raise ValueError(
-            f"Example {example_index}: Metric has invalid type "
-            f"{type(value).__name__}, must be int, float, or None"
+            f"Example {example_index}: Metric has invalid type, "
+            f"must be int, float, or None"
         )
 
 
