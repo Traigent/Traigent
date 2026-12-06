@@ -1285,6 +1285,7 @@ class TestSyncManager:
             f"{sync_manager.base_url}/sessions",
             json={"function_name": "fn"},
             timeout=sync_manager._request_timeout,
+            allow_redirects=False,
         )
 
     def test_sync_create_session_threads_stripped_context(
@@ -1491,6 +1492,7 @@ class TestSyncManager:
                 "experiment_run_id": "run-1",
             },
             timeout=sync_manager._request_timeout,
+            allow_redirects=False,
         )
 
     def test_sync_finalize_session_http_failure(
