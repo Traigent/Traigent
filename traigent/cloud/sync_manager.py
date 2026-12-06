@@ -17,7 +17,6 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 import requests  # Always needed for synchronous operations
-import urllib3.exceptions
 
 from traigent.cloud.api_operations import _typed_configuration_space
 from traigent.cloud.benchmark_client import _is_header_value_rejection
@@ -140,31 +139,13 @@ _INVALID_PROJECT_HEADER_TEXT = (
 )
 
 
-def _from_urllib3(exc: BaseException) -> bool:
-    """True when ``exc`` wraps a urllib3 error, i.e. it was raised while sending.
-
-    ``requests`` validates *request* headers while preparing the request, before any
-    urllib3 call, so that ``InvalidHeader`` has no urllib3 error in its chain. A
-    *response* problem (e.g. conflicting ``Content-Length``) is raised by urllib3 and
-    re-wrapped by the adapter as ``InvalidHeader``; it names no configured value.
-    """
-    seen: set[int] = set()
-    cur: BaseException | None = exc
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        if isinstance(cur, urllib3.exceptions.HTTPError):
-            return True
-        cur = cur.__cause__ or cur.__context__
-    return False
-
-
 def _safe_error_text(exc: BaseException) -> str:
     """``str(exc)``, except an invalid header is named without quoting its value.
 
     ``requests`` quotes the offending header value in ``InvalidHeader``; the
     header values are the project id (``TRAIGENT_PROJECT_ID``) and the API key.
     """
-    if isinstance(exc, requests.exceptions.InvalidHeader) and not _from_urllib3(exc):
+    if isinstance(exc, requests.exceptions.InvalidHeader):
         return _INVALID_PROJECT_HEADER_TEXT
     # A non-Latin-1 value passes requests' own check and is rejected later by
     # http.client.putheader, whose UnicodeEncodeError carries the character.

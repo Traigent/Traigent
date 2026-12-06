@@ -312,10 +312,9 @@ def test_sync_other_unicode_encode_error_keeps_its_text():
     assert _safe_error_text(ValueError("plain")) == "plain"
 
 
-def test_sync_response_side_invalid_header_keeps_its_own_text(monkeypatch):
-    """urllib3 rejecting a *response* header (conflicting Content-Length) is re-wrapped
-    by the requests adapter as InvalidHeader; it carries no configured value, so it is
-    not rewritten to the request-header message."""
+def test_sync_response_side_invalid_header_also_gets_fixed_text(monkeypatch):
+    """Named limit: origin is not guessed, so a malformed *response* header
+    (urllib3 InvalidHeader re-wrapped by requests) also gets the generic message."""
     from urllib3.connectionpool import HTTPConnectionPool
     from urllib3.exceptions import InvalidHeader as Urllib3InvalidHeader
 
@@ -323,7 +322,7 @@ def test_sync_response_side_invalid_header_keeps_its_own_text(monkeypatch):
 
     def _urlopen(self, *args, **kwargs):
         raise Urllib3InvalidHeader(
-            "Content-Length contained multiple unmatching values (5 | 7)"
+            "Content-Length contained multiple values RESPCANARY"
         )
 
     manager = _real_sync_manager(monkeypatch, "k", None)
@@ -331,12 +330,34 @@ def test_sync_response_side_invalid_header_keeps_its_own_text(monkeypatch):
 
     result = manager._sync_next_trial("sess-1")
 
-    assert result["success"] is False
     text = result["error"]
-    rewritten = _INVALID_PROJECT_HEADER_TEXT in text
-    assert not rewritten, "response-side InvalidHeader was rewritten"
-    keeps_own = "Content-Length" in text
-    assert keeps_own, "response-side InvalidHeader lost its own text"
+    found = "RESPCANARY" in text
+    assert not found, "header text present in error text"
+    has_fixed = _INVALID_PROJECT_HEADER_TEXT in text
+    assert has_fixed, "fixed message missing"
+
+
+def test_sync_request_side_invalid_header_inside_unrelated_urllib3_except(
+    monkeypatch,
+):
+    """An unrelated urllib3 error being handled (as __context__) must not change
+    the outcome: the canary header value stays out of the error text."""
+    import urllib3.exceptions
+
+    from traigent.cloud.sync_manager import _INVALID_PROJECT_HEADER_TEXT
+
+    manager = _real_sync_manager(monkeypatch, "k", "proj-LEAKCANARY\nX: 1")
+
+    try:
+        raise urllib3.exceptions.ProtocolError("unrelated active error")
+    except urllib3.exceptions.ProtocolError:
+        result = manager._sync_next_trial("sess-1")
+
+    text = result["error"]
+    found = "LEAKCANARY" in text
+    assert not found, "header value present in error text"
+    has_fixed = _INVALID_PROJECT_HEADER_TEXT in text
+    assert has_fixed, "fixed message missing"
 
 
 def test_sync_request_side_invalid_header_from_real_requests_is_fixed_text(

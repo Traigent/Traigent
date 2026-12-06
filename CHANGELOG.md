@@ -18,7 +18,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `traigent egress relay` now shell-quotes every `export` line it prints, so a value such as `no_proxy=corp.example, internal.example` is no longer cut at the first space.
-- Errors from the sync manager for an invalid HTTP header no longer include the header value. They name `TRAIGENT_PROJECT_ID` and the API key as the possible source instead.
+- Errors from the sync manager for an invalid HTTP header no longer include the header value. They name `TRAIGENT_PROJECT_ID` and the API key as the possible source instead. Limit: a malformed header in a server response also gets this generic message.
 - `BenchmarkClient` reports a header value rejected by the HTTP stack with a fixed message that names only the header, and the `requests` key-validation fallback no longer logs the raw transport error text.
 
 ### Known issues
