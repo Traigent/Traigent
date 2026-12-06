@@ -71,12 +71,59 @@ def test_plan_option_error_never_echoes_value(flag: str, value: str) -> None:
     assert not found
 
 
+def _fake_fetch(captured: dict):
+    async def fake(**kwargs):
+        captured.update(kwargs)
+        return {"phase": "p", "plan": {}}
+
+    return fake
+
+
 @pytest.mark.parametrize(
-    ("flag", "value"),
-    [("--dataset-size", "7"), ("--max-trials", "3"), ("--cost-limit", "0.5")],
+    ("flag", "value", "key", "expected"),
+    [
+        ("--dataset-size", "7", "dataset_size", 7),
+        ("--max-trials", "3", "max_trials", 3),
+        ("--cost-limit", "0.5", "cost_limit_usd", 0.5),
+        ("--dataset-size", "1" + "0" * 400, "dataset_size", 10**400),
+    ],
 )
-def test_plan_accepts_valid_numeric_option(flag: str, value: str) -> None:
+def test_plan_accepts_valid_numeric_option(
+    monkeypatch, flag: str, value: str, key: str, expected: float
+) -> None:
+    """Valid values pass validation AND reach the backend call, with their type."""
+    captured: dict = {}
+    monkeypatch.setattr(
+        "traigent.cli.plan_command._fetch_optimization_plan", _fake_fetch(captured)
+    )
     result = CliRunner().invoke(cli, _args(**{flag: value}))
-    # Valid numbers pass local validation; the unreachable backend then fails,
-    # which is not a usage error (exit code 2).
-    assert result.exit_code != 2, result.output
+    assert result.exit_code == 0, result.output
+    assert captured[key] == expected
+    assert type(captured[key]) is type(expected)
+
+
+def test_plan_huge_values_rejected_with_fixed_text_not_a_crash() -> None:
+    for flag, value in (
+        ("--cost-limit", "1" + "0" * 400),  # float overflow -> inf
+        ("--cost-limit", "-" + "1" + "0" * 400),
+        ("--dataset-size", "-" + "1" + "0" * 400),
+    ):
+        result = CliRunner().invoke(cli, _args(**{flag: value}))
+        assert result.exit_code == 2, result.output
+        assert flag in result.output
+        assert "0000" not in result.output
+
+
+@pytest.mark.parametrize("flag", ["--dataset-size", "--max-trials", "--cost-limit"])
+def test_plan_option_failure_carries_no_exception_context(flag: str) -> None:
+    """The rejected text must not survive in __context__/__cause__ of the usage error."""
+    import click
+
+    from traigent.cli.plan_command import _PositiveFiniteFloat, _PositiveInt
+
+    conv = _PositiveFiniteFloat() if flag == "--cost-limit" else _PositiveInt()
+    with pytest.raises(click.BadParameter) as ei:
+        conv.convert(CANARY, None, None)
+    assert ei.value.__context__ is None
+    assert ei.value.__cause__ is None
+    assert CANARY not in str(ei.value.format_message())

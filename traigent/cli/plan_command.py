@@ -31,19 +31,38 @@ __all__ = ["BackendConfig", "plan"]
 _STYLE_BOLD_MAGENTA = "bold magenta"
 
 
+def _parse_positive_int(value: Any) -> int | None:
+    """Return ``value`` as an int >= 1, or None. Never raises, never echoes."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 1 else None
+
+
+def _parse_positive_finite_float(value: Any) -> float | None:
+    """Return ``value`` as a finite float > 0, or None. Never raises."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
 class _PositiveInt(click.ParamType):
     """Integer >= 1. Failure text is fixed: click's own range and int types echo the value."""
 
     name = "integer"
 
     def convert(self, value: Any, param: Any, ctx: Any) -> int:
-        try:
-            number = int(value)
-        except (TypeError, ValueError):
-            self.fail("must be a positive integer", param, ctx)
-        if number < 1:
-            self.fail("must be a positive integer", param, ctx)
-        return number
+        # Parsed in a helper and failed outside any ``except``: the rejected
+        # text is never held by an exception context or a traceback frame.
+        number = _parse_positive_int(value)
+        if number is not None:
+            return number
+        value = None
+        self.fail("must be a positive integer", param, ctx)
+        raise AssertionError("click fail() always raises")
 
 
 class _PositiveFiniteFloat(click.ParamType):
@@ -52,13 +71,12 @@ class _PositiveFiniteFloat(click.ParamType):
     name = "number"
 
     def convert(self, value: Any, param: Any, ctx: Any) -> float:
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            self.fail("must be a positive finite number", param, ctx)
-        if not math.isfinite(number) or number <= 0:
-            self.fail("must be a positive finite number", param, ctx)
-        return number
+        number = _parse_positive_finite_float(value)
+        if number is not None:
+            return number
+        value = None
+        self.fail("must be a positive finite number", param, ctx)
+        raise AssertionError("click fail() always raises")
 
 
 console = Console(width=120)
