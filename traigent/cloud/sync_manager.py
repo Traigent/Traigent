@@ -1546,6 +1546,7 @@ class SyncManager:
                 f"{self.base_url}/sessions",
                 json=session_create,
                 timeout=self._request_timeout,
+                allow_redirects=False,
                 **self._project_request_kwargs(),
             )
             if response.status_code not in (200, 201):
@@ -1659,6 +1660,7 @@ class SyncManager:
                     session_id=session_id,
                 ),
                 timeout=self._request_timeout,
+                allow_redirects=False,
                 **self._project_request_kwargs(),
             )
         except Exception as exc:
@@ -1752,6 +1754,7 @@ class SyncManager:
                     f"{self.base_url}/sessions/{session_id}/results",
                     json=result_payload,
                     timeout=self._request_timeout,
+                    allow_redirects=False,
                     **self._project_request_kwargs(),
                 )
             except Exception as exc:
@@ -1855,6 +1858,7 @@ class SyncManager:
                 f"{self.base_url}/sessions/{session_id}/finalize",
                 json=finalize_body,
                 timeout=self._request_timeout,
+                allow_redirects=False,
                 **self._project_request_kwargs(),
             )
             if response.status_code in (200, 201):

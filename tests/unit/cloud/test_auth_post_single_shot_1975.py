@@ -13,7 +13,7 @@ from traigent.cloud.auth import (
     AuthStatus,
     UnifiedAuthConfig,
 )
-from traigent.cloud.password_auth_handler import PasswordAuthHandler
+from traigent.cloud.password_auth_handler import PasswordAuthHandler, RedirectRefused
 from traigent.cloud.token_manager import TokenManager
 
 pytestmark = pytest.mark.backend_online
@@ -342,10 +342,10 @@ async def test_auth_posts_disable_redirects_and_3xx_is_not_retried():
 
     factory, session = _session_with_response(_response(308))
     with patch("traigent.cloud.password_auth_handler.aiohttp.ClientSession", factory):
-        login = await PasswordAuthHandler()._perform_authentication(
-            {"email": "a@example.com", "password": "pw"}  # pragma: allowlist secret
-        )
-    assert login is None
+        with pytest.raises(RedirectRefused):
+            await PasswordAuthHandler()._perform_authentication(
+                {"email": "a@example.com", "password": "pw"}  # pragma: allowlist secret
+            )
     assert session.post.call_count == 1
     assert session.post.call_args.kwargs["allow_redirects"] is False
 

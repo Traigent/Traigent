@@ -22,13 +22,24 @@ from typing import TYPE_CHECKING, Any, cast
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
 from traigent.cloud.url_security import validate_cloud_base_url_async
 from traigent.core.constants import MAX_RETRIES
-from traigent.labels.transport_gate import gate_session
-from traigent.utils.exceptions import RateLimitError
+from traigent.labels.transport_gate import TransportGateRefusal, gate_session
+from traigent.utils.exceptions import NonRetryableError, RateLimitError
 
 if TYPE_CHECKING:
     from traigent.cloud.auth import AuthResult
 
 logger = logging.getLogger(__name__)
+
+
+class LoginRefused(NonRetryableError):
+    """The login POST was refused before or instead of a normal answer.
+
+    Terminal: the development mock-token fallback never runs after it.
+    """
+
+
+class RedirectRefused(LoginRefused):
+    """The login endpoint answered with a 3xx; the credentials were not replayed."""
 
 
 class PasswordAuthHandler:
@@ -286,6 +297,12 @@ class PasswordAuthHandler:
         )
 
         async def perform_login():
+            try:
+                return await _login_once()
+            except TransportGateRefusal:
+                raise LoginRefused("Backend authentication refused") from None
+
+        async def _login_once():
             async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
                 async with session.post(
                     login_url,
@@ -332,7 +349,7 @@ class PasswordAuthHandler:
                 operation_name="backend_authentication",
             )
             return cast(dict[str, Any] | None, result)
-        except InvalidCredentialsError:
+        except (InvalidCredentialsError, LoginRefused):
             raise
         except Exception as exc:
             if self._is_mock_auth_fallback_enabled():
@@ -365,6 +382,9 @@ class PasswordAuthHandler:
         if response.status == 429:
             await response.text()
             raise RateLimitError("Backend authentication rate limited")
+        if 300 <= response.status < 400:
+            await response.text()
+            raise RedirectRefused("Backend authentication refused an HTTP redirect")
         if response.status != 200:
             await response.text()
             raise RuntimeError(

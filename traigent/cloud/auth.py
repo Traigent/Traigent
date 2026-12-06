@@ -2221,7 +2221,11 @@ class AuthManager:
                 trust_env=True,
             )
         ) as session:
-            async with session.post(token_url, data=data) as response:
+            # The client secret is in the body: never follow a redirect (a 307/308
+            # would re-send it elsewhere). A 3xx is a failure, not a token.
+            async with session.post(
+                token_url, data=data, allow_redirects=False
+            ) as response:
                 if response.status == 200:
                     return cast(dict[str, Any], await response.json())
                 await response.text()  # drain body; do not propagate upstream content
