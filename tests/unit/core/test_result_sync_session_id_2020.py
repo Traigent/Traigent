@@ -360,7 +360,6 @@ def _connected_orchestrator(config, manager):
         )
     )
     orchestrator._build_certified_selection_report = Mock(return_value=None)
-    orchestrator._submit_usage_analytics = AsyncMock()
     orchestrator._submit_workflow_traces = AsyncMock()
     orchestrator.callback_manager = Mock()
     return orchestrator

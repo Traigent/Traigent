@@ -12,7 +12,7 @@ Optional egress-shaping modes (opt-in, off by default): `TRAIGENT_OPTIMIZATION_O
 
 ## What strict mode does
 - Code: `traigent/config/backend_config.py` `is_strict_endpoint_mode()`, `get_default_cloud_url_or_raise()`, `EndpointNotConfiguredError` (a `ConfigurationError`).
-- With no endpoint set, every URL resolver (`get_backend_url`, `get_cloud_backend_url`, `get_*_api_url`, `get_cloud_web_url`) raises instead of returning `https://portal.traigent.ai`. Signup hints, the usage-analytics endpoint, the dataset converter and the CSP origin also drop the vendor default.
+- With no endpoint set, every URL resolver (`get_backend_url`, `get_cloud_backend_url`, `get_*_api_url`, `get_cloud_web_url`) raises instead of returning `https://portal.traigent.ai`. Signup hints, the dataset converter and the CSP origin also drop the vendor default.
 - It does not change default (non-strict) behaviour.
 
 ## Proof of no fallback

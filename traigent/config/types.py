@@ -819,8 +819,9 @@ class TraigentConfig:
     content_identity: bool | None = None
 
     # Analytics and telemetry settings
-    enable_usage_analytics: bool = True  # Send privacy-safe usage stats when backend/portal integration is configured
-    analytics_endpoint: str | None = None  # Custom analytics endpoint
+    enable_usage_analytics: bool = (
+        True  # Local usage statistics for upgrade hints only; nothing is sent
+    )
     anonymous_user_id: str | None = None  # Anonymous identifier (auto-generated)
 
     # Execution-policy runtime state. These fields are intentionally omitted

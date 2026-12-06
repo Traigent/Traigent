@@ -5,11 +5,6 @@ from contextvars import Context, ContextVar
 
 from traigent.utils.env_config import is_backend_offline, is_truthy
 
-# Shared session and trial endpoints also serve optimization. Mark only this task's
-# analytics calls, without changing the request payload or shared client state.
-_usage_analytics_submission: ContextVar[bool] = ContextVar(
-    "usage_analytics_submission", default=False
-)
 _telemetry_key_validation: ContextVar[bool] = ContextVar(
     "telemetry_key_validation", default=False
 )
@@ -20,7 +15,7 @@ class _TelemetryAuthSuppressed(Exception):
 
 
 def _is_telemetry_key_validation() -> bool:
-    return _telemetry_key_validation.get() or _usage_analytics_submission.get()
+    return _telemetry_key_validation.get()
 
 
 def _telemetry_key_validation_context() -> Context:

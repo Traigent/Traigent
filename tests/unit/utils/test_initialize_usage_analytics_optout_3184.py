@@ -15,7 +15,6 @@ import traigent
 from traigent import Choices
 from traigent.api.functions import _GLOBAL_CONFIG
 from traigent.config.types import TraigentConfig
-from traigent.utils.local_analytics import LocalAnalytics
 
 KEY = "tg_" + "k" * 61  # synthetic
 
@@ -63,14 +62,6 @@ def env(monkeypatch, tmp_path):
         "get_backend_client",
         lambda **k: _Recorder(),
     )
-    monkeypatch.setattr(
-        "traigent.utils.local_analytics._analytics_api_key_error", lambda key: None
-    )
-    monkeypatch.setattr(
-        LocalAnalytics,
-        "collect_usage_stats",
-        lambda self: {"total_sessions": 3, "total_trials": 9, "sdk_version": "x"},
-    )
     saved = dict(_GLOBAL_CONFIG)
     _GLOBAL_CONFIG.clear()
     yield tmp_path
@@ -101,13 +92,13 @@ def _run_and_capture_flag(env, monkeypatch) -> list[bool]:
     from traigent.core.orchestrator import OptimizationOrchestrator
 
     seen: list[bool] = []
-    orig = OptimizationOrchestrator._submit_usage_analytics
+    orig = OptimizationOrchestrator._finalize_optimization
 
-    async def spy(self):
+    async def spy(self, *args, **kwargs):
         seen.append(self.traigent_config.enable_usage_analytics)
-        return await orig(self)
+        return await orig(self, *args, **kwargs)
 
-    monkeypatch.setattr(OptimizationOrchestrator, "_submit_usage_analytics", spy)
+    monkeypatch.setattr(OptimizationOrchestrator, "_finalize_optimization", spy)
     _run_local_optimize(env)
     return seen
 
@@ -127,6 +118,8 @@ def test_initialize_config_opt_out_reaches_run(env, monkeypatch) -> None:
 def test_default_run_keeps_analytics_enabled(env, monkeypatch) -> None:
     """Control: no initialize opt-out leaves the (default-on) flag True."""
     assert _run_and_capture_flag(env, monkeypatch) == [True]
+    # Run end sends no usage analytics even with the flag on (the send was removed).
+    assert _Recorder.analytics_posts == []
 
 
 def test_run_config_picks_up_global_opt_out(env) -> None:

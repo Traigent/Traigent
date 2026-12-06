@@ -3,18 +3,13 @@
 import json
 import tempfile
 import uuid
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock, patch
-
-import pytest
 
 from traigent._version import get_version
 from traigent.config.types import ExecutionMode, TraigentConfig
 from traigent.storage.local_storage import LocalStorageManager
 from traigent.utils.local_analytics import (
     LocalAnalytics,
-    collect_and_submit_analytics,
     get_enhanced_cloud_incentives,
 )
 
@@ -29,7 +24,6 @@ class TestLocalAnalytics:
             execution_mode=ExecutionMode.EDGE_ANALYTICS.value,
             local_storage_path=self.temp_dir,
             enable_usage_analytics=True,
-            analytics_endpoint="https://test-analytics.example.com/v1/local-usage",
         )
         self.analytics = LocalAnalytics(self.config)
         self.storage = LocalStorageManager(self.temp_dir)
@@ -44,10 +38,6 @@ class TestLocalAnalytics:
         """Test LocalAnalytics initialization."""
         assert self.analytics.config == self.config
         assert self.analytics.enabled
-        assert (
-            self.analytics.analytics_endpoint
-            == "https://test-analytics.example.com/v1/local-usage"
-        )
         assert self.analytics.user_id is not None
         assert len(self.analytics.user_id) == 36  # UUID format
 
@@ -193,64 +183,6 @@ class TestLocalAnalytics:
         days = self.analytics._get_days_since_first_use()
         assert days == 0
 
-    def test_submit_usage_stats_conditions(self):
-        """Test conditions for analytics submission."""
-        # Test submission due logic
-        assert self.analytics._is_submission_due()
-
-        # Test updating submission time
-        self.analytics._update_last_submission()
-        assert not self.analytics._is_submission_due()
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_stats_disabled(self):
-        """Test analytics submission when disabled."""
-        config = TraigentConfig(
-            execution_mode="edge_analytics", enable_usage_analytics=False
-        )
-        analytics = LocalAnalytics(config)
-
-        result = await analytics.submit_usage_stats(force=True)
-
-        assert not result["success"]
-        assert result["reason"] == "Analytics disabled"
-
-    def test_is_submission_due_no_file(self):
-        """Test submission due check with no previous submission."""
-        assert self.analytics._is_submission_due()
-
-    def test_is_submission_due_recent(self):
-        """Test submission due check with recent submission."""
-        # Create recent submission file
-        last_submission_file = Path(self.storage.storage_path) / ".last_analytics"
-        last_submission_file.parent.mkdir(parents=True, exist_ok=True)
-        recent_time = datetime.now(UTC) - timedelta(hours=1)
-        last_submission_file.write_text(recent_time.isoformat())
-
-        assert not self.analytics._is_submission_due()
-
-    def test_is_submission_due_old(self):
-        """Test submission due check with old submission."""
-        # Create old submission file
-        last_submission_file = Path(self.storage.storage_path) / ".last_analytics"
-        last_submission_file.parent.mkdir(parents=True, exist_ok=True)
-        old_time = datetime.now(UTC) - timedelta(days=2)
-        last_submission_file.write_text(old_time.isoformat())
-
-        assert self.analytics._is_submission_due()
-
-    def test_update_last_submission(self):
-        """Test updating last submission timestamp."""
-        self.analytics._update_last_submission()
-
-        last_submission_file = Path(self.storage.storage_path) / ".last_analytics"
-        assert last_submission_file.exists()
-
-        # Should be recent timestamp
-        timestamp_str = last_submission_file.read_text().strip()
-        timestamp = datetime.fromisoformat(timestamp_str)
-        assert (datetime.now(UTC) - timestamp).total_seconds() < 10
-
     def test_get_cloud_incentive_data_empty(self):
         """Test cloud incentive data with no sessions."""
         data = self.analytics.get_cloud_incentive_data()
@@ -378,80 +310,6 @@ class TestConvenienceFunctions:
         import shutil
 
         shutil.rmtree(self.temp_dir, ignore_errors=True)
-
-    def test_collect_and_submit_analytics_disabled(self):
-        """Test convenience function with analytics disabled."""
-        config = TraigentConfig(
-            execution_mode="edge_analytics", enable_usage_analytics=False
-        )
-
-        # Should not raise any errors
-        result = collect_and_submit_analytics(config)
-        assert result is None  # Function returns None
-
-    def test_collect_and_submit_analytics_non_local(self):
-        """Test convenience function in non-Edge Analytics mode."""
-        config = TraigentConfig(execution_mode="hybrid", enable_usage_analytics=True)
-
-        # Should not raise any errors
-        result = collect_and_submit_analytics(config)
-        assert result is None  # Function returns None
-
-    @patch("traigent.utils.env_config.is_mock_llm", return_value=False)
-    @patch("threading.Thread")
-    def test_collect_and_submit_analytics_success(self, mock_thread_class, _mock_llm):
-        """Test convenience function success path with threading."""
-        config = TraigentConfig(
-            execution_mode="edge_analytics",
-            local_storage_path=self.temp_dir,
-            enable_usage_analytics=True,
-        )
-
-        # Mock thread
-        mock_thread = Mock()
-        mock_thread_class.return_value = mock_thread
-
-        # Should not raise any errors
-        collect_and_submit_analytics(config)
-
-        # Verify thread was created with daemon=True and started
-        mock_thread_class.assert_called_once()
-        call_kwargs = mock_thread_class.call_args[1]
-        assert call_kwargs.get("daemon") is True
-        assert "target" in call_kwargs
-        mock_thread.start.assert_called_once()
-
-    @patch("traigent.utils.env_config.is_mock_llm", return_value=False)
-    @patch("traigent.utils.local_analytics.asyncio.create_task")
-    @patch("traigent.utils.local_analytics.asyncio.get_running_loop")
-    def test_collect_and_submit_analytics_async_context(
-        self, mock_get_loop, mock_create_task, _mock_llm
-    ):
-        """Test convenience function in async context."""
-        config = TraigentConfig(
-            execution_mode="edge_analytics",
-            local_storage_path=self.temp_dir,
-            enable_usage_analytics=True,
-        )
-
-        # Mock running loop exists (async context)
-        mock_loop = Mock()
-        mock_get_loop.return_value = mock_loop
-
-        # Mock create_task to consume the coroutine without warning
-        def mock_create_task_impl(coro, **_kwargs):
-            # Close the coroutine to avoid warning
-            coro.close()
-            return Mock()
-
-        mock_create_task.side_effect = mock_create_task_impl
-
-        # Should not raise any errors
-        collect_and_submit_analytics(config)
-
-        # Verify create_task was called to schedule the coroutine
-        mock_get_loop.assert_called_once()
-        mock_create_task.assert_called_once()
 
     def test_get_enhanced_cloud_incentives(self):
         """Test enhanced cloud incentives function."""

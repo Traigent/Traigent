@@ -342,37 +342,6 @@ class TestUpdateUsageStats:
         assert manager._state["total_trials"] == 0
         assert manager._state["completed_sessions"] == 0
 
-    def test_update_usage_stats_triggers_analytics_submission(
-        self, manager: IncentiveManager, mock_sessions: list[OptimizationSession]
-    ) -> None:
-        """Test update_usage_stats triggers analytics submission when enabled."""
-        with patch.object(
-            manager.storage, "session_summaries", return_value=mock_sessions
-        ):
-            with patch(
-                "traigent.utils.incentives.collect_and_submit_analytics"
-            ) as mock_analytics:
-                manager.update_usage_stats()
-
-        if manager.analytics:
-            mock_analytics.assert_called_once_with(manager.config)
-
-    def test_update_usage_stats_handles_analytics_failure_gracefully(
-        self, manager: IncentiveManager, mock_sessions: list[OptimizationSession]
-    ) -> None:
-        """Test update_usage_stats handles analytics submission failures gracefully."""
-        with patch.object(
-            manager.storage, "session_summaries", return_value=mock_sessions
-        ):
-            with patch(
-                "traigent.utils.incentives.collect_and_submit_analytics",
-                side_effect=Exception("Analytics error"),
-            ):
-                # Should not raise exception
-                manager.update_usage_stats()
-
-        assert manager._state["total_sessions"] == 5
-
     def test_update_usage_stats_checks_achievements(
         self, manager: IncentiveManager
     ) -> None:
@@ -1823,8 +1792,7 @@ class TestLocalStoragePathKeepsHintStateOutOfHome:
     ) -> None:
         project = tmp_path / "project"
         project.mkdir()
-        with patch("traigent.utils.incentives.collect_and_submit_analytics"):
-            show_upgrade_hint("session_complete", config=self._config(project))
+        show_upgrade_hint("session_complete", config=self._config(project))
 
         assert list(fake_home.rglob("*")) == []
         assert (project / ".traigent" / "incentive_state.json").exists()
@@ -1930,8 +1898,7 @@ class TestLocalStoragePathKeepsHintStateOutOfHome:
     ) -> None:
         folder = tmp_path / "project" / ".traigent"
         monkeypatch.setenv("TRAIGENT_RESULTS_FOLDER", str(folder))
-        with patch("traigent.utils.incentives.collect_and_submit_analytics"):
-            show_upgrade_hint("session_complete")
+        show_upgrade_hint("session_complete")
 
         assert list(fake_home.rglob("*")) == []
         assert (folder / "incentive_state.json").exists()

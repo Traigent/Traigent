@@ -1,67 +1,23 @@
-"""Privacy-safe Edge Analytics insights.
+"""Local Edge Analytics statistics.
 
-This module collects aggregated, non-sensitive usage statistics in Edge Analytics mode
-to help users understand the value proposition of upgrading to cloud services.
-All data sent is privacy-safe and contains no sensitive information.
+This module aggregates usage statistics from the local session store to drive the
+local upgrade hints. It performs no network I/O: nothing here is sent anywhere.
 """
 
 # Traceability: CONC-Layer-Core CONC-Quality-Observability CONC-Quality-Performance FUNC-ANALYTICS REQ-ANLY-011 SYNC-Observability
 
-import asyncio
 import logging
 import uuid
-import warnings
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from traigent._version import get_version
 from traigent.api.types import OptimizationStatus
-from traigent.config.backend_config import (
-    DEFAULT_CLOUD_URL,
-    EndpointNotConfiguredError,
-    endpoint_missing_message,
-    is_strict_endpoint_mode,
-)
 from traigent.config.types import ExecutionMode, TraigentConfig
 from traigent.storage.local_storage import LocalStorageManager
-from traigent.utils.send_policy import (
-    _TelemetryAuthSuppressed,
-    _usage_analytics_submission,
-    may_send_telemetry,
-)
-
-# Import constant with fallback for base-only installs (cloud module not available)
-try:
-    from traigent.cloud.auth import MIN_TOKEN_LENGTH
-except ModuleNotFoundError:
-    MIN_TOKEN_LENGTH = 20  # Default minimum acceptable token length
-
-# Note: "Unclosed client session" warnings from background analytics tasks
-# are suppressed locally in _submit_analytics_background() using catch_warnings()
-# to avoid process-wide suppression that could hide real leaks elsewhere.
 
 logger = logging.getLogger(__name__)
-
-# Default analytics endpoint (deprecated - will use backend client instead)
-DEFAULT_ANALYTICS_ENDPOINT = f"{DEFAULT_CLOUD_URL}/v1/local-usage"
-_BACKGROUND_ANALYTICS_TASKS: set[asyncio.Task[Any]] = set()
-
-
-def _register_background_task(task: asyncio.Task[Any]) -> None:
-    """Keep fire-and-forget analytics tasks alive and surface failures."""
-
-    def _on_done(fut: asyncio.Task[Any]) -> None:
-        _BACKGROUND_ANALYTICS_TASKS.discard(fut)
-        if fut.cancelled():
-            return
-        try:
-            fut.result()
-        except Exception as exc:  # pragma: no cover - defensive logging
-            logger.debug("Background analytics task failed: %s", exc)
-
-    _BACKGROUND_ANALYTICS_TASKS.add(task)
-    task.add_done_callback(_on_done)
 
 
 def _average_config_space_size(completed_sessions: list[Any]) -> float:
@@ -80,65 +36,8 @@ def _average_config_space_size(completed_sessions: list[Any]) -> float:
     return avg_config_space_size
 
 
-def _analytics_api_key_error(api_key: str | None) -> str | None:
-    if not api_key:
-        logger.debug("No Traigent API key found, analytics submission skipped")
-        return "No API key available"
-
-    if len(api_key) < MIN_TOKEN_LENGTH:
-        logger.debug(
-            "API key too short for analytics submission (length=%d), skipping",
-            len(api_key),
-        )
-        return "API key invalid"
-
-    return None
-
-
-def usage_analytics_allowed(config: TraigentConfig) -> bool:
-    """Single gate in front of every usage-analytics send (#3184).
-
-    Refuses when ``enable_usage_analytics`` is False, backend egress is disabled
-    (``no_egress``, ``offline=True`` or an offline policy / ``TRAIGENT_OFFLINE_MODE``), or the
-    documented ``TRAIGENT_DISABLE_TELEMETRY`` opt-out is set. The default of
-    ``enable_usage_analytics`` is unchanged.
-    """
-    from traigent.core.execution_policy_runtime import backend_egress_disabled
-
-    if not config.enable_usage_analytics:
-        return False
-    if not may_send_telemetry() or getattr(config, "offline", False) is True:
-        return False
-    return not backend_egress_disabled(config)
-
-
-async def _close_analytics_backend_client(
-    backend_client_module: Any, backend_client: Any
-) -> None:
-    try:
-        await backend_client.__aexit__(None, None, None)
-    except Exception:
-        pass  # Best effort cleanup
-    finally:
-        if getattr(backend_client_module, "_backend_client", None) is backend_client:
-            backend_client_module._backend_client = None
-
-
-def _analytics_trial_metrics(stats: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "total_sessions": float(stats.get("total_sessions", 0)),
-        "completed_sessions": float(stats.get("completed_sessions", 0)),
-        "total_trials": float(stats.get("total_trials", 0)),
-        "avg_trials_per_session": stats.get("avg_trials_per_session", 0.0),
-        "avg_config_space_size": stats.get("avg_config_space_size", 0.0),
-        "avg_improvement_percent": stats.get("avg_improvement_percent", 0.0) or 0.0,
-        "sessions_last_30_days": float(stats.get("sessions_last_30_days", 0)),
-        "days_since_first_use": float(stats.get("days_since_first_use", 0)),
-    }
-
-
 class LocalAnalytics:
-    """Handles privacy-safe analytics collection for Edge Analytics mode."""
+    """Computes local usage statistics for Edge Analytics mode (no network I/O)."""
 
     def __init__(self, config: TraigentConfig) -> None:
         """Initialize analytics collector.
@@ -150,10 +49,6 @@ class LocalAnalytics:
         storage_path_option = config.get_local_storage_path()
         storage_path_str = storage_path_option or str(Path.home() / ".traigent")
         self.storage = LocalStorageManager(storage_path_str)
-        # Strict-endpoint mode: never default to the vendor analytics host.
-        self.analytics_endpoint = config.analytics_endpoint or (
-            None if is_strict_endpoint_mode() else DEFAULT_ANALYTICS_ENDPOINT
-        )
         self.enabled = config.enable_usage_analytics and (
             config.execution_mode == ExecutionMode.LOCAL.value
         )
@@ -288,170 +183,6 @@ class LocalAnalytics:
             logger.debug(f"Could not calculate days active (defaulting to 0): {e}")
             return 0
 
-    def _submission_skip_result(self, force: bool) -> dict[str, Any] | None:
-        # Re-evaluate the gate at send time: the environment can change after init.
-        if not self.enabled or not usage_analytics_allowed(self.config):
-            return {"success": False, "reason": "Analytics disabled"}
-
-        # Check if submission is due (daily by default)
-        if not force and not self._is_submission_due():
-            return {"success": False, "reason": "Submission not due yet"}
-        return None
-
-    async def submit_usage_stats(self, force: bool = False) -> dict[str, Any]:
-        """Submit usage statistics using existing backend session infrastructure.
-
-        Creates a lightweight analytics session with only aggregated, non-sensitive data.
-
-        Args:
-            force: Force submission even if not due yet
-
-        Returns:
-            Result dictionary with success status and details
-        """
-        skipped = self._submission_skip_result(force)
-        if skipped is not None:
-            return skipped
-
-        stats = self.collect_usage_stats()
-        if not stats:
-            return {"success": False, "reason": "No stats to submit"}
-
-        try:
-            # Import backend client lazily to avoid circular imports
-            from traigent.cloud import backend_client as backend_client_module
-
-            # Get API key from environment
-            from traigent.config.backend_config import BackendConfig
-
-            api_key = BackendConfig.get_api_key()
-            api_key_error = _analytics_api_key_error(api_key)
-            if api_key_error:
-                return {"success": False, "reason": api_key_error}
-
-            if not may_send_telemetry():
-                return {"success": False, "reason": "Analytics disabled"}
-            backend_client = backend_client_module.get_backend_client(
-                api_key=api_key,
-                base_url=BackendConfig.get_backend_url(),
-                enable_fallback=False,  # We're explicitly sending analytics
-                timeout=5.0,  # Short timeout for analytics - don't block program exit
-            )
-
-            if not may_send_telemetry():
-                return {"success": False, "reason": "Analytics disabled"}
-            submission = _usage_analytics_submission.set(True)
-            try:
-                await backend_client.__aenter__()
-                if not may_send_telemetry():
-                    return {"success": False, "reason": "Analytics disabled"}
-                # Create a lightweight analytics session
-                # Using the hybrid session method for analytics submission
-                (
-                    session_id,
-                    token,
-                    endpoint,
-                ) = await backend_client.create_hybrid_session(
-                    problem_statement="Local usage analytics data collection",
-                    search_space={
-                        "type": "analytics",
-                        "mode": "local_usage_stats",
-                        "version": stats.get("sdk_version") or get_version(),
-                    },
-                    optimization_config={
-                        "objectives": ["track_usage"],  # Placeholder objective
-                        "max_trials": 1,  # Single analytics submission
-                    },
-                    metadata={
-                        "user_id": self.user_id,
-                        "dataset_metadata": {
-                            "size": 0,  # No actual dataset
-                            "type": "analytics_metadata",
-                            "sessions": stats.get("total_sessions", 0),
-                            "trials": stats.get("total_trials", 0),
-                        },
-                    },
-                )
-
-                if not may_send_telemetry():
-                    return {"success": False, "reason": "Analytics disabled"}
-                # Submit the aggregated stats as trial results
-                success = await backend_client.submit_privacy_trial_results(
-                    session_id=session_id,
-                    trial_id=f"analytics_{datetime.now(UTC).isoformat()}",
-                    config={},
-                    metrics=_analytics_trial_metrics(stats),
-                    duration=1.0,  # Analytics collection time
-                )
-
-                if not success and not may_send_telemetry():
-                    return {"success": False, "reason": "Analytics disabled"}
-                if success:
-                    self._update_last_submission()
-                    return {
-                        "success": True,
-                        "stats_submitted": len(stats),
-                        "anonymous_id": self.user_id,
-                        "session_id": session_id,
-                    }
-                else:
-                    return {
-                        "success": False,
-                        "reason": "Failed to submit trial results",
-                    }
-            finally:
-                _usage_analytics_submission.reset(submission)
-                # Ensure session is closed even on cancellation
-                await _close_analytics_backend_client(
-                    backend_client_module, backend_client
-                )
-
-        except _TelemetryAuthSuppressed:
-            return {"success": False, "reason": "Analytics disabled"}
-        except TimeoutError:
-            return {"success": False, "reason": "Request timeout"}
-        except ImportError:
-            logger.debug("Backend client not available for analytics submission")
-            return {"success": False, "reason": "Backend client not available"}
-        except EndpointNotConfiguredError:
-            logger.debug(endpoint_missing_message("analytics submission"))
-            return {"success": False, "reason": "No backend endpoint configured"}
-        except Exception as e:
-            if not may_send_telemetry():
-                return {"success": False, "reason": "Analytics disabled"}
-            logger.debug(f"Analytics submission failed: {e}")
-            return {"success": False, "reason": str(e)}
-
-    def _is_submission_due(self) -> bool:
-        """Check if analytics submission is due."""
-        try:
-            last_submission_file = Path(self.storage.storage_path) / ".last_analytics"
-            if not last_submission_file.exists():
-                return True
-
-            last_submission = datetime.fromisoformat(
-                last_submission_file.read_text().strip()
-            )
-
-            # Ensure timezone-aware comparison
-            if last_submission.tzinfo is None:
-                last_submission = last_submission.replace(tzinfo=UTC)
-
-            # Submit once per day
-            return datetime.now(UTC) - last_submission > timedelta(days=1)
-
-        except Exception as e:
-            logger.debug(f"Could not check submission status (assuming due): {e}")
-            return True  # If we can't determine, assume it's due
-
-    def _update_last_submission(self) -> None:
-        """Update the timestamp of last analytics submission."""
-        try:
-            last_submission_file = Path(self.storage.storage_path) / ".last_analytics"
-            last_submission_file.write_text(datetime.now(UTC).isoformat())
-        except Exception as e:
-            logger.debug(f"Could not update last submission time: {e}")
-
     def get_cloud_incentive_data(self) -> dict[str, Any]:
         """Generate data for cloud adoption incentives.
 
@@ -546,79 +277,6 @@ class LocalAnalytics:
             return "low"
         else:
             return "none"
-
-
-# Convenience function for easy integration
-def collect_and_submit_analytics(config: TraigentConfig) -> None:
-    """Convenience function to collect and submit analytics asynchronously.
-
-    This function is designed to work from both sync and async contexts.
-    It runs analytics submission in the background without blocking.
-    """
-    from traigent.utils.env_config import is_mock_llm
-
-    if not usage_analytics_allowed(config) or config.execution_mode not in {
-        ExecutionMode.LOCAL.value,
-    }:
-        return
-
-    if is_mock_llm():
-        logger.debug("Skipping usage analytics submission in mock LLM mode")
-        return
-
-    try:
-        analytics = LocalAnalytics(config)
-
-        # Check if we're already in an async context
-        try:
-            asyncio.get_running_loop()
-
-            # We're in an async context, but we can't await here since this is a sync function
-            # Instead, we'll schedule the coroutine to run soon without creating an unawaited task
-            async def _submit_wrapper() -> None:
-                # Suppress "Unclosed client session" warnings locally for this
-                # fire-and-forget task that may be cancelled on program exit
-                with warnings.catch_warnings():
-                    warnings.filterwarnings(
-                        "ignore",
-                        message="Unclosed client session",
-                        category=ResourceWarning,
-                    )
-                    try:
-                        # Use timeout to ensure we don't block program exit
-                        await asyncio.wait_for(
-                            analytics.submit_usage_stats(), timeout=10.0
-                        )
-                        logger.debug("Analytics submission completed")
-                    except TimeoutError:
-                        logger.debug("Analytics submission timed out")
-                    except asyncio.CancelledError:
-                        # Task was cancelled (e.g., program exiting) - expected behavior
-                        logger.debug("Analytics submission cancelled")
-                        raise  # Re-raise to properly propagate cancellation
-                    except Exception as e:
-                        logger.debug(f"Analytics submission failed: {e}")
-
-            task = asyncio.create_task(_submit_wrapper(), name="analytics_submit")
-            _register_background_task(task)
-        except RuntimeError:
-            # No running loop, we're in a sync context
-            # Create a new event loop in a thread to avoid blocking
-            import threading
-
-            def _run_in_thread() -> None:
-                try:
-                    asyncio.run(analytics.submit_usage_stats())
-                    logger.debug("Analytics submission completed")
-                except Exception as e:
-                    logger.debug(f"Analytics submission failed: {e}")
-
-            # Run in a daemon thread so it doesn't block program exit
-            thread = threading.Thread(target=_run_in_thread, daemon=True)
-            thread.start()
-
-    except Exception as e:
-        logger.debug(f"Background analytics submission failed: {e}")
 
 
 # Integration with existing incentive system

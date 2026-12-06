@@ -460,7 +460,6 @@ class TestOptimizationOrchestrator:
             )
 
         orchestrator._check_cost_approval = MagicMock()
-        orchestrator._submit_usage_analytics = AsyncMock()
         orchestrator._submit_workflow_traces = AsyncMock()
         orchestrator._cleanup_backend_client = AsyncMock()
         orchestrator._cleanup_hybrid_lifecycle = AsyncMock()
@@ -1215,7 +1214,6 @@ class TestOptimizationOrchestrator:
             orchestrator.traigent_config.result_source = "cloud_brain"
             orchestrator.traigent_config.fallback_reason = None
             orchestrator.traigent_config.no_egress = False
-            orchestrator._submit_usage_analytics = AsyncMock()
             orchestrator._workflow_trace_manager.submit_traces = AsyncMock()
 
             manager = orchestrator.backend_session_manager
@@ -1287,7 +1285,6 @@ class TestOptimizationOrchestrator:
             orchestrator.traigent_config.result_source = "cloud_brain"
             orchestrator.traigent_config.fallback_reason = None
             orchestrator.traigent_config.no_egress = False
-            orchestrator._submit_usage_analytics = AsyncMock()
             orchestrator._workflow_trace_manager.submit_traces = AsyncMock()
 
             manager = orchestrator.backend_session_manager
@@ -3733,35 +3730,6 @@ class TestStopReasonInResult:
         assert orchestrator.cost_enforcer.get_status().limit_reached is True
         assert result.stop_reason == "cost_limit"
         assert result.stop_reason != "max_trials_reached"
-
-
-class TestUsageAnalyticsSubmission:
-    """Tests for optimization-completion analytics submission."""
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_analytics_skips_when_backend_offline(self):
-        """Backend-offline mode should short-circuit before analytics submission."""
-        optimizer = MockOptimizer({"param1": (0, 1)}, ["accuracy"])
-        evaluator = MockEvaluator(metrics=["accuracy"])
-        config = TraigentConfig.edge_analytics_mode()
-        config.enable_usage_analytics = True
-
-        orchestrator = OptimizationOrchestrator(
-            optimizer=optimizer,
-            evaluator=evaluator,
-            max_trials=1,
-            config=config,
-        )
-
-        with (
-            patch("traigent.core.orchestrator.is_backend_offline", return_value=True),
-            patch(
-                "traigent.utils.local_analytics.LocalAnalytics", new_callable=MagicMock
-            ) as mock_analytics,
-        ):
-            await orchestrator._submit_usage_analytics()
-
-        mock_analytics.assert_not_called()
 
 
 class TestOrchestratorCodeQuality:
