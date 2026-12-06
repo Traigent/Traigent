@@ -15,6 +15,11 @@ from tests.unit.certification.fakes import PROJECT_REF, FakeG1Backend
 from traigent.certification import client_keys as ck
 from traigent.certification.transport import G1RequestError
 
+# Pre-existing directories are set up with this mode. It is not world-readable,
+# and it differs from the owner-only 0o700 the product applies to directories it
+# creates, so a product chmod would still change it and fail these tests.
+PREEXISTING_DIR_MODE = 0o750
+
 
 def test_generate_stores_0600_and_refuses_overwrite(tmp_path: Path) -> None:
     path = tmp_path / "keys" / "k.json"
@@ -32,13 +37,13 @@ def test_existing_parent_directory_keeps_its_mode(tmp_path: Path) -> None:
     """#2983: keygen --out ./key.json must not chmod the pre-existing cwd."""
     parent = tmp_path / "proj"
     parent.mkdir()
-    os.chmod(parent, 0o755)
+    os.chmod(parent, PREEXISTING_DIR_MODE)
     path = parent / "key.json"
     key = ck.generate_client_key(path)
-    assert stat.S_IMODE(os.stat(parent).st_mode) == 0o755
+    assert stat.S_IMODE(os.stat(parent).st_mode) == PREEXISTING_DIR_MODE
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     ck._write(path, key._document(), replace=True)  # the re-write pin() performs
-    assert stat.S_IMODE(os.stat(parent).st_mode) == 0o755
+    assert stat.S_IMODE(os.stat(parent).st_mode) == PREEXISTING_DIR_MODE
 
 
 def test_load_refuses_loose_permissions_and_garbage(tmp_path: Path) -> None:
@@ -146,11 +151,13 @@ def test_directory_created_concurrently_is_not_chmodded(
 
     def racing_mkdir(self: Path, *args: object, **kwargs: object) -> None:
         if self == parent:
-            real_mkdir(self, mode=0o755)  # the other process wins the race
-            os.chmod(self, 0o755)
+            real_mkdir(
+                self, mode=PREEXISTING_DIR_MODE
+            )  # the other process wins the race
+            os.chmod(self, PREEXISTING_DIR_MODE)
             raise FileExistsError(str(self))
         real_mkdir(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "mkdir", racing_mkdir)
     ck.generate_client_key(parent / "k.json")
-    assert stat.S_IMODE(os.stat(parent).st_mode) == 0o755
+    assert stat.S_IMODE(os.stat(parent).st_mode) == PREEXISTING_DIR_MODE
