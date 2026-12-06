@@ -29,8 +29,25 @@ def test_valid_inputs_unchanged(fn) -> None:
 
 
 @pytest.mark.parametrize("fn", ADJ)
-def test_p_above_one_still_capped(fn) -> None:
-    assert fn([1.5]) == [1.0]
+def test_p_above_one_is_rejected(fn) -> None:
+    with pytest.raises(ValueError, match="p-value"):
+        fn([1.5])
+
+
+@pytest.mark.parametrize("fn", ADJ)
+def test_p_bounds_zero_and_one_are_accepted(fn) -> None:
+    assert fn([0.0]) == [0.0]
+    assert fn([1.0]) == [1.0]
+
+
+@pytest.mark.parametrize("fn", ADJ)
+def test_p_above_one_error_never_echoes_value(fn) -> None:
+    canary = "1.5"
+    with pytest.raises(ValueError) as excinfo:
+        fn([0.01, 1.5])
+    found = canary in str(excinfo.value)
+    assert not found
+    assert "[0, 1]" in str(excinfo.value)
 
 
 def test_bh_known_values() -> None:

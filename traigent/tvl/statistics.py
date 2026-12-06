@@ -45,19 +45,17 @@ class PairedComparisonResult:
 
 
 def _validate_p_values(p_values: Sequence[float]) -> None:
-    """Raise ``ValueError`` for any p-value that is NaN, infinite or negative.
+    """Raise ``ValueError`` for any p-value outside the closed range [0, 1].
 
-    Values above 1 stay accepted and are capped at 1.0 by the adjusters
-    (existing, tested contract).
+    NaN, infinite and out-of-range values are rejected. The error names the
+    parameter and the allowed range only; it never echoes the supplied value,
+    because p-value inputs can be customer-derived (#3224).
     """
     for i, p in enumerate(p_values):
-        if (
-            isinstance(p, bool)
-            or not isinstance(p, (int, float))
-            or not 0 <= p < math.inf
-        ):
+        if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 <= p <= 1:
             raise ValueError(
-                f"Invalid p-value at index {i}: {p!r} (must be a finite number >= 0)"
+                f"Invalid p-value at index {i} in p_values: "
+                "must be a finite number in the range [0, 1]"
             )
 
 

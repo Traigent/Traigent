@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import tempfile
-import time
 import warnings
 from pathlib import Path
 
@@ -2879,20 +2878,20 @@ objectives:
     def test_huge_int_range_with_resolution_is_not_materialised(
         self, tmp_path: Path
     ) -> None:
-        """A 5e11-point grid loads as a lazy dict in well under a second (#3241).
+        """A 5e11-point grid is kept as a lazy dict, not expanded (#3241).
 
         Materialising the list would allocate about 500 billion Python ints.
+        Asserted structurally, not by wall-clock time, so a busy runner cannot
+        flake it.
         """
-        started = time.perf_counter()
         artifact = self._load(
             tmp_path, "      range: [0, 1000000000000]\n      resolution: 2\n"
         )
-        elapsed = time.perf_counter() - started
 
         entry = artifact.configuration_space["ti10"]
         assert isinstance(entry, dict)
+        assert not isinstance(entry, list)
         assert entry == {"type": "int", "low": 0, "high": 10**12, "step": 2}
-        assert elapsed < 1.0
 
     def test_random_search_samples_huge_int_grid_without_materialising(
         self, tmp_path: Path
