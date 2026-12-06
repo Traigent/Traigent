@@ -320,10 +320,10 @@ class MeasuresDict(UserDict):
             # NEW: Validate key pattern (Python identifier syntax)
             if not self.KEY_PATTERN.fullmatch(key):
                 raise ValueError(
-                    f"Measure key '{key}' must match pattern ^[a-zA-Z_]\\w*$ "
-                    f"(Python identifier syntax). "
-                    f"Use underscores instead of hyphens or spaces. "
-                    f"Invalid: 'my-metric', '123abc'. Valid: 'my_metric', 'metric_123'."
+                    "Measure key must match pattern ^[a-zA-Z_]\\w*$ (ASCII) "
+                    "(Python identifier syntax). "
+                    "Use underscores instead of hyphens or spaces. "
+                    "Invalid: 'my-metric', '123abc'. Valid: 'my_metric', 'metric_123'."
                 )
 
             # bool is not treated as numeric for contract parity with JSON Schema
@@ -357,9 +357,9 @@ class MeasuresDict(UserDict):
         # NEW: Validate key pattern (Python identifier syntax)
         if not self.KEY_PATTERN.fullmatch(key):
             raise ValueError(
-                f"Measure key '{key}' must match pattern ^[a-zA-Z_][a-zA-Z0-9_]*$ "
-                f"(Python identifier syntax). "
-                f"Use underscores instead of hyphens or spaces."
+                "Measure key must match pattern ^[a-zA-Z_][a-zA-Z0-9_]*$ "
+                "(Python identifier syntax). "
+                "Use underscores instead of hyphens or spaces."
             )
 
         # bool is not treated as numeric for contract parity with JSON Schema

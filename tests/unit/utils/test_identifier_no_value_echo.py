@@ -75,3 +75,25 @@ def test_metadata_metric_key_error_omits_key() -> None:
     with pytest.raises(ValueError) as ei:
         _validate_metric_entry(UNICODE_CANARY, 1.0, 0)
     assert _absent("CANARY", ei.value)
+
+
+def test_measures_dict_key_errors_omit_key() -> None:
+    from traigent.cloud.dtos import MeasuresDict
+
+    with pytest.raises(ValueError) as ei:
+        MeasuresDict({UNICODE_CANARY: 1.0})
+    assert _absent("CANARY", ei.value)
+    with pytest.raises(ValueError) as ei2:
+        MeasuresDict()[UNICODE_CANARY] = 1.0
+    assert _absent("CANARY", ei2.value)
+
+
+def test_validator_measure_key_and_value_errors_omit_key() -> None:
+    from traigent.cloud.validators import _validate_metric_entries
+
+    with pytest.raises(ValueError) as ei:
+        _validate_metric_entries({UNICODE_CANARY: 1.0}, "measure", "Measure")
+    assert _absent("CANARY", ei.value)
+    with pytest.raises(ValueError) as ei2:
+        _validate_metric_entries({"CANARY_ok": [1]}, "measure", "Measure")
+    assert _absent("CANARY", ei2.value)

@@ -89,31 +89,31 @@ class TestValidateMeasureResults:
     def test_invalid_key_starting_with_number(self) -> None:
         """Test that key starting with number raises ValueError."""
         measure = {"123invalid": 0.95}
-        with pytest.raises(ValueError, match="Invalid measure key '123invalid'"):
+        with pytest.raises(ValueError, match="Invalid measure key: must match"):
             validate_measure_results(measure)
 
     def test_invalid_key_with_hyphen(self) -> None:
         """Test that key with hyphen raises ValueError."""
         measure = {"invalid-key": 0.95}
-        with pytest.raises(ValueError, match="Invalid measure key 'invalid-key'"):
+        with pytest.raises(ValueError, match="Invalid measure key: must match"):
             validate_measure_results(measure)
 
     def test_invalid_key_with_space(self) -> None:
         """Test that key with space raises ValueError."""
         measure = {"invalid key": 0.95}
-        with pytest.raises(ValueError, match="Invalid measure key 'invalid key'"):
+        with pytest.raises(ValueError, match="Invalid measure key: must match"):
             validate_measure_results(measure)
 
     def test_invalid_key_with_special_chars(self) -> None:
         """Test that key with special characters raises ValueError."""
         measure = {"invalid@key": 0.95}
-        with pytest.raises(ValueError, match="Invalid measure key 'invalid@key'"):
+        with pytest.raises(ValueError, match="Invalid measure key: must match"):
             validate_measure_results(measure)
 
     def test_invalid_key_with_dot(self) -> None:
         """Test that key with dot raises ValueError."""
         measure = {"invalid.key": 0.95}
-        with pytest.raises(ValueError, match="Invalid measure key 'invalid.key'"):
+        with pytest.raises(ValueError, match="Invalid measure key: must match"):
             validate_measure_results(measure)
 
     def test_invalid_value_type_list(self) -> None:
@@ -121,7 +121,7 @@ class TestValidateMeasureResults:
         measure = {"metrics": [1, 2, 3]}
         with pytest.raises(
             ValueError,
-            match="Measure value for 'metrics' must be number, string, or null",
+            match="Measure value must be number, string, or null",
         ):
             validate_measure_results(measure)
 
@@ -130,7 +130,7 @@ class TestValidateMeasureResults:
         measure = {"nested": {"key": "value"}}
         with pytest.raises(
             ValueError,
-            match="Measure value for 'nested' must be number, string, or null",
+            match="Measure value must be number, string, or null",
         ):
             validate_measure_results(measure)
 
@@ -222,7 +222,7 @@ class TestValidateMeasureResults:
             "example_id": "example_1",
             "metrics": {"invalid-key": 0.95},
         }
-        with pytest.raises(ValueError, match="Invalid metric key 'invalid-key'"):
+        with pytest.raises(ValueError, match="Invalid metric key: must match"):
             validate_measure_results(measure)
 
     def test_nested_format_invalid_metric_value_type_raises_error(self) -> None:
@@ -233,7 +233,7 @@ class TestValidateMeasureResults:
         }
         with pytest.raises(
             ValueError,
-            match="Metric value for 'metrics' must be number, string, or null",
+            match="Metric value must be number, string, or null",
         ):
             validate_measure_results(measure)
 
