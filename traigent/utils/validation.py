@@ -13,6 +13,8 @@ developer-friendly and user-friendly.
 
 from __future__ import annotations
 
+import functools
+import inspect
 import json
 import math
 import numbers
@@ -992,7 +994,7 @@ def _resolve_dataset_base(
             .expanduser()
             .resolve(strict=True)
         )
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         result.add_error(
             "dataset",
             f"Dataset base directory cannot be resolved: {exc}",
@@ -1026,12 +1028,14 @@ def _resolve_dataset_path(
         candidate = dataset_base / raw_path
 
     try:
-        return candidate.resolve(strict=True)
-    except FileNotFoundError:
-        # Keep the public validator's established NOT_FOUND result for a
-        # missing in-base target while strictly resolving existing paths.
-        return candidate.resolve()
-    except (OSError, RuntimeError) as exc:
+        try:
+            return candidate.resolve(strict=True)
+        except FileNotFoundError:
+            # Keep the public validator's established NOT_FOUND result for a
+            # missing in-base target while strictly resolving existing paths.
+            return candidate.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        # ValueError covers an embedded NUL byte in the path.
         result.add_error(
             "dataset",
             f"Dataset path cannot be resolved: {exc}",
@@ -1714,9 +1718,13 @@ class OptimizationValidator:
 
 
 def validate_and_suggest(func: Callable[..., Any]) -> Callable[..., Any]:
-    """Decorator to validate optimization parameters with helpful suggestions."""
+    """Decorator to validate optimization parameters with helpful suggestions.
 
-    def wrapper(*args, **kwargs):
+    The wrapper keeps the wrapped function's name, docstring and signature, and
+    stays a coroutine function when the wrapped one is.
+    """
+
+    def _check(kwargs: dict[str, Any]) -> None:
         # Extract parameters
         config_space = kwargs.get("configuration_space")
         objectives = kwargs.get("objectives")
@@ -1737,6 +1745,18 @@ def validate_and_suggest(func: Callable[..., Any]) -> Callable[..., Any]:
         if result.has_warnings:
             logger.warning(result.get_feedback(include_warnings=True))
 
+    if inspect.iscoroutinefunction(func):
+
+        @functools.wraps(func)
+        async def async_wrapper(*args, **kwargs):
+            _check(kwargs)
+            return await func(*args, **kwargs)
+
+        return async_wrapper
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        _check(kwargs)
         return func(*args, **kwargs)
 
     return wrapper

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from typing import Any
 
 import click
@@ -29,6 +30,37 @@ __all__ = ["BackendConfig", "plan"]
 
 _STYLE_BOLD_MAGENTA = "bold magenta"
 
+
+class _PositiveInt(click.ParamType):
+    """Integer >= 1. Failure text is fixed: click's own range and int types echo the value."""
+
+    name = "integer"
+
+    def convert(self, value: Any, param: Any, ctx: Any) -> int:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            self.fail("must be a positive integer", param, ctx)
+        if number < 1:
+            self.fail("must be a positive integer", param, ctx)
+        return number
+
+
+class _PositiveFiniteFloat(click.ParamType):
+    """Finite number > 0 (rejects NaN, infinity, zero and negatives); fixed failure text."""
+
+    name = "number"
+
+    def convert(self, value: Any, param: Any, ctx: Any) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            self.fail("must be a positive finite number", param, ctx)
+        if not math.isfinite(number) or number <= 0:
+            self.fail("must be a positive finite number", param, ctx)
+        return number
+
+
 console = Console(width=120)
 
 
@@ -45,7 +77,7 @@ _resolve_api_key = resolve_api_key
 @click.option(
     "--dataset-size",
     required=True,
-    type=int,
+    type=_PositiveInt(),
     help="Number of examples available for optimization planning.",
 )
 @click.option(
@@ -64,14 +96,14 @@ _resolve_api_key = resolve_api_key
 @click.option(
     "--max-trials",
     required=True,
-    type=int,
+    type=_PositiveInt(),
     help="Maximum trial count requested for the planned run.",
 )
 @click.option(
     "--cost-limit",
     "cost_limit_usd",
     required=True,
-    type=float,
+    type=_PositiveFiniteFloat(),
     help="Maximum approved spend for the planned run, in USD.",
 )
 @click.option(

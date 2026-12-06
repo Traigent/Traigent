@@ -20,6 +20,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - TVL loading is stricter. A duplicate TVAR name or a repeated enum value is rejected instead of silently dropping a domain or repeating a trial. An int range with `resolution` above 1 is a discrete grid, given to the optimizers as a lazy `{"type": "int", "low", "high", "step"}` entry rather than a list; a fractional resolution is rejected and an integral float such as `2.0` is accepted. `promotion_policy.alpha` and a banded objective `alpha` must be a real number (a quoted number or a boolean is rejected).
 - The multiple-testing adjusters in `traigent.tvl.statistics` reject NaN, infinite, negative and non-numeric p-values with `ValueError`. P-values above 1 are still accepted and capped at 1.0.
 - The playbook validator checks that `provenance.created_at` is a parseable ISO date-time.
+- Small inputs fail closed: `traigent plan` validates `--dataset-size`, `--max-trials` and `--cost-limit` locally with fixed error text that does not echo the value (#2929); `validate_and_suggest` keeps the wrapped function's name, signature and coroutine-ness (#3085); a dataset path containing a NUL byte returns a validation error instead of raising (#3112).
 
 ### Known issues
 
