@@ -423,7 +423,7 @@ class Validators:
         if isinstance(value, bool) or not isinstance(value, int):
             result.add_error(
                 field_name,
-                f"Expected integer, got {type(value).__name__}",
+                "Expected integer",
                 error_code="TYPE_ERROR",
             )
             return result

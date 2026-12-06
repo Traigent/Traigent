@@ -104,3 +104,22 @@ def test_cost_constraints_rejects_huge_int_with_fixed_text() -> None:
         assert "400" not in str(ei.value)
         assert not isinstance(ei.value, OverflowError)
     CostConstraints(max_monthly_budget=10**300)
+
+
+class PrivateName:
+    """Instance whose type name must never reach an error message."""
+
+
+def test_validate_positive_int_type_error_omits_type_name() -> None:
+    result = Validators.validate_positive_int(PrivateName(), "x")
+    assert not result.is_valid
+    assert "PrivateName" not in str(result.errors)
+    assert "Expected integer" in str(result.errors)
+
+
+def test_validate_positive_int_module_function_omits_type_name() -> None:
+    from traigent.utils.validation import validate_positive_int
+
+    with pytest.raises(Exception) as ei:  # noqa: B017 - any error type is checked below
+        validate_positive_int(PrivateName(), "x")  # type: ignore[arg-type]
+    assert "PrivateName" not in str(ei.value)

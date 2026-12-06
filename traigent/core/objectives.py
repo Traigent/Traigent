@@ -576,6 +576,12 @@ class ObjectiveSchema:
         if obj is None:
             raise ValueError("Objective not found")
 
+        # Same rules as the explicit bounds: a huge int or NaN must be rejected
+        # here, not overflow inside the arithmetic below.
+        if value is None:
+            raise TypeError("value must be a real number")
+        _check_explicit_bound(value, "value")
+
         if obj.orientation == "band":
             return _normalize_band_value(obj, objective_name, value)
 

@@ -168,3 +168,22 @@ def test_large_in_range_int_bounds_are_accepted_and_normalize() -> None:
     assert ok.bounds == (0, big)
     schema = ObjectiveSchema.from_objectives([ok])
     assert schema.normalize_value("acc", big // 2) == pytest.approx(0.5)
+
+
+class PrivateName:
+    """Instance whose type name must never reach an error message."""
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [10**400 + 987654321, float("nan"), True, "x", PrivateName()],
+)
+def test_normalize_value_rejects_bad_value(bad) -> None:
+    with pytest.raises((ValueError, TypeError)) as ei:
+        _schema().normalize_value("cost", bad, min_val=0.0, max_val=10.0)
+    assert ei.value.__context__ is None
+    assert ei.value.__cause__ is None
+    assert not isinstance(ei.value, OverflowError)
+    assert "987654321" not in str(ei.value)
+    assert "PrivateName" not in str(ei.value)
+    assert "value" in str(ei.value)
