@@ -35,6 +35,7 @@ def _parse_positive_int(value: Any) -> int | None:
     """Return ``value`` as an int >= 1, or None. Never raises, never echoes."""
     try:
         number = int(value)
+    # silent-ok: None is a checked signal; the caller fails with fixed text, no echo
     except (TypeError, ValueError):
         return None
     return number if number >= 1 else None
@@ -44,6 +45,7 @@ def _parse_positive_finite_float(value: Any) -> float | None:
     """Return ``value`` as a finite float > 0, or None. Never raises."""
     try:
         number = float(value)
+    # silent-ok: None is a checked signal; the caller fails with fixed text, no echo
     except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) and number > 0 else None
