@@ -297,12 +297,6 @@ class PasswordAuthHandler:
         )
 
         async def perform_login():
-            try:
-                return await _login_once()
-            except TransportGateRefusal:
-                raise LoginRefused("Backend authentication refused") from None
-
-        async def _login_once():
             async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
                 async with session.post(
                     login_url,
@@ -339,12 +333,18 @@ class PasswordAuthHandler:
                     token_data["expires_in"] = expires_in
                     return token_data
 
+        async def login_refusal_terminal():
+            try:
+                return await perform_login()
+            except TransportGateRefusal:
+                raise LoginRefused("Backend authentication refused") from None
+
         try:
             # Login is a non-idempotent POST with no Idempotency-Key: never
             # replay it on an ambiguous failure (#1975).
             result = await client.execute_with_retry(
                 single_shot_unkeyed_auth_call(
-                    perform_login, passthrough=(InvalidCredentialsError,)
+                    login_refusal_terminal, passthrough=(InvalidCredentialsError,)
                 ),
                 operation_name="backend_authentication",
             )

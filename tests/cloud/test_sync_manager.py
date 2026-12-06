@@ -653,7 +653,7 @@ class TestSyncManager:
         # /next-trial mints a backend trial slot.
         slots = iter(f"bt-{i}" for i in range(1000))
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             if url.endswith("/next-trial"):
                 return backend_response(
                     status_code=200,
@@ -686,7 +686,7 @@ class TestSyncManager:
 
         slots = iter(f"bt-{i}" for i in range(1000))
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             # Fail only the create POST for the "failed_function" session; every
             # other POST (creates, next-trial, results, finalize) succeeds. Keyed
             # off the request body so it is independent of session iteration
@@ -733,6 +733,8 @@ class TestSyncManager:
             f"{self.sync_manager.base_url}/sessions",
             json=session_create,
             timeout=self.sync_manager._request_timeout,
+            allow_redirects=False,
+            stream=True,
         )
 
     def test_sync_create_session_context_in_metadata(self):
@@ -809,7 +811,7 @@ class TestSyncManager:
 
         slots = iter(["bt-1", "bt-2"])
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             # Each trial first allocates a backend slot via /next-trial, then the
             # result POST binds to that backend-minted id.
             if url.endswith("/next-trial"):
@@ -876,7 +878,7 @@ class TestSyncManager:
             },
         ]
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             if url.endswith("/next-trial"):
                 return backend_response(
                     status_code=200,
@@ -914,7 +916,7 @@ class TestSyncManager:
             },
         ]
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             # Slot allocation succeeds; the /results POST is what fails with 400.
             if url.endswith("/next-trial"):
                 return backend_response(
@@ -950,6 +952,8 @@ class TestSyncManager:
                 "experiment_run_id": "experiment-run-id",
             },
             timeout=self.sync_manager._request_timeout,
+            allow_redirects=False,
+            stream=True,
         )
 
     def test_sync_finalize_session_failure(self):

@@ -45,7 +45,13 @@ def _sync_manager_with(payload: dict, status: int = 200):
     manager._request_timeout = 5
     manager._raise_if_backend_egress_disabled = lambda *_a, **_k: None
     manager._optimization_only_policy = lambda: None
-    response = SimpleNamespace(status_code=status, text="", json=lambda: payload)
+    response = SimpleNamespace(
+        status_code=status,
+        text="",
+        content=b"",
+        close=lambda: None,
+        json=lambda: payload,
+    )
     manager._session = SimpleNamespace(post=Mock(return_value=response))
     manager._response_json = lambda r: r.json()
     return manager
