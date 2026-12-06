@@ -328,7 +328,7 @@ paraphrase it.
 **No-egress runs**:
 - All data is stored **locally** on your machine
 - Data is kept in `~/.traigent/`, your specified `local_storage_path`, or `TRAIGENT_RESULTS_FOLDER`;
-  that includes `incentive_state.json` (hint counters) and `.analytics_id` (anonymous id).
+  that includes `incentive_state.json` (hint counters) and `.analytics_id` (anonymous id; not created when `enable_usage_analytics=False`).
   `TRAIGENT_DISABLE_HINTS=1` writes no `incentive_state.json` at all (and skips the hint-path usage-stats update)
 - You control retention - delete files as needed
 - No data is sent to the Traigent backend
@@ -373,10 +373,21 @@ The SDK no longer sends usage analytics. A run end, the upgrade hint and
 `traigent local show` / `traigent local list` send no usage statistics to the
 Traigent backend, and a run never waits on analytics.
 
-Local counters are still kept on your machine (session and trial totals,
-`incentive_state.json`, an anonymous `.analytics_id`) to drive the local upgrade
-hints. `TraigentConfig(enable_usage_analytics=False)` turns those local
-statistics off; nothing leaves the machine either way.
+Two local files are still written on your machine in local mode, to drive the
+local upgrade hints. Nothing in either is sent anywhere.
+
+- `incentive_state.json` (session and trial totals, hints shown, achievements).
+  It is written after every local-mode run, whatever `enable_usage_analytics` is.
+  Only `TRAIGENT_DISABLE_HINTS=1` stops it: with that set, the file is not
+  created or updated.
+- `.analytics_id` (an anonymous random id). `TraigentConfig(enable_usage_analytics=False)`
+  stops the local statistics helper from being created, so this file is not
+  created by it and the extra statistics-based hint text is skipped. It does
+  not stop `incentive_state.json`. An `.analytics_id` that already exists is
+  left in place; delete it yourself if you want it gone.
+
+`TraigentConfig(enable_usage_analytics=False)` therefore does not turn off all
+local counters; to write no hint state at all, set `TRAIGENT_DISABLE_HINTS=1`.
 
 ### Accepted Values
 
