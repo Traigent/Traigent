@@ -22,7 +22,10 @@ from typing import Any, cast
 from urllib.parse import urlparse
 
 from traigent.cloud.client import raise_if_cloud_egress_disabled
-from traigent.cloud.url_security import validate_always_blocked_cloud_url
+from traigent.cloud.url_security import (
+    path_has_traversal,
+    validate_always_blocked_cloud_url,
+)
 from traigent.config.backend_config import BackendConfig, is_strict_endpoint_mode
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
@@ -252,11 +255,14 @@ class DatasetConverter:
         if not candidate:
             raise ValueError("backend_base_url cannot be empty")
 
-        parsed = urlparse(candidate)
+        try:
+            parsed = urlparse(candidate)
+            parsed.hostname  # noqa: B018 - may raise for a malformed authority
+            parsed.port  # noqa: B018 - may raise for a non-numeric port
+        except ValueError:
+            raise ValueError("backend_base_url could not be parsed") from None
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(
-                f"backend_base_url must include scheme and host, got '{backend_base_url}'"
-            )
+            raise ValueError("backend_base_url must include scheme and host")
 
         if parsed.username or parsed.password:
             raise ValueError("backend_base_url cannot include user credentials")
@@ -272,7 +278,7 @@ class DatasetConverter:
         if parsed.params:
             raise ValueError("backend_base_url cannot include parameters")
 
-        if parsed.path and ".." in Path(parsed.path).parts:
+        if parsed.path and path_has_traversal(parsed.path):
             raise ValueError("backend_base_url cannot contain path traversal segments")
 
         sanitized_path = parsed.path.rstrip("/")
