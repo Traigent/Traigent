@@ -42,7 +42,7 @@ class LiteLLMPlugin(LLMPlugin):
             priority=IntegrationPriority.HIGH,
             description="LiteLLM multi-provider integration for 100+ LLM providers",
             author="Traigent Team",
-            requires_packages=["litellm>=1.108.25,<2"],
+            requires_packages=["litellm>=1.112.2,<2"],
             supports_versions={"litellm": "1."},
         )
 

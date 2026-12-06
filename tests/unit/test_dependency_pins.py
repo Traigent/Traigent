@@ -64,15 +64,15 @@ def test_litellm_specifier_admits_later_1x_minor():
     )
 
 
-def test_litellm_specifier_admits_security_floor_1_108_25():
-    """The floor is the GHSA-mr5r-2ffj-28wp / security floor: 1.108.25 in, 1.108.24 out."""
+def test_litellm_specifier_admits_security_floor_1_112_2():
+    """The floor is the GHSA-mr5r-2ffj-28wp / security floor: 1.112.2 in, 1.112.1 out."""
     raw_spec = _get_litellm_specifier_from_pyproject()
     spec_set = SpecifierSet(raw_spec)
-    assert spec_set.contains("1.108.25"), (
-        f"litellm specifier '{raw_spec}' does NOT admit 1.108.25, the patched security floor."
+    assert spec_set.contains("1.112.2"), (
+        f"litellm specifier '{raw_spec}' does NOT admit 1.112.2, the patched security floor."
     )
-    assert not spec_set.contains("1.108.24"), (
-        f"litellm specifier '{raw_spec}' admits 1.108.24, which predates the security floor."
+    assert not spec_set.contains("1.112.1"), (
+        f"litellm specifier '{raw_spec}' admits 1.112.1, which predates the security floor."
     )
 
 
@@ -104,7 +104,7 @@ def test_quickstart_install_hint_uses_range():
     assert "litellm==1.87.1" not in source, (
         "traigent/examples/quickstart/__main__.py still hardcodes 'litellm==1.87.1' "
         "in the install hint. Update it to match the pyproject.toml range "
-        "(e.g. 'litellm>=1.108.25,<2'). See GitHub issue #1418."
+        "(e.g. 'litellm>=1.112.2,<2'). See GitHub issue #1418."
     )
 
 
@@ -113,6 +113,6 @@ def test_requirements_txt_not_exact_litellm_pin():
     requirements_text = REQUIREMENTS_CORE_PATH.read_text()
     assert "litellm==1.87.1" not in requirements_text, (
         "requirements/requirements.txt still has 'litellm==1.87.1'. "
-        "Update it to match the pyproject.toml range (e.g. 'litellm>=1.108.25,<2'). "
+        "Update it to match the pyproject.toml range (e.g. 'litellm>=1.112.2,<2'). "
         "See GitHub issue #1418."
     )
