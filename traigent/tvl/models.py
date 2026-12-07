@@ -600,13 +600,16 @@ class EnvironmentSnapshot:
         )
 
 
-def _optional_plain_int(data: dict[str, Any], key: str, owner: str) -> int | None:
+def _optional_plain_int(data: dict[str, Any], key: str) -> int | None:
     # Only an ABSENT key means "not given"; a present null is a wrong-typed value.
+    # The message is fixed on purpose: it must never echo the value or the key.
     if key not in data:
         return None
     value = data[key]
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{owner} '{key}' must be an integer")
+        raise ValueError(
+            "EvaluationSet holdout or evaluation_set integer field must be an integer"
+        )
     return value
 
 
@@ -646,9 +649,9 @@ class EvaluationSetHoldout:
                 raise ValueError("EvaluationSet holdout 'sealed' must be a boolean")
         return cls(
             dataset=dataset,
-            seed=_optional_plain_int(data, "seed", "EvaluationSet holdout"),
+            seed=_optional_plain_int(data, "seed"),
             digest=digest,
-            examples=_optional_plain_int(data, "examples", "EvaluationSet holdout"),
+            examples=_optional_plain_int(data, "examples"),
             sealed=sealed,
         )
 
@@ -694,8 +697,8 @@ class EvaluationSet:
         return cls(
             dataset=dataset,
             seed=seed,
-            version=_optional_plain_int(data, "version", "EvaluationSet"),
-            examples=_optional_plain_int(data, "examples", "EvaluationSet"),
+            version=_optional_plain_int(data, "version"),
+            examples=_optional_plain_int(data, "examples"),
             holdout=holdout,
         )
 
