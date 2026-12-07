@@ -300,10 +300,8 @@ def test_parent_run_documented_body_is_accepted() -> None:
     body = {
         "name": "Alice's run",
         "description": SECRET,
-        "run_id": "run_1",
         "metadata": {"agent_id": "a1", "benchmark_id": "b1", "measures": ["accuracy"]},
         "experiment_data": {
-            "id": "exp1",
             "agent_id": "a1",
             "measures": ["accuracy"],
             "metadata": {"agent_id": "a1"},
@@ -337,8 +335,6 @@ _NEXT_TRIAL_KEYS = {"session_id", "previous_results", "request_metadata"}
 _PARENT_RUN_KEYS = {
     "name",
     "description",
-    "id",
-    "run_id",
     "metadata",
     "experiment_data",
 }
@@ -560,9 +556,7 @@ def test_parent_run_keys_never_pass_nested_content(key: str, value: Any) -> None
 
 
 @pytest.mark.parametrize("value", _WRONG_VALUES)
-@pytest.mark.parametrize(
-    "key", ["id", "run_id", "agent_id", "benchmark_id", "measures", "metadata"]
-)
+@pytest.mark.parametrize("key", ["agent_id", "benchmark_id", "measures", "metadata"])
 def test_parent_run_experiment_data_keys_never_pass_nested_content(
     key: str, value: Any
 ) -> None:
