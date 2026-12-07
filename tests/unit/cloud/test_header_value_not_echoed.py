@@ -6,6 +6,7 @@ SDK must surface a fixed message that names only the header.
 
 from __future__ import annotations
 
+import json
 import logging
 from unittest.mock import patch
 
@@ -42,20 +43,38 @@ def _generate(client: BenchmarkClient) -> None:
     client.generate_sync(description="qa", count=1, use_case="question-answering")
 
 
+def _raised(call) -> BaseException:
+    """Run ``call`` and return what it raised, so no raw exception reaches pytest."""
+    try:
+        call()
+    except BaseException as exc:  # noqa: BLE001 - captured on purpose
+        return exc
+    pytest.fail("no exception raised")
+
+
+def _expect_client_error(call, canaries: tuple[str, ...]) -> ClientError:
+    """Assert with fixed messages only; never interpolate the exception."""
+    exc = _raised(call)
+    leaked = any(canary in str(exc) for canary in canaries)
+    assert not leaked, "canary echoed"
+    is_client_error = isinstance(exc, ClientError)
+    assert is_client_error, "expected ClientError"
+    return exc
+
+
 def test_benchmark_invalid_api_key_header_is_not_echoed_real_http_client(monkeypatch):
     """The real ``http.client`` validation runs before any connection is attempted."""
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
-    with pytest.raises(ClientError) as info:
-        _generate(_client(BAD_KEY))
+    error = _expect_client_error(lambda: _generate(_client(BAD_KEY)), (SECRET,))
 
-    msg = str(info.value)
+    msg = str(error)
     found = SECRET in msg or "X-Injected" in msg
     assert not found, "secret value present in error text"
     names_header = "X-API-Key" in msg
     assert names_header, "fixed message does not name the header"
-    cause_detached = info.value.__cause__ is None
-    context_detached = info.value.__context__ is None
-    context_suppressed = info.value.__suppress_context__ is True
+    cause_detached = error.__cause__ is None
+    context_detached = error.__context__ is None
+    context_suppressed = error.__suppress_context__ is True
     assert cause_detached, "__cause__ not detached"
     assert context_detached, "__context__ not detached"
     assert context_suppressed, "__context__ not suppressed"
@@ -63,25 +82,28 @@ def test_benchmark_invalid_api_key_header_is_not_echoed_real_http_client(monkeyp
 
 def test_benchmark_invalid_tenant_header_is_not_echoed(monkeypatch):
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
-    with pytest.raises(ClientError) as info:
-        _generate(_client("k", tenant_id="tenant-LEAKCANARY\nX: 1"))
+    error = _expect_client_error(
+        lambda: _generate(_client("k", tenant_id="tenant-LEAKCANARY\nX: 1")),
+        ("LEAKCANARY",),
+    )
 
-    found = "LEAKCANARY" in str(info.value)
+    found = "LEAKCANARY" in str(error)
     assert not found, "secret value present in error text"
 
 
 def test_benchmark_non_latin1_header_is_not_echoed(monkeypatch):
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
-    with pytest.raises(ClientError) as info:
-        _generate(_client(SECRET + "☃"))
+    error = _expect_client_error(
+        lambda: _generate(_client(SECRET + "☃")), (SECRET, "☃")
+    )
 
-    msg = str(info.value)
+    msg = str(error)
     found = SECRET in msg or "☃" in msg or "position" in msg
     assert not found, "rejected value, character or position present in error text"
     has_fixed = msg == _INVALID_HEADER_TEXT
     assert has_fixed, "error text is not the fixed message"
-    cause_detached = info.value.__cause__ is None
-    context_detached = info.value.__context__ is None
+    cause_detached = error.__cause__ is None
+    context_detached = error.__context__ is None
     assert cause_detached, "__cause__ not detached"
     assert context_detached, "__context__ not detached"
 
@@ -147,6 +169,25 @@ def test_benchmark_malformed_json_response_is_not_swallowed(monkeypatch):
         _generate(_client("k"))
 
     assert not isinstance(info.value, ClientError)
+    expected = _json_diagnostic("{not json")
+    seen = []
+    link = info.value
+    while link is not None and len(seen) < 10:
+        seen.append(link)
+        link = link.__cause__
+    parser_msgs = [e.msg for e in seen if isinstance(e, json.JSONDecodeError)]
+    has_parser_error = bool(parser_msgs)
+    assert has_parser_error, "parser JSONDecodeError not in the exception chain"
+    msg_kept = parser_msgs[0] == expected
+    assert msg_kept, "parser diagnostic message was altered"
+
+
+def _json_diagnostic(text: str) -> str:
+    try:
+        json.loads(text)
+    except json.JSONDecodeError as exc:
+        return exc.msg
+    pytest.fail("input unexpectedly parsed")
 
 
 def test_requests_fallback_validation_log_does_not_echo_the_key(caplog):
