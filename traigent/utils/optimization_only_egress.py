@@ -1959,12 +1959,10 @@ _RUN_METADATA = s_obj(
 
 
 #: Top-level keys of ``POST /experiments/<id>/runs`` (``name``/``description`` are free text:
-#: dropped). Any other key refuses.
+#: dropped). Any other key refuses, including ``id`` and ``run_id``: the server mints the run id.
 _PARENT_RUN_ENVELOPE: dict[str, Spec | None] = {
     "name": None,
     "description": None,
-    "id": None,
-    "run_id": None,
     "metadata": None,
     "experiment_data": None,
 }
@@ -1972,8 +1970,6 @@ _EXPERIMENT_DATA_KEYS = frozenset(
     {
         "name",
         "description",
-        "id",
-        "run_id",
         "agent_id",
         "benchmark_id",
         "measures",
@@ -1990,7 +1986,7 @@ def _project_parent_experiment_data(experiment_data: Any, ctx: _Ctx) -> Any:
     experiment_data = dict(experiment_data)
     for key in ("name", "description"):
         experiment_data.pop(key, None)
-    for key in ("id", "run_id", "agent_id", "benchmark_id"):
+    for key in ("agent_id", "benchmark_id"):
         if experiment_data.get(key) is not None:
             experiment_data[key] = _strict_id(experiment_data[key], ctx)
     if "measures" in experiment_data:
@@ -2015,9 +2011,6 @@ def project_parent_run_create(payload: dict[str, Any]) -> dict[str, Any]:
     _enforce_envelope(out, _PARENT_RUN_ENVELOPE, ctx)
     for key in ("name", "description"):
         out.pop(key, None)
-    for key in ("id", "run_id"):
-        if out.get(key) is not None:
-            out[key] = _strict_id(out[key], ctx)
     if out.get("metadata") is not None:
         out["metadata"] = _run(_RUN_METADATA, out["metadata"], ctx)
     if "experiment_data" in out and out["experiment_data"] is not None:

@@ -168,13 +168,12 @@ class TestBackendDataClasses:
         """Test BackendExperimentRunRequest creation."""
         request = BackendExperimentRunRequest(
             experiment_id="exp_123",
-            run_id="run_456",
             experiment_data={"function_name": "test_func"},
             metadata={"run_info": "test"},
         )
 
         assert request.experiment_id == "exp_123"
-        assert request.run_id == "run_456"
+        assert not hasattr(request, "run_id")
         assert request.experiment_data["function_name"] == "test_func"
 
     def test_backend_configuration_run_request_creation(self):
@@ -287,11 +286,12 @@ class TestSDKBackendBridge:
 
         assert isinstance(backend_run, BackendExperimentRunRequest)
         assert backend_run.experiment_id == experiment_id
-        # Since we don't generate IDs with timestamp prefixes anymore,
-        # the run_id should just be the experiment_id
-        assert backend_run.run_id == experiment_id
+        # The server mints the run id: the body carries neither ``id`` nor ``run_id``.
+        assert not hasattr(backend_run, "run_id")
 
         experiment_data = backend_run.experiment_data
+        assert "id" not in experiment_data
+        assert "run_id" not in experiment_data
         assert experiment_data["function_name"] == "test_function"
         assert experiment_data["max_trials"] == 25
         assert experiment_data["user_id"] == "test_user"

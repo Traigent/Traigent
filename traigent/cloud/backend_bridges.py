@@ -57,8 +57,8 @@ class BackendExperimentRunRequest:
     """Request to create backend experiment run from SDK session."""
 
     experiment_id: str
-    run_id: str
-    experiment_data: dict[str, Any]  # Complete experiment snapshot
+    # Complete experiment snapshot; carries no run id (the server mints it)
+    experiment_data: dict[str, Any]
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -186,10 +186,8 @@ class SDKBackendBridge:
         Returns:
             Backend experiment run request
         """
-        # Don't generate ID here - the backend will provide it via session endpoint
-        # This method is deprecated and shouldn't be used
-        run_id = experiment_id  # Just use experiment_id as placeholder
-
+        # The run id is minted by the server and returned in the create response;
+        # the body never carries ``id`` or ``run_id``.
         experiment_data = {
             "function_name": session_request.function_name,
             "configuration_space": session_request.configuration_space,
@@ -199,13 +197,11 @@ class SDKBackendBridge:
             "optimization_strategy": session_request.optimization_strategy,
             "user_id": session_request.user_id,
             "billing_tier": session_request.billing_tier,
-            "run_id": run_id,
             "experiment_id": experiment_id,
         }
 
         return BackendExperimentRunRequest(
             experiment_id=experiment_id,
-            run_id=run_id,
             experiment_data=experiment_data,
             metadata=session_request.metadata,
         )
