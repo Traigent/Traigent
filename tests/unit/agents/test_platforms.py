@@ -366,7 +366,9 @@ class TestLangChainAgentExecutor:
         result = await executor._validate_platform_config({"temperature": 3.0})
 
         assert len(result["errors"]) == 1
-        assert "exceeds maximum 2.0" in result["errors"][0]
+        assert result["errors"][0] == "Value must be at most the configured maximum"
+        assert "3.0" not in result["errors"][0]
+        assert "2.0" not in result["errors"][0]
 
         # Unknown model warning
         result = await executor._validate_platform_config({"model": "unknown-model"})

@@ -78,11 +78,19 @@ class TestTraigentConfig:
         TraigentConfig(temperature=2.0)
 
         # Invalid temperatures
-        with pytest.raises(ValidationError, match="temperature.*below minimum"):
+        with pytest.raises(
+            ValidationError,
+            match=r"temperature: Value must be at least the configured minimum",
+        ) as low:
             TraigentConfig(temperature=-0.1)
+        assert "-0.1" not in str(low.value)
 
-        with pytest.raises(ValidationError, match="temperature.*exceeds maximum"):
+        with pytest.raises(
+            ValidationError,
+            match=r"temperature: Value must be at most the configured maximum",
+        ) as high:
             TraigentConfig(temperature=2.1)
+        assert "2.1" not in str(high.value)
 
     def test_max_tokens_validation(self):
         """Test max_tokens validation."""
@@ -105,11 +113,19 @@ class TestTraigentConfig:
         TraigentConfig(top_p=1.0)
 
         # Invalid top_p
-        with pytest.raises(ValidationError, match="top_p.*below minimum"):
+        with pytest.raises(
+            ValidationError,
+            match=r"top_p: Value must be at least the configured minimum",
+        ) as low:
             TraigentConfig(top_p=-0.1)
+        assert "-0.1" not in str(low.value)
 
-        with pytest.raises(ValidationError, match="top_p.*exceeds maximum"):
+        with pytest.raises(
+            ValidationError,
+            match=r"top_p: Value must be at most the configured maximum",
+        ) as high:
             TraigentConfig(top_p=1.1)
+        assert "1.1" not in str(high.value)
 
     def test_penalty_validation(self):
         """Test penalty validation."""
@@ -121,11 +137,19 @@ class TestTraigentConfig:
         TraigentConfig(presence_penalty=2.0)
 
         # Invalid penalties
-        with pytest.raises(ValidationError, match="frequency_penalty.*below minimum"):
+        with pytest.raises(
+            ValidationError,
+            match=r"frequency_penalty: Value must be at least the configured minimum",
+        ) as low:
             TraigentConfig(frequency_penalty=-2.1)
+        assert "-2.1" not in str(low.value)
 
-        with pytest.raises(ValidationError, match="presence_penalty.*exceeds maximum"):
+        with pytest.raises(
+            ValidationError,
+            match=r"presence_penalty: Value must be at most the configured maximum",
+        ) as high:
             TraigentConfig(presence_penalty=2.1)
+        assert "2.1" not in str(high.value)
 
     def test_to_dict(self):
         """Test converting config to dictionary."""
