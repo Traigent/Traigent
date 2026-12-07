@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -53,7 +54,8 @@ def test_pr_gate_step_is_unconditional_in_required_job() -> None:
     step = matches[0]
     assert "if" not in step
     assert "continue-on-error" not in step
-    assert BASE_EXPR in "".join(str(v) for v in step.get("env", {}).values())
+    assert step.get("env") == {"BASE_SHA": "${{ " + BASE_EXPR + " }}"}
+    assert re.search(r'no_echo_step\.sh "\$BASE_SHA"\s*$', step["run"].strip())
 
 
 def test_step_script_fails_on_added_violation_and_passes_when_clean(
@@ -86,26 +88,55 @@ def test_step_script_fails_on_added_violation_and_passes_when_clean(
     assert run.returncode == 0, run.stdout + run.stderr
 
 
-def _gate(repo: Path) -> subprocess.CompletedProcess[str]:
+def _section_body() -> str:
+    text = (ROOT / "scripts" / "local_gate.sh").read_text(encoding="utf-8")
+    match = re.search(r"^no_echo_section\(\) \{\n.*?^\}\n", text, re.S | re.M)
+    assert match, "no_echo_section function not found in local_gate.sh"
+    return match.group(0)
+
+
+def test_local_gate_calls_section_unconditionally_and_failure_sets_accumulator() -> (
+    None
+):
+    text = (ROOT / "scripts" / "local_gate.sh").read_text(encoding="utf-8")
+    assert "LOCAL_GATE_ONLY" not in text
+    calls = [
+        ln
+        for ln in text.splitlines()
+        if ln.strip().endswith("no_echo_section; fi") or ln.strip() == "no_echo_section"
+    ]
+    assert calls == ["if ! skip no-echo; then no_echo_section; fi"]
+    body = _section_body()
+    assert re.search(r'then\n\s*echo "no-echo:.*\n\s*FAIL=1', body)
+
+
+def _run_section(repo: Path) -> subprocess.CompletedProcess[str]:
+    """Run the real no_echo_section body from local_gate.sh against a temp repo."""
+    script = (
+        "set -uo pipefail\nFAIL=0\nbase_ref=origin/develop\n"
+        'hr() { :; }\nsection() { echo "== $1"; }\n'
+        + _section_body()
+        + 'no_echo_section\necho "FAIL=$FAIL"\n'
+    )
     return subprocess.run(
-        ["bash", "scripts/local_gate.sh"],
+        ["bash", "-c", script],
         cwd=repo,
-        env=ENV | {"LOCAL_GATE_ONLY": "no_echo"},
+        env=ENV,
         capture_output=True,
         text=True,
         check=False,
     )
 
 
-def test_local_gate_section_fails_on_violation(tmp_path: Path) -> None:
+def test_local_gate_section_sets_failure_on_violation(tmp_path: Path) -> None:
     _make_repo(tmp_path, "def f(v):\n    raise ValueError(f'{v}')\n")
-    run = _gate(tmp_path)
-    assert run.returncode != 0, run.stdout + run.stderr
+    run = _run_section(tmp_path)
+    assert "FAIL=1" in run.stdout, run.stdout + run.stderr
     assert any(line.startswith("no-echo:") for line in run.stdout.splitlines())
 
 
 def test_local_gate_section_passes_on_clean_repo(tmp_path: Path) -> None:
     _make_repo(tmp_path, "def f(v):\n    raise ValueError('fixed')\n")
-    run = _gate(tmp_path)
-    assert run.returncode == 0, run.stdout + run.stderr
+    run = _run_section(tmp_path)
+    assert "FAIL=0" in run.stdout, run.stdout + run.stderr
     assert not any(line.startswith("no-echo:") for line in run.stdout.splitlines())

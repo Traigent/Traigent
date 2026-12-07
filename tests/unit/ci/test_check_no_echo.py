@@ -73,6 +73,11 @@ HEAD = "import logging\nlogger = logging.getLogger(__name__)\nv = 1\n"
         "logger.warning(v)",
         "logger.error(msg=str(v))",
         'audit.log(20, f"{v}")',
+        'raise ValueError(message=f"{v}")',
+        "raise X(message=str(d))",
+        "raise X(msg=str(d))",
+        'np = logging.getLogger("n")\nnp.log(20, str(d))',
+        'class C:\n    """\n++ doc\n    """\n\n\nraise ValueError(f"{v}")',
         'self.logger.log(10, "x %s", v)',
         'raise ValueError(f"# no-echo-ok: reason {v}")',
         f'logger.log(10, "{CANARY} %s", v)',
@@ -94,6 +99,8 @@ def test_added_echo_fails_without_leaking_text(tmp_path: Path, line: str) -> Non
         "raise ValueError",
         "raise ValueError()",
         "import math\nmath.log(v, 2)",
+        "import numpy as np\nnp.log(v, 2)",
+        'raise X(message="fixed")',
         'raise ValueError(f"{v}")  # no-echo-ok: v is an enum name',
     ],
 )
@@ -155,3 +162,7 @@ def test_unresolved_base_exits_2(tmp_path: Path) -> None:
     _commit(tmp_path, {"traigent/mod.py": HEAD}, "base")
     result = _run(tmp_path, "0" * 40)
     assert result.returncode == 2
+    assert (
+        result.stdout.strip()
+        == "no-echo: cannot resolve --base or its diff against HEAD"
+    )

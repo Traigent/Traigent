@@ -23,7 +23,7 @@ import tokenize
 LOG_METHODS = {"debug", "info", "warning", "error", "exception", "critical", "log"}
 MARKER = re.compile(r"#\s*no-echo-ok:\s*\S")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-MATH_MODULES = {"math", "cmath", "np", "numpy", "torch"}
+MATH_MODULES = {"math", "cmath", "numpy", "torch"}
 PATHSPEC = ":(glob)traigent/**/*.py"
 
 
@@ -53,10 +53,11 @@ def added_lines(base: str) -> dict[str, set[int]] | None:
         return None
     result: dict[str, set[int]] = {}
     current: str | None = None
+    # State machine: the path comes only from "diff --git" headers and ranges only
+    # from "@@" lines, so an added content line such as "+++ x" is never a header.
     for line in proc.stdout.splitlines():
-        if line.startswith("+++ "):
-            target = line[4:]
-            current = target[2:] if target.startswith("b/") else None
+        if line.startswith("diff --git "):
+            current = line.rsplit(" b/", 1)[1] if " b/" in line else None
             if current is not None:
                 result.setdefault(current, set())
             continue
@@ -72,7 +73,19 @@ def _is_str_literal(node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
-def site_violation(node: ast.AST) -> str | None:
+def math_names(tree: ast.AST) -> set[str]:
+    """Names bound in this module by an import of math/cmath/numpy/torch."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top in MATH_MODULES:
+                    names.add(alias.asname or top)
+    return names
+
+
+def site_violation(node: ast.AST, exempt: frozenset[str] = frozenset()) -> str | None:
     """Return the violated rule name for a raise/log site, or None."""
     if isinstance(node, ast.Raise):
         call = node.exc
@@ -80,6 +93,9 @@ def site_violation(node: ast.AST) -> str | None:
             return None
         if call.args and not _is_str_literal(call.args[0]):
             return "raise-message-not-literal"
+        for keyword in call.keywords:
+            if keyword.arg in ("message", "msg") and not _is_str_literal(keyword.value):
+                return "raise-message-not-literal"
         return None
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
         return None
@@ -88,8 +104,8 @@ def site_violation(node: ast.AST) -> str | None:
         return None
     index = 0
     if method == "log":
-        # logger.log(level, msg, ...); only math-style modules are exempt.
-        if isinstance(node.func.value, ast.Name) and node.func.value.id in MATH_MODULES:
+        # logger.log(level, msg, ...); only names imported from math-style modules are exempt.
+        if isinstance(node.func.value, ast.Name) and node.func.value.id in exempt:
             return None
         index = 1
     if len(node.args) > index:
@@ -125,9 +141,10 @@ def scan_file(path: str, added: set[int]) -> list[tuple[int, str]]:
     except (SyntaxError, ValueError):
         return [(min(added), "unparsable-file")]
     marker_lines = _marker_lines(source)
+    exempt = frozenset(math_names(tree))
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
-        rule = site_violation(node)
+        rule = site_violation(node, exempt)
         if rule is None:
             continue
         start = node.lineno

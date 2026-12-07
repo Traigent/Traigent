@@ -40,7 +40,6 @@
 #   LOCAL_GATE_FULL_UNIT=1 scripts/local_gate.sh   # opt into the full tests/unit tier
 #   LOCAL_GATE_PYTEST_WORKERS=8 scripts/local_gate.sh   # full-unit opt-in only; default: 4
 #   LOCAL_GATE_STRICT_FRESHNESS=1 scripts/local_gate.sh   # fail on any remote drift
-#   LOCAL_GATE_ONLY=no_echo scripts/local_gate.sh   # run only the no-new-echo section
 # It is also installed as a git pre-push hook (see `make install-hooks`).
 #
 # SonarQube: required for main-bound branches (release/*, hotfix/*). The cloud
@@ -167,12 +166,6 @@ no_echo_section() {
     FAIL=1
   fi
 }
-if [[ "${LOCAL_GATE_ONLY:-}" == "no_echo" ]]; then
-  no_echo_section
-  hr
-  if [[ "$FAIL" == "0" ]]; then echo "✅ local gate (no_echo only) PASSED"; else echo "❌ local gate (no_echo only) FAILED"; fi
-  exit "$FAIL"
-fi
 if ! skip no-echo; then no_echo_section; fi
 
 if ! freshness_preflight; then FAIL=1; fi
