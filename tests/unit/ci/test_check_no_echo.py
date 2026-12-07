@@ -77,7 +77,6 @@ HEAD = "import logging\nlogger = logging.getLogger(__name__)\nv = 1\n"
         "raise X(message=str(d))",
         "raise X(msg=str(d))",
         'np = logging.getLogger("n")\nnp.log(20, str(d))',
-        'class C:\n    """\n++ doc\n    """\n\n\nraise ValueError(f"{v}")',
         'self.logger.log(10, "x %s", v)',
         'raise ValueError(f"# no-echo-ok: reason {v}")',
         f'logger.log(10, "{CANARY} %s", v)',
@@ -117,6 +116,15 @@ def test_committed_violation_fixed_only_in_working_tree_still_fails(
     _commit(tmp_path, {"traigent/mod.py": HEAD + "raise ValueError(str(v))\n"}, "c")
     (tmp_path / "traigent" / "mod.py").write_text(HEAD, encoding="utf-8")
     assert _run(tmp_path, base).returncode == 1
+
+
+def test_added_line_starting_with_plus_plus_is_not_a_file_header(
+    tmp_path: Path,
+) -> None:
+    base = HEAD + "x = 1\ny = 2\n"
+    new = HEAD + 'DOC = """\n++ doc\n"""\nx = 1\nraise ValueError(f"{v}")\ny = 2\n'
+    result = _scan(tmp_path, base, new)
+    assert result.returncode == 1, result.stdout + result.stderr
 
 
 def test_marker_without_reason_fails(tmp_path: Path) -> None:
