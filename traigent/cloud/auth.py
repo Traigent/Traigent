@@ -1847,7 +1847,7 @@ class AuthManager:
                 return "requests library not available for backend validation"
             except Exception as exc:  # pragma: no cover - defensive thread boundary
                 logger.debug(
-                    _VALIDATE_TRANSPORT_ERROR_EVENT,
+                    _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
                     extra={"error": exc.__class__.__name__},
                 )
                 return f"transport error: {exc.__class__.__name__}"
@@ -1896,7 +1896,7 @@ class AuthManager:
         except Exception as exc:  # pragma: no cover - exercised via unit tests
             # Note: log the exception type only; its text may quote a header value (the key).
             logger.debug(
-                _VALIDATE_TRANSPORT_ERROR_EVENT,
+                _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
                 extra={"error": exc.__class__.__name__},
             )
             return f"transport error: {exc.__class__.__name__}"
@@ -2094,7 +2094,7 @@ class AuthManager:
             return "backend validation timed out"
         except requests.RequestException as exc:
             logger.debug(
-                _VALIDATE_TRANSPORT_ERROR_EVENT,
+                _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
                 extra={"error": exc.__class__.__name__},
             )
             return f"transport error: {exc.__class__.__name__}"
