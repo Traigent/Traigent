@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 import sys
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 
@@ -207,13 +209,42 @@ print("PROBE:" + json.dumps({{
 """
 
 
+class _NotFoundHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 - http.server API
+        self.send_error(404)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@contextmanager
+def _loopback_404_server():
+    """A live loopback server that answers every request with HTTP 404.
+
+    The probe must not use a refused port: litellm 1.112.2 treats a refused
+    connection as retryable and keeps retrying in a daemon thread
+    (litellm_core_utils/get_model_cost_map.py:441-446); on Python 3.12 the
+    interpreter aborts (SIGABRT) at exit while that native retry is in flight.
+    A 404 is a permanent failure, so litellm falls back to its bundled map
+    with a recorded reason and starts no retry thread, and the test still
+    never reaches the internet.
+    """
+    server = HTTPServer(("127.0.0.1", 0), _NotFoundHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def _probe_litellm_pin(tmp_path: Path, extra_env: dict[str, str]) -> dict:
     repo_root = Path(__file__).resolve().parents[2]
-    # Bound but never listening: connects to this port are refused every time,
-    # so even a broken pin cannot reach the internet from this test.
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as dead:
-        dead.bind(("127.0.0.1", 0))
-        dead_url = f"http://127.0.0.1:{dead.getsockname()[1]}"
+    # Live loopback, answering 404 to every request: a broken pin still cannot
+    # reach the internet, and litellm's fallback is permanent (no retry thread).
+    with _loopback_404_server() as loopback_url:
         env = {
             "PATH": os.environ.get("PATH", ""),
             "HOME": str(tmp_path),
@@ -224,12 +255,12 @@ def _probe_litellm_pin(tmp_path: Path, extra_env: dict[str, str]) -> dict:
             # litellm's .env loading without taking the SDK's TRAIGENT_SKIP_DOTENV
             # branch, so the ordinary import path is what runs.
             "PYTHON_DOTENV_DISABLED": "1",
-            # Dead map URL and proxies for every case (litellm checks the
+            # Map URL answering 404, and unreachable-by-design proxies for every case (litellm checks the
             # forcing env var before the URL, so pin detection is unaffected).
-            "LITELLM_MODEL_COST_MAP_URL": f"{dead_url}/x.json",
-            "HTTP_PROXY": dead_url,
-            "HTTPS_PROXY": dead_url,
-            "ALL_PROXY": dead_url,
+            "LITELLM_MODEL_COST_MAP_URL": f"{loopback_url}/x.json",
+            "HTTP_PROXY": loopback_url,
+            "HTTPS_PROXY": loopback_url,
+            "ALL_PROXY": loopback_url,
             "NO_PROXY": "",
             **extra_env,
         }
@@ -268,6 +299,6 @@ def test_live_prices_opt_out_leaves_litellm_pin_unset(tmp_path: Path) -> None:
         assert result["env"][name] is None, f"{name} set despite live-prices opt-out"
     source = result["source"]
     assert source["is_env_forced"] is False
-    # litellm tried the remote path: it names the dead URL and why it fell back.
+    # litellm tried the remote path: it names the map URL and why it fell back.
     assert source["url"].endswith("/x.json")
     assert source["fallback_reason"]
