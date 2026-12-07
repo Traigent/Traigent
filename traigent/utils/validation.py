@@ -230,6 +230,7 @@ NUMERIC_CAPS: dict[str, int | float] = {
     "timeout_seconds": 86_400,
     "cost_limit_usd": 1e9,
     "objective_bound": 1e15,
+    "max_total_examples": 10_000_000,
 }
 
 

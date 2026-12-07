@@ -19,6 +19,7 @@ from traigent.utils.env_config import (
 from traigent.utils.exceptions import CostLimitExceeded
 from traigent.utils.logging import get_logger
 from traigent.utils.money import format_usd
+from traigent.utils.numeric_validation import validate_positive_int
 from traigent.utils.trial_costs import is_cost_unmeasured, known_spend_lower_bound
 from traigent.utils.validation import validate_max_trials_value
 
@@ -153,7 +154,11 @@ class CostEstimator:
         )
         self._cost_enforcer = cost_enforcer
         self._max_trials = validate_max_trials_value(max_trials)
-        self._max_total_examples = max_total_examples
+        self._max_total_examples = (
+            validate_positive_int("max_total_examples", max_total_examples)
+            if max_total_examples is not None
+            else None
+        )
         self._model_name = model_name
         self._candidate_models = tuple(
             dict.fromkeys(
@@ -479,7 +484,9 @@ class CostEstimator:
             # 1. With multiple trials, samples can be re-evaluated with different configs
             # 2. The budget represents total API calls, not unique samples
             # 3. Clipping would underestimate cost when budget > dataset_size
-            total_samples = self._max_total_examples
+            total_samples = validate_positive_int(
+                "max_total_examples", self._max_total_examples
+            )
             estimation_mode = "total_examples_budget"
         else:
             # No global budget - each trial may evaluate the full dataset

@@ -186,7 +186,10 @@ from traigent.utils.trial_costs import (
     unmeasured_example_coverage,
     unmeasured_example_ids,
 )
-from traigent.utils.validation import validate_max_trials_value
+from traigent.utils.validation import (
+    validate_max_trials_value,
+    validate_timeout_value,
+)
 
 from .tracing import optimization_session_span, record_optimization_complete
 
@@ -4314,11 +4317,22 @@ class OptimizationOrchestrator:
             self._stop_condition_manager.update_max_trials(value)
 
     @property
+    def timeout(self) -> float | None:
+        return self._timeout
+
+    @timeout.setter
+    def timeout(self, value: float | None) -> None:
+        validate_timeout_value(value)
+        self._timeout = value
+
+    @property
     def max_total_examples(self) -> int | None:
         return self._max_total_examples
 
     @max_total_examples.setter
     def max_total_examples(self, value: int | None) -> None:
+        if value is not None:
+            value = validate_positive_int("max_total_examples", value)
         self._max_total_examples = value
         if getattr(self, "_initialized", False):
             self._stop_condition_manager.update_max_samples(value)
@@ -4861,7 +4875,9 @@ class OptimizationOrchestrator:
         if not math.isinf(remaining_seconds):
             prior_timeout = self.timeout
             if prior_timeout is None or remaining_seconds <= prior_timeout:
-                self.timeout = remaining_seconds
+                # Derived from the shared budget, not caller input, so it is
+                # stored directly instead of through the capped public setter.
+                self._timeout = remaining_seconds
                 self._timeout_source = "execution_budget"
             # else: the per-run timeout is tighter and stays binding.
 

@@ -11,6 +11,8 @@ import logging
 import math
 import os
 
+from traigent.utils.validation import NUMERIC_CAPS
+
 _logger = logging.getLogger(__name__)
 
 
@@ -20,20 +22,20 @@ def validate_positive_int(name: str, value: object) -> int:
     Integral floats such as ``3.0`` are normalised to ``int``. Bools, NaN, inf,
     non-integral floats, strings and values below 1 are rejected.
     """
+    # Fixed text: the rejected value and its type are never echoed. ``name`` is
+    # an internal option label chosen by the caller of this helper.
     candidate: object = value
     if isinstance(candidate, float):
         if not math.isfinite(candidate) or not candidate.is_integer():
-            raise ValueError(
-                f"{name} must be a positive integer, "
-                f"got {type(value).__name__} {value!r}"
-            )
+            raise ValueError(f"{name} must be a positive integer")
         candidate = int(candidate)
     if isinstance(candidate, bool) or not isinstance(candidate, int):
-        raise ValueError(
-            f"{name} must be a positive integer, got {type(value).__name__} {value!r}"
-        )
+        raise ValueError(f"{name} must be a positive integer")
     if candidate < 1:
-        raise ValueError(f"{name} must be a positive integer (got {candidate})")
+        raise ValueError(f"{name} must be a positive integer")
+    cap = NUMERIC_CAPS.get(name)
+    if cap is not None and candidate > cap:
+        raise ValueError(f"{name} exceeds the maximum supported value")
     return candidate
 
 

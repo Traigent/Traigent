@@ -155,6 +155,7 @@ from traigent.utils.exceptions import (
 from traigent.utils.function_identity import is_coroutine_callable
 from traigent.utils.incentives import show_upgrade_hint
 from traigent.utils.logging import get_logger
+from traigent.utils.numeric_validation import validate_positive_int
 from traigent.utils.removed_params import (
     REMOVED_MOCK_PARAMETERS,
     reject_removed_mock_parameters,
@@ -1198,6 +1199,36 @@ class OptimizedFunction[**P, R]:
     requirements: Any
     #: ``CrewDeclaration`` from ``optimize(crew=..., role=...)`` (content: never logged).
     crew_declaration: Any = None
+
+    # Caller-supplied numbers are checked on every assignment, not only at run
+    # start; the run-start checks stay as a second line of defence.
+    @property
+    def max_trials(self) -> int | None:
+        return self._max_trials_value
+
+    @max_trials.setter
+    def max_trials(self, value: int | None) -> None:
+        self._max_trials_value = validate_max_trials_value(value)
+
+    @property
+    def timeout(self) -> float | None:
+        return self._timeout_value
+
+    @timeout.setter
+    def timeout(self, value: float | None) -> None:
+        validate_timeout_value(value)
+        self._timeout_value = value
+
+    @property
+    def max_total_examples(self) -> int | None:
+        return self._max_total_examples_value
+
+    @max_total_examples.setter
+    def max_total_examples(self, value: int | None) -> None:
+        if value is not None:
+            value = validate_positive_int("max_total_examples", value)
+        self._max_total_examples_value = value
+
     #: Closed ``CrewBinding`` (status and ids, no names) from the last run's session
     #: create; None until a run with a declared crew has created its session.
     crew_binding: Any = None
