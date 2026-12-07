@@ -4,7 +4,7 @@ This document describes what telemetry data Traigent SDK collects, how it's used
 
 ## Overview
 
-Traigent SDK collects telemetry data to improve the optimization experience and help diagnose issues. In the open-source build, telemetry stays local unless you opt into managed services. Telemetry can be completely disabled.
+Traigent SDK collects telemetry data to improve the optimization experience and help diagnose issues. While a run with `offline=True` is in flight, the SDK starts no new backend sessions, trials or usage analytics; that scope ends when the run ends. For a process-wide guarantee, set `TRAIGENT_OFFLINE_MODE=true`. In portal-backed (connected) mode, session and trial data is sent to the backend. `TRAIGENT_DISABLE_TELEMETRY` is narrower than offline mode and does not stop portal-backed session and trial egress (see *Opting Out of Telemetry*).
 
 ## What Data is Collected
 
@@ -74,9 +74,9 @@ This trial-level redaction is gated by the run's effective
 `@traigent.optimize(..., privacy_enabled=True)` for new code; that decorator
 keyword is deprecated and emits a warning. Use `offline=True` instead when the
 requirement is that tuned string values — including at session creation —
-never leave.
+never leave during that run.
 
-Use `offline=True` when your policy requires no Traigent backend egress at all:
+Use `offline=True` when your policy requires no new Traigent backend sessions, trials or analytics during that run (for a process-wide guarantee, also set `TRAIGENT_OFFLINE_MODE=true`):
 
 ```python
 @traigent.optimize(
@@ -101,8 +101,8 @@ carry no privacy guarantee.
 Use `TRAIGENT_DISABLE_TELEMETRY=true` for SDK telemetry opt-out, effective
 `TraigentConfig.privacy_enabled` privacy mode to redact tuned string config
 values on per-trial submissions made after session creation, and
-`offline=True` for zero Traigent backend egress, including at session
-creation.
+`offline=True` to stop new Traigent backend sessions and trials during that run, including at session
+creation. Set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee.
 
 ### `@observe` Content Egress
 
@@ -126,6 +126,8 @@ modes are:
 - `metadata` (default): omit input and output content
 - `redacted`: send `{"redacted": true}` placeholders for input and output
 - `record`: send captured input and output content
+
+In `record` mode the SDK sends the captured input and output content to the backend. Whether the backend stores it depends on the project's storage settings, and it can be retained as sent. Use `metadata` unless you accept the content leaving your environment (see [OpenTelemetry observability](../observability/otel.md)).
 
 `redact_input=True` and `redact_output=True` force redaction placeholders for the
 corresponding side even when `content_mode="record"`. The transport still applies
@@ -277,12 +279,12 @@ calling telemetry local-only, so the file gave two answers and a reader could
 pick either. Both are rewritten here and below, scoped by path, because the path
 is what decides whether Traigent receives anything at all.
 
-**No-egress runs** (`offline=True`): Traigent receives nothing. Everything above
+**No-egress runs** (`offline=True`): while the run is in flight, the SDK checks the offline scope at send time and does not send new sessions, trials or analytics. A request from another, connected run that already passed its send-time check before the offline scope began is not cancelled and may still reach the backend. The scope ends with the run, so set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. Everything above
 is written to your disk and used by your own run. There is nothing here for
-Traigent to use. `TRAIGENT_DISABLE_TELEMETRY=true` is a different lever: it
-silences SDK observability-telemetry emission but does not stop portal-backed
-session and trial egress. Use `offline=True` when the requirement is no
-Traigent backend egress at all.
+Traigent to use. `TRAIGENT_DISABLE_TELEMETRY=true` is a different lever, with the
+narrower scope listed under *Complete Opt-Out*: it does not stop portal-backed
+session and trial egress. Use `offline=True` to stop new backend sessions,
+trials and analytics for that run.
 
 **Portal-backed runs**: Traigent receives the data described in *What Data is
 Collected* above, minus the content listed in *What is NOT Collected*. That
@@ -307,7 +309,7 @@ it, because they are never sent. Your prompts are not part of it **unless you
 tune them as configuration values** - a prompt variant used as a tuned
 configuration value is sent on the default path (see *Data Boundary and
 No-Egress Runs* above) and is therefore inside this aggregate set;
-`offline=True` is the only lever that withholds it - privacy-mode redaction
+`offline=True` on that run is the lever that withholds it (or `TRAIGENT_OFFLINE_MODE=true` process-wide) - privacy-mode redaction
 applies to per-trial submissions, not to the configuration space sent at
 session creation.
 
@@ -340,7 +342,18 @@ paraphrase it.
 
 ### Complete Opt-Out
 
-To completely disable all telemetry collection, set the environment variable:
+`TRAIGENT_DISABLE_TELEMETRY` is narrower than offline mode. It does this:
+
+- suppresses usage analytics (see *Usage Analytics* below)
+- stops `traigent.observability.otel.init()` from building an exporter
+- suppresses `ObservabilityClient` delivery, checked at send time
+- suppresses the optimization tracing add-on (`TRAIGENT_TRACE_ENABLED`) and the workflow trace client, checked at send time
+
+It does **not** stop portal-backed session and trial submissions in connected mode (tuned config-space values, configuration IDs/schema and numeric metrics keep going to the Traigent backend).
+
+`TRAIGENT_OFFLINE_MODE=true` stops new backend sessions, trials and usage analytics process-wide, and the same send-time checks suppress observability, tracing and workflow-trace delivery. `offline=True` applies these only while its run is in flight.
+
+To disable these emissions, set the environment variable:
 
 ```bash
 export TRAIGENT_DISABLE_TELEMETRY=true
@@ -366,7 +379,7 @@ configuration values. Every one of these stops it, on all three send paths (post
 orchestrator, the incentive/hint manager, and the CLI):
 
 - `TRAIGENT_DISABLE_TELEMETRY=true` (same accepted values as below)
-- `TRAIGENT_OFFLINE_MODE=true` or `offline=True` on the decorator or config
+- `TRAIGENT_OFFLINE_MODE=true`, or `offline=True` on the decorator or config (for that run only)
 - `TraigentConfig(no_egress=True)`
 - `TraigentConfig(enable_usage_analytics=False)`; the default stays `True`
 
@@ -417,7 +430,7 @@ Each event includes:
 
 ## Local Storage Structure
 
-When using `offline=True`, data is stored locally:
+During a run with `offline=True`, data is stored locally:
 
 ```
 ~/.traigent/
@@ -490,7 +503,7 @@ Telemetry failures never crash your optimization:
 
 For HIPAA compliance or handling sensitive data:
 
-1. **Use `offline=True` for Zero Traigent Egress**:
+1. **Use `offline=True` to stop new backend sessions, trials and analytics during that run** (for a process-wide guarantee, also set `TRAIGENT_OFFLINE_MODE=true`) :
    ```python
    @traigent.optimize(
        algorithm="grid",
@@ -499,7 +512,7 @@ For HIPAA compliance or handling sensitive data:
    )
    ```
 
-2. **Disable Telemetry**:
+2. **Optionally also set `TRAIGENT_DISABLE_TELEMETRY`**: this suppresses usage analytics, `otel.init()` export and observability, tracing and workflow-trace delivery, but does not stop portal-backed session and trial egress, so it is not a substitute for `offline=True`:
    ```bash
    export TRAIGENT_DISABLE_TELEMETRY=true
    ```
@@ -577,8 +590,8 @@ interpreter exit.
 send tuned config-space values, configuration IDs/schema, and numeric metrics;
 session creation sends the configuration space itself, including tuned string
 choices, so privacy-mode redaction of per-trial configuration values does not
-keep those strings off the backend. Use `offline=True` for zero Traigent backend
-egress.
+keep those strings off the backend. Use `offline=True` to stop new Traigent backend
+egress during that run; the send-time check and its one exception are described in the no-egress paragraph above (`TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee).
 
 ### Q: How do I verify telemetry is disabled?
 
@@ -604,14 +617,14 @@ Use `offline=True` when you need to disable Traigent backend egress for a run.
 
 ### Q: Where can I see what telemetry data was collected?
 
-**A**: With `offline=True`, check the JSON files in `~/.traigent/sessions/`. They
+**A**: For a run with `offline=True`, check the JSON files in `~/.traigent/sessions/`. They
 contain the same trial metadata and metrics emitted to telemetry listeners.
 
 ### Q: Does any of this reach Traigent?
 
 **A**: Only on the portal-backed path - see *What Data is Collected* and *What
 is NOT Collected* above for what that path sends. A no-egress run
-(`offline=True`) sends nothing. This answer used to read "telemetry is local-only in the
+(`offline=True`) sends no new data while it is in flight, except a request from another connected run that already passed its send-time check before the scope began; set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. This answer used to read "telemetry is local-only in the
 open-source version", which was true of a no-egress run and wrong about the
 default portal-backed one, and it sat one page below a section listing what
 Traigent does with the data it receives. Two answers to one question is worse

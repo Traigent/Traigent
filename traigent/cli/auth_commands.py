@@ -2147,9 +2147,11 @@ def device_login(
 def logout() -> None:
     """Logout and clear stored credentials.
 
-    This command will:
-    1. Clear locally stored credentials
-    2. Optionally revoke API keys on the backend
+    This command clears locally stored credentials.
+
+    Logout clears stored credentials locally and makes no revocation call, so
+    the API key stays valid on the backend. To revoke it, delete the key in
+    the portal or through the API keys endpoint; keys can also expire.
 
     Examples:
         traigent auth logout

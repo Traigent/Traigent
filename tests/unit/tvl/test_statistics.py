@@ -23,7 +23,8 @@ class TestBenjaminiHochbergAdjust:
     def test_single_value(self) -> None:
         """Single p-value is returned as-is (capped at 1)."""
         assert benjamini_hochberg_adjust([0.05]) == [0.05]
-        assert benjamini_hochberg_adjust([1.5]) == [1.0]
+        with pytest.raises(ValueError, match="p-value"):
+            benjamini_hochberg_adjust([1.5])
 
     def test_all_significant(self) -> None:
         """All significant p-values remain significant after adjustment."""
@@ -83,10 +84,11 @@ class TestHolmBonferroniAdjust:
         """Empty list returns empty list."""
         assert holm_bonferroni_adjust([]) == []
 
-    def test_single_value_is_capped(self) -> None:
-        """Single p-value is returned as-is, capped at one."""
+    def test_single_value_above_one_is_rejected(self) -> None:
+        """A p-value above one is rejected, not capped (#3224)."""
         assert holm_bonferroni_adjust([0.05]) == [0.05]
-        assert holm_bonferroni_adjust([1.5]) == [1.0]
+        with pytest.raises(ValueError, match="p-value"):
+            holm_bonferroni_adjust([1.5])
 
     def test_known_step_down_example_preserves_input_order(self) -> None:
         """Holm adjustment applies step-down monotonic adjusted p-values."""

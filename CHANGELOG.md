@@ -8,6 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- CI check "no new echo" (`scripts/ci/check_no_echo.py`, run in `required-pr-gate` and `scripts/local_gate.sh`): a line a PR adds under `traigent/` must not put a non-literal message in a `raise X(...)` or a logger call (and a logger call may not pass further positional arguments), unless it carries `# no-echo-ok: <reason>`. Existing lines are not checked.
 - `@traigent.optimize(crew=..., role=...)` declares which crew and role an agent plays. Both are required together, are validated locally (crew: 1-128 characters of `A-Z a-z 0-9 _ -`; role: 1-128 characters) and cannot be combined with `agents=`. They are sent only as session metadata `crew_declaration` on session create, never in spans, logs, telemetry or local result files. `func.crew_binding` exposes the backend's closed answer (`status` plus ids); an older backend or an offline run reads `unknown`. A conflict with portal membership logs one fixed warning.
 
 ### Changed
@@ -20,6 +21,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `traigent egress relay` now shell-quotes every `export` line it prints, so a value such as `no_proxy=corp.example, internal.example` is no longer cut at the first space.
 - Errors from the sync manager for an invalid HTTP header no longer include the header value. They name `TRAIGENT_PROJECT_ID` and the API key as the possible source instead. Limit: a malformed header in a server response also gets this generic message.
 - `BenchmarkClient` reports a header value rejected by the HTTP stack with a fixed message that names only the header, and the `requests` key-validation fallback no longer logs the raw transport error text.
+- TVL loading is stricter. A duplicate TVAR name or a repeated enum value is rejected instead of silently dropping a domain or repeating a trial. An int range with `resolution` above 1 is a discrete grid, given to the optimizers as a lazy `{"type": "int", "low", "high", "step"}` entry rather than a list; a fractional resolution is rejected and an integral float such as `2.0` is accepted. `promotion_policy.alpha` and a banded objective `alpha` must be a real number (a quoted number or a boolean is rejected).
+- The multiple-testing adjusters in `traigent.tvl.statistics` reject NaN, infinite, negative and non-numeric p-values with `ValueError`. P-values above 1 are still accepted and capped at 1.0.
+- The playbook validator checks that `provenance.created_at` is a parseable ISO date-time.
+- Small inputs fail closed: `traigent plan` validates `--dataset-size`, `--max-trials` and `--cost-limit` locally with fixed error text that does not echo the value (#2929); `validate_and_suggest` keeps the wrapped function's name, signature and coroutine-ness (#3085); a dataset path containing a NUL byte returns a validation error instead of raising (#3112).
 
 ### Known issues
 
