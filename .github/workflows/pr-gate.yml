@@ -686,7 +686,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the no-echo step diffs against the base sha
       - name: Verify required gate jobs
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: python3 scripts/ci/check_required_gate.py
+      - name: No new echo in added raise/log messages
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: bash scripts/ci/no_echo_step.sh "$BASE_SHA"
