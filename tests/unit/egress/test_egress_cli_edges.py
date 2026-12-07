@@ -173,7 +173,8 @@ def _relay_export_block(upstream, log_path, monkeypatch, value):
         egress, ["relay", "--upstream", upstream.url, "--log", str(log_path)]
     )
     assert result.exit_code == 0
-    banner, block = result.output.split("\n", 1)
+    # stdout only: stderr noise must neither satisfy nor break the export check.
+    banner, block = result.stdout.split("\n", 1)
     assert banner.startswith("egress relay listening on ")
     assert block.startswith("export ")
     return block

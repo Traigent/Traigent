@@ -53,9 +53,12 @@ def test_benchmark_invalid_api_key_header_is_not_echoed_real_http_client(monkeyp
     assert not found, "secret value present in error text"
     names_header = "X-API-Key" in msg
     assert names_header, "fixed message does not name the header"
-    assert info.value.__cause__ is None
-    assert info.value.__context__ is None
-    assert info.value.__suppress_context__ is True
+    cause_detached = info.value.__cause__ is None
+    context_detached = info.value.__context__ is None
+    context_suppressed = info.value.__suppress_context__ is True
+    assert cause_detached, "__cause__ not detached"
+    assert context_detached, "__context__ not detached"
+    assert context_suppressed, "__context__ not suppressed"
 
 
 def test_benchmark_invalid_tenant_header_is_not_echoed(monkeypatch):
@@ -77,8 +80,10 @@ def test_benchmark_non_latin1_header_is_not_echoed(monkeypatch):
     assert not found, "rejected value, character or position present in error text"
     has_fixed = msg == _INVALID_HEADER_TEXT
     assert has_fixed, "error text is not the fixed message"
-    assert info.value.__cause__ is None
-    assert info.value.__context__ is None
+    cause_detached = info.value.__cause__ is None
+    context_detached = info.value.__context__ is None
+    assert cause_detached, "__cause__ not detached"
+    assert context_detached, "__context__ not detached"
 
 
 def test_benchmark_plain_value_error_from_the_opener_propagates(monkeypatch):
