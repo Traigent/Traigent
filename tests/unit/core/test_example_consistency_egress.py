@@ -1,7 +1,7 @@
 """The per-example consistency report reaches no outbound payload.
 
 The report lives in ``result.example_consistency_report``. These tests run the
-real finalize path, usage analytics, workflow-trace submission, the certified
+real finalize path, workflow-trace submission, the certified
 selection report builder, the W&B / MLflow trackers and ``traigent sync``
 against recording fakes of the transport (nothing is stubbed out above the
 network edge), then check that the attribute name, a distinctive example id and
@@ -168,7 +168,7 @@ def _egress_orchestrator(
     from traigent.evaluators.base import BaseEvaluator  # noqa: F401
     from traigent.optimizers.base import BaseOptimizer  # noqa: F401
 
-    config = TraigentConfig(enable_usage_analytics=True)
+    config = TraigentConfig()
     config.offline = False
     config.no_egress = False
     config.execution_mode = execution_mode
@@ -230,12 +230,6 @@ async def test_finalize_analytics_traces_and_certified_report_carry_nothing(
     tracker = _TraceTracker()
     user_callback = _CompletionRecorder()
     orchestrator = _egress_orchestrator(backend, tracker, [user_callback])
-    # Usage analytics only run in local execution mode: same result, a second
-    # orchestrator in that mode, real ``_submit_usage_analytics``.
-    local_orchestrator = _egress_orchestrator(
-        _RecordingBackend(), _TraceTracker(), [], execution_mode="local"
-    )
-    await local_orchestrator._submit_usage_analytics()
     _collect_span(orchestrator)
     certified = orchestrator._build_certified_selection_report()
 
@@ -243,7 +237,7 @@ async def test_finalize_analytics_traces_and_certified_report_carry_nothing(
 
     # The real transports were exercised, not skipped.
     assert any(name == "finalize_session_sync" for name, *_ in backend.calls)
-    assert analytics.calls, "usage analytics did not run"
+    assert not analytics.calls, "run end must send no usage analytics"
     assert tracker.calls, "workflow traces were not submitted"
     outbound = _dump([backend.calls, analytics.calls, tracker.calls, certified])
     _assert_clean(outbound, result)

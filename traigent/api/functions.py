@@ -389,7 +389,6 @@ def _apply_config_settings(config: TraigentConfig) -> None:
         _GLOBAL_CONFIG["auto_sync"] = config.auto_sync
 
     set_configured_strict_metrics_nulls(config.is_strict_metrics_nulls_enabled())
-    _GLOBAL_CONFIG["enable_usage_analytics"] = config.enable_usage_analytics
 
     _GLOBAL_CONFIG["default_storage_backend"] = (
         "local" if config.is_local_mode() else "cloud"

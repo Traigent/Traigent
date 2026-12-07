@@ -4,7 +4,7 @@ This document describes what telemetry data Traigent SDK collects, how it's used
 
 ## Overview
 
-Traigent SDK collects telemetry data to improve the optimization experience and help diagnose issues. While a run with `offline=True` is in flight, the SDK starts no new backend sessions, trials or usage analytics; that scope ends when the run ends. For a process-wide guarantee, set `TRAIGENT_OFFLINE_MODE=true`. In portal-backed (connected) mode, session and trial data is sent to the backend. `TRAIGENT_DISABLE_TELEMETRY` is narrower than offline mode and does not stop portal-backed session and trial egress (see *Opting Out of Telemetry*).
+Traigent SDK collects telemetry data to improve the optimization experience and help diagnose issues. While a run with `offline=True` is in flight, the SDK starts no new backend sessions or trials; that scope ends when the run ends. For a process-wide guarantee, set `TRAIGENT_OFFLINE_MODE=true`. In portal-backed (connected) mode, session and trial data is sent to the backend. `TRAIGENT_DISABLE_TELEMETRY` is narrower than offline mode and does not stop portal-backed session and trial egress (see *Opting Out of Telemetry*).
 
 ## What Data is Collected
 
@@ -279,7 +279,7 @@ calling telemetry local-only, so the file gave two answers and a reader could
 pick either. Both are rewritten here and below, scoped by path, because the path
 is what decides whether Traigent receives anything at all.
 
-**No-egress runs** (`offline=True`): while the run is in flight, the SDK checks the offline scope at send time and does not send new sessions, trials or analytics. A request from another, connected run that already passed its send-time check before the offline scope began is not cancelled and may still reach the backend. The scope ends with the run, so set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. Everything above
+**No-egress runs** (`offline=True`): while the run is in flight, the SDK checks the offline scope at send time and does not send new sessions or trials. A request from another, connected run that already passed its send-time check before the offline scope began is not cancelled and may still reach the backend. The scope ends with the run, so set `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee. Everything above
 is written to your disk and used by your own run. There is nothing here for
 Traigent to use. `TRAIGENT_DISABLE_TELEMETRY=true` is a different lever, with the
 narrower scope listed under *Complete Opt-Out*: it does not stop portal-backed
@@ -327,9 +327,15 @@ paraphrase it.
 
 **No-egress runs**:
 - All data is stored **locally** on your machine
-- Data is kept in `~/.traigent/`, your specified `local_storage_path`, or `TRAIGENT_RESULTS_FOLDER`;
-  that includes `incentive_state.json` (hint counters) and `.analytics_id` (anonymous id).
-  `TRAIGENT_DISABLE_HINTS=1` writes no `incentive_state.json` at all (and skips the hint-path usage-stats update and its background analytics submission)
+- Data is kept in `~/.traigent/`, your specified `local_storage_path`, or `TRAIGENT_RESULTS_FOLDER`.
+  A measured local run writes only under that folder; nothing is written under your home directory
+  when the folder is set. The folder holds the run's own results (sessions, experiments,
+  trials and `index.json`), and the upgrade-hint path adds two files to it:
+  `incentive_state.json` (hint counters) and `cache/session_summary_index.json` (a session
+  summary index). Setting `TRAIGENT_DISABLE_HINTS` to `1`, `true`, `yes` or `on`
+  (case-insensitive, surrounding spaces ignored) stops the hint path, so neither of those two
+  files is written. Any other value, including `0` and `false`, or leaving it unset, keeps the
+  hint path on and both files are written
 - You control retention - delete files as needed
 - No data is sent to the Traigent backend
 
@@ -344,14 +350,13 @@ paraphrase it.
 
 `TRAIGENT_DISABLE_TELEMETRY` is narrower than offline mode. It does this:
 
-- suppresses usage analytics (see *Usage Analytics* below)
 - stops `traigent.observability.otel.init()` from building an exporter
 - suppresses `ObservabilityClient` delivery, checked at send time
 - suppresses the optimization tracing add-on (`TRAIGENT_TRACE_ENABLED`) and the workflow trace client, checked at send time
 
 It does **not** stop portal-backed session and trial submissions in connected mode (tuned config-space values, configuration IDs/schema and numeric metrics keep going to the Traigent backend).
 
-`TRAIGENT_OFFLINE_MODE=true` stops new backend sessions, trials and usage analytics process-wide, and the same send-time checks suppress observability, tracing and workflow-trace delivery. `offline=True` applies these only while its run is in flight.
+`TRAIGENT_OFFLINE_MODE=true` stops new backend sessions and trials process-wide, and the same send-time checks suppress observability, tracing and workflow-trace delivery. `offline=True` applies these only while its run is in flight.
 
 To disable these emissions, set the environment variable:
 
@@ -370,18 +375,24 @@ import traigent
 
 ### Usage Analytics
 
-Usage analytics is a separate, default-on lane: when a backend API key is set,
-local runs and `traigent sessions list` can send one anonymous-id session of
-aggregate statistics (session and trial totals, average config-space size and
-improvement, recent-session count, days since first use, SDK version) to the
-Traigent backend. It carries no prompts, outputs, dataset content or
-configuration values. Every one of these stops it, on all three send paths (post-run
-orchestrator, the incentive/hint manager, and the CLI):
+The SDK no longer sends usage analytics. A run end, the upgrade hint and
+`traigent local show` / `traigent local list` send no usage statistics to the
+Traigent backend, and a run never waits on analytics.
 
-- `TRAIGENT_DISABLE_TELEMETRY=true` (same accepted values as below)
-- `TRAIGENT_OFFLINE_MODE=true`, or `offline=True` on the decorator or config (for that run only)
-- `TraigentConfig(no_egress=True)`
-- `TraigentConfig(enable_usage_analytics=False)`; the default stays `True`
+The upgrade hint still runs locally after a local-mode run, and it writes two files in
+your results folder. Nothing in either file is sent anywhere.
+
+- `incentive_state.json`: session and trial totals, hints shown, achievements.
+- `cache/session_summary_index.json`: an index of your local session summaries, refreshed
+  when the hint looks at your sessions.
+
+`TRAIGENT_DISABLE_HINTS` set to `1`, `true`, `yes` or `on` (case-insensitive, surrounding
+spaces ignored) stops the hint path, so neither file is created or updated. Any other value,
+including `0` and `false`, or no value at all, leaves the hint path on and both files are
+written. `traigent local list` and `traigent local show` write no new files.
+
+No anonymous id file is written, and there is no `TraigentConfig` setting that
+turns usage analytics on or off, because the SDK sends none.
 
 ### Accepted Values
 
@@ -443,7 +454,7 @@ During a run with `offline=True`, data is stored locally:
 └── .locks/
 ```
 
-`incentive_state.json` and `.analytics_id` are written next to `sessions/`, in the same
+`incentive_state.json` is written next to `sessions/`, in the same
 folder. You can customize the storage location:
 
 ```python
@@ -512,7 +523,7 @@ For HIPAA compliance or handling sensitive data:
    )
    ```
 
-2. **Optionally also set `TRAIGENT_DISABLE_TELEMETRY`**: this suppresses usage analytics, `otel.init()` export and observability, tracing and workflow-trace delivery, but does not stop portal-backed session and trial egress, so it is not a substitute for `offline=True`:
+2. **Optionally also set `TRAIGENT_DISABLE_TELEMETRY`**: this suppresses `otel.init()` export and observability, tracing and workflow-trace delivery, but does not stop portal-backed session and trial egress, so it is not a substitute for `offline=True`:
    ```bash
    export TRAIGENT_DISABLE_TELEMETRY=true
    ```

@@ -15,7 +15,6 @@ from ..cloud.sync_manager import SyncManager
 from ..config.types import TraigentConfig
 from ..storage.local_storage import TERMINAL_SESSION_STATUSES, LocalStorageManager
 from ..utils.incentives import show_upgrade_hint
-from ..utils.local_analytics import collect_and_submit_analytics
 from ..utils.logging import get_logger
 
 _NOT_SET = "not set"
@@ -127,13 +126,6 @@ def list_sessions(status: str | None, limit: int, output_format: str) -> None:
         storage = LocalStorageManager(config.get_local_storage_path())
 
         sessions = storage.list_sessions(status=status)[:limit]
-
-        # Submit analytics when user checks their sessions (privacy-safe)
-        if config.enable_usage_analytics and sessions:
-            try:
-                collect_and_submit_analytics(config)
-            except Exception as e:
-                logger.debug(f"Analytics submission failed: {e}")
 
         if output_format == "json":
             _echo_sessions_json(storage, sessions)

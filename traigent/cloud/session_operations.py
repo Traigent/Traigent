@@ -1334,15 +1334,6 @@ class SessionOperations:
         if not AIOHTTP_AVAILABLE:
             raise CloudServiceError("aiohttp not available for hybrid sessions")
 
-        from traigent.utils.send_policy import (
-            _usage_analytics_submission,
-            may_send_telemetry,
-        )
-
-        analytics = _usage_analytics_submission.get()
-        if analytics and not may_send_telemetry():
-            raise CloudEgressBlockedError("create analytics session")
-
         logger.info("Creating hybrid execution session")
         self._raise_if_backend_egress_disabled("create hybrid session")
         # The backend refuses POST /hybrid/sessions for an optimization_only workspace
@@ -1367,14 +1358,10 @@ class SessionOperations:
                     filter_wire_metadata(metadata) if metadata is not None else None
                 ),
             }
-            if analytics and not may_send_telemetry():
-                raise CloudEgressBlockedError("create analytics session")
             self._raise_if_backend_egress_disabled("create hybrid session")
             headers = self._with_project(
                 await self.client.auth_manager.auth.get_headers()
             )
-            if analytics and not may_send_telemetry():
-                raise CloudEgressBlockedError("create analytics session")
             self._raise_if_backend_egress_disabled("create hybrid session")
             async with session.post(
                 f"{api_base}/hybrid/sessions",
