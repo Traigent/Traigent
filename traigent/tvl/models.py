@@ -600,6 +600,54 @@ class EnvironmentSnapshot:
         )
 
 
+def _optional_plain_int(data: dict[str, Any], key: str, owner: str) -> int | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{owner} '{key}' must be an integer")
+    return value
+
+
+@dataclass(slots=True)
+class EvaluationSetHoldout:
+    """Holdout block of an evaluation_set (TVL 1.8). Read and kept, not acted on.
+
+    Attributes:
+        dataset: Identifier of the holdout dataset.
+        seed: Optional deterministic seed.
+        digest: Optional content digest of the holdout dataset.
+        examples: Optional number of holdout examples.
+        sealed: Optional flag marking the holdout as sealed.
+    """
+
+    dataset: str
+    seed: int | None = None
+    digest: str | None = None
+    examples: int | None = None
+    sealed: bool | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> EvaluationSetHoldout:
+        """Create EvaluationSetHoldout from dict representation."""
+        dataset = data.get("dataset")
+        if not isinstance(dataset, str):
+            raise ValueError("EvaluationSet 'holdout' requires a 'dataset' string")
+        digest = data.get("digest")
+        if digest is not None and not isinstance(digest, str):
+            raise ValueError("EvaluationSet holdout 'digest' must be a string")
+        sealed = data.get("sealed")
+        if sealed is not None and not isinstance(sealed, bool):
+            raise ValueError("EvaluationSet holdout 'sealed' must be a boolean")
+        return cls(
+            dataset=dataset,
+            seed=_optional_plain_int(data, "seed", "EvaluationSet holdout"),
+            digest=digest,
+            examples=_optional_plain_int(data, "examples", "EvaluationSet holdout"),
+            sealed=sealed,
+        )
+
+
 @dataclass(slots=True)
 class EvaluationSet:
     """Evaluation set definition from TVL 0.9.
@@ -609,10 +657,16 @@ class EvaluationSet:
     Attributes:
         dataset: Canonical identifier or URI for the evaluation dataset.
         seed: Optional deterministic seed for stochastic evaluation sets.
+        version: Optional dataset version (TVL 1.8), kept as declared.
+        examples: Optional number of examples (TVL 1.8), kept as declared.
+        holdout: Optional holdout block (TVL 1.8), kept as declared.
     """
 
     dataset: str
     seed: int | None = None
+    version: int | None = None
+    examples: int | None = None
+    holdout: EvaluationSetHoldout | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EvaluationSet:
@@ -625,7 +679,20 @@ class EvaluationSet:
         if seed is not None and not isinstance(seed, int):
             raise ValueError("EvaluationSet 'seed' must be an integer")
 
-        return cls(dataset=dataset, seed=seed)
+        holdout_data = data.get("holdout")
+        holdout = None
+        if holdout_data is not None:
+            if not isinstance(holdout_data, dict):
+                raise ValueError("EvaluationSet 'holdout' must be a mapping")
+            holdout = EvaluationSetHoldout.from_dict(holdout_data)
+
+        return cls(
+            dataset=dataset,
+            seed=seed,
+            version=_optional_plain_int(data, "version", "EvaluationSet"),
+            examples=_optional_plain_int(data, "examples", "EvaluationSet"),
+            holdout=holdout,
+        )
 
 
 @dataclass(slots=True)
