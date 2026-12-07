@@ -24,7 +24,7 @@ from traigent.core.objective_directions import (
     CANONICAL_OBJECTIVE_ORIENTATIONS,
     resolve_objective_orientation,
 )
-from traigent.utils.validation import exceeds_float_range
+from traigent.utils.validation import NUMERIC_CAPS, coerce_capped_real
 
 logger = logging.getLogger(__name__)
 
@@ -64,19 +64,22 @@ def _check_dict_bounds(raw_bounds: Any, path: str) -> None:
         raise ValueError(f"{path}.bounds must be a [low, high] pair of numbers")
 
 
-def _check_explicit_bound(bound: Any, field_name: str) -> None:
+def _check_explicit_bound(bound: Any, field_name: str) -> Any:
     """Reject a caller-supplied normalization bound that is not a usable number.
 
-    Fixed messages: the rejected value is never echoed.
+    Fixed messages: the rejected value is never echoed. Returns a built-in
+    ``int``/``float`` (numpy scalars are converted so they survive JSON), or
+    ``None`` when ``bound`` is ``None``.
     """
     if bound is None:
-        return
-    if isinstance(bound, bool) or not isinstance(bound, numbers.Real):
-        raise TypeError(f"{field_name} must be a real number")
-    if not isinstance(bound, numbers.Rational) and not math.isfinite(bound):
-        raise ValueError(f"{field_name} must be finite")
-    if exceeds_float_range(bound):
-        raise ValueError(f"{field_name} exceeds the maximum supported value")
+        return None
+    return coerce_capped_real(
+        bound,
+        NUMERIC_CAPS["objective_bound"],
+        type_msg=f"{field_name} must be a real number",
+        finite_msg=f"{field_name} must be finite",
+        cap_msg=f"{field_name} exceeds the maximum supported value",
+    )
 
 
 def _check_dict_orientation_and_weight(data: dict[str, Any], path: str) -> None:
@@ -146,6 +149,7 @@ class ObjectiveDefinition:
         # Validate band_alpha
         if not 0 < self.band_alpha < 1:
             raise ValueError(f"band_alpha must be in (0, 1), got {self.band_alpha}")
+        object.__setattr__(self, "_bounds_ready", True)
 
     def _validate_field_types(self) -> None:
         # Type checks first: fixed messages that name the field and never echo
@@ -190,19 +194,44 @@ class ObjectiveDefinition:
     def _validate_bounds(self) -> None:
         # Validate bounds if provided
         if self.bounds is not None:
-            if len(self.bounds) != 2:
-                raise ValueError("Bounds must be a tuple of (min, max)")
-            for bound in self.bounds:
-                # bool and non-real types are already rejected (TypeError) by
-                # ``_validate_field_types``; NaN and infinity are rejected here.
-                # ints and Fractions are always finite, and math.isfinite
-                # raises OverflowError on an int too large for a float.
-                if not isinstance(bound, numbers.Rational) and not math.isfinite(bound):
-                    raise ValueError("Bounds must be finite numbers")
-                if exceeds_float_range(bound):
-                    raise ValueError("Bounds exceed the maximum supported value")
-            if not self.bounds[0] < self.bounds[1]:
-                raise ValueError("Invalid bounds: min must be less than max")
+            object.__setattr__(self, "bounds", self._checked_bounds(self.bounds))
+
+    @staticmethod
+    def _checked_bounds(bounds: Any) -> tuple[Any, Any]:
+        """Full bounds validation; returns a tuple of built-in numbers.
+
+        Used by ``__post_init__`` and by every later assignment to ``bounds``.
+        """
+        if not isinstance(bounds, (tuple, list)):
+            raise ValueError("bounds must be a (min, max) pair of numbers")
+        if len(bounds) != 2:
+            raise ValueError("Bounds must be a tuple of (min, max)")
+        if any(isinstance(b, bool) or not isinstance(b, numbers.Real) for b in bounds):
+            raise TypeError("bounds must contain only real numbers (no None/str)")
+        checked = tuple(
+            coerce_capped_real(
+                bound,
+                NUMERIC_CAPS["objective_bound"],
+                type_msg="bounds must contain only real numbers (no None/str)",
+                finite_msg="Bounds must be finite numbers",
+                cap_msg="Bounds exceed the maximum supported value",
+            )
+            for bound in bounds
+        )
+        if not checked[0] < checked[1]:
+            raise ValueError("Invalid bounds: min must be less than max")
+        return (checked[0], checked[1])
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # Assignment after construction goes through the same checks as the
+        # constructor; ``_bounds_ready`` is set once ``__post_init__`` finished.
+        if (
+            name == "bounds"
+            and self.__dict__.get("_bounds_ready")
+            and value is not None
+        ):
+            value = self._checked_bounds(value)
+        object.__setattr__(self, name, value)
 
     def _validate_normalization(self) -> None:
         # Validate normalization — only "min_max" is implemented.
@@ -331,12 +360,12 @@ def _normalize_band_value(
     obj: ObjectiveDefinition, objective_name: str, value: float
 ) -> float:
     if obj.band is None or obj.band.low is None or obj.band.high is None:
-        raise ValueError(
-            f"Banded objective '{objective_name}' requires a complete target band"
-        )
-    if obj.band.low <= value <= obj.band.high:
+        raise ValueError("Banded objective requires a complete target band")
+    low = _check_explicit_bound(obj.band.low, "band low")
+    high = _check_explicit_bound(obj.band.high, "band high")
+    if low <= value <= high:
         return 1.0
-    distance = min(abs(value - obj.band.low), abs(value - obj.band.high))
+    distance = float(min(abs(value - low), abs(value - high)))
     return 1.0 / (1.0 + distance)
 
 
@@ -580,22 +609,23 @@ class ObjectiveSchema:
         # here, not overflow inside the arithmetic below.
         if value is None:
             raise TypeError("value must be a real number")
-        _check_explicit_bound(value, "value")
+        value = _check_explicit_bound(value, "value")
+        # Explicit bounds are validated on EVERY path, band included.
+        min_val = _check_explicit_bound(min_val, "min_val")
+        max_val = _check_explicit_bound(max_val, "max_val")
 
         if obj.orientation == "band":
             return _normalize_band_value(obj, objective_name, value)
-
-        _check_explicit_bound(min_val, "min_val")
-        _check_explicit_bound(max_val, "max_val")
 
         # Use provided bounds or objective's bounds
         if min_val is None or max_val is None:
             if obj.bounds:
                 # ``is None`` per argument: an explicit 0.0 is a real bound.
+                # Re-checked at use: ``bounds`` may have been mutated in place.
                 if min_val is None:
-                    min_val = obj.bounds[0]
+                    min_val = _check_explicit_bound(obj.bounds[0], "bounds")
                 if max_val is None:
-                    max_val = obj.bounds[1]
+                    max_val = _check_explicit_bound(obj.bounds[1], "bounds")
             else:
                 raise ValueError("No bounds provided for normalization")
 

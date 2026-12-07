@@ -20,6 +20,7 @@ from traigent.utils.exceptions import CostLimitExceeded
 from traigent.utils.logging import get_logger
 from traigent.utils.money import format_usd
 from traigent.utils.trial_costs import is_cost_unmeasured, known_spend_lower_bound
+from traigent.utils.validation import validate_max_trials_value
 
 logger = get_logger(__name__)
 
@@ -151,7 +152,7 @@ class CostEstimator:
             else None
         )
         self._cost_enforcer = cost_enforcer
-        self._max_trials = max_trials
+        self._max_trials = validate_max_trials_value(max_trials)
         self._max_total_examples = max_total_examples
         self._model_name = model_name
         self._candidate_models = tuple(
@@ -467,7 +468,9 @@ class CostEstimator:
             )
 
         # Get max trials (default to 10 if not set)
-        max_trials = self._max_trials or 10
+        # Re-checked at use: an attribute poke past the constructor must not
+        # overflow the cost arithmetic below.
+        max_trials = validate_max_trials_value(self._max_trials) or 10
 
         # Determine total samples based on configuration
         if self._max_total_examples is not None:

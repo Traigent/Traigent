@@ -688,14 +688,13 @@ def override_config(
         override["constraints"] = constraints
 
     if max_trials is not None:
-        validate_max_trials_value(max_trials)
-        override["max_trials"] = max_trials
+        override["max_trials"] = validate_max_trials_value(max_trials)
 
     if timeout is not None:
-        validate_timeout_value(timeout)
-        if timeout <= 0:
+        checked_timeout = validate_timeout_value(timeout)
+        if checked_timeout is None or checked_timeout <= 0:
             raise ValueError("timeout must be > 0")
-        override["timeout"] = timeout
+        override["timeout"] = checked_timeout
 
     if max_total_examples is not None:
         override["max_total_examples"] = validate_positive_int(

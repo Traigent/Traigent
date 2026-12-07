@@ -26,6 +26,7 @@ from traigent.core.utils import extract_examples_attempted
 from traigent.utils.logging import get_logger
 from traigent.utils.metric_name_tokens import classify_metric_kind
 from traigent.utils.money import cost_cap_reached, format_usd
+from traigent.utils.validation import validate_max_trials_value
 
 if TYPE_CHECKING:
     from traigent.core.cost_enforcement import CostEnforcer
@@ -334,10 +335,10 @@ class MaxTrialsStopCondition(StopCondition):
             self._max_trials = None
             return
 
-        if not isinstance(max_trials, int) or max_trials <= 0:
-            raise ValueError("max_trials must be a positive integer")
-
-        self._max_trials = max_trials
+        try:
+            self._max_trials = validate_max_trials_value(max_trials)
+        except TypeError:
+            raise ValueError("max_trials must be a positive integer") from None
 
     def reset(self) -> None:  # noqa: D401 - interface requirement
         return

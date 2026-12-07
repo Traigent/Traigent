@@ -9,6 +9,7 @@ import copy
 import dataclasses
 import inspect
 import math
+import numbers
 import operator
 import statistics
 import sys
@@ -185,6 +186,7 @@ from traigent.utils.trial_costs import (
     unmeasured_example_coverage,
     unmeasured_example_ids,
 )
+from traigent.utils.validation import validate_max_trials_value
 
 from .tracing import optimization_session_span, record_optimization_complete
 
@@ -4299,6 +4301,14 @@ class OptimizationOrchestrator:
 
     @max_trials.setter
     def max_trials(self, value: int | None) -> None:
+        # 0 is a legitimate runtime "no-op run" state (remote/discovery
+        # overrides set it); everything else goes through the shared check.
+        if not (
+            isinstance(value, numbers.Integral)
+            and not isinstance(value, bool)
+            and value == 0
+        ):
+            value = validate_max_trials_value(value)
         self._max_trials = value
         if getattr(self, "_initialized", False):
             self._stop_condition_manager.update_max_trials(value)

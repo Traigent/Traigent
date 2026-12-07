@@ -414,6 +414,15 @@ class StreamingInvoker(LocalInvoker):
         streaming_patterns = ["stream", "generate", "iter"]
         return any(pattern in func_name.lower() for pattern in streaming_patterns)
 
+    @property
+    def chunk_timeout(self) -> float | None:
+        """Chunk timeout in seconds (always validated)."""
+        return self._chunk_timeout
+
+    @chunk_timeout.setter
+    def chunk_timeout(self, value: float | None) -> None:
+        self._chunk_timeout = self._validate_chunk_timeout(value)
+
     def _validate_chunk_timeout(self, timeout: float | None) -> float | None:
         """Validate chunk timeout setting."""
         if timeout is None:

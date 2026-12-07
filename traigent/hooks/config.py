@@ -22,7 +22,7 @@ from traigent.utils.secure_path import (
     safe_write_text,
     validate_path,
 )
-from traigent.utils.validation import exceeds_float_range
+from traigent.utils.validation import exceeds_float_range, validate_cost_limit_value
 
 logger = get_logger(__name__)
 
@@ -106,20 +106,38 @@ class CostConstraints:
     warn_threshold_pct: float = 0.8  # Warn at this % of budget
 
     def __post_init__(self) -> None:
-        for name in ("max_cost_per_query", "max_monthly_budget", "warn_threshold_pct"):
-            value = getattr(self, name)
-            if value is None:
-                continue
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, numbers.Real)
-                or not (isinstance(value, numbers.Rational) or math.isfinite(value))
-            ):
-                raise ValueError(f"constraints.cost.{name} must be a finite number")
-            if exceeds_float_range(value):
-                raise ValueError(
-                    f"constraints.cost.{name} exceeds the maximum supported value"
-                )
+        # Assignments in ``__init__`` already went through ``__setattr__``.
+        for name in _COST_FIELDS:
+            _validate_cost_field(name, getattr(self, name))
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # Validated on EVERY assignment (constructor, setter, attribute write):
+        # a NaN assigned later would otherwise turn the cost check off.
+        if name in _COST_FIELDS:
+            value = _validate_cost_field(name, value)
+        super().__setattr__(name, value)
+
+
+_COST_FIELDS = ("max_cost_per_query", "max_monthly_budget", "warn_threshold_pct")
+
+
+def _validate_cost_field(name: str, value: Any) -> Any:
+    """Validate one cost constraint; returns a built-in number (or None)."""
+    if value is None:
+        return None
+    if name == "warn_threshold_pct":
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, numbers.Real)
+            or not (isinstance(value, numbers.Rational) or math.isfinite(value))
+        ):
+            raise ValueError(f"constraints.cost.{name} must be a finite number")
+        if exceeds_float_range(value):
+            raise ValueError(
+                f"constraints.cost.{name} exceeds the maximum supported value"
+            )
+        return float(value) if not isinstance(value, numbers.Integral) else int(value)
+    return validate_cost_limit_value(value, name)
 
 
 @dataclass

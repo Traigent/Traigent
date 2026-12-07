@@ -5,7 +5,9 @@ from traigent.optimizers.random import RandomSearchOptimizer
 
 
 def test_random_progress_with_zero_max_trials_is_complete():
-    optimizer = RandomSearchOptimizer({"a": [1, 2]}, ["accuracy"], max_trials=0)
+    optimizer = RandomSearchOptimizer({"a": [1, 2]}, ["accuracy"], max_trials=1)
+    # 0 is rejected on every way in now; progress still guards a zero denominator.
+    optimizer._max_trials = 0
     assert optimizer.progress == 1.0
 
 

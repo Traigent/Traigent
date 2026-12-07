@@ -222,40 +222,109 @@ def exceeds_float_range(value: Any) -> bool:
         return True
 
 
-def validate_max_trials_value(value: Any) -> None:
+# Per-field caps for caller-supplied numbers, in ONE table. A value above its
+# cap is rejected with fixed text, so no accepted value can overflow float
+# arithmetic (cost preflight, normalisation, wall-clock maths) later on.
+NUMERIC_CAPS: dict[str, int | float] = {
+    "max_trials": 1_000_000,
+    "timeout_seconds": 86_400,
+    "cost_limit_usd": 1e9,
+    "objective_bound": 1e15,
+}
+
+
+def exceeds_cap(value: Any, cap: int | float) -> bool:
+    """Exact ``abs(value) > cap`` without rounding the value through float."""
+    return _exact_less(cap, value) or _exact_less(value, -cap)
+
+
+def coerce_capped_real(
+    value: Any,
+    cap: int | float,
+    *,
+    type_msg: str,
+    finite_msg: str,
+    cap_msg: str,
+    allow_negative: bool = True,
+) -> int | float:
+    """Validate a real number against ``cap`` and return a plain Python number.
+
+    Rejects bool, non-reals (str, caller-defined classes), NaN, infinities,
+    negatives (when not allowed) and magnitudes above ``cap`` with the fixed
+    messages supplied by the caller (never the value, name or type). Ints are
+    compared exactly, so a huge int is a clean rejection, never an
+    ``OverflowError``. numpy scalars come back as built-in ``int``/``float``
+    so they survive JSON serialisation.
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(type_msg)
+    # ints and Fractions are always finite (math.isfinite overflows on a huge
+    # int); only float-like values can be NaN or infinite.
+    if not isinstance(value, numbers.Rational) and not math.isfinite(value):
+        raise ValueError(finite_msg)
+    if not allow_negative and _exact_less(value, 0):
+        raise ValueError(finite_msg)
+    if exceeds_cap(value, cap):
+        raise ValueError(cap_msg)
+    if isinstance(value, numbers.Integral):
+        return int(value)
+    return float(value)
+
+
+def validate_max_trials_value(value: Any) -> int | None:
     """Reject a ``max_trials`` that is not ``None`` or a positive integer.
 
     bool (``True`` would silently become a 1-trial run), float/NaN/inf and
-    non-numbers are rejected with a message naming ``max_trials``.
+    non-numbers are rejected with a message naming ``max_trials``. Values above
+    ``NUMERIC_CAPS["max_trials"]`` are rejected. Returns a built-in ``int``.
     """
     if value is None:
-        return
+        return None
     if isinstance(value, bool) or not isinstance(value, numbers.Integral):
         raise TypeError("max_trials must be a positive integer")
     if value <= 0:
         raise ValueError("max_trials must be a positive integer")
-    if exceeds_float_range(value):
+    if exceeds_cap(value, NUMERIC_CAPS["max_trials"]):
         raise ValueError("max_trials exceeds the maximum supported value")
+    return int(value)
 
 
-def validate_timeout_value(value: Any) -> None:
+def validate_timeout_value(value: Any) -> int | float | None:
     """Reject a ``timeout`` that is not ``None`` or a finite number >= 0.
 
     NaN would silently disable the wall-clock cap and bool would become a
     1-second limit, so both are rejected with a message naming ``timeout``.
-    ``0`` stays valid (it cancels the run before the first trial).
+    ``0`` stays valid (it cancels the run before the first trial). Values above
+    ``NUMERIC_CAPS["timeout_seconds"]`` are rejected.
     """
     if value is None:
-        return
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        raise TypeError("timeout must be a non-negative number of seconds")
-    # ints and Fractions are always finite (math.isfinite overflows on a huge
-    # int); only float-like values can be NaN or infinite.
-    finite = isinstance(value, numbers.Rational) or math.isfinite(value)
-    if not finite or value < 0:
-        raise ValueError("timeout must be non-negative and finite (seconds)")
-    if exceeds_float_range(value):
-        raise ValueError("timeout exceeds the maximum supported value")
+        return None
+    return coerce_capped_real(
+        value,
+        NUMERIC_CAPS["timeout_seconds"],
+        type_msg="timeout must be a non-negative number of seconds",
+        finite_msg="timeout must be non-negative and finite (seconds)",
+        cap_msg="timeout exceeds the maximum supported value",
+        allow_negative=False,
+    )
+
+
+def validate_cost_limit_value(value: Any, field_name: str) -> int | float | None:
+    """Validate a USD cost limit (``None`` allowed); ``field_name`` is internal."""
+    if value is None:
+        return None
+    try:
+        return coerce_capped_real(
+            value,
+            NUMERIC_CAPS["cost_limit_usd"],
+            type_msg=f"constraints.cost.{field_name} must be a finite number",
+            finite_msg=f"constraints.cost.{field_name} must be a finite number",
+            cap_msg=f"constraints.cost.{field_name} exceeds the maximum supported value",
+            allow_negative=False,
+        )
+    except TypeError as exc:
+        # Cost limits have always raised ValueError for every bad input.
+        raise ValueError(str(exc)) from None
 
 
 class Validators:
@@ -386,7 +455,9 @@ class Validators:
             )
             return result
 
-        if exceeds_float_range(value):
+        # Without an explicit maximum a value too large for float would overflow
+        # later arithmetic; with one, the exact comparison below decides.
+        if max_value is None and exceeds_float_range(value):
             result.add_error(
                 field_name,
                 "Value exceeds the maximum supported value",
@@ -431,7 +502,7 @@ class Validators:
         if value <= 0:
             result.add_error(
                 field_name,
-                f"Value must be positive, got {value}",
+                "Value must be positive",
                 error_code="RANGE_ERROR",
                 suggestions=["Use a positive integer value"],
             )

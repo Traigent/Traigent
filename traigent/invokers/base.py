@@ -195,6 +195,16 @@ class BaseInvoker(ABC):
 
         logger.debug(f"Initialized {self.__class__.__name__} with timeout={timeout}")
 
+    @property
+    def timeout(self) -> float | None:
+        """Per-invocation timeout in seconds (always validated)."""
+        return self._timeout
+
+    @timeout.setter
+    def timeout(self, value: float | None) -> None:
+        # Constructor and later attribute assignment share one check.
+        self._timeout = self._validate_timeout(value)
+
     @abstractmethod
     async def invoke(
         self,

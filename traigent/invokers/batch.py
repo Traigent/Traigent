@@ -284,6 +284,15 @@ class BatchInvoker(LocalInvoker):
             )
         return value
 
+    @property
+    def batch_timeout(self) -> float | None:
+        """Batch timeout in seconds (always validated)."""
+        return self._batch_timeout
+
+    @batch_timeout.setter
+    def batch_timeout(self, value: float | None) -> None:
+        self._batch_timeout = self._validate_batch_timeout(value)
+
     def _validate_batch_timeout(self, timeout: float | None) -> float | None:
         """Validate the batch timeout setting."""
         if timeout is None:

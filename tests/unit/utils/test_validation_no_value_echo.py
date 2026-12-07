@@ -103,7 +103,9 @@ def test_cost_constraints_rejects_huge_int_with_fixed_text() -> None:
             CostConstraints(**{field: 10**400})
         assert "400" not in str(ei.value)
         assert not isinstance(ei.value, OverflowError)
-    CostConstraints(max_monthly_budget=10**300)
+    CostConstraints(max_monthly_budget=10**9)
+    with pytest.raises(ValueError, match="maximum supported value"):
+        CostConstraints(max_monthly_budget=10**300)
 
 
 class PrivateName:

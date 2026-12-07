@@ -16,6 +16,7 @@ from typing import Any
 from traigent.hooks.config import HooksConfig, load_hooks_config
 from traigent.utils.cost_calculator import ESTIMATION_MODEL_PRICING, MODEL_NAME_ALIASES
 from traigent.utils.logging import get_logger
+from traigent.utils.validation import validate_cost_limit_value
 
 logger = get_logger(__name__)
 
@@ -304,6 +305,10 @@ class AgentValidator:
         warnings: list[ValidationIssue] = []
 
         cost_constraints = self.config.constraints.cost
+        # Defence at use: re-check the limits even if a caller bypassed the
+        # dataclass (a NaN here would silently disable the cost check).
+        for limit_name in ("max_cost_per_query", "max_monthly_budget"):
+            validate_cost_limit_value(getattr(cost_constraints, limit_name), limit_name)
         estimated_cost = self._estimate_cost_per_query(agent)
 
         # Fail closed: a cost ceiling is a policy surface, so a model with no

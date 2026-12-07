@@ -18,7 +18,7 @@ from traigent.utils.discrete_domains import (
 )
 from traigent.utils.exceptions import OptimizationError
 from traigent.utils.logging import get_logger
-from traigent.utils.validation import Validators
+from traigent.utils.validation import validate_max_trials_value
 
 logger = get_logger(__name__)
 MAX_COMPLEMENT_SCAN_CONFIGS = 100_000
@@ -100,6 +100,20 @@ class RandomSearchOptimizer(BaseOptimizer):
             self._random.seed(random_seed)
 
         logger.info(f"Initialized random search with max_trials={max_trials}")
+
+    @property
+    def max_trials(self) -> int:
+        """Maximum number of trials (always a validated built-in int)."""
+        return self._max_trials
+
+    @max_trials.setter
+    def max_trials(self, value: int) -> None:
+        # Constructor, set_max_trials and plain attribute assignment all land
+        # here, so no way in skips the shared check.
+        checked = validate_max_trials_value(value)
+        if checked is None:
+            raise TypeError("max_trials must be a positive integer")
+        self._max_trials = checked
 
     def suggest_next_trial(self, history: list[TrialResult]) -> dict[str, Any]:
         """Suggest next configuration to evaluate.
@@ -383,11 +397,10 @@ class RandomSearchOptimizer(BaseOptimizer):
             max_trials: New maximum number of trials
 
         Raises:
-            ValueError: If max_trials is not positive
+            TypeError: If max_trials is not an integer
+            ValueError: If max_trials is not positive or above the supported cap
+                (fixed text; the value is never echoed)
         """
-        result = Validators.validate_positive_int(max_trials, "max_trials")
-        if not result.is_valid:
-            raise ValueError(f"Invalid max_trials: {result.errors}")
         self.max_trials = max_trials
         logger.info(f"Updated max_trials to {self.max_trials}")
 

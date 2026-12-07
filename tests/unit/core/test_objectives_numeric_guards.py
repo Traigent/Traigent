@@ -161,7 +161,7 @@ def test_huge_int_bounds_are_rejected_with_fixed_text() -> None:
 
 
 def test_large_in_range_int_bounds_are_accepted_and_normalize() -> None:
-    big = 10**300
+    big = 10**15  # the objective-bound cap itself
     ok = ObjectiveDefinition(
         name="acc", orientation="maximize", weight=1.0, bounds=(0, big)
     )
