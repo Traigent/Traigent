@@ -135,3 +135,39 @@ def test_bad_evaluation_set_extensions_rejected(
             spec_path=_write(tmp_path, evaluation_set=evaluation_set),
             validate_schema=True,
         )
+
+
+@pytest.mark.parametrize(
+    "evaluation_set",
+    [
+        "  dataset: d\n  version:",
+        "  dataset: d\n  examples:",
+        "  dataset: d\n  holdout:",
+        "  dataset: d\n  holdout: {dataset: h, seed: }",
+        "  dataset: d\n  holdout: {dataset: h, digest: }",
+        "  dataset: d\n  holdout: {dataset: h, examples: }",
+        "  dataset: d\n  holdout: {dataset: h, sealed: }",
+    ],
+)
+def test_present_null_evaluation_set_extension_rejected(
+    tmp_path: Path, evaluation_set: str
+) -> None:
+    with pytest.raises(TVLValidationError):
+        load_tvl_spec(
+            spec_path=_write(tmp_path, evaluation_set=evaluation_set),
+            validate_schema=True,
+        )
+
+
+def test_composites_section_loads(tmp_path: Path) -> None:
+    path = _write(tmp_path, tail="composites:\n  - name: grounded_pair")
+    artifact = load_tvl_spec(spec_path=path, validate_schema=True)
+    assert artifact.evaluation_set == EvaluationSet(
+        dataset="release_gate_on_eval_set_eval"
+    )
+
+
+def test_composites_must_be_list(tmp_path: Path) -> None:
+    path = _write(tmp_path, tail="composites: {}")
+    with pytest.raises(TVLValidationError, match="composites"):
+        load_tvl_spec(spec_path=path, validate_schema=True)

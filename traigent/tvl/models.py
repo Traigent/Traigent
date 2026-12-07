@@ -601,9 +601,10 @@ class EnvironmentSnapshot:
 
 
 def _optional_plain_int(data: dict[str, Any], key: str, owner: str) -> int | None:
-    value = data.get(key)
-    if value is None:
+    # Only an ABSENT key means "not given"; a present null is a wrong-typed value.
+    if key not in data:
         return None
+    value = data[key]
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{owner} '{key}' must be an integer")
     return value
@@ -633,12 +634,16 @@ class EvaluationSetHoldout:
         dataset = data.get("dataset")
         if not isinstance(dataset, str):
             raise ValueError("EvaluationSet 'holdout' requires a 'dataset' string")
-        digest = data.get("digest")
-        if digest is not None and not isinstance(digest, str):
-            raise ValueError("EvaluationSet holdout 'digest' must be a string")
-        sealed = data.get("sealed")
-        if sealed is not None and not isinstance(sealed, bool):
-            raise ValueError("EvaluationSet holdout 'sealed' must be a boolean")
+        digest: str | None = None
+        if "digest" in data:
+            digest = data["digest"]
+            if not isinstance(digest, str):
+                raise ValueError("EvaluationSet holdout 'digest' must be a string")
+        sealed: bool | None = None
+        if "sealed" in data:
+            sealed = data["sealed"]
+            if not isinstance(sealed, bool):
+                raise ValueError("EvaluationSet holdout 'sealed' must be a boolean")
         return cls(
             dataset=dataset,
             seed=_optional_plain_int(data, "seed", "EvaluationSet holdout"),
@@ -679,9 +684,9 @@ class EvaluationSet:
         if seed is not None and not isinstance(seed, int):
             raise ValueError("EvaluationSet 'seed' must be an integer")
 
-        holdout_data = data.get("holdout")
         holdout = None
-        if holdout_data is not None:
+        if "holdout" in data:
+            holdout_data = data["holdout"]
             if not isinstance(holdout_data, dict):
                 raise ValueError("EvaluationSet 'holdout' must be a mapping")
             holdout = EvaluationSetHoldout.from_dict(holdout_data)
