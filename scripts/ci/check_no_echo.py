@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Fail when a PR adds a raise/log site whose message is not a plain string literal.
+
+Only sites that include at least one line ADDED against the merge base are
+checked; existing lines are untouched. A violating added site passes only if one
+of its lines carries ``# no-echo-ok: <non-empty reason>``.
+
+Output lists ``file:line: rule`` only, never the message text.
+
+Exit codes: 0 clean, 1 violations, 2 base cannot be resolved.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import re
+import subprocess
+import sys
+
+LOG_METHODS = {"debug", "info", "warning", "error", "exception", "critical", "log"}
+MARKER = re.compile(r"#\s*no-echo-ok:\s*\S")
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+PATHSPEC = ":(glob)traigent/**/*.py"
+
+
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-c", "core.quotepath=off", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def added_lines(base: str) -> dict[str, set[int]] | None:
+    """Map file path -> added line numbers for ``base...HEAD``; None if unresolvable."""
+    if _git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").returncode != 0:
+        return None
+    proc = _git(
+        "diff",
+        "--unified=0",
+        "--no-color",
+        "--no-renames",
+        f"{base}...HEAD",
+        "--",
+        PATHSPEC,
+    )
+    if proc.returncode != 0:
+        return None
+    result: dict[str, set[int]] = {}
+    current: str | None = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:]
+            current = target[2:] if target.startswith("b/") else None
+            if current is not None:
+                result.setdefault(current, set())
+            continue
+        match = HUNK.match(line)
+        if match and current is not None:
+            start = int(match.group(1))
+            count = int(match.group(2)) if match.group(2) is not None else 1
+            result[current].update(range(start, start + count))
+    return {path: lines for path, lines in result.items() if lines}
+
+
+def _is_str_literal(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def _receiver_name(func: ast.Attribute) -> str:
+    value = func.value
+    if isinstance(value, ast.Name):
+        return value.id
+    if isinstance(value, ast.Attribute):
+        return value.attr
+    return ""
+
+
+def site_violation(node: ast.AST) -> str | None:
+    """Return the violated rule name for a raise/log site, or None."""
+    if isinstance(node, ast.Raise):
+        call = node.exc
+        if not isinstance(call, ast.Call):
+            return None
+        if call.args and not _is_str_literal(call.args[0]):
+            return "raise-message-not-literal"
+        return None
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return None
+    method = node.func.attr
+    if method not in LOG_METHODS:
+        return None
+    index = 0
+    if method == "log":
+        # logger.log(level, msg, ...); skip math.log(x, base) and similar.
+        if "log" not in _receiver_name(node.func).lower():
+            return None
+        index = 1
+    if len(node.args) > index:
+        if not _is_str_literal(node.args[index]):
+            return "log-message-not-literal"
+        if len(node.args) > index + 1:
+            return "log-extra-positional-args"
+    for keyword in node.keywords:
+        if keyword.arg == "msg" and not _is_str_literal(keyword.value):
+            return "log-message-not-literal"
+    return None
+
+
+def scan_file(path: str, added: set[int]) -> list[tuple[int, str]]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            source = handle.read()
+        tree = ast.parse(source, filename=path)
+    except (OSError, SyntaxError, ValueError):
+        return [(min(added), "unparsable-file")]
+    source_lines = source.splitlines()
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        rule = site_violation(node)
+        if rule is None:
+            continue
+        start = node.lineno
+        end = getattr(node, "end_lineno", None) or start
+        span = range(start, end + 1)
+        if not added.intersection(span):
+            continue
+        if any(
+            MARKER.search(source_lines[n - 1]) for n in span if n <= len(source_lines)
+        ):
+            continue
+        first_added = min(added.intersection(span))
+        found.append((first_added, rule))
+    return found
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--base", required=True, help="merge-base commit to diff against"
+    )
+    args = parser.parse_args(argv)
+    changed = added_lines(args.base)
+    if changed is None:
+        print("no-echo: cannot resolve --base or its diff against HEAD")
+        return 2
+    violations: list[tuple[str, int, str]] = []
+    for path in sorted(changed):
+        for line, rule in scan_file(path, changed[path]):
+            violations.append((path, line, rule))
+    for path, line, rule in sorted(violations):
+        print(f"{path}:{line}: {rule}")
+    if violations:
+        print(
+            f"no-echo: {len(violations)} added raise/log site(s) echo a non-literal message; "
+            "use a fixed string or add '# no-echo-ok: <reason>'"
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

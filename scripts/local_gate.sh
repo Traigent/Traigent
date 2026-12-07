@@ -40,6 +40,7 @@
 #   LOCAL_GATE_FULL_UNIT=1 scripts/local_gate.sh   # opt into the full tests/unit tier
 #   LOCAL_GATE_PYTEST_WORKERS=8 scripts/local_gate.sh   # full-unit opt-in only; default: 4
 #   LOCAL_GATE_STRICT_FRESHNESS=1 scripts/local_gate.sh   # fail on any remote drift
+#   LOCAL_GATE_ONLY=no_echo scripts/local_gate.sh   # run only the no-new-echo section
 # It is also installed as a git pre-push hook (see `make install-hooks`).
 #
 # SonarQube: required for main-bound branches (release/*, hotfix/*). The cloud
@@ -149,6 +150,30 @@ freshness_preflight() {
 
   return "$rc"
 }
+
+# ── 0.1. no new echo (added raise/log messages must be plain literals) ────
+# Mirrors the required-pr-gate step; base = merge-base with base_ref.
+no_echo_section() {
+  section "no new echo (added raise/log messages must be string literals)"
+  local mb
+  if ! mb="$(git merge-base HEAD "$base_ref" 2>/dev/null)"; then
+    echo "no-echo: cannot resolve merge-base with $base_ref (fetch it first)"
+    FAIL=1; return 0
+  fi
+  if bash scripts/ci/no_echo_step.sh "$mb"; then
+    echo "  ✅ no new echo"
+  else
+    echo "no-echo: FAILED — see file:line list above (use a fixed string or '# no-echo-ok: <reason>')"
+    FAIL=1
+  fi
+}
+if [[ "${LOCAL_GATE_ONLY:-}" == "no_echo" ]]; then
+  no_echo_section
+  hr
+  if [[ "$FAIL" == "0" ]]; then echo "✅ local gate (no_echo only) PASSED"; else echo "❌ local gate (no_echo only) FAILED"; fi
+  exit "$FAIL"
+fi
+if ! skip no-echo; then no_echo_section; fi
 
 if ! freshness_preflight; then FAIL=1; fi
 
