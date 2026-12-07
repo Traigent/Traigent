@@ -72,6 +72,9 @@ HEAD = "import logging\nlogger = logging.getLogger(__name__)\nv = 1\n"
         f'logger.info(f"{CANARY} {{v}}")',
         "logger.warning(v)",
         "logger.error(msg=str(v))",
+        'audit.log(20, f"{v}")',
+        'self.logger.log(10, "x %s", v)',
+        'raise ValueError(f"# no-echo-ok: reason {v}")',
         f'logger.log(10, "{CANARY} %s", v)',
     ],
 )
@@ -97,6 +100,16 @@ def test_added_echo_fails_without_leaking_text(tmp_path: Path, line: str) -> Non
 def test_added_safe_site_passes(tmp_path: Path, line: str) -> None:
     result = _scan(tmp_path, HEAD, HEAD + line + "\n")
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_committed_violation_fixed_only_in_working_tree_still_fails(
+    tmp_path: Path,
+) -> None:
+    _git(tmp_path, "init", "-q")
+    base = _commit(tmp_path, {"traigent/mod.py": HEAD}, "base")
+    _commit(tmp_path, {"traigent/mod.py": HEAD + "raise ValueError(str(v))\n"}, "c")
+    (tmp_path / "traigent" / "mod.py").write_text(HEAD, encoding="utf-8")
+    assert _run(tmp_path, base).returncode == 1
 
 
 def test_marker_without_reason_fails(tmp_path: Path) -> None:

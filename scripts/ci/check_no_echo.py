@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import re
 import subprocess
 import sys
+import tokenize
 
 LOG_METHODS = {"debug", "info", "warning", "error", "exception", "critical", "log"}
 MARKER = re.compile(r"#\s*no-echo-ok:\s*\S")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+MATH_MODULES = {"math", "cmath", "np", "numpy", "torch"}
 PATHSPEC = ":(glob)traigent/**/*.py"
 
 
@@ -69,15 +72,6 @@ def _is_str_literal(node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
-def _receiver_name(func: ast.Attribute) -> str:
-    value = func.value
-    if isinstance(value, ast.Name):
-        return value.id
-    if isinstance(value, ast.Attribute):
-        return value.attr
-    return ""
-
-
 def site_violation(node: ast.AST) -> str | None:
     """Return the violated rule name for a raise/log site, or None."""
     if isinstance(node, ast.Raise):
@@ -94,8 +88,8 @@ def site_violation(node: ast.AST) -> str | None:
         return None
     index = 0
     if method == "log":
-        # logger.log(level, msg, ...); skip math.log(x, base) and similar.
-        if "log" not in _receiver_name(node.func).lower():
+        # logger.log(level, msg, ...); only math-style modules are exempt.
+        if isinstance(node.func.value, ast.Name) and node.func.value.id in MATH_MODULES:
             return None
         index = 1
     if len(node.args) > index:
@@ -109,14 +103,28 @@ def site_violation(node: ast.AST) -> str | None:
     return None
 
 
-def scan_file(path: str, added: set[int]) -> list[tuple[int, str]]:
+def _marker_lines(source: str) -> set[int]:
+    """Line numbers carrying a real COMMENT token with a non-empty marker reason."""
+    lines: set[int] = set()
     try:
-        with open(path, encoding="utf-8") as handle:
-            source = handle.read()
-        tree = ast.parse(source, filename=path)
-    except (OSError, SyntaxError, ValueError):
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.COMMENT and MARKER.match(tok.string):
+                lines.add(tok.start[0])
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return lines
+
+
+def scan_file(path: str, added: set[int]) -> list[tuple[int, str]]:
+    shown = _git("show", f"HEAD:{path}")
+    if shown.returncode != 0:
         return [(min(added), "unparsable-file")]
-    source_lines = source.splitlines()
+    source = shown.stdout
+    try:
+        tree = ast.parse(source, filename=path)
+    except (SyntaxError, ValueError):
+        return [(min(added), "unparsable-file")]
+    marker_lines = _marker_lines(source)
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         rule = site_violation(node)
@@ -127,9 +135,7 @@ def scan_file(path: str, added: set[int]) -> list[tuple[int, str]]:
         span = range(start, end + 1)
         if not added.intersection(span):
             continue
-        if any(
-            MARKER.search(source_lines[n - 1]) for n in span if n <= len(source_lines)
-        ):
+        if marker_lines.intersection(span):
             continue
         first_added = min(added.intersection(span))
         found.append((first_added, rule))
