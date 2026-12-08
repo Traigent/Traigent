@@ -18,7 +18,7 @@ from urllib.parse import quote, urlencode
 
 import requests  # Always needed for synchronous operations
 
-from traigent.cloud._safe_text import scrub_credentials
+from traigent.cloud._safe_text import safe_foreign_text
 from traigent.cloud.api_operations import _typed_configuration_space
 from traigent.cloud.benchmark_client import _is_header_value_rejection
 from traigent.cloud.client import raise_if_cloud_egress_disabled
@@ -152,7 +152,7 @@ def _safe_error_text(exc: BaseException, known: tuple[str | None, ...] = ()) -> 
     # http.client.putheader, whose UnicodeEncodeError carries the character.
     if _is_header_value_rejection(exc):
         return _INVALID_PROJECT_HEADER_TEXT
-    return scrub_credentials(str(exc), known)
+    return safe_foreign_text(str(exc), known, label=type(exc).__name__)
 
 
 class SyncManager:

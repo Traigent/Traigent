@@ -11,9 +11,8 @@ import re
 from collections.abc import Iterable
 
 #: Traigent API key shapes (``uk_``, ``tg_`` and connector ``tk_`` tokens).
-_TRAIGENT_KEY_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9])(?:uk|tg|tk|sk|ak)_[A-Za-z0-9._-]{16,}"
-)
+#: No left boundary: a key glued after a letter or digit (``abctk_<key>``) is removed too.
+_TRAIGENT_KEY_PATTERN = re.compile(r"(?:uk|tg|tk|sk|ak)_[A-Za-z0-9._-]{16,}")
 
 # An optional ``<scheme>:`` plus slashes (any spelling, incl. ``http:/u:p@h``) or a
 # bare ``//``, then ``userinfo@``. The WHOLE token, scheme included, is replaced:
@@ -34,3 +33,22 @@ def scrub_credentials(text: str, known: Iterable[str | None] = ()) -> str:
             scrubbed = scrubbed.replace(value, "[REDACTED]")
     scrubbed = _TRAIGENT_KEY_PATTERN.sub("[REDACTED:api_key]", scrubbed)
     return _USERINFO_PATTERN.sub("[REDACTED]@", scrubbed)
+
+
+#: ``@`` or an escaped spelling of it (JSON/unicode ``\\u0040``, ``\\x40``, ``&#64;``, ``%40``).
+_AT_SIGN_PATTERN = re.compile(r"@|\\u0040|\\x40|&#0*64;|&#x0*40;|%40", re.IGNORECASE)
+
+
+def safe_foreign_text(
+    text: str, known: Iterable[str | None] = (), *, label: str = "Error"
+) -> str:
+    """Scrub ``text``; if an ``@`` is still present, drop the text entirely.
+
+    Proxy userinfo cannot be reliably delimited when it contains spaces or lacks a
+    scheme or host, so any remaining ``@`` fails closed to a fixed message naming
+    only ``label`` (an exception class name or a fixed source name).
+    """
+    scrubbed = scrub_credentials(text, known)
+    if _AT_SIGN_PATTERN.search(scrubbed):
+        return f"{label}: details hidden (possible credentials)"
+    return scrubbed

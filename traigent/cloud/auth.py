@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
-from traigent.cloud._safe_text import scrub_credentials
+from traigent.cloud._safe_text import safe_foreign_text, scrub_credentials
 from traigent.cloud.api_key_manager import APIKeyManager
 from traigent.cloud.credential_resolver import CredentialResolver
 from traigent.cloud.password_auth_handler import PasswordAuthHandler
@@ -86,10 +86,13 @@ def _redact_validation_text(
 ) -> str | None:
     if value is None:
         return None
-    redacted = redact_sensitive_data(value)
+    # Scrub first: redact_sensitive_data would otherwise rewrite userinfo and hide
+    # it from the scrubber. Then fail closed on any remaining ``@``.
+    scrubbed = scrub_credentials(value, known)
+    redacted = redact_sensitive_data(scrubbed)
     if not isinstance(redacted, str):
         redacted = str(redacted)
-    return scrub_credentials(redacted, known)
+    return safe_foreign_text(redacted, known, label="HTTP response body")
 
 
 def _validation_body_excerpt(
