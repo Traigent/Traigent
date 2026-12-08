@@ -36,7 +36,6 @@ URLS = {
     oo.PHASE_SUMMARY_SUBMISSION: f"{API}/sessions/{SID}/results",
     oo.PHASE_NEXT_TRIAL: f"{API}/sessions/{SID}/next-trial",
     oo.PHASE_OPTIMIZER_METRICS: f"{API}/hybrid/optimizer/{SID}",
-    oo.PHASE_PARENT_RUN: f"{API}/experiments/exp1/runs",
 }
 
 
@@ -59,7 +58,8 @@ def _refused_or_clean(phase: str, body: Any) -> None:
     try:
         projected = oo.project_for_send(phase, body, explicit=True, declared=())
         raw = json.dumps(projected).encode()
-        oo.enforce_outgoing("POST", URLS[phase], {}, raw, explicit=True)
+        if phase in URLS:  # the parent-run phase has no allowed transport route
+            oo.enforce_outgoing("POST", URLS[phase], {}, raw, explicit=True)
     except (oo.MetadataContractViolation, oo.OptimizationOnlyRefusal):
         return
     assert SECRET not in raw.decode()
@@ -312,7 +312,15 @@ def test_parent_run_documented_body_is_accepted() -> None:
     assert "name" not in projected and "description" not in projected
     assert "name" not in projected["experiment_data"]
     assert SECRET not in json.dumps(projected)
-    _judge(oo.PHASE_PARENT_RUN, projected)
+
+
+def test_stale_experiments_runs_address_has_no_allowed_route() -> None:
+    """The run-create address ``/experiments/<id>/runs`` is not a mount of the server: the transport
+    allow-list has no entry for it, so a request to it is refused."""
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        oo.enforce_outgoing(
+            "POST", f"{API}/experiments/exp1/runs", {}, b"{}", explicit=True
+        )
 
 
 # ------------------------------------------------------------ the allowlists, pinned
