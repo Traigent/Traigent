@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
+from traigent.cloud._safe_text import scrub_credentials
 from traigent.cloud.api_key_manager import APIKeyManager
 from traigent.cloud.credential_resolver import CredentialResolver
 from traigent.cloud.password_auth_handler import PasswordAuthHandler
@@ -62,7 +63,6 @@ MIN_TOKEN_LENGTH = 20  # Minimum acceptable token length
 API_KEY_TOKEN_TTL = 31536000  # 365 days
 SAFE_CREDENTIAL_METADATA_KEYS = {"mode", "auth_source", "expires_at", "scopes"}
 _VALIDATION_BODY_EXCERPT_CHARS = 200
-_TRAIGENT_KEY_PATTERN = re.compile(r"\b(?:uk|tg)_[A-Za-z0-9._-]{16,}\b")
 
 
 class _BackendKeyValidationFailure(str):
@@ -81,17 +81,21 @@ class _BackendKeyValidationFailure(str):
         return obj
 
 
-def _redact_validation_text(value: str | None) -> str | None:
+def _redact_validation_text(
+    value: str | None, known: tuple[str | None, ...] = ()
+) -> str | None:
     if value is None:
         return None
     redacted = redact_sensitive_data(value)
     if not isinstance(redacted, str):
         redacted = str(redacted)
-    return _TRAIGENT_KEY_PATTERN.sub("[REDACTED:api_key]", redacted)
+    return scrub_credentials(redacted, known)
 
 
-def _validation_body_excerpt(raw_body: str | None) -> str | None:
-    redacted = _redact_validation_text(raw_body)
+def _validation_body_excerpt(
+    raw_body: str | None, known: tuple[str | None, ...] = ()
+) -> str | None:
+    redacted = _redact_validation_text(raw_body, known)
     if redacted is None:
         return None
     return redacted.replace("\r", "\\r").replace("\n", "\\n")[
@@ -1847,8 +1851,8 @@ class AuthManager:
                 return "requests library not available for backend validation"
             except Exception as exc:  # pragma: no cover - defensive thread boundary
                 logger.debug(
-                    _VALIDATE_TRANSPORT_ERROR_EVENT,
-                    extra={"error": str(exc)},
+                    _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
+                    extra={"error": exc.__class__.__name__},
                 )
                 return f"transport error: {exc.__class__.__name__}"
 
@@ -1890,14 +1894,15 @@ class AuthManager:
                         raw_body=raw_body,
                         headers=response.headers,
                         url=url,
+                        api_key=api_key,
                     )
         except TimeoutError:
             return "backend validation timed out"
         except Exception as exc:  # pragma: no cover - exercised via unit tests
-            # Note: log the exception type/message but never the key.
+            # Note: log the exception type only; its text may quote a header value (the key).
             logger.debug(
-                _VALIDATE_TRANSPORT_ERROR_EVENT,
-                extra={"error": str(exc)},
+                _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
+                extra={"error": exc.__class__.__name__},
             )
             return f"transport error: {exc.__class__.__name__}"
 
@@ -1953,6 +1958,7 @@ class AuthManager:
         raw_body: str | None = None,
         headers: Any | None = None,
         url: str | None = None,
+        api_key: str | None = None,
     ) -> str | None:
         if status == 200:
             if isinstance(data, dict) and data.get("valid") is True:
@@ -1977,7 +1983,7 @@ class AuthManager:
             part for part in (str(code) if code else None, message, raw_body) if part
         ).lower()
         lower_headers = _headers_to_lower_dict(headers)
-        redacted_body = _redact_validation_text(raw_body)
+        redacted_body = _redact_validation_text(raw_body, (api_key,))
         detail = SessionCreationFailureDetail.from_http_response(
             status,
             redacted_body,
@@ -1988,7 +1994,7 @@ class AuthManager:
             status, body_text, lower_headers
         )
 
-        body_excerpt = _validation_body_excerpt(raw_body)
+        body_excerpt = _validation_body_excerpt(raw_body, (api_key,))
         status_context = f"HTTP {status}"
         if url:
             status_context = f"{status_context} from POST {url}"
@@ -2094,8 +2100,8 @@ class AuthManager:
             return "backend validation timed out"
         except requests.RequestException as exc:
             logger.debug(
-                _VALIDATE_TRANSPORT_ERROR_EVENT,
-                extra={"error": str(exc)},
+                _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
+                extra={"error": exc.__class__.__name__},
             )
             return f"transport error: {exc.__class__.__name__}"
 
@@ -2124,6 +2130,7 @@ class AuthManager:
             raw_body=getattr(response, "text", None),
             headers=getattr(response, "headers", None),
             url=url,
+            api_key=headers.get("X-API-Key"),
         )
 
     # Helper Methods

@@ -1,0 +1,88 @@
+"""scrub_credentials removes URL userinfo, key shapes and known values (#3328)."""
+
+from __future__ import annotations
+
+import pytest
+
+from traigent.cloud._safe_text import scrub_credentials
+
+USER = "LEAKUSER"
+PASSWORD = "LEAKPASS0"  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"http://{USER}:{PASSWORD}@proxy:3128",
+        f"http:/{USER}:{PASSWORD}@proxy:3128",
+        f"HTTPS://{USER}:{PASSWORD}@proxy:3128",
+        f"socks5h://{USER}:{PASSWORD}@proxy:1080/path",
+        f"{USER}:{PASSWORD}@proxy:3128",
+        f"//{USER}:{PASSWORD}@proxy:3128",
+        f"proxy 'http://{USER}:{PASSWORD}@h:1' failed",
+        f"http://{USER}:pa'{PASSWORD}@proxy:3128",
+        f"http:/{USER}:pw/{PASSWORD}'@proxy",
+    ],
+    ids=[
+        "http",
+        "one-slash",
+        "upper-https",
+        "socks5h",
+        "scheme-less",
+        "double-slash",
+        "quoted",
+        "apostrophe",
+        "slash-quote",
+    ],
+)
+def test_url_userinfo_is_removed_for_any_spelling(text: str) -> None:
+    out = scrub_credentials(text)
+
+    leaked = USER in out or PASSWORD in out
+    assert not leaked, "userinfo survived scrubbing"
+    keeps_host = "proxy" in out or "h:1" in out
+    assert keeps_host, "host was removed along with userinfo"
+    leaked_fragment = "pa'" in out or "pw/" in out
+    assert not leaked_fragment, "part of the userinfo survived scrubbing"
+
+
+@pytest.mark.parametrize("prefix", ["uk_", "tg_", "tk_", "sk_", "ak_"])
+def test_key_shapes_are_removed(prefix: str) -> None:
+    key = prefix + "a1b2c3d4e5f6g7h8i9"  # pragma: allowlist secret
+
+    out = scrub_credentials(f"rejected {key} today")
+
+    survived = key in out
+    assert not survived, "key shape survived scrubbing"
+    assert "rejected" in out, "surrounding text was lost"
+
+
+def test_known_values_are_removed_literally() -> None:
+    out = scrub_credentials("value=ab+c.d? end", known=("ab+c.d?", None, ""))
+
+    survived = "ab+c.d?" in out
+    assert not survived, "known value survived scrubbing"
+    assert out.endswith("end"), "surrounding text was lost"
+
+
+def test_plain_text_is_unchanged() -> None:
+    text = "proxy URL with no authority: 'http:/no-authority'"
+
+    unchanged = scrub_credentials(text) == text
+    assert unchanged, "text without credentials was altered"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "api_key_tk_a1b2c3d4e5f6g7h8i9",
+        "sk__a1b2c3d4e5f6g7h8i9",
+        "x-tg_a1b2c3d4e5f6g7h8i9",
+    ],
+    ids=["glued-after-word", "underscore-payload", "after-hyphen"],
+)
+def test_keys_glued_after_other_text_are_removed(text: str) -> None:
+    out = scrub_credentials(text)
+
+    survived = "a1b2c3d4e5f6g7h8i9" in out
+    assert not survived, "key payload survived scrubbing"
