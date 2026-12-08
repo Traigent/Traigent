@@ -6,12 +6,15 @@ describe a task, optionally provide seed examples, get a Dataset back.
 
 from __future__ import annotations
 
+import http.client
 import json
 from dataclasses import dataclass, field
 from typing import Any
 from urllib import error, request
 from urllib.parse import quote
 
+from traigent.cloud._detached_raise import raise_detached
+from traigent.cloud._safe_text import safe_foreign_text
 from traigent.cloud.url_security import (
     open_no_redirect,
     validate_cloud_base_url,
@@ -27,6 +30,36 @@ from traigent.utils.exceptions import (
     ClientError,
     TraigentConnectionError,
 )
+from traigent.utils.optimization_only_egress import OptimizationOnlyRefusal
+
+_INVALID_HEADER_TEXT = (
+    f"A configured request header value (X-API-Key or {TENANT_HEADER_NAME}) "
+    "contains characters not allowed in an HTTP header"
+)
+
+_INCOMPLETE_READ_TEXT = "Benchmark response ended before the full body was received"
+
+
+def _is_header_value_rejection(exc: BaseException) -> bool:
+    """True when ``exc`` was raised by ``http.client`` while encoding or validating a header *value*.
+
+    ``HTTPConnection.putheader`` raises ``UnicodeEncodeError`` (value is not
+    Latin-1) and ``ValueError`` (illegal characters) for a bad value, and quotes the
+    value in the latter. The same function also rejects bad header *names*; those are
+    not value rejections. The frame's ``one_value`` loop variable only exists once the
+    name check has passed and the value loop has started, which tells the two apart. Any other exception, including a
+    ``ValueError`` from elsewhere (for example a malformed proxy URL), is not matched.
+    """
+    if not isinstance(exc, (UnicodeEncodeError, ValueError)):
+        return False
+    putheader_code = http.client.HTTPConnection.putheader.__code__
+    tb = exc.__traceback__
+    origin = None
+    while tb is not None:
+        if tb.tb_frame.f_code is putheader_code:
+            origin = tb.tb_frame
+        tb = tb.tb_next
+    return origin is not None and "one_value" in origin.f_locals
 
 
 @dataclass
@@ -182,15 +215,60 @@ class BenchmarkClient:
                 parsed = json.loads(body) if body else {}
                 return parsed
         except error.HTTPError as e:
-            body = e.read().decode("utf-8", errors="replace") if e.fp else ""
-            summary = safe_http_error_summary(e.code, body)
+            # Reading the error body can itself fail (a truncated body, a reset); that
+            # failure is never allowed to chain the transport error.
+            try:
+                err_body = e.read().decode("utf-8", errors="replace") if e.fp else ""
+            except Exception:  # noqa: BLE001 - body is optional diagnostics
+                err_body = ""
+            try:
+                summary = safe_http_error_summary(e.code, err_body)
+            except Exception:  # noqa: BLE001 - a summary failure never chains e
+                summary = f"HTTP {e.code} | unknown"
             if e.code == 401:
-                raise AuthenticationError(f"Authentication failed ({summary})") from e
-            raise ClientError(f"Benchmark generation failed ({summary})") from e
+                raise_detached(
+                    AuthenticationError(f"Authentication failed ({summary})")
+                )
+            raise_detached(ClientError(f"Benchmark generation failed ({summary})"))
         except error.URLError as e:
-            raise TraigentConnectionError(
-                f"Cannot reach backend at {self.config.backend_origin}: {e.reason}"
-            ) from e
+            reason = safe_foreign_text(
+                str(e.reason), (self.config.api_key,), label=type(e).__name__
+            )
+            raise_detached(
+                TraigentConnectionError(
+                    f"Cannot reach backend at {self.config.backend_origin}: {reason}"
+                )
+            )
+        except http.client.IncompleteRead:
+            # The partial body is response content; keep it out of the error.
+            raise_detached(ClientError(_INCOMPLETE_READ_TEXT))
+        except json.JSONDecodeError as e:
+            # Keep the parser's own coordinates; blank every non-newline character
+            # of the document so the response body is not echoed.
+            masked = "".join(ch if ch == "\n" else " " for ch in e.doc)
+            raise_detached(json.JSONDecodeError(e.msg, masked, e.pos))
+        except (UnicodeEncodeError, ValueError) as e:
+            if _is_header_value_rejection(e):
+                # http.client rejects a header value (non-Latin-1 or control
+                # characters) and quotes it in its message; name only the headers.
+                raise_detached(ClientError(_INVALID_HEADER_TEXT))
+            raise_detached(
+                ValueError(
+                    safe_foreign_text(
+                        str(e), (self.config.api_key,), label=type(e).__name__
+                    )
+                )
+            )
+        except OptimizationOnlyRefusal as refusal:
+            # The privacy gate's typed refusal carries only an operation name; keep
+            # the type and error code, but never chain the transport frame.
+            raise_detached(refusal)
+        except Exception as e:
+            # Any other failure (BadStatusLine and other HTTPException, OSError from
+            # a read): class name only, never the exception text or a chain.
+            raise_detached(
+                ClientError(f"Benchmark request failed ({type(e).__name__})")
+            )
 
     @staticmethod
     def _response_to_dataset(response: dict[str, Any], description: str) -> Dataset:

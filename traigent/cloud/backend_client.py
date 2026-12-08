@@ -1733,13 +1733,6 @@ class BackendIntegratedClient:
 
     async def __aenter__(self) -> "BackendIntegratedClient":
         """Async context manager entry."""
-        from traigent.utils.send_policy import (
-            _usage_analytics_submission,
-            may_send_telemetry,
-        )
-
-        if _usage_analytics_submission.get() and not may_send_telemetry():
-            return self
         if cloud_backend_egress_disabled(self.no_egress):
             return self
         # Fail closed on an unusable backend URL: the placeholder origin set in

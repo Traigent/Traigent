@@ -1350,14 +1350,6 @@ class TrialOperations:
         """
         # Skip backend calls in offline mode — return None so callers
         # can distinguish "skipped" from "succeeded" (Rule 2: no fake completion).
-        from traigent.utils.send_policy import (
-            _usage_analytics_submission,
-            may_send_telemetry,
-        )
-
-        analytics = _usage_analytics_submission.get()
-        if analytics and not may_send_telemetry():
-            return None
         if is_backend_offline():
             logger.debug(
                 "Offline mode: skipping trial result submission for %s",
@@ -1390,7 +1382,7 @@ class TrialOperations:
                 return False
             result_data, clean_metrics = prepared
 
-            if is_backend_offline() or (analytics and not may_send_telemetry()):
+            if is_backend_offline():
                 return None
             headers = await self.client.auth_manager.augment_headers(
                 _JSON_CONTENT_TYPE_HEADER
@@ -1417,7 +1409,7 @@ class TrialOperations:
                 wire_result = fitted
 
                 for attempt in range(_TRIAL_SUBMIT_MAX_ATTEMPTS):
-                    if is_backend_offline() or (analytics and not may_send_telemetry()):
+                    if is_backend_offline():
                         return None
                     async with session.post(
                         url,
@@ -1449,7 +1441,7 @@ class TrialOperations:
                     await asyncio.sleep(delay)
                 raise AssertionError("unreachable: last attempt always returns")
 
-        except _TelemetryAuthSuppressed:  # silent-ok: telemetry opt-out or offline withheld this analytics submission; returning None is its existing not-sent result
+        except _TelemetryAuthSuppressed:  # silent-ok: telemetry opt-out or offline withheld this submission; returning None is its existing not-sent result
             return None
         except Exception as exc:
             if is_backend_offline():

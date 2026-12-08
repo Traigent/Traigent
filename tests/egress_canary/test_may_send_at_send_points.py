@@ -717,148 +717,6 @@ def test_cached_otlp_export(monkeypatch, flag, point, plugin):
         providers[0].shutdown()
 
 
-@pytest.mark.parametrize("flag", FLAGS)
-@pytest.mark.parametrize(
-    "point", ("entry", "factory", "client", "create", "prepare", "trial", "retry")
-)
-async def test_usage_analytics(monkeypatch, caplog, flag, point):
-    from traigent.config.backend_config import BackendConfig
-    from traigent.config.types import TraigentConfig
-    from traigent.utils import local_analytics
-
-    auth_calls = []
-    requests_seen = []
-
-    def auth_headers(op):
-        auth_calls.append(op)
-        if point == op:
-            _flip(monkeypatch, flag)
-        return HEADERS
-
-    def post(url, **kwargs):
-        requests_seen.append((url, kwargs["json"]))
-        if url.endswith("/hybrid/sessions"):
-            return _Response(
-                201,
-                {
-                    "session_id": "session",
-                    "token": "token",
-                    "optimizer_endpoint": ORIGIN,
-                },
-            )
-        trial_count = sum(url.endswith("/results") for url, _ in requests_seen)
-        if point == "retry" and trial_count == 1:
-            _flip(monkeypatch, flag)
-            return _Response(429)
-        return _Response(201, {"success": True})
-
-    client = backend_client.BackendIntegratedClient.__new__(
-        backend_client.BackendIntegratedClient
-    )
-    client.no_egress = False
-    client.backend_config = SimpleNamespace(
-        api_base_url=ORIGIN, backend_base_url=ORIGIN, project_id=None
-    )
-    client._active_sessions_lock = RLock()
-    client._active_sessions = {}
-    client._session_ops = session_operations.SessionOperations(client)
-    client._trial_ops = trial_operations.TrialOperations(client)
-    client._privacy_ops = privacy_operations.PrivacyOperations(client)
-    client._check_rate_limit = AsyncMock()
-    client._ensure_session = AsyncMock(return_value=_Session(post))
-    client.close = AsyncMock()
-    client._pool_for_loop = Mock(return_value=_Session(post))
-    client._generate_request_nonce = Mock(return_value="canary")
-    client._map_to_backend_status = Mock(return_value="COMPLETED")
-    client.auth_manager = SimpleNamespace(
-        auth=SimpleNamespace(get_headers=AsyncMock(side_effect=[HEADERS])),
-        augment_headers=AsyncMock(),
-    )
-
-    async def session_headers():
-        op = "client" if not auth_calls else "create"
-        return auth_headers(op)
-
-    async def trial_headers(*args):
-        return auth_headers("trial")
-
-    client.auth_manager.auth.get_headers.side_effect = session_headers
-    client.auth_manager.augment_headers.side_effect = trial_headers
-    monkeypatch.setattr(client._session_ops, "_with_project", lambda headers: headers)
-
-    def prepare(*args):
-        if point == "prepare":
-            _flip(monkeypatch, flag)
-        return {"metrics": args[3]}, {}
-
-    monkeypatch.setattr(client._trial_ops, "_prepare_trial_result_payload", prepare)
-    monkeypatch.setattr(
-        client._trial_ops, "_dispatch_results_response", AsyncMock(return_value=True)
-    )
-    monkeypatch.setattr(trial_operations, "_submit_retry_delay", lambda *_: 0)
-
-    @asynccontextmanager
-    async def session():
-        yield _Session(post)
-
-    monkeypatch.setattr(client._trial_ops, "_trial_http_session", session)
-    monkeypatch.setattr(BackendConfig, "get_api_key", lambda: "a" * 30)
-    monkeypatch.setattr(BackendConfig, "get_backend_url", lambda: ORIGIN)
-
-    def make_client(**kwargs):
-        if point == "factory":
-            _flip(monkeypatch, flag)
-        return client
-
-    get_client = Mock(side_effect=make_client)
-    monkeypatch.setattr(backend_client, "get_backend_client", get_client)
-    analytics = local_analytics.LocalAnalytics.__new__(local_analytics.LocalAnalytics)
-    analytics.config = TraigentConfig(enable_usage_analytics=True)
-    analytics.enabled = True
-    analytics.user_id = "test-user"
-    analytics.collect_usage_stats = Mock(return_value={"total_sessions": 1})
-    analytics._update_last_submission = Mock()
-    if point == "entry":
-        _flip(monkeypatch, flag)
-
-    result = await analytics.submit_usage_stats(force=True)
-    assert "Failed to submit trial results" not in caplog.text
-    if flag is None:
-        assert result["success"] is True and result["session_id"] == "session", result
-        analytics._update_last_submission.assert_called_once()
-        expected_auth = ["client", "create", "trial"]
-        expected_requests = 2 + int(point == "retry")
-    else:
-        assert result == {"success": False, "reason": "Analytics disabled"}
-        analytics._update_last_submission.assert_not_called()
-        auth_count = {
-            "entry": 0,
-            "factory": 0,
-            "client": 1,
-            "create": 2,
-            "prepare": 2,
-            "trial": 3,
-            "retry": 3,
-        }[point]
-        expected_auth = ["client", "create", "trial"][:auth_count]
-        expected_requests = {
-            "entry": 0,
-            "factory": 0,
-            "client": 0,
-            "create": 0,
-            "prepare": 1,
-            "trial": 1,
-            "retry": 2,
-        }[point]
-    assert len(requests_seen) == expected_requests
-    assert auth_calls == expected_auth
-    assert get_client.call_count == int(flag is None or point != "entry")
-    if requests_seen:
-        assert requests_seen[0][1]["search_space"]["type"] == "analytics"
-    if len(requests_seen) > 1:
-        assert requests_seen[1][1]["metrics"]["total_sessions"] == 1
-
-
 @pytest.mark.parametrize("prepared_call", (False, True), ids=("submit", "prepared"))
 @pytest.mark.parametrize("point", ("online", "opt-out", "entry", "client", "retry"))
 async def test_explicit_economics(monkeypatch, prepared_call, point):
@@ -1705,13 +1563,13 @@ def _api_key_manager(monkeypatch, flag, point, *, aiohttp_available):
 
 @contextmanager
 def _analytics_submission():
-    from traigent.utils.send_policy import _usage_analytics_submission
+    from traigent.utils.send_policy import _telemetry_key_validation
 
-    token = _usage_analytics_submission.set(True)
+    token = _telemetry_key_validation.set(True)
     try:
         yield
     finally:
-        _usage_analytics_submission.reset(token)
+        _telemetry_key_validation.reset(token)
 
 
 @pytest.mark.parametrize("flag", FLAGS)
@@ -1862,48 +1720,6 @@ async def test_ordinary_key_validation_semantics(monkeypatch, flag, aiohttp_avai
         if not aiohttp_available:
             asyncio.get_running_loop().run_in_executor.assert_not_called()
         assert manager._stats["failed_authentications"] == 1
-
-
-@pytest.mark.parametrize("flag", FLAGS)
-@pytest.mark.parametrize("point", ("validation", "send"))
-async def test_usage_analytics_real_authentication(monkeypatch, flag, point):
-    from traigent.cloud.backend_components import BackendAuthManager
-    from traigent.config.backend_config import BackendConfig
-    from traigent.config.types import TraigentConfig
-    from traigent.utils import local_analytics
-
-    manager, post, _ = _api_key_manager(
-        monkeypatch, flag, point, aiohttp_available=True
-    )
-    client = backend_client.BackendIntegratedClient.__new__(
-        backend_client.BackendIntegratedClient
-    )
-    client.no_egress = False
-    client.auth_manager = BackendAuthManager(None)
-    client.auth_manager.auth = manager
-    client.close = AsyncMock()
-    client._pool_for_loop = Mock(return_value=object())
-    client._generate_request_nonce = Mock(return_value="canary")
-    client.create_hybrid_session = AsyncMock(return_value=("session", "token", ORIGIN))
-    client.submit_privacy_trial_results = AsyncMock(return_value=True)
-    monkeypatch.setattr(BackendConfig, "get_api_key", lambda: "a" * 30)
-    monkeypatch.setattr(BackendConfig, "get_backend_url", lambda: ORIGIN)
-    monkeypatch.setattr(backend_client, "get_backend_client", lambda **_: client)
-    analytics = local_analytics.LocalAnalytics.__new__(local_analytics.LocalAnalytics)
-    analytics.config = TraigentConfig(enable_usage_analytics=True)
-    analytics.enabled = True
-    analytics.user_id = "test-user"
-    analytics.collect_usage_stats = Mock(return_value={"total_sessions": 1})
-    analytics._update_last_submission = Mock()
-
-    result = await analytics.submit_usage_stats(force=True)
-
-    assert result["success"] is (flag is None), result
-    if flag is not None:
-        assert result["reason"] == "Analytics disabled"
-        client.create_hybrid_session.assert_not_awaited()
-    assert post.call_count == int(flag is None)
-    assert manager._stats["failed_authentications"] == 0
 
 
 @pytest.mark.parametrize("flag", (OFFLINE, OPT_OUT))
@@ -2944,7 +2760,6 @@ _EXISTING_HANDOFFS = {
         "_cached_result_in_session/get _cached_result_in_session/get "
         "_session_dataset_name/get _session_dataset_name/get"
     ),
-    "utils/local_analytics.py": "_average_config_space_size/get",
     "utils/optimization_analyzer.py": (
         "_append_index_session/get _append_index_session/get _append_index_session/get "
         "_append_index_session/get get_run_summary/get get_run_summary/get "

@@ -22,7 +22,9 @@ from traigent.cloud._credential_post import (
     CredentialRedirectRefused,
     post_no_redirect_sync,
 )
+from traigent.cloud._safe_text import safe_foreign_text
 from traigent.cloud.api_operations import _typed_configuration_space
+from traigent.cloud.benchmark_client import _is_header_value_rejection
 from traigent.cloud.client import raise_if_cloud_egress_disabled
 from traigent.cloud.models import (
     DECLARED_DATASET_IDENTITY_METADATA_KEY,
@@ -139,6 +141,27 @@ def sanitize_backend_name(value: str, fallback: str = "Local Dataset") -> str:
     sanitized = _BACKEND_NAME_DISALLOWED.sub(" ", value)
     sanitized = _BACKEND_NAME_SPACES.sub(" ", sanitized).strip()
     return sanitized or fallback
+
+
+_INVALID_PROJECT_HEADER_TEXT = (
+    "A configured header value (TRAIGENT_PROJECT_ID or the API key) contains "
+    "characters not allowed in an HTTP header"
+)
+
+
+def _safe_error_text(exc: BaseException, known: tuple[str | None, ...] = ()) -> str:
+    """``str(exc)``, except an invalid header is named without quoting its value.
+
+    ``requests`` quotes the offending header value in ``InvalidHeader``; the
+    header values are the project id (``TRAIGENT_PROJECT_ID``) and the API key.
+    """
+    if isinstance(exc, requests.exceptions.InvalidHeader):
+        return _INVALID_PROJECT_HEADER_TEXT
+    # A non-Latin-1 value passes requests' own check and is rejected later by
+    # http.client.putheader, whose UnicodeEncodeError carries the character.
+    if _is_header_value_rejection(exc):
+        return _INVALID_PROJECT_HEADER_TEXT
+    return safe_foreign_text(str(exc), known, label=type(exc).__name__)
 
 
 class SyncManager:
@@ -1131,8 +1154,11 @@ class SyncManager:
                 )
             except Exception as e:
                 sync_result["status"] = "error"
-                sync_result["errors"].append(f"Sync failed: {str(e)}")
-                logger.exception(f"Failed to sync session {session_id}: {e}")
+                safe_text = _safe_error_text(e, (self.api_key,))
+                sync_result["errors"].append(f"Sync failed: {safe_text}")
+                logger.error(  # no-echo-ok: scrubbed text, no traceback
+                    f"Failed to sync session {session_id}: {type(e).__name__}: {safe_text}"
+                )
 
             # Record the outcome on EVERY non-trivial exit (success, partial, or
             # error) so a retry can reuse the cloud ids a prior attempt created
@@ -1484,7 +1510,7 @@ class SyncManager:
                     {
                         "session_id": session.session_id,
                         "status": "error",
-                        "errors": [str(e)],
+                        "errors": [_safe_error_text(e, (self.api_key,))],
                     }
                 )
 
@@ -1626,7 +1652,7 @@ class SyncManager:
                 "tenant_id": tenant_id,
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": _safe_error_text(e, (self.api_key,))}
 
     @staticmethod
     def _optional_context_id(value: Any) -> str | None:
@@ -1669,7 +1695,7 @@ class SyncManager:
                 **self._project_request_kwargs(),
             )
         except Exception as exc:
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": _safe_error_text(exc, (self.api_key,))}
         if response.status_code not in (200, 201):
             return {
                 "success": False,
@@ -1762,7 +1788,9 @@ class SyncManager:
                     **self._project_request_kwargs(),
                 )
             except Exception as exc:
-                errors.append(f"trial {ordinal}: {exc}")
+                errors.append(
+                    f"trial {ordinal}: {_safe_error_text(exc, (self.api_key,))}"
+                )
                 if isinstance(exc, CredentialRedirectRefused):
                     break  # terminal: no further sends after a refused redirect
                 continue
@@ -1871,7 +1899,7 @@ class SyncManager:
                 "error": _http_error_text(response),
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": _safe_error_text(e, (self.api_key,))}
 
     def _post_no_redirect(self, url: str, **kwargs: Any) -> requests.Response:
         """The single sync send point: the shared no-redirect POST (egress-guarded).

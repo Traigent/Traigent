@@ -3980,27 +3980,6 @@ class OptimizationOrchestrator:
 
         return trial_count, "continue"
 
-    async def _submit_usage_analytics(self) -> None:
-        """Submit usage analytics if enabled."""
-
-        from traigent.utils.local_analytics import (
-            LocalAnalytics,
-            usage_analytics_allowed,
-        )
-
-        if not usage_analytics_allowed(self.traigent_config):
-            logger.debug("Skipping analytics submission: usage analytics is gated off")
-            return
-
-        try:
-            analytics = LocalAnalytics(self.traigent_config)
-            await asyncio.wait_for(analytics.submit_usage_stats(), timeout=10.0)
-            logger.debug("Analytics submitted after optimization completion")
-        except TimeoutError:
-            logger.debug("Analytics submission timed out")
-        except Exception as exc:
-            logger.debug("Analytics submission failed: %s", exc)
-
     def collect_workflow_span(self, span_data: SpanPayload) -> None:
         """Collect a workflow span for later submission. Delegates to WorkflowTraceManager."""
         self._workflow_trace_manager.collect_span(span_data)
@@ -6095,8 +6074,6 @@ class OptimizationOrchestrator:
 
         result.metadata["persistence_status"] = persistence_status
         self.traigent_config.persistence_status = persistence_status
-
-        await self._submit_usage_analytics()
 
         # Submit collected workflow traces and graph to backend
         # (#1938: never to a session the backend already closed server-side)

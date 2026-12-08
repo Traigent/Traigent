@@ -83,6 +83,24 @@ def _snapshot_only_cost_map(monkeypatch):
     )
     stripped = {k: v for k, v in litellm.model_cost.items() if k not in snapshot_ids}
     monkeypatch.setattr(litellm, "model_cost", stripped)
+
+    # ensure_bundled_provider_prices() first merges the cost map shipped inside
+    # litellm. Newer litellm ships some of these ids itself (for example
+    # openrouter/deepseek/deepseek-v4-flash since 1.112), which would re-add
+    # them with litellm's own rates ahead of the SDK snapshot. Strip them from
+    # that bundled map too so the pins keep exercising the SDK snapshot data.
+    from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap
+
+    real_load_local = GetModelCostMap.load_local_model_cost_map
+
+    def _load_local_without_snapshot_ids():
+        return {k: v for k, v in real_load_local().items() if k not in snapshot_ids}
+
+    monkeypatch.setattr(
+        GetModelCostMap,
+        "load_local_model_cost_map",
+        staticmethod(_load_local_without_snapshot_ids),
+    )
     return stripped
 
 

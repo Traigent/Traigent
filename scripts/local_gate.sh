@@ -43,8 +43,7 @@
 # It is also installed as a git pre-push hook (see `make install-hooks`).
 #
 # SonarQube: required for main-bound branches (release/*, hotfix/*). The cloud
-#   'SonarQube Quality Gate' check (sonarqube-local.yml) is REQUIRED on main and
-#   optional on develop. Set SONAR_HOST_URL (your persistent SonarQube) +
+#   SonarCloud check is REQUIRED on main and optional on develop. Set SONAR_HOST_URL (your persistent SonarQube) +
 #   SONAR_TOKEN. Needs Docker (or a local sonar-scanner). It runs with
 #   -Dsonar.qualitygate.wait=true so a failing gate fails the push.
 #
@@ -150,6 +149,24 @@ freshness_preflight() {
 
   return "$rc"
 }
+
+# ── 0.1. no new echo (added raise/log messages must be plain literals) ────
+# Mirrors the required-pr-gate step; base = merge-base with base_ref.
+no_echo_section() {
+  section "no new echo (added raise/log messages must be string literals)"
+  local mb
+  if ! mb="$(git merge-base HEAD "$base_ref" 2>/dev/null)"; then
+    echo "no-echo: cannot resolve merge-base with $base_ref (fetch it first)"
+    FAIL=1; return 0
+  fi
+  if bash scripts/ci/no_echo_step.sh "$mb"; then
+    echo "  ✅ no new echo"
+  else
+    echo "no-echo: FAILED — see file:line list above (use a fixed string or '# no-echo-ok: <reason>')"
+    FAIL=1
+  fi
+}
+if ! skip no-echo; then no_echo_section; fi
 
 if ! freshness_preflight; then FAIL=1; fi
 
