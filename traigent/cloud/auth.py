@@ -1499,7 +1499,9 @@ class AuthManager:
         # well-formatted string authenticate.
         validation_error = await self._validate_api_key_with_backend(api_key_value)
         if isinstance(validation_error, _WithheldKeyValidation):
-            raise _TelemetryAuthSuppressed(validation_error)
+            raise _TelemetryAuthSuppressed(
+                validation_error
+            )  # no-echo-ok: _WithheldKeyValidation holds only the fixed reasons "backend offline mode enabled" or "telemetry disabled"
         if validation_error is not None:
             session_creation_failure = getattr(
                 validation_error, "session_creation_failure", None

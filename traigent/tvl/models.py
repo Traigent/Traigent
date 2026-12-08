@@ -910,7 +910,9 @@ def _real_number(value: object, field_name: str) -> float:
     A quoted number such as ``"0.05"`` is a spec error, not a value to coerce.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{field_name} must be a real number, got {value!r}")
+        raise ValueError(  # no-echo-ok: field_name is a code-owned literal ("alpha"); the value is not echoed
+            f"{field_name} must be a real number"
+        )
     return float(value)
 
 

@@ -608,7 +608,7 @@ def _offline_session_creation_result(
     optimization_goal: str,
     metadata: dict[str, Any] | None,
 ) -> SessionCreationResult:
-    logger.debug(
+    logger.debug(  # no-echo-ok: function_name is a code identifier (GNFR-PRIV-003), not content
         "Offline mode enabled — skipping backend session creation for %s", function_name
     )
     fallback_id = self._create_local_fallback_session(

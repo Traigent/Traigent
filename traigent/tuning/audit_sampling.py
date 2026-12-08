@@ -68,12 +68,14 @@ def _open_rate(value: Any, field: str) -> tuple[Decimal, int]:
     """A rate strictly inside (0, 1) as TVL's prob_open requires, and its threshold."""
     rate: Decimal = _rate(value, field)
     if not Decimal(0) < rate < Decimal(1):
-        raise TuningError(E_INVALID_TUNING, f"{field}: must be strictly within (0, 1)")
+        raise TuningError(  # no-echo-ok: field is a code-owned literal (CommittedSampler.rate, commitment.rate)
+            E_INVALID_TUNING, f"{field}: must be strictly within (0, 1)"
+        )
     check_rate_digits(rate, field)
     rate = _strip_zeros(rate)
     threshold = _threshold(rate)
     if threshold >= 2**64:
-        raise TuningError(
+        raise TuningError(  # no-echo-ok: field is a code-owned literal (CommittedSampler.rate, commitment.rate)
             E_INVALID_TUNING,
             f"{field}: rate is too close to 1 for a 64-bit draw "
             "(even the largest hash would be kept)",
@@ -83,7 +85,7 @@ def _open_rate(value: Any, field: str) -> tuple[Decimal, int]:
 
 def _check_id(value: Any, field: str) -> str:
     if not isinstance(value, str) or not value or "\x00" in value:
-        raise TuningError(
+        raise TuningError(  # no-echo-ok: field is a code-owned literal (window_id, unit_id, commitment.window_id)
             E_INVALID_TUNING, f"{field}: expected a non-empty string without NUL"
         )
     return value
@@ -114,7 +116,7 @@ class CommittedSampler:
         if key is None:
             key = secrets.token_bytes(_MIN_KEY_BYTES)
         elif not isinstance(key, bytes) or len(key) < _MIN_KEY_BYTES:
-            raise TuningError(
+            raise TuningError(  # no-echo-ok: _MIN_KEY_BYTES is an integer constant
                 E_INVALID_TUNING,
                 f"key must be bytes of at least {_MIN_KEY_BYTES} bytes",
             )
@@ -193,7 +195,7 @@ def sampler_from_monitor(
     if sampling is None:
         return None
     if not isinstance(sampling, Mapping) or sampling.get("mode") != SAMPLING_MODE:
-        raise TuningError(
+        raise TuningError(  # no-echo-ok: SAMPLING_MODE is a module constant string
             E_INVALID_TUNING, f"evidence.sampling.mode must be {SAMPLING_MODE}"
         )
     rate = sampling.get("rate")
