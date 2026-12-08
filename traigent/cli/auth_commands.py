@@ -1312,7 +1312,7 @@ class TraigentAuthCLI:
         console.print(f"[dim]POST {login_url}[/dim]")
 
         async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
-            status, resp_headers, response_text = await _post_credential(
+            status, _resp_headers, response_text = await _post_credential(
                 session,
                 login_url,
                 read=_read_status_headers_text,
@@ -1324,12 +1324,6 @@ class TraigentAuthCLI:
             if status != 200:
                 console.print(BACKEND_RESPONSE_HEADER)
                 console.print(f"[red]Status Code: {status}[/red]")
-                safe_headers = {
-                    k: v
-                    for k, v in resp_headers.items()
-                    if k.lower() in ("content-type", "x-request-id", "x-trace-id")
-                }
-                console.print(f"[red]Headers: {safe_headers}[/red]")
                 console.print("[red]Body: <suppressed>[/red]")
                 raise AuthenticationError(  # no-echo-ok: integer HTTP status code, no response content
                     f"Authentication failed (HTTP {status})"
@@ -1347,8 +1341,7 @@ class TraigentAuthCLI:
 
             if not login_data.get("success"):
                 console.print(BACKEND_RESPONSE_HEADER)
-                error_msg = login_data.get("error", "Unknown error")
-                console.print(f"[red]Error: {error_msg}[/red]")
+                console.print("[red]Error: login rejected by the backend[/red]")
                 raise InvalidCredentialsError(
                     "Authentication failed: invalid credentials"
                 ) from None

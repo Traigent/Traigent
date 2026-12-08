@@ -52,6 +52,7 @@ pytestmark = pytest.mark.backend_online
 
 SECRET = "sekret-value-do-not-leak"  # pragma: allowlist secret
 SERVER_TEXT = "SERVER-SUPPLIED-TEXT-CANARY"
+SYNC_KEY = "tg_" + "a" * 61  # pragma: allowlist secret
 STALL_SECONDS = 4.0
 FAST_SECONDS = 2.5  # a stalled body must not hold the caller anywhere near this long
 
@@ -64,6 +65,7 @@ class _Loopback:
 
     def __init__(self, respond: Callable[[str], tuple[int, dict[str, str], bytes]]):
         self.hits: list[str] = []
+        self.header_log: list[dict[str, str]] = []  # lower-cased, one per hit
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -72,6 +74,7 @@ class _Loopback:
                 if length:
                     self.rfile.read(length)
                 outer.hits.append(self.path)
+                outer.header_log.append({k.lower(): v for k, v in self.headers.items()})
                 status, headers, body = respond(self.path)
                 self.send_response(status)
                 for k, v in headers.items():
@@ -216,6 +219,9 @@ class Scenario:
     # helper sees it: still one fixed text, still no body read.
     text: str = REDIRECT_REFUSED_TEXT
     ok: dict[str, bytes] | None = None
+    # The origin must have seen the synthetic API key on every request,
+    # including the one that received the 3xx.
+    sends_api_key: bool = False
 
 
 @dataclass
@@ -350,10 +356,12 @@ def _sync_manager(base: str, tmp_path: Path) -> SyncManager:
     with patch("traigent.cloud.sync_manager.LocalStorageManager"):
         manager = SyncManager(
             config=config,
-            api_key="tg_" + "a" * 61,  # pragma: allowlist secret
+            api_key=SYNC_KEY,
         )
     manager.base_url = base
-    manager._session = requests.Session()
+    # Keep the manager's own configured session: it is the one that installs
+    # the X-API-Key header, so the credential really is on the redirected request.
+    assert manager._session.headers.get("X-API-Key") == SYNC_KEY
     return manager
 
 
@@ -395,6 +403,7 @@ def _sync_scenario(site: str, paths: tuple[str, ...]) -> Scenario:
         run,
         paths,
         ok={"/next-trial": _NEXT} if site == "results" else None,
+        sends_api_key=True,
     )
 
 
@@ -454,6 +463,11 @@ async def test_credential_post_redirect_is_refused_before_any_body_read(
         for hit, suffix in zip(origin.hits, scenario.expected_paths, strict=True):
             assert hit.endswith(suffix), origin.hits
         assert target.hits == []
+        if scenario.sends_api_key:
+            assert len(origin.header_log) == len(origin.hits)
+            assert [h.get("x-api-key") for h in origin.header_log] == [SYNC_KEY] * len(
+                origin.hits
+            ), origin.header_log
         # fixed text only: the refusal text, nothing the server said
         assert outcome.text.endswith(scenario.text), outcome.text
         not_echoed = SERVER_TEXT not in outcome.text and origin.url not in outcome.text
@@ -739,5 +753,121 @@ def test_cli_credential_post_redirect_is_refused_before_any_body_read(
         assert not config_dir.exists() or not list(config_dir.rglob("*"))
         assert not (tmp_path / ".env").exists()
         assert elapsed < FAST_SECONDS + 2, f"body was read: {elapsed:.1f}s"
+    finally:
+        origin.close()
+
+
+# --- CLI password-login output carries no server-supplied value -----------------------
+
+
+def _cli_env(monkeypatch, tmp_path, auth_commands) -> Path:
+    config_dir = tmp_path / "traigent-config"
+    monkeypatch.setattr(auth_commands, "TRAIGENT_CONFIG_DIR", config_dir)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(
+        "TRAIGENT_MASTER_PASSWORD", "master-password-for-test"
+    )  # pragma: allowlist secret
+    monkeypatch.setenv("TRAIGENT_TENANT_ID", "tenant-1")
+    monkeypatch.setenv("TRAIGENT_AUTH_EMAIL", "a@example.com")
+    monkeypatch.setenv("TRAIGENT_AUTH_PASSWORD", SECRET)
+    monkeypatch.delenv("TRAIGENT_API_KEY", raising=False)
+    return config_dir
+
+
+def _cli_login_against(
+    monkeypatch, tmp_path, respond
+) -> tuple[Any, _Loopback]:
+    from click.testing import CliRunner
+
+    from traigent.cli import auth_commands
+
+    _cli_env(monkeypatch, tmp_path, auth_commands)
+    origin = _Loopback(respond)
+    monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
+    monkeypatch.setenv("TRAIGENT_API_URL", origin.url)
+    try:
+        result = CliRunner().invoke(auth_commands.auth, ["login", "--non-interactive"])
+    finally:
+        origin.close()
+    return result, origin
+
+
+def _everything_printed(result) -> str:
+    return result.output + repr(result.exception) + str(result.exception)
+
+
+def test_cli_login_200_failure_prints_no_server_error_text(monkeypatch, tmp_path):
+    canary = "ServerErrorCanary7731"
+    body = json.dumps({"success": False, "error": canary}).encode()
+    result, origin = _cli_login_against(
+        monkeypatch,
+        tmp_path,
+        lambda _p: (200, {"Content-Type": "application/json"}, body),
+    )
+    assert result.exit_code != 0, result.output
+    assert len(origin.hits) == 1 and origin.hits[0].endswith("/auth/login")
+    assert canary not in _everything_printed(result)
+    assert SECRET not in _everything_printed(result)
+
+
+def test_cli_login_non_200_prints_status_only_no_header_value(monkeypatch, tmp_path):
+    canaries = {
+        "X-Request-Id": "ReqIdCanary4412",
+        "X-Trace-Id": "TraceIdCanary9086",
+        "Content-Type": "application/ctcanary5521",
+    }
+    result, origin = _cli_login_against(
+        monkeypatch, tmp_path, lambda _p: (401, dict(canaries), b"{}")
+    )
+    assert result.exit_code != 0, result.output
+    assert len(origin.hits) == 1 and origin.hits[0].endswith("/auth/login")
+    printed = _everything_printed(result)
+    assert "401" in printed
+    for value in canaries.values():
+        assert value not in printed
+    assert "Headers" not in result.output
+
+
+# --- stored-key refusal is terminal ----------------------------------------------------
+
+
+def test_cli_stored_key_check_redirect_refusal_is_terminal(
+    target, monkeypatch, tmp_path
+):
+    from click.testing import CliRunner
+
+    from traigent.cli import auth_commands
+
+    _cli_env(monkeypatch, tmp_path, auth_commands)
+    seeded = {
+        "api_key": "tg_" + "c" * 61,  # pragma: allowlist secret
+        "user": {"email": "stored@example.com"},
+    }
+    origin = _origin_for(target, 302, "complete")
+    try:
+        monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
+        monkeypatch.setenv("TRAIGENT_API_URL", origin.url)
+        # Seed through the real save path; read back through the real loader.
+        assert auth_commands.TraigentAuthCLI()._save_credentials(seeded) is not None
+        before = auth_commands.TraigentAuthCLI()._load_stored_credentials()
+        assert before == seeded
+
+        with patch.object(
+            auth_commands.TraigentAuthCLI,
+            "_clear_credentials",
+            autospec=True,
+            side_effect=auth_commands.TraigentAuthCLI._clear_credentials,
+        ) as clear:
+            result = CliRunner().invoke(
+                auth_commands.auth, ["login", "--non-interactive"]
+            )
+
+        assert result.exit_code != 0, result.output
+        assert len(origin.hits) == 1 and origin.hits[0].endswith("/keys/validate")
+        assert target.hits == []
+        clear.assert_not_called()
+        after = auth_commands.TraigentAuthCLI()._load_stored_credentials()
+        assert after == seeded
+        assert SERVER_TEXT not in result.output and SECRET not in result.output
     finally:
         origin.close()
