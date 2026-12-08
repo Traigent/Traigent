@@ -22,9 +22,19 @@ _TRAIGENT_KEY_PATTERN = re.compile(r"(?:uk|tg|tk|sk|ak)_[A-Za-z0-9._-]{16,}")
 # Linear-time form. The old pattern was ``(?:[A-Za-z][A-Za-z0-9+.\-]*:/*|//)?[^\s@]+@``;
 # every prefix character is also in ``[^\s@]``, so it always matched exactly "the run of
 # non-space, non-@ characters that ends at an @", starting at the run's first
-# character. ``(?<![^\s@])`` anchors the start at a run boundary, so a long run with no
-# ``@`` is scanned once instead of once per start position.
-_USERINFO_PATTERN = re.compile(r"(?<![^\s@])[^\s@]+@")
+# character. This pattern consumes each such run once (the trailing ``@`` is optional,
+# so it never fails and never backtracks); ``_redact_userinfo_run`` redacts only the
+# runs that did end at an ``@``.
+_USERINFO_RUN_PATTERN = re.compile(r"[^\s@]+@?")
+
+
+def _redact_userinfo_run(match: re.Match[str]) -> str:
+    run = match.group(0)
+    return "[REDACTED]@" if run.endswith("@") else run
+
+
+def _redact_userinfo(text: str) -> str:
+    return _USERINFO_RUN_PATTERN.sub(_redact_userinfo_run, text)
 
 
 def scrub_credentials(text: str, known: Iterable[str | None] = ()) -> str:
@@ -38,7 +48,7 @@ def scrub_credentials(text: str, known: Iterable[str | None] = ()) -> str:
         if value:
             scrubbed = scrubbed.replace(value, "[REDACTED]")
     scrubbed = _TRAIGENT_KEY_PATTERN.sub("[REDACTED:api_key]", scrubbed)
-    return _USERINFO_PATTERN.sub("[REDACTED]@", scrubbed)
+    return _redact_userinfo(scrubbed)
 
 
 #: ``@`` or an escaped spelling of it (JSON/unicode ``\\u0040``, ``\\x40``, ``&#64;``, ``%40``).

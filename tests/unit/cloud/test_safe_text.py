@@ -165,7 +165,7 @@ class TestUserinfoPatternLinearTime:
     def test_matches_equal_the_previous_pattern(self) -> None:
         import re
 
-        from traigent.cloud._safe_text import _USERINFO_PATTERN
+        from traigent.cloud._safe_text import _redact_userinfo
 
         old = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:/*|//)?[^\s@]+@")
         samples = [
@@ -180,6 +180,8 @@ class TestUserinfoPatternLinearTime:
             "ftp://a'b\"c/d:e@host",
             "tab\tuser@h\nline2:p@q",
             "",
+            "a@b@c",
+            "u:p@h @x",
         ]
         for text in samples:
-            assert _USERINFO_PATTERN.sub("R", text) == old.sub("R", text), text
+            assert _redact_userinfo(text) == old.sub("[REDACTED]@", text), text
