@@ -223,7 +223,7 @@ class BenchmarkClient:
                 err_body = ""
             try:
                 summary = safe_http_error_summary(e.code, err_body)
-            except BaseException:  # noqa: BLE001 - a summary failure never chains e
+            except Exception:  # noqa: BLE001 - a summary failure never chains e
                 summary = f"HTTP {e.code} | unknown"
             if e.code == 401:
                 raise_detached(

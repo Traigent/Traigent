@@ -6,6 +6,7 @@ SDK must surface a fixed message that names only the header.
 
 from __future__ import annotations
 
+import dataclasses
 import http.client
 import io
 import json
@@ -925,13 +926,13 @@ def test_sync_real_requests_spaced_password_proxy_is_fixed_text(monkeypatch):
     from traigent.cloud.sync_manager import SyncManager
     from traigent.config.types import TraigentConfig
 
-    proxy = "123:my pass@proxy:99999"
+    proxy = "9LEAKUSER:my LEAKPASS9@proxy:99999"  # pragma: allowlist secret
     for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
         monkeypatch.setenv(name, proxy)
     monkeypatch.delenv("NO_PROXY", raising=False)
     monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
-    manager = SyncManager(config=TraigentConfig(), api_key="k")
+    manager = SyncManager(config=TraigentConfig(), api_key="unused-api-value")
     manager.base_url = "http://backend.example.test"
     session = requests.Session()
     session.trust_env = True
@@ -940,12 +941,13 @@ def test_sync_real_requests_spaced_password_proxy_is_fixed_text(monkeypatch):
     result = manager._sync_next_trial("sess-1")
 
     text = str(result.get("error"))
-    leaked = any(piece in text for piece in ("my pass", "123:", "pass@"))
-    assert not leaked, "proxy credential piece present in sync result text"
+    for piece in ("9LEAKUSER", "LEAKPASS9", "my", "123", "pass"):
+        absent = piece not in text.replace("details hidden", "")
+        assert absent, "a proxy credential piece is present in sync result text"
     failed = result.get("success") is False
     assert failed, "sync did not fail as the fixture intends"
-    has_fixed = HIDDEN in text
-    assert has_fixed, "sync error text is not the fixed message"
+    is_fixed = text.endswith(HIDDEN) and text.count(":") == 1
+    assert is_fixed, "sync error text is not exactly the fixed message"
 
 
 def test_text_without_at_keeps_its_diagnostic():
@@ -974,27 +976,34 @@ def test_glued_key_shape_is_removed_on_sync_and_helper_paths(text):
     assert not leaked, "glued key payload survived"
 
 
-async def test_auth_401_body_with_userinfo_proxy_is_fixed_text_everywhere(caplog):
+@pytest.mark.parametrize(
+    "spelling",
+    ["@", "\\u0040", "&#X40;", "%40", "&#64;"],
+    ids=["plain-at", "json-escape", "hex-entity-upper", "percent", "html-entity"],
+)
+async def test_auth_401_body_with_userinfo_proxy_is_fixed_text_everywhere(
+    caplog, spelling
+):
     key = "tk_" + "z1y2x3w4v5" * 4 + "xyz"  # pragma: allowlist secret
-    body = json.dumps(
-        {
-            "error": "invalid API key via http://alice:pw@proxy.example.com"  # pragma: allowlist secret
-        }
+    userinfo = "LEAKUSER9" + ":" + "LEAKPW9"
+    raw = json.dumps(
+        {"error": "invalid API key via http://" + userinfo + "@proxy.example.com"}
     )
+    body = raw.replace("@", spelling)
 
     result = await _run_401(caplog, key, body)
 
     assert result.success is False
     failure = result.session_creation_failure
+    present = failure is not None
+    assert present, "session_creation_failure missing"
     texts = [str(result.error_message)]
-    if failure is not None:
-        texts += [str(failure.raw_body), str(failure.message)]
+    texts += [str(getattr(failure, f.name)) for f in dataclasses.fields(failure)]
     for record in caplog.records:
         texts += [record.getMessage(), str(getattr(record, "reason", ""))]
-    leaked = any(
-        piece in t for t in texts for piece in ("alice", "pw@", "proxy.example")
-    )
-    assert not leaked, "proxy userinfo present in result, failure detail or logs"
+    for piece in ("LEAKUSER9", "LEAKPW9", "proxy.example"):
+        absent = not any(piece in t for t in texts)
+        assert absent, "a proxy userinfo piece is present in result, detail or logs"
     has_fixed = HIDDEN in str(result.error_message)
     assert has_fixed, "AuthResult.error_message is not the fixed message"
     has_status = "HTTP 401" in str(result.error_message)

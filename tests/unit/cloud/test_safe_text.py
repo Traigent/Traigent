@@ -116,3 +116,25 @@ def test_safe_foreign_text_keeps_text_without_an_at_sign() -> None:
 
     kept = safe_foreign_text(text, label="URLError") == text
     assert kept, "text without credentials was altered"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a\\u0040b", "a\\U0040b", "a\\x40b", "a&#64;b", "a&#x40;b", "a&#X40;b", "a%40b"],
+    ids=[
+        "json",
+        "json-upper",
+        "hex",
+        "entity",
+        "hex-entity",
+        "hex-entity-upper",
+        "percent",
+    ],
+)
+def test_safe_foreign_text_fails_closed_on_escaped_at_sign(text: str) -> None:
+    from traigent.cloud._safe_text import safe_foreign_text
+
+    out = safe_foreign_text(text, label="X")
+
+    is_fixed = out == "X: details hidden (possible credentials)"
+    assert is_fixed, "escaped @ was not replaced by the fixed message"

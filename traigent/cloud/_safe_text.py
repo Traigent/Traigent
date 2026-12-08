@@ -35,6 +35,10 @@ def scrub_credentials(text: str, known: Iterable[str | None] = ()) -> str:
     return _USERINFO_PATTERN.sub("[REDACTED]@", scrubbed)
 
 
+#: ``@`` or an escaped spelling of it (JSON/unicode ``\\u0040``, ``\\x40``, ``&#64;``, ``%40``).
+_AT_SIGN_PATTERN = re.compile(r"@|\\u0040|\\x40|&#0*64;|&#x0*40;|%40", re.IGNORECASE)
+
+
 def safe_foreign_text(
     text: str, known: Iterable[str | None] = (), *, label: str = "Error"
 ) -> str:
@@ -45,6 +49,6 @@ def safe_foreign_text(
     only ``label`` (an exception class name or a fixed source name).
     """
     scrubbed = scrub_credentials(text, known)
-    if "@" in scrubbed:
+    if _AT_SIGN_PATTERN.search(scrubbed):
         return f"{label}: details hidden (possible credentials)"
     return scrubbed
