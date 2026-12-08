@@ -173,6 +173,11 @@ async def _post_credential(
         raise AuthenticationError(REDIRECT_REFUSED_TEXT) from None
 
 
+def _raise_if_refused(check: KeyCheckResult) -> None:
+    if check.state is KeyCheckState.REFUSED:
+        raise AuthenticationError(REDIRECT_REFUSED_TEXT)
+
+
 async def _read_status_headers_text(response: Any) -> tuple[int, Any, str]:
     return response.status, response.headers, await response.text()
 
@@ -311,6 +316,9 @@ class KeyCheckState(Enum):
     VALID = "valid"
     REJECTED = "rejected"
     INDETERMINATE = "indeterminate"
+    # The backend answered with a redirect, which credential POSTs never follow.
+    # Terminal for login: no further credential POST and no credential write.
+    REFUSED = "refused"
 
 
 @dataclass(frozen=True)
@@ -760,10 +768,9 @@ class TraigentAuthCLI:
                     await _post_credential(session, url, read=read, headers=headers),
                 )
         except AuthenticationError:
-            # Refused redirect: says nothing about the key; nothing is deleted.
-            return KeyCheckResult(
-                KeyCheckState.INDETERMINATE, reason=REDIRECT_REFUSED_TEXT
-            )
+            # Refused redirect: says nothing about the key; nothing is deleted
+            # and login stops (see ``_raise_if_refused``).
+            return KeyCheckResult(KeyCheckState.REFUSED, reason=REDIRECT_REFUSED_TEXT)
         except (TimeoutError, aiohttp.ClientError) as e:
             logger.debug(f"API key validation failed: {e}")
             if verbose:
@@ -1444,6 +1451,7 @@ class TraigentAuthCLI:
         console.print("[dim]Checking stored API key...[/dim]")
         check = await self._check_api_key_state(existing_creds["api_key"], verbose=True)
         user_info = check.metadata
+        _raise_if_refused(check)
 
         if check.state is KeyCheckState.VALID and user_info is not None:
             console.print("[green]✅ Already authenticated with valid API key[/green]")
@@ -1486,6 +1494,7 @@ class TraigentAuthCLI:
         console.print("[dim]Found TRAIGENT_API_KEY in environment, validating...[/dim]")
         check = await self._check_api_key_state(env_api_key, verbose=True)
         user_info = check.metadata
+        _raise_if_refused(check)
 
         if check.state is KeyCheckState.VALID and user_info is not None:
             console.print(
@@ -1624,11 +1633,16 @@ class TraigentAuthCLI:
         console.print("\n[bold blue]🔐 Traigent Authentication[/bold blue]")
         console.print(f"Authenticating with: [cyan]{self.backend_url}[/cyan]\n")
 
-        # Check existing authentication methods
-        if await self._check_stored_api_key():
-            return True
-        if await self._check_env_api_key():
-            return True
+        # Check existing authentication methods. A refused redirect is terminal:
+        # no password login, no key creation, no credential write.
+        try:
+            if await self._check_stored_api_key():
+                return True
+            if await self._check_env_api_key():
+                return True
+        except AuthenticationError as e:
+            console.print(f"\n[red]❌ Authentication failed: {e}[/red]")
+            return False
 
         # Get user credentials
         creds = self._get_user_credentials(email, non_interactive)

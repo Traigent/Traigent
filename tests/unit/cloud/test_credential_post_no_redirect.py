@@ -466,6 +466,51 @@ async def test_credential_post_redirect_is_refused_before_any_body_read(
         origin.close()
 
 
+# --- API-key validation, requests fallback (aiohttp unavailable) -----------------
+
+_REQUESTS_FALLBACK_CASES = [
+    ("302-location", 302, True, "complete"),
+    ("302-no-location", 302, False, "complete"),
+    ("307-location", 307, True, "complete"),
+    ("302-truncated-body", 302, True, "truncated"),
+    ("302-oversized-body", 302, True, "oversized"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "with_location", "body"),
+    [c[1:] for c in _REQUESTS_FALLBACK_CASES],
+    ids=[c[0] for c in _REQUESTS_FALLBACK_CASES],
+)
+async def test_api_key_validation_requests_fallback_refuses_redirect(
+    status, with_location, body, target, writes, monkeypatch, tmp_path
+):
+    def respond(_path: str) -> tuple[int, dict[str, str], bytes]:
+        headers = {"X-Body-Mode": body if body != "oversized" else "complete"}
+        if with_location:
+            headers["Location"] = f"{target.url}/stolen"
+        payload = (
+            SERVER_TEXT.encode() * 200_000
+            if body == "oversized"
+            else SERVER_TEXT.encode()
+        )
+        return status, headers, payload
+
+    origin = _Loopback(respond)
+    try:
+        monkeypatch.setattr("traigent.cloud.auth.AIOHTTP_AVAILABLE", False)
+        outcome = await _api_key(origin.url, monkeypatch, tmp_path, writes)
+        assert len(origin.hits) == 1 and origin.hits[0].endswith("/keys/validate")
+        assert target.hits == []
+        assert outcome.text.endswith(REDIRECT_REFUSED_TEXT), outcome.text
+        assert SERVER_TEXT not in outcome.text and origin.url not in outcome.text
+        assert outcome.unchanged
+        writes.assert_none()
+    finally:
+        origin.close()
+
+
 # --- the shared helpers themselves: exception carries no server text ----------------
 
 
@@ -605,7 +650,7 @@ CLI_SCENARIOS = [
     CliScenario(
         "cli-login-env-key-check",
         ("login", "--non-interactive"),
-        ("/keys/validate", "/auth/login"),
+        ("/keys/validate",),  # terminal: no password login after the refusal
         env_api_key=True,
     ),
     CliScenario(
