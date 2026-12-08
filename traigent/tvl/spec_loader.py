@@ -248,6 +248,11 @@ _KNOWN_TVL_SECTIONS = frozenset(
         "policies",  # TVL 1.1 (RFC 0001): operational policy declarations
         "datasets",  # Dataset references for evaluation
         "evaluators",  # Evaluator definitions
+        "composites",  # TVL 1.2+: composite declarations (read, not acted on)
+        "requirements",  # TVL 1.3+: runtime requirements (read, not acted on)
+        "monitors",  # TVL 1.3+: monitors (read, not acted on)
+        "responses",  # TVL 1.3+: responses (read, not acted on)
+        "realizations",  # TVL 1.8: realizations (read, not acted on)
         # Extension/metadata sections tolerated by existing SDK TVL fixtures.
         "spec",
         "units",
@@ -290,6 +295,11 @@ _SECTION_TYPES: dict[str, type | tuple[type, ...]] = {
     "optimization": dict,
     "cvars": list,
     "policies": list,
+    "composites": list,
+    "requirements": list,
+    "monitors": list,
+    "responses": list,
+    "realizations": list,
 }
 
 
