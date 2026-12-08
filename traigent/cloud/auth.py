@@ -1901,7 +1901,7 @@ class AuthManager:
         self, response: Any, url: str, headers: dict[str, str]
     ) -> str | None:
         """Interpret a non-3xx key-validation answer (a 3xx is refused earlier)."""
-        logger.debug(
+        logger.debug(  # no-echo-ok: backend endpoint URL and status code, no credential
             "auth.api_key.validate_response method=POST url=%s status=%s",
             url,
             response.status,

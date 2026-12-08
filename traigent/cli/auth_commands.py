@@ -170,12 +170,12 @@ async def _post_credential(
             **kwargs,
         )
     except CredentialRedirectRefused:
-        raise AuthenticationError(REDIRECT_REFUSED_TEXT) from None
+        raise AuthenticationError("Backend redirect refused") from None
 
 
 def _raise_if_refused(check: KeyCheckResult) -> None:
     if check.state is KeyCheckState.REFUSED:
-        raise AuthenticationError(REDIRECT_REFUSED_TEXT)
+        raise AuthenticationError("Backend redirect refused")
 
 
 async def _read_status_headers_text(response: Any) -> tuple[int, Any, str]:
@@ -1331,7 +1331,7 @@ class TraigentAuthCLI:
                 }
                 console.print(f"[red]Headers: {safe_headers}[/red]")
                 console.print("[red]Body: <suppressed>[/red]")
-                raise AuthenticationError(
+                raise AuthenticationError(  # no-echo-ok: integer HTTP status code, no response content
                     f"Authentication failed (HTTP {status})"
                 ) from None
 
@@ -1350,7 +1350,7 @@ class TraigentAuthCLI:
                 error_msg = login_data.get("error", "Unknown error")
                 console.print(f"[red]Error: {error_msg}[/red]")
                 raise InvalidCredentialsError(
-                    f"Authentication failed: {error_msg}"
+                    "Authentication failed: invalid credentials"
                 ) from None
 
             token_data = login_data.get("data", {})

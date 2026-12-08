@@ -382,8 +382,8 @@ class PasswordAuthHandler:
         if access_token and "." in access_token:
             try:
                 expires_in = PasswordAuthHandler._jwt_expiry(access_token, expires_in)
-            except Exception as exc:
-                logger.debug(f"Failed to parse JWT expiry: {exc}")
+            except Exception:
+                logger.debug("Failed to parse JWT expiry")
 
         token_data["expires_in"] = expires_in
         return cast(dict[str, Any], token_data)

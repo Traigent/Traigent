@@ -801,7 +801,9 @@ def _parse_url_fixed_error(
         if check_port:
             parsed.port  # noqa: B018 - may raise for a non-numeric port
     except ValueError:
-        raise ValueError(f"{purpose} base URL could not be parsed") from None
+        raise ValueError(  # no-echo-ok: purpose is a fixed internal label
+            f"{purpose} base URL could not be parsed"
+        ) from None
     return parsed
 
 
