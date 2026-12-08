@@ -1147,8 +1147,9 @@ class SyncManager:
                 sync_result["status"] = "error"
                 safe_text = _safe_error_text(e, (self.api_key,))
                 sync_result["errors"].append(f"Sync failed: {safe_text}")
-                logger.error(  # no-echo-ok: scrubbed text, no traceback
-                    f"Failed to sync session {session_id}: {type(e).__name__}: {safe_text}"
+                logger.exception(  # no-echo-ok: scrubbed text, traceback suppressed
+                    f"Failed to sync session {session_id}: {type(e).__name__}: {safe_text}",
+                    exc_info=False,
                 )
 
             # Record the outcome on EVERY non-trivial exit (success, partial, or

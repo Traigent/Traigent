@@ -18,7 +18,13 @@ _TRAIGENT_KEY_PATTERN = re.compile(r"(?:uk|tg|tk|sk|ak)_[A-Za-z0-9._-]{16,}")
 # bare ``//``, then ``userinfo@``. The WHOLE token, scheme included, is replaced:
 # a user name that a parser re-serialised as a "scheme" is not kept, and quotes or
 # slashes inside userinfo are redacted too.
-_USERINFO_PATTERN = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:/*|//)?[^\s@]+@")
+#
+# Linear-time form. The old pattern was ``(?:[A-Za-z][A-Za-z0-9+.\-]*:/*|//)?[^\s@]+@``;
+# every prefix character is also in ``[^\s@]``, so it always matched exactly "the run of
+# non-space, non-@ characters that ends at an @", starting at the run's first
+# character. ``(?<![^\s@])`` anchors the start at a run boundary, so a long run with no
+# ``@`` is scanned once instead of once per start position.
+_USERINFO_PATTERN = re.compile(r"(?<![^\s@])[^\s@]+@")
 
 
 def scrub_credentials(text: str, known: Iterable[str | None] = ()) -> str:
