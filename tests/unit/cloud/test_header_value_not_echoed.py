@@ -6,8 +6,12 @@ SDK must surface a fixed message that names only the header.
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import logging
+import traceback
+import urllib.error
 from unittest.mock import patch
 
 import pytest
@@ -20,7 +24,11 @@ from traigent.cloud.benchmark_client import (
     BenchmarkClient,
     BenchmarkClientConfig,
 )
-from traigent.utils.exceptions import ClientError
+from traigent.utils.exceptions import (
+    AuthenticationError,
+    ClientError,
+    TraigentConnectionError,
+)
 
 pytestmark = pytest.mark.backend_online
 
@@ -108,8 +116,9 @@ def test_benchmark_non_latin1_header_is_not_echoed(monkeypatch):
     assert context_detached, "__context__ not detached"
 
 
-def test_benchmark_plain_value_error_from_the_opener_propagates(monkeypatch):
-    """Only http.client's header-value rejection is rewritten; other errors are not."""
+def test_benchmark_plain_value_error_from_the_opener_keeps_its_text(monkeypatch):
+    """Only http.client's header-value rejection becomes a ClientError; other
+    errors stay ValueError with their text, detached from the original."""
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
     err = ValueError("something else went wrong")
     with (
@@ -118,8 +127,10 @@ def test_benchmark_plain_value_error_from_the_opener_propagates(monkeypatch):
     ):
         _generate(_client("k"))
 
-    assert not isinstance(info.value, ClientError)
-    assert info.value is err
+    not_client_error = not isinstance(info.value, ClientError)
+    assert not_client_error, "plain ValueError was rewritten to ClientError"
+    same_text = str(info.value) == "something else went wrong"
+    assert same_text, "diagnostic text was altered"
 
 
 def test_benchmark_malformed_proxy_url_keeps_its_own_diagnostic(monkeypatch):
@@ -168,17 +179,11 @@ def test_benchmark_malformed_json_response_is_not_swallowed(monkeypatch):
     ):
         _generate(_client("k"))
 
-    assert not isinstance(info.value, ClientError)
-    expected = _json_diagnostic("{not json")
-    seen = []
-    link = info.value
-    while link is not None and len(seen) < 10:
-        seen.append(link)
-        link = link.__cause__
-    parser_msgs = [e.msg for e in seen if isinstance(e, json.JSONDecodeError)]
-    has_parser_error = bool(parser_msgs)
-    assert has_parser_error, "parser JSONDecodeError not in the exception chain"
-    msg_kept = parser_msgs[0] == expected
+    not_client_error = not isinstance(info.value, ClientError)
+    assert not_client_error, "JSON error was rewritten to ClientError"
+    is_decode_error = isinstance(info.value, json.JSONDecodeError)
+    assert is_decode_error, "top-level error is not a JSONDecodeError"
+    msg_kept = info.value.msg == _json_diagnostic("{not json")
     assert msg_kept, "parser diagnostic message was altered"
 
 
@@ -430,3 +435,274 @@ def test_sync_request_side_invalid_header_from_real_requests_is_fixed_text(
     assert not found, "header value present in error text"
     has_fixed = _INVALID_PROJECT_HEADER_TEXT in text
     assert has_fixed, "fixed message missing"
+
+
+# --- #3328: every benchmark transport/parse failure is detached and credential-free ---
+
+CANARY = "LEAKCANARY-BODY"
+PROXY_USER = "LEAKUSER"
+PROXY_PASS = "LEAKPASS0"  # pragma: allowlist secret
+PROXY_CREDS = (PROXY_USER, PROXY_PASS)
+
+
+def _assert_clean(exc: BaseException, canaries: tuple[str, ...]) -> None:
+    """Both chain links are None and no canary is in the exception or its traceback."""
+    cause_none = exc.__cause__ is None
+    context_none = exc.__context__ is None
+    assert cause_none, "__cause__ not detached"
+    assert context_none, "__context__ not detached"
+    rendered = "".join(traceback.format_exception(exc))
+    leaked = any(canary in rendered or canary in str(exc) for canary in canaries)
+    assert not leaked, "a canary is present in the exception or its traceback"
+
+
+def _run_with_opener(monkeypatch, opener, api_key: str = "k") -> BaseException:
+    monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    with patch.object(bc_module, "open_no_redirect", opener):
+        return _raised(lambda: _generate(_client(api_key)))
+
+
+def _http_error(code: int, fp) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        "http://127.0.0.1:1/x", code, "msg " + CANARY, None, fp
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"), [(401, AuthenticationError), (500, ClientError)]
+)
+def test_benchmark_http_error_is_detached_and_body_not_echoed(
+    monkeypatch, code, expected
+):
+    def opener(*_a, **_k):
+        raise _http_error(code, io.BytesIO(("body " + CANARY).encode()))
+
+    exc = _run_with_opener(monkeypatch, opener)
+
+    right_type = type(exc) is expected
+    assert right_type, "wrong exception type for HTTP status"
+    _assert_clean(exc, (CANARY,))
+
+
+class _FailingFp:
+    def read(self, *_a):
+        raise http.client.IncompleteRead(CANARY.encode(), 10)
+
+    def close(self):
+        return None
+
+
+def test_benchmark_http_error_body_read_failure_is_detached(monkeypatch):
+    def opener(*_a, **_k):
+        raise _http_error(500, _FailingFp())
+
+    exc = _run_with_opener(monkeypatch, opener)
+
+    is_client_error = isinstance(exc, ClientError)
+    assert is_client_error, "a failing body read escaped as a raw error"
+    _assert_clean(exc, (CANARY,))
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        f"http://{PROXY_USER}:{PROXY_PASS}@proxy.example.test:3128",
+        f"http:/{PROXY_USER}:{PROXY_PASS}@proxy.example.test:3128",
+        f"HTTPS://{PROXY_USER}:{PROXY_PASS}@proxy.example.test:3128",
+    ],
+    ids=["http", "http-one-slash", "upper-https"],
+)
+def test_benchmark_url_error_scrubs_proxy_userinfo(monkeypatch, proxy):
+    def opener(*_a, **_k):
+        raise urllib.error.URLError(f"Tunnel connection failed via {proxy} {CANARY}")
+
+    exc = _run_with_opener(monkeypatch, opener)
+
+    is_conn_error = isinstance(exc, TraigentConnectionError)
+    assert is_conn_error, "expected TraigentConnectionError"
+    _assert_clean(exc, PROXY_CREDS)
+    keeps_diagnostic = "Tunnel connection failed" in str(exc)
+    assert keeps_diagnostic, "useful diagnostic text was dropped"
+
+
+def test_benchmark_url_error_scrubs_the_configured_api_key(monkeypatch):
+    key = "LEAKKEY-configured-0123456789"  # pragma: allowlist secret
+
+    def opener(*_a, **_k):
+        raise urllib.error.URLError(f"refused for {key}")
+
+    exc = _run_with_opener(monkeypatch, opener, api_key=key)
+
+    _assert_clean(exc, (key,))
+
+
+def test_benchmark_non_header_value_error_scrubs_proxy_credentials(monkeypatch):
+    def opener(*_a, **_k):
+        try:
+            raise OSError("inner " + CANARY)
+        except OSError as inner:
+            raise ValueError(
+                f"proxy URL with no authority: http:/{PROXY_USER}:{PROXY_PASS}@"
+            ) from inner
+
+    exc = _run_with_opener(monkeypatch, opener)
+
+    is_value_error = isinstance(exc, ValueError) and not isinstance(exc, ClientError)
+    assert is_value_error, "expected a plain ValueError"
+    keeps_diagnostic = "proxy URL with no authority" in str(exc)
+    assert keeps_diagnostic, "parser diagnostic was dropped"
+    _assert_clean(exc, (*PROXY_CREDS, CANARY))
+
+
+def test_benchmark_header_value_rejection_is_detached(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    exc = _raised(lambda: _generate(_client(SECRET + "\nX: 1")))
+
+    _assert_clean(exc, (SECRET,))
+
+
+def test_benchmark_incomplete_read_on_success_response_is_detached(monkeypatch):
+    class _Resp:
+        def read(self):
+            raise http.client.IncompleteRead(("partial " + CANARY).encode(), 99)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    exc = _run_with_opener(monkeypatch, lambda *_a, **_k: _Resp())
+
+    is_client_error = isinstance(exc, ClientError)
+    assert is_client_error, "expected ClientError"
+    _assert_clean(exc, (CANARY, "partial"))
+
+
+def test_benchmark_malformed_json_is_detached_and_body_masked(monkeypatch):
+    body = f"line one {CANARY}\n{{bad {CANARY}\nthird {CANARY}"
+
+    class _Resp:
+        def read(self):
+            return body.encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    exc = _run_with_opener(monkeypatch, lambda *_a, **_k: _Resp())
+    try:
+        json.loads(body)
+    except json.JSONDecodeError as own:
+        expected = own
+    else:
+        pytest.fail("fixture body unexpectedly parsed")
+
+    top_level = type(exc) is json.JSONDecodeError
+    assert top_level, "top-level type is not JSONDecodeError"
+    same_coordinates = (exc.msg, exc.pos, exc.lineno, exc.colno) == (
+        expected.msg,
+        expected.pos,
+        expected.lineno,
+        expected.colno,
+    )
+    assert same_coordinates, "parser coordinates differ from json.loads"
+    mask = "".join(ch if ch == "\n" else " " for ch in body)
+    exact_mask = exc.doc == mask
+    assert exact_mask, "doc is not the exact space/newline mask"
+    blank = exc.doc.strip() == ""
+    assert blank, "doc carries content"
+    _assert_clean(exc, (CANARY,))
+
+
+# --- sync_manager and auth: credentials scrubbed ------------------------------
+
+
+def test_sync_safe_error_text_scrubs_proxy_userinfo_and_known_key():
+    from traigent.cloud.sync_manager import _safe_error_text
+
+    key = "LEAKKEY-configured-0123456789"  # pragma: allowlist secret
+    exc = requests.exceptions.ProxyError(
+        f"bad proxy http:/{PROXY_USER}:{PROXY_PASS}@h:3128 key {key}"
+    )
+
+    text = _safe_error_text(exc, (key,))
+
+    leaked = any(c in text for c in (*PROXY_CREDS, key))
+    assert not leaked, "credential present in sync error text"
+    keeps = "bad proxy" in text
+    assert keeps, "diagnostic dropped"
+
+
+def test_sync_scheme_less_proxy_with_invalid_port_has_no_credentials(monkeypatch):
+    from traigent.cloud.sync_manager import SyncManager
+    from traigent.config.types import TraigentConfig
+
+    monkeypatch.setenv(
+        "HTTP_PROXY", f"{PROXY_USER}:{PROXY_PASS}@proxy.example.test:badport"
+    )
+    monkeypatch.setenv(
+        "HTTPS_PROXY", f"{PROXY_USER}:{PROXY_PASS}@proxy.example.test:badport"
+    )
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    manager = SyncManager(config=TraigentConfig(), api_key="k")
+    manager.base_url = "http://backend.example.test"
+    session = requests.Session()
+    session.trust_env = True
+    manager._session = session
+
+    result = manager._sync_next_trial("sess-1")
+
+    text = str(result.get("error"))
+    leaked = PROXY_USER in text or PROXY_PASS in text
+    assert not leaked, "proxy credentials present in sync result text"
+    failed = result.get("success") is False
+    assert failed, "sync did not fail as the fixture intends"
+
+
+class _Resp401:
+    status_code = 401
+    headers: dict = {}
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+async def test_auth_401_body_echoing_tk_key_is_not_in_result_or_logs(caplog):
+    from traigent.cloud.auth import AuthCredentials, AuthMode
+
+    key = "tk_" + "a1b2c3d4e5" * 4 + "xyz"  # 46 chars  # pragma: allowlist secret
+    assert len(key) == 46
+    manager = _public_auth_manager()
+    body = json.dumps({"error": f"invalid API key {key} rejected"})
+
+    with (
+        patch("traigent.cloud.auth.AIOHTTP_AVAILABLE", False),
+        patch("requests.post", return_value=_Resp401(body)),
+        caplog.at_level(logging.DEBUG, logger="traigent.cloud.auth"),
+    ):
+        result = await manager._authenticate_api_key(
+            AuthCredentials(mode=AuthMode.API_KEY, api_key=key)
+        )
+
+    assert result.success is False
+    ran_401_path = "invalid API key" in str(result.error_message) and "HTTP 401" in str(
+        result.error_message
+    )
+    assert ran_401_path, "the 401 validation path did not run"
+    in_result = key in str(result.error_message)
+    assert not in_result, "key present in AuthResult.error_message"
+    failed_records = [
+        r for r in caplog.records if r.getMessage() == "auth.api_key.validate_failed"
+    ]
+    has_failed_record = bool(failed_records)
+    assert has_failed_record, "validate_failed warning was not logged"
+    in_logs = any(
+        key in r.getMessage() or key in str(getattr(r, "reason", ""))
+        for r in caplog.records
+    )
+    assert not in_logs, "key present in a log message or reason"

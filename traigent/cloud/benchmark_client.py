@@ -14,6 +14,7 @@ from urllib import error, request
 from urllib.parse import quote
 
 from traigent.cloud._detached_raise import raise_detached
+from traigent.cloud._safe_text import scrub_credentials
 from traigent.cloud.url_security import (
     open_no_redirect,
     validate_cloud_base_url,
@@ -34,6 +35,8 @@ _INVALID_HEADER_TEXT = (
     f"A configured request header value (X-API-Key or {TENANT_HEADER_NAME}) "
     "contains characters not allowed in an HTTP header"
 )
+
+_INCOMPLETE_READ_TEXT = "Benchmark response ended before the full body was received"
 
 
 def _is_header_value_rejection(exc: BaseException) -> bool:
@@ -211,22 +214,41 @@ class BenchmarkClient:
                 parsed = json.loads(body) if body else {}
                 return parsed
         except error.HTTPError as e:
-            body = e.read().decode("utf-8", errors="replace") if e.fp else ""
-            summary = safe_http_error_summary(e.code, body)
+            # Reading the error body can itself fail (a truncated body, a reset); that
+            # failure is never allowed to chain the transport error.
+            try:
+                err_body = e.read().decode("utf-8", errors="replace") if e.fp else ""
+            except Exception:  # noqa: BLE001 - body is optional diagnostics
+                err_body = ""
+            summary = safe_http_error_summary(e.code, err_body)
             if e.code == 401:
-                raise AuthenticationError(f"Authentication failed ({summary})") from e
-            raise ClientError(f"Benchmark generation failed ({summary})") from e
+                raise_detached(
+                    AuthenticationError(f"Authentication failed ({summary})")
+                )
+            raise_detached(ClientError(f"Benchmark generation failed ({summary})"))
         except error.URLError as e:
-            raise TraigentConnectionError(
-                f"Cannot reach backend at {self.config.backend_origin}: {e.reason}"
-            ) from e
+            reason = scrub_credentials(str(e.reason), (self.config.api_key,))
+            raise_detached(
+                TraigentConnectionError(
+                    f"Cannot reach backend at {self.config.backend_origin}: {reason}"
+                )
+            )
+        except http.client.IncompleteRead:
+            # The partial body is response content; keep it out of the error.
+            raise_detached(ClientError(_INCOMPLETE_READ_TEXT))
+        except json.JSONDecodeError as e:
+            # Keep the parser's own coordinates; blank every non-newline character
+            # of the document so the response body is not echoed.
+            masked = "".join(ch if ch == "\n" else " " for ch in e.doc)
+            raise_detached(json.JSONDecodeError(e.msg, masked, e.pos))
         except (UnicodeEncodeError, ValueError) as e:
-            if not _is_header_value_rejection(e):
-                raise
-            # http.client rejects a header value (non-Latin-1 or control characters)
-            # and quotes it in its message; the values here are the API key and tenant
-            # id, so name only the headers, never the text, and leave no chain.
-            raise_detached(ClientError(_INVALID_HEADER_TEXT))
+            if _is_header_value_rejection(e):
+                # http.client rejects a header value (non-Latin-1 or control
+                # characters) and quotes it in its message; name only the headers.
+                raise_detached(ClientError(_INVALID_HEADER_TEXT))
+            raise_detached(
+                ValueError(scrub_credentials(str(e), (self.config.api_key,)))
+            )
 
     @staticmethod
     def _response_to_dataset(response: dict[str, Any], description: str) -> Dataset:

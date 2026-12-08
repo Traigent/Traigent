@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
+from traigent.cloud._safe_text import scrub_credentials
 from traigent.cloud.api_key_manager import APIKeyManager
 from traigent.cloud.credential_resolver import CredentialResolver
 from traigent.cloud.password_auth_handler import PasswordAuthHandler
@@ -62,7 +63,6 @@ MIN_TOKEN_LENGTH = 20  # Minimum acceptable token length
 API_KEY_TOKEN_TTL = 31536000  # 365 days
 SAFE_CREDENTIAL_METADATA_KEYS = {"mode", "auth_source", "expires_at", "scopes"}
 _VALIDATION_BODY_EXCERPT_CHARS = 200
-_TRAIGENT_KEY_PATTERN = re.compile(r"\b(?:uk|tg)_[A-Za-z0-9._-]{16,}\b")
 
 
 class _BackendKeyValidationFailure(str):
@@ -87,7 +87,7 @@ def _redact_validation_text(value: str | None) -> str | None:
     redacted = redact_sensitive_data(value)
     if not isinstance(redacted, str):
         redacted = str(redacted)
-    return _TRAIGENT_KEY_PATTERN.sub("[REDACTED:api_key]", redacted)
+    return scrub_credentials(redacted)
 
 
 def _validation_body_excerpt(raw_body: str | None) -> str | None:
