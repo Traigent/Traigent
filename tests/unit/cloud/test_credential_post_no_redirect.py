@@ -763,6 +763,10 @@ def test_cli_credential_post_redirect_is_refused_before_any_body_read(
 def _cli_env(monkeypatch, tmp_path, auth_commands) -> Path:
     config_dir = tmp_path / "traigent-config"
     monkeypatch.setattr(auth_commands, "TRAIGENT_CONFIG_DIR", config_dir)
+    # Import-time constant: HOME changes after import do not reach it.
+    monkeypatch.setattr(
+        auth_commands, "CREDENTIALS_FILE", config_dir / "credentials.json"
+    )
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv(
         "TRAIGENT_MASTER_PASSWORD", "master-password-for-test"
@@ -806,6 +810,7 @@ def test_cli_login_200_failure_prints_no_server_error_text(monkeypatch, tmp_path
     assert len(origin.hits) == 1 and origin.hits[0].endswith("/auth/login")
     assert canary not in _everything_printed(result)
     assert SECRET not in _everything_printed(result)
+    assert "login rejected by the backend" in result.output
 
 
 def test_cli_login_non_200_prints_status_only_no_header_value(monkeypatch, tmp_path):
@@ -824,6 +829,79 @@ def test_cli_login_non_200_prints_status_only_no_header_value(monkeypatch, tmp_p
     for value in canaries.values():
         assert value not in printed
     assert "Headers" not in result.output
+
+
+def test_cli_login_undecodable_error_body_does_not_raise(monkeypatch, tmp_path):
+    result, origin = _cli_login_against(
+        monkeypatch,
+        tmp_path,
+        lambda _p: (
+            401,
+            {"Content-Type": "application/json; charset=utf-8"},
+            b'{"error": "bad \xff\xfe byte"}',
+        ),
+    )
+    assert result.exit_code != 0, result.output
+    assert len(origin.hits) == 1 and origin.hits[0].endswith("/auth/login")
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert not isinstance(result.exception, UnicodeDecodeError)
+    assert "UnicodeDecodeError" not in _everything_printed(result)
+    assert "Traceback" not in result.output
+    assert "bad" not in result.output
+
+
+def test_cli_login_connection_error_prints_no_transport_derived_text(
+    monkeypatch, tmp_path
+):
+    import socket
+
+    from click.testing import CliRunner
+
+    from traigent.cli import auth_commands
+
+    canary = "ReqIdCanary4412"
+    _cli_env(monkeypatch, tmp_path, auth_commands)
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    srv.settimeout(0.2)
+    stop = threading.Event()
+
+    def serve() -> None:
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                continue
+            try:
+                conn.settimeout(2)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                conn.sendall(f"HTTP/1.1 4O1 {canary}\r\n\r\n".encode())
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{srv.getsockname()[1]}"
+    monkeypatch.setenv("TRAIGENT_BACKEND_URL", url)
+    monkeypatch.setenv("TRAIGENT_API_URL", url)
+    try:
+        result = CliRunner().invoke(auth_commands.auth, ["login", "--non-interactive"])
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        srv.close()
+    assert result.exit_code != 0, result.output
+    assert "Connection error (" in result.output
+    assert canary not in _everything_printed(result)
+    assert SECRET not in _everything_printed(result)
 
 
 # --- stored-key refusal is terminal ----------------------------------------------------

@@ -179,7 +179,13 @@ def _raise_if_refused(check: KeyCheckResult) -> None:
 
 
 async def _read_status_headers_text(response: Any) -> tuple[int, Any, str]:
-    return response.status, response.headers, await response.text()
+    # An undecodable body must not raise (the exception text would carry server
+    # bytes); it is never printed on non-200, so an empty text is enough.
+    try:
+        text = await response.text()
+    except UnicodeDecodeError:
+        text = ""
+    return response.status, response.headers, text
 
 
 def _format_backend_error_message(
@@ -774,7 +780,7 @@ class TraigentAuthCLI:
         except (TimeoutError, aiohttp.ClientError) as e:
             logger.debug(f"API key validation failed: {e}")
             if verbose:
-                console.print(f"[dim]Connection error: {e}[/dim]")
+                console.print(f"[dim]Connection error ({type(e).__name__})[/dim]")
             reason = "timeout" if isinstance(e, TimeoutError) else "network error"
             return KeyCheckResult(KeyCheckState.INDETERMINATE, reason=reason)
 
@@ -1196,7 +1202,7 @@ class TraigentAuthCLI:
             return False
         except NETWORK_ERRORS as exc:
             error_type = type(exc).__name__
-            console.print(f"[red]❌ Connection error ({error_type}): {exc}[/red]")
+            console.print(f"[red]❌ Connection error ({error_type})[/red]")
             console.print(MSG_CHECK_NETWORK)
             return False
 
@@ -1684,7 +1690,7 @@ class TraigentAuthCLI:
         except NETWORK_ERRORS as e:
             self._record_password_login_failure()
             error_type = type(e).__name__
-            console.print(f"\n[red]❌ Connection error ({error_type}): {e}[/red]")
+            console.print(f"\n[red]❌ Connection error ({error_type})[/red]")
             console.print("\nCould not connect to the authentication server.")
             console.print(MSG_CHECK_NETWORK)
             return False
@@ -2003,7 +2009,7 @@ class TraigentAuthCLI:
             return False
         except NETWORK_ERRORS as e:
             error_type = type(e).__name__
-            console.print(f"[red]❌ Refresh failed ({error_type}): {e}[/red]")
+            console.print(f"[red]❌ Refresh failed ({error_type})[/red]")
             console.print(MSG_RUN_LOGIN_AGAIN)
             return False
 
