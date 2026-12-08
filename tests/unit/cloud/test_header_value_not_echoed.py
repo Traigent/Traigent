@@ -760,6 +760,11 @@ class _Resp401:
 
     def __init__(self, text: str) -> None:
         self.text = text
+        # The credential-post helper reads the body fully before returning.
+        self.content = text.encode()
+
+    def close(self) -> None:
+        return None
 
 
 async def test_auth_401_body_echoing_tk_key_is_not_in_result_or_logs(caplog):

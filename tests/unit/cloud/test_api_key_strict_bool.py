@@ -149,6 +149,10 @@ class _RequestsResponse:
         self._body = body
         self.headers = headers or {}
         self.text = body.decode("utf-8")
+        self.content = body
+
+    def close(self) -> None:
+        pass
 
     def json(self):
         return json.loads(self._body.decode("utf-8"))

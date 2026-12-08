@@ -901,7 +901,12 @@ async def test_key_validator_requests_fallback(monkeypatch, flag):
     monkeypatch.setattr(auth, "validate_cloud_base_url_async", validate)
     monkeypatch.setattr(auth, "preflight_requests", before_post)
     post = Mock(
-        return_value=SimpleNamespace(status_code=200, json=lambda: {"valid": True})
+        return_value=SimpleNamespace(
+            status_code=200,
+            content=b"",
+            close=lambda: None,
+            json=lambda: {"valid": True},
+        )
     )
     monkeypatch.setattr(requests, "post", post)
     result = await manager._validate_api_key_with_backend(HEADERS["X-API-Key"])
@@ -1534,7 +1539,11 @@ def _api_key_manager(monkeypatch, flag, point, *, aiohttp_available):
         )
         post = Mock(
             return_value=SimpleNamespace(
-                status_code=200, headers={}, json=lambda: {"valid": True}
+                status_code=200,
+                headers={},
+                content=b"",
+                close=lambda: None,
+                json=lambda: {"valid": True},
             )
         )
         monkeypatch.setattr(requests, "post", post)
@@ -2615,21 +2624,13 @@ _EXISTING_HANDOFFS = {
     "certification/bind.py": "_post/request check_g1_readiness/request",
     "certification/client_keys.py": "enroll_client_key/request",
     "certification/transport.py": "request/request",
-    "cli/auth_commands.py": (
-        "_authenticate_with_backend/post _authenticate_with_backend/post "
-        "_check_api_key/post _check_api_key_state/post _poll_device_token_once/post "
-        "_start_device_authorization/post"
-    ),
     "cli/local_commands.py": "_sync_all_sessions/get",
+    "cloud/_credential_post.py": "post_no_redirect_async/post post_no_redirect_sync/post",
     "cloud/analytics_client.py": "_get_json/get _post_json/post compare_runs/post",
     "cloud/api_operations.py": (
         "_post_session_creation/post _send_config_run_measures/put "
         "create_traigent_session_via_api/get report_intermediate_progress/post "
         "update_config_run_status/put update_experiment_run_status_on_completion/put"
-    ),
-    "cloud/auth.py": (
-        "_oauth2_client_credentials_flow/post _validate_api_key_with_backend/post "
-        "_validate_api_key_with_backend_sync/post"
     ),
     "cloud/backend_bridges.py": (
         "get_all_trial_mappings/get get_session_mapping/get "
@@ -2663,7 +2664,6 @@ _EXISTING_HANDOFFS = {
         "_submit_batch/post _submit_single/post get_next_configuration/get "
         "get_session_status/get"
     ),
-    "cloud/password_auth_handler.py": "perform_login/post",
     "cloud/privacy_operations.py": (
         "get_next_privacy_trial/get submit_privacy_trial_results/get"
     ),
@@ -2682,11 +2682,8 @@ _EXISTING_HANDOFFS = {
     "cloud/sync_manager.py": (
         "_session_identity/get _session_identity/get _session_identity/get "
         "_session_labels/get _session_labels/get _sync_create_session/get "
-        "_sync_create_session/post _sync_finalize_session/post _sync_next_trial/post "
-        "_sync_session_results/post convert_session_to_traigent_format/get "
-        "convert_session_to_traigent_format/get"
+        "convert_session_to_traigent_format/get convert_session_to_traigent_format/get"
     ),
-    "cloud/token_manager.py": "perform_refresh/post perform_refresh/post",
     "cloud/trial_operations.py": (
         "register_trial_start/post request_trial_slot/post resolve_privacy_enabled/get "
         "resolve_privacy_enabled/get submit_summary_stats/post "

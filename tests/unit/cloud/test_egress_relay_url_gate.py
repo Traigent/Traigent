@@ -390,10 +390,12 @@ def test_relay_exception_keeps_whitespace_and_traversal_guards(
             validator(f"{_V4}{suffix}")
 
 
-@pytest.mark.parametrize("suffix", ["/%2e%2e/x", "/a b", "/a\\b", "/a\tb"])
+@pytest.mark.parametrize("suffix", ["/a b", "/a\\b", "/a\tb"])
 def test_always_blocked_https_with_these_paths_is_unchanged(suffix: str) -> None:
     # Characterized on 432cf89cc: https URLs with these paths were accepted by
     # validate_always_blocked_cloud_url before this change, and still are.
+    # (Traversal segments are no longer in this list: the shared decoder now runs
+    # on the common path of that validator, see test_path_traversal_validators.)
     with _env(**_relay_env()):
         validate_always_blocked_cloud_url(
             f"https://127.0.0.1:{_PORT}{suffix}", resolve=False

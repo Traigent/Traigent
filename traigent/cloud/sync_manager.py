@@ -18,6 +18,10 @@ from urllib.parse import quote, urlencode
 
 import requests  # Always needed for synchronous operations
 
+from traigent.cloud._credential_post import (
+    CredentialRedirectRefused,
+    post_no_redirect_sync,
+)
 from traigent.cloud._safe_text import safe_foreign_text
 from traigent.cloud.api_operations import _typed_configuration_space
 from traigent.cloud.benchmark_client import _is_header_value_rejection
@@ -76,6 +80,11 @@ _SDK_EXAMPLE_ID_RE = re.compile(r"(?:example_([0-9]{1,9})|ex_[0-9a-f]+_([0-9]{1,
 
 _BACKEND_NAME_DISALLOWED = re.compile(r"[^a-zA-Z0-9 _-]+")
 _BACKEND_NAME_SPACES = re.compile(r"\s+")
+
+
+def _http_error_text(response: Any) -> str:
+    """Error text for a failed POST (a 3xx never reaches here: the send refuses it)."""
+    return safe_http_error_summary(int(response.status_code), response.text)
 
 
 def build_experiment_url(
@@ -1568,7 +1577,7 @@ class SyncManager:
                 session_create,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions",
                 json=session_create,
                 timeout=self._request_timeout,
@@ -1577,9 +1586,7 @@ class SyncManager:
             if response.status_code not in (200, 201):
                 return {
                     "success": False,
-                    "error": safe_http_error_summary(
-                        response.status_code, response.text
-                    ),
+                    "error": _http_error_text(response),
                 }
             payload = self._response_json(response)
             if not isinstance(payload, Mapping):
@@ -1676,7 +1683,7 @@ class SyncManager:
         """
         self._raise_if_backend_egress_disabled("sync next trial")
         try:
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/next-trial",
                 json=oo_egress.project_for_send(
                     oo_egress.PHASE_NEXT_TRIAL,
@@ -1692,7 +1699,7 @@ class SyncManager:
         if response.status_code not in (200, 201):
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _http_error_text(response),
             }
         payload = self._response_json(response)
         if not isinstance(payload, Mapping):
@@ -1774,7 +1781,7 @@ class SyncManager:
                     explicit=self._optimization_only_policy(),
                     session_id=session_id,
                 )
-                response = self._session.post(
+                response = self._post_no_redirect(
                     f"{self.base_url}/sessions/{session_id}/results",
                     json=result_payload,
                     timeout=self._request_timeout,
@@ -1784,6 +1791,8 @@ class SyncManager:
                 errors.append(
                     f"trial {ordinal}: {_safe_error_text(exc, (self.api_key,))}"
                 )
+                if isinstance(exc, CredentialRedirectRefused):
+                    break  # terminal: no further sends after a refused redirect
                 continue
 
             if response.status_code in (200, 201):
@@ -1793,9 +1802,7 @@ class SyncManager:
                 )
                 continue
 
-            errors.append(
-                f"trial {ordinal}: {safe_http_error_summary(response.status_code, response.text)}"
-            )
+            errors.append(f"trial {ordinal}: {_http_error_text(response)}")
 
         return {
             "success": not errors,
@@ -1879,7 +1886,7 @@ class SyncManager:
                 finalize_body,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/finalize",
                 json=finalize_body,
                 timeout=self._request_timeout,
@@ -1889,10 +1896,25 @@ class SyncManager:
                 return {"success": True, "classification": "completed"}
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _http_error_text(response),
             }
         except Exception as e:
             return {"success": False, "error": _safe_error_text(e, (self.api_key,))}
+
+    def _post_no_redirect(self, url: str, **kwargs: Any) -> requests.Response:
+        """The single sync send point: the shared no-redirect POST (egress-guarded).
+
+        A 3xx raises ``CredentialRedirectRefused`` (fixed text) before any body
+        read; callers report it as the failure text and write nothing. The egress
+        policy guard fails closed before any send.
+        """
+        return post_no_redirect_sync(
+            self._session.post,
+            url,
+            operation="sync POST",
+            no_egress=self.no_egress,
+            **kwargs,
+        )
 
     @staticmethod
     def _response_json(response: requests.Response) -> Any:
