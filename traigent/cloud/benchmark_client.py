@@ -249,6 +249,12 @@ class BenchmarkClient:
             raise_detached(
                 ValueError(scrub_credentials(str(e), (self.config.api_key,)))
             )
+        except Exception as e:
+            # Any other failure (BadStatusLine and other HTTPException, OSError from
+            # a read): class name only, never the exception text or a chain.
+            raise_detached(
+                ClientError(f"Benchmark request failed ({type(e).__name__})")
+            )
 
     @staticmethod
     def _response_to_dataset(response: dict[str, Any], description: str) -> Dataset:

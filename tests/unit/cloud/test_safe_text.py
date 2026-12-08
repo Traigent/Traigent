@@ -20,6 +20,8 @@ PASSWORD = "LEAKPASS0"  # pragma: allowlist secret
         f"{USER}:{PASSWORD}@proxy:3128",
         f"//{USER}:{PASSWORD}@proxy:3128",
         f"proxy 'http://{USER}:{PASSWORD}@h:1' failed",
+        f"http://{USER}:pa'{PASSWORD}@proxy:3128",
+        f"http:/{USER}:pw/{PASSWORD}'@proxy",
     ],
     ids=[
         "http",
@@ -29,6 +31,8 @@ PASSWORD = "LEAKPASS0"  # pragma: allowlist secret
         "scheme-less",
         "double-slash",
         "quoted",
+        "apostrophe",
+        "slash-quote",
     ],
 )
 def test_url_userinfo_is_removed_for_any_spelling(text: str) -> None:
@@ -38,9 +42,11 @@ def test_url_userinfo_is_removed_for_any_spelling(text: str) -> None:
     assert not leaked, "userinfo survived scrubbing"
     keeps_host = "proxy" in out or "h:1" in out
     assert keeps_host, "host was removed along with userinfo"
+    leaked_fragment = "pa'" in out or "pw/" in out
+    assert not leaked_fragment, "part of the userinfo survived scrubbing"
 
 
-@pytest.mark.parametrize("prefix", ["uk_", "tg_", "tk_"])
+@pytest.mark.parametrize("prefix", ["uk_", "tg_", "tk_", "sk_", "ak_"])
 def test_key_shapes_are_removed(prefix: str) -> None:
     key = prefix + "a1b2c3d4e5f6g7h8i9"  # pragma: allowlist secret
 
@@ -64,3 +70,19 @@ def test_plain_text_is_unchanged() -> None:
 
     unchanged = scrub_credentials(text) == text
     assert unchanged, "text without credentials was altered"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "api_key_tk_a1b2c3d4e5f6g7h8i9",
+        "sk__a1b2c3d4e5f6g7h8i9",
+        "x-tg_a1b2c3d4e5f6g7h8i9",
+    ],
+    ids=["glued-after-word", "underscore-payload", "after-hyphen"],
+)
+def test_keys_glued_after_other_text_are_removed(text: str) -> None:
+    out = scrub_credentials(text)
+
+    survived = "a1b2c3d4e5f6g7h8i9" in out
+    assert not survived, "key payload survived scrubbing"

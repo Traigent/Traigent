@@ -81,17 +81,21 @@ class _BackendKeyValidationFailure(str):
         return obj
 
 
-def _redact_validation_text(value: str | None) -> str | None:
+def _redact_validation_text(
+    value: str | None, known: tuple[str | None, ...] = ()
+) -> str | None:
     if value is None:
         return None
     redacted = redact_sensitive_data(value)
     if not isinstance(redacted, str):
         redacted = str(redacted)
-    return scrub_credentials(redacted)
+    return scrub_credentials(redacted, known)
 
 
-def _validation_body_excerpt(raw_body: str | None) -> str | None:
-    redacted = _redact_validation_text(raw_body)
+def _validation_body_excerpt(
+    raw_body: str | None, known: tuple[str | None, ...] = ()
+) -> str | None:
+    redacted = _redact_validation_text(raw_body, known)
     if redacted is None:
         return None
     return redacted.replace("\r", "\\r").replace("\n", "\\n")[
@@ -1890,6 +1894,7 @@ class AuthManager:
                         raw_body=raw_body,
                         headers=response.headers,
                         url=url,
+                        api_key=api_key,
                     )
         except TimeoutError:
             return "backend validation timed out"
@@ -1953,6 +1958,7 @@ class AuthManager:
         raw_body: str | None = None,
         headers: Any | None = None,
         url: str | None = None,
+        api_key: str | None = None,
     ) -> str | None:
         if status == 200:
             if isinstance(data, dict) and data.get("valid") is True:
@@ -1977,7 +1983,7 @@ class AuthManager:
             part for part in (str(code) if code else None, message, raw_body) if part
         ).lower()
         lower_headers = _headers_to_lower_dict(headers)
-        redacted_body = _redact_validation_text(raw_body)
+        redacted_body = _redact_validation_text(raw_body, (api_key,))
         detail = SessionCreationFailureDetail.from_http_response(
             status,
             redacted_body,
@@ -1988,7 +1994,7 @@ class AuthManager:
             status, body_text, lower_headers
         )
 
-        body_excerpt = _validation_body_excerpt(raw_body)
+        body_excerpt = _validation_body_excerpt(raw_body, (api_key,))
         status_context = f"HTTP {status}"
         if url:
             status_context = f"{status_context} from POST {url}"
@@ -2124,6 +2130,7 @@ class AuthManager:
             raw_body=getattr(response, "text", None),
             headers=getattr(response, "headers", None),
             url=url,
+            api_key=headers.get("X-API-Key"),
         )
 
     # Helper Methods

@@ -1145,8 +1145,11 @@ class SyncManager:
                 )
             except Exception as e:
                 sync_result["status"] = "error"
-                sync_result["errors"].append(f"Sync failed: {str(e)}")
-                logger.exception(f"Failed to sync session {session_id}: {e}")
+                safe_text = _safe_error_text(e, (self.api_key,))
+                sync_result["errors"].append(f"Sync failed: {safe_text}")
+                logger.error(  # no-echo-ok: scrubbed text, no traceback
+                    f"Failed to sync session {session_id}: {type(e).__name__}: {safe_text}"
+                )
 
             # Record the outcome on EVERY non-trivial exit (success, partial, or
             # error) so a retry can reuse the cloud ids a prior attempt created
@@ -1498,7 +1501,7 @@ class SyncManager:
                     {
                         "session_id": session.session_id,
                         "status": "error",
-                        "errors": [str(e)],
+                        "errors": [_safe_error_text(e, (self.api_key,))],
                     }
                 )
 
