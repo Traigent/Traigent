@@ -774,9 +774,7 @@ def _cli_env(monkeypatch, tmp_path, auth_commands) -> Path:
     return config_dir
 
 
-def _cli_login_against(
-    monkeypatch, tmp_path, respond
-) -> tuple[Any, _Loopback]:
+def _cli_login_against(monkeypatch, tmp_path, respond) -> tuple[Any, _Loopback]:
     from click.testing import CliRunner
 
     from traigent.cli import auth_commands
