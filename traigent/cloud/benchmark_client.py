@@ -14,7 +14,7 @@ from urllib import error, request
 from urllib.parse import quote
 
 from traigent.cloud._detached_raise import raise_detached
-from traigent.cloud._safe_text import scrub_credentials
+from traigent.cloud._safe_text import safe_foreign_text
 from traigent.cloud.url_security import (
     open_no_redirect,
     validate_cloud_base_url,
@@ -30,6 +30,7 @@ from traigent.utils.exceptions import (
     ClientError,
     TraigentConnectionError,
 )
+from traigent.utils.optimization_only_egress import OptimizationOnlyRefusal
 
 _INVALID_HEADER_TEXT = (
     f"A configured request header value (X-API-Key or {TENANT_HEADER_NAME}) "
@@ -220,14 +221,19 @@ class BenchmarkClient:
                 err_body = e.read().decode("utf-8", errors="replace") if e.fp else ""
             except Exception:  # noqa: BLE001 - body is optional diagnostics
                 err_body = ""
-            summary = safe_http_error_summary(e.code, err_body)
+            try:
+                summary = safe_http_error_summary(e.code, err_body)
+            except BaseException:  # noqa: BLE001 - a summary failure never chains e
+                summary = f"HTTP {e.code} | unknown"
             if e.code == 401:
                 raise_detached(
                     AuthenticationError(f"Authentication failed ({summary})")
                 )
             raise_detached(ClientError(f"Benchmark generation failed ({summary})"))
         except error.URLError as e:
-            reason = scrub_credentials(str(e.reason), (self.config.api_key,))
+            reason = safe_foreign_text(
+                str(e.reason), (self.config.api_key,), label=type(e).__name__
+            )
             raise_detached(
                 TraigentConnectionError(
                     f"Cannot reach backend at {self.config.backend_origin}: {reason}"
@@ -247,8 +253,16 @@ class BenchmarkClient:
                 # characters) and quotes it in its message; name only the headers.
                 raise_detached(ClientError(_INVALID_HEADER_TEXT))
             raise_detached(
-                ValueError(scrub_credentials(str(e), (self.config.api_key,)))
+                ValueError(
+                    safe_foreign_text(
+                        str(e), (self.config.api_key,), label=type(e).__name__
+                    )
+                )
             )
+        except OptimizationOnlyRefusal as refusal:
+            # The privacy gate's typed refusal carries only an operation name; keep
+            # the type and error code, but never chain the transport frame.
+            raise_detached(refusal)
         except Exception as e:
             # Any other failure (BadStatusLine and other HTTPException, OSError from
             # a read): class name only, never the exception text or a chain.

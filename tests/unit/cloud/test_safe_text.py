@@ -86,3 +86,33 @@ def test_keys_glued_after_other_text_are_removed(text: str) -> None:
 
     survived = "a1b2c3d4e5f6g7h8i9" in out
     assert not survived, "key payload survived scrubbing"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["abctk_a1b2c3d4e5f6g7h8i9", "9sk__a1b2c3d4e5f6g7h8i9"],
+    ids=["letters-then-key", "digit-then-key"],
+)
+def test_key_glued_after_a_letter_or_digit_is_removed(text: str) -> None:
+    out = scrub_credentials(text)
+
+    survived = "a1b2c3d4e5f6g7h8i9" in out
+    assert not survived, "glued key payload survived scrubbing"
+
+
+def test_safe_foreign_text_drops_text_with_a_remaining_at_sign() -> None:
+    from traigent.cloud._safe_text import safe_foreign_text
+
+    out = safe_foreign_text("bad proxy 123:my pass@proxy:99999", label="ValueError")
+
+    is_fixed = out == "ValueError: details hidden (possible credentials)"
+    assert is_fixed, "text with a remaining @ was not replaced by the fixed message"
+
+
+def test_safe_foreign_text_keeps_text_without_an_at_sign() -> None:
+    from traigent.cloud._safe_text import safe_foreign_text
+
+    text = "connection refused"
+
+    kept = safe_foreign_text(text, label="URLError") == text
+    assert kept, "text without credentials was altered"

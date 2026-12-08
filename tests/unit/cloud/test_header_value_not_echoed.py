@@ -521,8 +521,8 @@ def test_benchmark_url_error_scrubs_proxy_userinfo(monkeypatch, proxy):
     is_conn_error = isinstance(exc, TraigentConnectionError)
     assert is_conn_error, "expected TraigentConnectionError"
     _assert_clean(exc, PROXY_CREDS)
-    keeps_diagnostic = "Tunnel connection failed" in str(exc)
-    assert keeps_diagnostic, "useful diagnostic text was dropped"
+    fixed = str(exc).endswith("URLError: details hidden (possible credentials)")
+    assert fixed, "URLError reason is not the fixed message"
 
 
 def test_benchmark_url_error_scrubs_the_configured_api_key(monkeypatch):
@@ -549,8 +549,8 @@ def test_benchmark_non_header_value_error_scrubs_proxy_credentials(monkeypatch):
 
     is_value_error = isinstance(exc, ValueError) and not isinstance(exc, ClientError)
     assert is_value_error, "expected a plain ValueError"
-    keeps_diagnostic = "proxy URL with no authority" in str(exc)
-    assert keeps_diagnostic, "parser diagnostic was dropped"
+    is_fixed = str(exc) == "ValueError: details hidden (possible credentials)"
+    assert is_fixed, "ValueError text is not the fixed message"
     _assert_clean(exc, (*PROXY_CREDS, CANARY))
 
 
@@ -638,8 +638,8 @@ def test_sync_safe_error_text_scrubs_proxy_userinfo_and_known_key():
 
     leaked = any(c in text for c in (*PROXY_CREDS, key))
     assert not leaked, "credential present in sync error text"
-    keeps = "bad proxy" in text
-    assert keeps, "diagnostic dropped"
+    is_fixed = text == "ProxyError: details hidden (possible credentials)"
+    assert is_fixed, "sync error text is not the fixed message"
 
 
 def test_sync_scheme_less_proxy_with_out_of_range_port_has_no_credentials(
@@ -708,8 +708,8 @@ def test_benchmark_real_urllib_malformed_one_slash_proxy_has_no_credentials(
 
     is_value_error = isinstance(exc, ValueError)
     assert is_value_error, "expected the opener's ValueError"
-    keeps = "proxy URL with no authority" in str(exc)
-    assert keeps, "parser diagnostic was dropped"
+    is_fixed = str(exc) == "ValueError: details hidden (possible credentials)"
+    assert is_fixed, "ValueError text is not the fixed message"
     _assert_clean(exc, (PROXY_USER, PROXY_PASS, "pw'"))
 
 
@@ -898,3 +898,183 @@ def test_sync_session_failure_log_is_scrubbed_and_has_no_traceback(
     assert not has_traceback, "a traceback was attached to a log record"
     names_class = any("RuntimeError" in r.getMessage() for r in records)
     assert names_class, "log line does not name the exception class"
+
+
+# --- #3328 named limits: fail closed on "@", glued keys, summary guard, refusal ---
+
+HIDDEN = "details hidden (possible credentials)"
+SPACED_PASSWORD_PROXIES = [
+    "http:/alice:my pass@",
+    "http:/alice:my pass@proxy:3128",
+]
+SPACED_PIECES = ("alice", "my pass", "pass@")
+
+
+@pytest.mark.parametrize("proxy", SPACED_PASSWORD_PROXIES, ids=["no-host", "one-slash"])
+def test_benchmark_real_urllib_spaced_password_proxy_is_fixed_text(monkeypatch, proxy):
+    exc = _real_opener_error(monkeypatch, proxy)
+
+    is_value_error = isinstance(exc, ValueError)
+    assert is_value_error, "expected the opener's ValueError"
+    is_fixed = str(exc) == f"ValueError: {HIDDEN}"
+    assert is_fixed, "ValueError text is not the fixed message"
+    _assert_clean(exc, SPACED_PIECES)
+
+
+def test_sync_real_requests_spaced_password_proxy_is_fixed_text(monkeypatch):
+    from traigent.cloud.sync_manager import SyncManager
+    from traigent.config.types import TraigentConfig
+
+    proxy = "123:my pass@proxy:99999"
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, proxy)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    manager = SyncManager(config=TraigentConfig(), api_key="k")
+    manager.base_url = "http://backend.example.test"
+    session = requests.Session()
+    session.trust_env = True
+    manager._session = session
+
+    result = manager._sync_next_trial("sess-1")
+
+    text = str(result.get("error"))
+    leaked = any(piece in text for piece in ("my pass", "123:", "pass@"))
+    assert not leaked, "proxy credential piece present in sync result text"
+    failed = result.get("success") is False
+    assert failed, "sync did not fail as the fixture intends"
+    has_fixed = HIDDEN in text
+    assert has_fixed, "sync error text is not the fixed message"
+
+
+def test_text_without_at_keeps_its_diagnostic():
+    from traigent.cloud._safe_text import safe_foreign_text
+
+    text = "Tunnel connection failed: connection refused"
+
+    kept = safe_foreign_text(text, label="URLError") == text
+    assert kept, "text without credentials was altered"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["abctk_" + "a1b2c3d4e5f6g7h8i9", "9sk__" + "a1b2c3d4e5f6g7h8i9"],
+    ids=["letters-then-tk", "digit-then-sk"],
+)
+def test_glued_key_shape_is_removed_on_sync_and_helper_paths(text):
+    from traigent.cloud._safe_text import safe_foreign_text
+    from traigent.cloud.sync_manager import _safe_error_text
+
+    payload = "a1b2c3d4e5f6g7h8i9"
+    via_sync = _safe_error_text(requests.exceptions.ConnectionError(text), ())
+    via_helper = safe_foreign_text(text, (), label="X")
+
+    leaked = payload in via_sync or payload in via_helper
+    assert not leaked, "glued key payload survived"
+
+
+async def test_auth_401_body_with_userinfo_proxy_is_fixed_text_everywhere(caplog):
+    key = "tk_" + "z1y2x3w4v5" * 4 + "xyz"  # pragma: allowlist secret
+    body = json.dumps(
+        {
+            "error": "invalid API key via http://alice:pw@proxy.example.com"  # pragma: allowlist secret
+        }
+    )
+
+    result = await _run_401(caplog, key, body)
+
+    assert result.success is False
+    failure = result.session_creation_failure
+    texts = [str(result.error_message)]
+    if failure is not None:
+        texts += [str(failure.raw_body), str(failure.message)]
+    for record in caplog.records:
+        texts += [record.getMessage(), str(getattr(record, "reason", ""))]
+    leaked = any(
+        piece in t for t in texts for piece in ("alice", "pw@", "proxy.example")
+    )
+    assert not leaked, "proxy userinfo present in result, failure detail or logs"
+    has_fixed = HIDDEN in str(result.error_message)
+    assert has_fixed, "AuthResult.error_message is not the fixed message"
+    has_status = "HTTP 401" in str(result.error_message)
+    assert has_status, "status context was dropped"
+
+
+async def test_auth_401_spaced_password_failure_detail_is_scrubbed(caplog):
+    key = "tk_" + "z1y2x3w4v5" * 4 + "xyz"  # pragma: allowlist secret
+    body = json.dumps({"error": "bad proxy 123:my pass@proxy:99999"})
+
+    result = await _run_401(caplog, key, body)
+
+    failure = result.session_creation_failure
+    present = failure is not None
+    assert present, "session_creation_failure missing"
+    parts = [str(failure.raw_body), str(failure.message), str(result.error_message)]
+    leaked = any(piece in p for p in parts for piece in ("my pass", "123:"))
+    assert not leaked, "spaced password present in failure detail or message"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"), [(401, AuthenticationError), (500, ClientError)]
+)
+def test_benchmark_summary_failure_is_detached_with_unknown_summary(
+    monkeypatch, code, expected
+):
+    def opener(*_a, **_k):
+        raise _http_error(code, io.BytesIO(("body " + CANARY).encode()))
+
+    def boom(*_a, **_k):
+        raise RecursionError(CANARY)
+
+    monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    with (
+        patch.object(bc_module, "open_no_redirect", opener),
+        patch.object(bc_module, "safe_http_error_summary", boom),
+    ):
+        exc = _raised(lambda: _generate(_client("k")))
+
+    right_type = type(exc) is expected
+    assert right_type, "wrong exception type for HTTP status"
+    has_unknown = f"HTTP {code} | unknown" in str(exc)
+    assert has_unknown, "fallback summary missing"
+    _assert_clean(exc, (CANARY,))
+
+
+def test_benchmark_optimization_only_refusal_passes_through_detached(monkeypatch):
+    from traigent.utils import optimization_only_egress as oo
+
+    monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    monkeypatch.setenv(oo.ENV_VAR, "1")
+    oo.reset_latch()
+    seen: list[BaseException] = []
+    real = bc_module.open_no_redirect
+
+    def spy(*a, **k):
+        try:
+            return real(*a, **k)
+        except oo.OptimizationOnlyRefusal as refusal:
+            seen.append(refusal)
+            raise
+
+    def call():
+        try:
+            raise KeyError("caller is handling another exception")
+        except KeyError:
+            _generate(_client("k"))
+
+    try:
+        with patch.object(bc_module, "open_no_redirect", spy):
+            exc = _raised(call)
+    finally:
+        oo.reset_latch()
+
+    is_refusal = isinstance(exc, oo.OptimizationOnlyRefusal)
+    assert is_refusal, "refusal was rewritten by the catch-all"
+    has_code = exc.error_code == oo.OPTIMIZATION_ONLY_CODE
+    assert has_code, "error code lost"
+    right_op = exc.operation == "route_not_allowed"
+    assert right_op, "refusal operation changed"
+    gate_own = len(seen) == 1 and seen[0] is exc
+    assert gate_own, "raised object is not the gate's own refusal"
+    _assert_clean(exc, ())
