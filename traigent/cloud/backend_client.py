@@ -24,7 +24,7 @@ from functools import partial
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import quote, unquote, urlparse, urlunparse
+from urllib.parse import quote, urlparse, urlunparse
 
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
 from traigent.cloud._detached_raise import raise_detached
@@ -86,6 +86,7 @@ from traigent.cloud.trial_operations import (
 from traigent.cloud.url_security import (
     CloudUrlUnreachableError,
     is_plain_http_origin_parts,
+    path_has_traversal,
     validate_cloud_base_url,
 )
 from traigent.cloud.user_agent import get_sdk_user_agent
@@ -1019,16 +1020,7 @@ def _resolve_backend_urls(
 
 
 def _validate_backend_api_path(api_path: str | None) -> None:
-    _decoded_api_path = api_path or ""
-    for _ in range(8):
-        _next = unquote(_decoded_api_path)
-        if _next == _decoded_api_path:
-            break
-        _decoded_api_path = _next
-    else:
-        # Still changing after 8 decodes — pathologically encoded; reject.
-        raise ValueError("backend client API base URL must not contain path traversal")
-    if any(seg in {".", ".."} for seg in _decoded_api_path.split("/") if seg):
+    if path_has_traversal(api_path or ""):
         raise ValueError("backend client API base URL must not contain path traversal")
 
 

@@ -10,6 +10,8 @@ import pytest
 
 from traigent.cloud.trial_operations import TrialOperations
 
+pytestmark = pytest.mark.backend_online
+
 LEGACY_NEXT = {
     "has_next": True,
     "trial": {"trial_id": "trial-legacy-1", "configuration": {"model": "m1"}},
@@ -43,9 +45,15 @@ def _sync_manager_with(payload: dict, status: int = 200):
     manager = SyncManager.__new__(SyncManager)
     manager.base_url = "https://api.example.test/api/v1"
     manager._request_timeout = 5
-    manager._raise_if_backend_egress_disabled = lambda *_a, **_k: None
+    manager.no_egress = False
     manager._optimization_only_policy = lambda: None
-    response = SimpleNamespace(status_code=status, text="", json=lambda: payload)
+    response = SimpleNamespace(
+        status_code=status,
+        text="",
+        content=b"",
+        close=lambda: None,
+        json=lambda: payload,
+    )
     manager._session = SimpleNamespace(post=Mock(return_value=response))
     manager._response_json = lambda r: r.json()
     return manager

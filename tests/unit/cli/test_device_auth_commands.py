@@ -19,6 +19,8 @@ from traigent.cli.auth_commands import (
 )
 from traigent.security.credentials import CredentialType
 
+pytestmark = pytest.mark.backend_online
+
 API_KEY = "sk_" + "a" * 43  # pragma: allowlist secret
 DEVICE_CODE = "A" * 43
 DEVICE_LOGIN_CLIENT_ID = "traigent-sdk-cli"
