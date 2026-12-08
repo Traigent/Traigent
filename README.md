@@ -1,4 +1,6 @@
-# Traigent
+# Traigent: auto-tune AI agents from Claude Code or Codex
+
+<!-- mcp-name: io.github.Traigent/traigent -->
 
 <p align="center">
   <a href="https://github.com/Traigent/Traigent/actions/workflows/tests.yml"><img src="https://github.com/Traigent/Traigent/actions/workflows/tests.yml/badge.svg" alt="CI"></a>
@@ -8,11 +10,7 @@
   <a href="https://github.com/Traigent/Traigent/blob/main/docs/getting-started/GETTING_STARTED.md"><img src="https://img.shields.io/badge/docs-getting%20started-brightgreen.svg" alt="Docs"></a>
 </p>
 
-**Tune your AI agent for accuracy and cost, with proof before you ship.**
-
-Traigent tests model and parameter configurations on your eval dataset. Set accuracy and cost as objectives to compare the trade-off.
-
-Our mission: **Anything you can measure, we can improve.** Whether it's accuracy, speed of response, cost, or any other business metric — we bring strong results that deliver real business value.
+Traigent is an open-source Python SDK for agent optimization. You declare which settings may vary (prompts, model, temperature, retrieval settings), give it your evaluation examples, and it runs the trials and reports accuracy for each configuration, plus cost and latency where they can be measured, so every choice comes with its evidence. You can drive it from your own code, or let Claude Code or Codex do it through the Traigent agent skills and the local MCP server.
 
 > **Runs multiple LLM trials** — run `python -m traigent.examples.quickstart` for a no-cost demo, or call `enable_mock_mode_for_quickstart()` from `traigent.testing` in local tutorial code. Set `TRAIGENT_RUN_COST_LIMIT=2.0` as a best-effort local guardrail and set hard caps with your LLM/cloud providers; actual billing is determined by those providers. The legacy `TRAIGENT_MOCK_LLM=true` env var remains for backwards compatibility and is disabled when `ENVIRONMENT=production`. See [Cost Management](#cost-management).
 
@@ -86,6 +84,28 @@ def answer(question: str) -> str:
 ```
 
 ---
+
+## Use it from your coding agent
+
+Install the optional MCP extra and start the local stdio MCP server (it runs on your machine):
+
+```bash
+pip install "traigent[mcp]"
+traigent mcp serve
+```
+
+Then configure your coding agent to launch `traigent mcp serve` as a stdio MCP server. Optimization runs default to mock mode; real runs need `confirm=true` and a cost limit.
+
+Install the Traigent agent skills, then print a first prompt to paste into your agent (`claude`, `cursor`, `codex` and `copilot` are accepted):
+
+```bash
+npx skills add Traigent/traigent-skills --skill '*'
+traigent first-prompt --agent codex
+```
+
+`traigent onboard` detects your project and agent and prints or runs these setup steps.
+
+Details: [Local MCP server](docs/features/mcp-server.md), [Onboarding and CLI](docs/features/onboarding.md), [Agent skill](docs/agent-skill.md).
 
 ## Using it in your own code
 
