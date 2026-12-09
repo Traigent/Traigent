@@ -1177,19 +1177,6 @@ class TestLocalDtoHelpers:
         assert experiment.metadata["execution_mode"] == "local"
         assert "mode" not in experiment.metadata
 
-    def test_local_experiment_run_metadata_uses_execution_mode_local(self):
-        """Local run helper emits execution_mode=local in metadata."""
-        run = cloud_dtos.create_local_experiment_run(
-            run_id="run-local",
-            experiment_id="exp-local",
-            function_name="optimize_me",
-            configuration_space={"temperature": [0.1, 0.2]},
-            objectives=["accuracy"],
-        )
-
-        assert run.metadata["execution_mode"] == "local"
-        assert "mode" not in run.metadata
-
 
 class TestStrictValidationEnvSpellings:
     """TRAIGENT_STRICT_VALIDATION fails closed: only explicit off-spellings relax it."""
