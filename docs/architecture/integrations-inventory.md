@@ -241,7 +241,7 @@ anthropic_api_url -> base_url
 ```
 
 **Supported Models**:
-- claude-opus-4-5-20251101
+- claude-opus-4-8
 - claude-3-sonnet-20240229
 - claude-haiku-4-5-20251001
 - claude-2.1, claude-2.0

@@ -205,6 +205,9 @@ print("PROBE:" + json.dumps({{
     "traigent_file": traigent.__file__,
     "env": {{k: os.environ.get(k) for k in {_PIN_VARS!r}}},
     "source": get_model_cost_map_source_info(),
+    "input_cost_gpt4o_mini": litellm.model_cost.get("gpt-4o-mini", {{}}).get(
+        "input_cost_per_token"
+    ),
 }}))
 """
 
@@ -277,6 +280,7 @@ def _probe_litellm_pin(tmp_path: Path, extra_env: dict[str, str]) -> dict:
     lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("PROBE:")]
     assert lines, f"no probe output:\n{proc.stdout[-1000:]}\n{proc.stderr[-1000:]}"
     result = json.loads(lines[-1][len("PROBE:") :])
+    result["stderr"] = proc.stderr
     # The worktree copy, not an installed one, is what was tested.
     assert (
         Path(result["traigent_file"]).resolve()
@@ -299,6 +303,16 @@ def test_live_prices_opt_out_leaves_litellm_pin_unset(tmp_path: Path) -> None:
         assert result["env"][name] is None, f"{name} set despite live-prices opt-out"
     source = result["source"]
     assert source["is_env_forced"] is False
-    # litellm tried the remote path: it names the map URL and why it fell back.
+    # litellm tried the remote path and fell back to the bundled map. The
+    # fallback_reason field is populated only by some litellm releases: 1.112.x
+    # sets it, 1.113.0 leaves it None after the same 404 (its Rust core owns the
+    # fetch). The "Failed to fetch remote model cost map from <url>" warning is
+    # logged by both, so either one is accepted as evidence of the attempt.
     assert source["url"].endswith("/x.json")
-    assert source["fallback_reason"]
+    warning = f"Failed to fetch remote model cost map from {source['url']}"
+    assert source["fallback_reason"] or warning in result["stderr"], result["stderr"]
+    # The fallback must actually be the active source: the bundled map, with
+    # usable prices. A remote map loaded after a failed-fetch warning must fail.
+    assert source["source"] == "local", source
+    price = result["input_cost_gpt4o_mini"]
+    assert isinstance(price, (int, float)) and price > 0, price
