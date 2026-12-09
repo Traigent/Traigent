@@ -18,6 +18,8 @@ from click.testing import CliRunner
 from traigent.cli import auth_commands
 from traigent.cloud import credential_manager
 
+pytestmark = pytest.mark.backend_online
+
 ARGV_WARNING = (
     "Warning: passing an API key as a command-line argument exposes it in the "
     "process list and shell history. Run 'traigent auth whoami' without KEY instead."

@@ -460,7 +460,6 @@ class TestOptimizationOrchestrator:
             )
 
         orchestrator._check_cost_approval = MagicMock()
-        orchestrator._submit_usage_analytics = AsyncMock()
         orchestrator._submit_workflow_traces = AsyncMock()
         orchestrator._cleanup_backend_client = AsyncMock()
         orchestrator._cleanup_hybrid_lifecycle = AsyncMock()
@@ -953,7 +952,7 @@ class TestOptimizationOrchestrator:
             optimizer=optimizer,
             evaluator=evaluator,
             max_trials=10,
-            config=TraigentConfig(no_egress=True, enable_usage_analytics=False),
+            config=TraigentConfig(no_egress=True),
         )
 
         with pytest.raises(OptimizationError) as exc_info:
@@ -993,7 +992,7 @@ class TestOptimizationOrchestrator:
             optimizer=optimizer,
             evaluator=evaluator,
             max_trials=3,
-            config=TraigentConfig(no_egress=True, enable_usage_analytics=False),
+            config=TraigentConfig(no_egress=True),
         )
 
         result = await orchestrator.optimize(mock_function, sample_dataset)
@@ -1018,7 +1017,7 @@ class TestOptimizationOrchestrator:
             optimizer=optimizer,
             evaluator=evaluator,
             max_trials=3,
-            config=TraigentConfig(no_egress=True, enable_usage_analytics=False),
+            config=TraigentConfig(no_egress=True),
         )
 
         result = await orchestrator.optimize(mock_function, sample_dataset)
@@ -1215,7 +1214,6 @@ class TestOptimizationOrchestrator:
             orchestrator.traigent_config.result_source = "cloud_brain"
             orchestrator.traigent_config.fallback_reason = None
             orchestrator.traigent_config.no_egress = False
-            orchestrator._submit_usage_analytics = AsyncMock()
             orchestrator._workflow_trace_manager.submit_traces = AsyncMock()
 
             manager = orchestrator.backend_session_manager
@@ -1287,7 +1285,6 @@ class TestOptimizationOrchestrator:
             orchestrator.traigent_config.result_source = "cloud_brain"
             orchestrator.traigent_config.fallback_reason = None
             orchestrator.traigent_config.no_egress = False
-            orchestrator._submit_usage_analytics = AsyncMock()
             orchestrator._workflow_trace_manager.submit_traces = AsyncMock()
 
             manager = orchestrator.backend_session_manager
@@ -3299,8 +3296,17 @@ class TestStopReasonInResult:
         assert result.stop_reason == "timeout"
 
     @pytest.mark.asyncio
-    async def test_stop_reason_timeout_parallel(self, sample_dataset):
-        """Parallel timeout is checked between batches and reports timeout."""
+    async def test_stop_reason_timeout_parallel(self, sample_dataset, monkeypatch):
+        """Parallel timeout is checked between batches and reports timeout.
+
+        The orchestrator's wall clock is replaced by a fake clock that only
+        moves when an evaluation runs. Real setup time (cold lazy imports of
+        the session/cost stack) therefore cannot consume the 0.05s budget before
+        the first batch, and the first batch always completes before the
+        between-batch timeout check fires.
+        """
+        import traigent.core.orchestrator as orchestrator_module
+
         parallel_trials = 3
         config_space = {"param1": (0, 1)}
         optimizer = MockOptimizer(config_space, ["accuracy"])
@@ -3308,6 +3314,31 @@ class TestStopReasonInResult:
 
         evaluator = MockEvaluator(metrics=["accuracy"])
         evaluator.set_evaluation_delay(0.08)
+
+        # Fake wall clock. Start well above zero: _start_time == 0.0 is falsy
+        # and would disable the timeout check.
+        clock = {"now": 1000.0}
+        real_time = time
+
+        class _FakeClockTime:
+            @staticmethod
+            def time() -> float:
+                return clock["now"]
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_time, name)
+
+        monkeypatch.setattr(orchestrator_module, "time", _FakeClockTime())
+
+        # Each evaluation advances the fake clock by its configured delay, so
+        # after the first batch elapsed >= timeout (0.05s) deterministically.
+        original_evaluate = evaluator.evaluate
+
+        async def evaluate_on_fake_clock(*args: Any, **kwargs: Any) -> Any:
+            clock["now"] += 0.08
+            return await original_evaluate(*args, **kwargs)
+
+        evaluator.evaluate = evaluate_on_fake_clock
 
         orchestrator = OptimizationOrchestrator(
             optimizer=optimizer,
@@ -3733,35 +3764,6 @@ class TestStopReasonInResult:
         assert orchestrator.cost_enforcer.get_status().limit_reached is True
         assert result.stop_reason == "cost_limit"
         assert result.stop_reason != "max_trials_reached"
-
-
-class TestUsageAnalyticsSubmission:
-    """Tests for optimization-completion analytics submission."""
-
-    @pytest.mark.asyncio
-    async def test_submit_usage_analytics_skips_when_backend_offline(self):
-        """Backend-offline mode should short-circuit before analytics submission."""
-        optimizer = MockOptimizer({"param1": (0, 1)}, ["accuracy"])
-        evaluator = MockEvaluator(metrics=["accuracy"])
-        config = TraigentConfig.edge_analytics_mode()
-        config.enable_usage_analytics = True
-
-        orchestrator = OptimizationOrchestrator(
-            optimizer=optimizer,
-            evaluator=evaluator,
-            max_trials=1,
-            config=config,
-        )
-
-        with (
-            patch("traigent.core.orchestrator.is_backend_offline", return_value=True),
-            patch(
-                "traigent.utils.local_analytics.LocalAnalytics", new_callable=MagicMock
-            ) as mock_analytics,
-        ):
-            await orchestrator._submit_usage_analytics()
-
-        mock_analytics.assert_not_called()
 
 
 class TestOrchestratorCodeQuality:

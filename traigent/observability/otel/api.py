@@ -54,6 +54,7 @@ from traigent.security.redaction import redact_sensitive_data
 from traigent.utils import optimization_only_egress as oo_egress
 from traigent.utils.env_config import is_backend_offline, is_truthy
 from traigent.utils.logging import get_logger
+from traigent.utils.send_policy import may_send_telemetry
 
 logger = get_logger(__name__)
 
@@ -231,7 +232,7 @@ def _preflight_allows_export(
             return True  # _init_api_key raises the usual error below
     except Exception:  # noqa: BLE001 - config errors surface later, in order
         return True
-    return oo_egress.ensure_trace_egress_allowed(key, endpoint)
+    return may_send_telemetry() and oo_egress.ensure_trace_egress_allowed(key, endpoint)
 
 
 def _init_provider(
@@ -986,8 +987,8 @@ def observe(name: Any = None, **options: Any) -> Any:
 
     Content: by default (``metadata``) inputs and outputs are NOT placed on the
     span at all.  ``content_mode`` may only tighten the client's mode.  In
-    ``record`` mode the current receiver still drops content (see docs); the SDK
-    sends it only because you asked for ``record``.
+    ``record`` mode the SDK sends the captured content, and the backend may
+    retain it as sent, depending on project storage settings (see docs).
 
     ``name`` is NOT a content channel: outside ``record`` mode a name that is not
     identifier-shaped (letters, digits and ``_ . - / :``, at most 80 characters)

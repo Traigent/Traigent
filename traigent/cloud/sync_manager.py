@@ -18,7 +18,13 @@ from urllib.parse import quote, urlencode
 
 import requests  # Always needed for synchronous operations
 
+from traigent.cloud._credential_post import (
+    CredentialRedirectRefused,
+    post_no_redirect_sync,
+)
+from traigent.cloud._safe_text import safe_foreign_text
 from traigent.cloud.api_operations import _typed_configuration_space
+from traigent.cloud.benchmark_client import _is_header_value_rejection
 from traigent.cloud.client import raise_if_cloud_egress_disabled
 from traigent.cloud.models import (
     DECLARED_DATASET_IDENTITY_METADATA_KEY,
@@ -76,6 +82,11 @@ _BACKEND_NAME_DISALLOWED = re.compile(r"[^a-zA-Z0-9 _-]+")
 _BACKEND_NAME_SPACES = re.compile(r"\s+")
 
 
+def _http_error_text(response: Any) -> str:
+    """Error text for a failed POST (a 3xx never reaches here: the send refuses it)."""
+    return safe_http_error_summary(int(response.status_code), response.text)
+
+
 def build_experiment_url(
     base_url: str,
     experiment_id: str,
@@ -130,6 +141,27 @@ def sanitize_backend_name(value: str, fallback: str = "Local Dataset") -> str:
     sanitized = _BACKEND_NAME_DISALLOWED.sub(" ", value)
     sanitized = _BACKEND_NAME_SPACES.sub(" ", sanitized).strip()
     return sanitized or fallback
+
+
+_INVALID_PROJECT_HEADER_TEXT = (
+    "A configured header value (TRAIGENT_PROJECT_ID or the API key) contains "
+    "characters not allowed in an HTTP header"
+)
+
+
+def _safe_error_text(exc: BaseException, known: tuple[str | None, ...] = ()) -> str:
+    """``str(exc)``, except an invalid header is named without quoting its value.
+
+    ``requests`` quotes the offending header value in ``InvalidHeader``; the
+    header values are the project id (``TRAIGENT_PROJECT_ID``) and the API key.
+    """
+    if isinstance(exc, requests.exceptions.InvalidHeader):
+        return _INVALID_PROJECT_HEADER_TEXT
+    # A non-Latin-1 value passes requests' own check and is rejected later by
+    # http.client.putheader, whose UnicodeEncodeError carries the character.
+    if _is_header_value_rejection(exc):
+        return _INVALID_PROJECT_HEADER_TEXT
+    return safe_foreign_text(str(exc), known, label=type(exc).__name__)
 
 
 class SyncManager:
@@ -1122,8 +1154,12 @@ class SyncManager:
                 )
             except Exception as e:
                 sync_result["status"] = "error"
-                sync_result["errors"].append(f"Sync failed: {str(e)}")
-                logger.exception(f"Failed to sync session {session_id}: {e}")
+                safe_text = _safe_error_text(e, (self.api_key,))
+                sync_result["errors"].append(f"Sync failed: {safe_text}")
+                logger.exception(  # no-echo-ok: scrubbed text, traceback suppressed
+                    f"Failed to sync session {session_id}: {type(e).__name__}: {safe_text}",
+                    exc_info=False,
+                )
 
             # Record the outcome on EVERY non-trivial exit (success, partial, or
             # error) so a retry can reuse the cloud ids a prior attempt created
@@ -1475,7 +1511,7 @@ class SyncManager:
                     {
                         "session_id": session.session_id,
                         "status": "error",
-                        "errors": [str(e)],
+                        "errors": [_safe_error_text(e, (self.api_key,))],
                     }
                 )
 
@@ -1542,7 +1578,7 @@ class SyncManager:
                 session_create,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions",
                 json=session_create,
                 timeout=self._request_timeout,
@@ -1551,9 +1587,7 @@ class SyncManager:
             if response.status_code not in (200, 201):
                 return {
                     "success": False,
-                    "error": safe_http_error_summary(
-                        response.status_code, response.text
-                    ),
+                    "error": _http_error_text(response),
                 }
             payload = self._response_json(response)
             if not isinstance(payload, Mapping):
@@ -1619,7 +1653,7 @@ class SyncManager:
                 "tenant_id": tenant_id,
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": _safe_error_text(e, (self.api_key,))}
 
     @staticmethod
     def _optional_context_id(value: Any) -> str | None:
@@ -1650,7 +1684,7 @@ class SyncManager:
         """
         self._raise_if_backend_egress_disabled("sync next trial")
         try:
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/next-trial",
                 json=oo_egress.project_for_send(
                     oo_egress.PHASE_NEXT_TRIAL,
@@ -1662,11 +1696,11 @@ class SyncManager:
                 **self._project_request_kwargs(),
             )
         except Exception as exc:
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": _safe_error_text(exc, (self.api_key,))}
         if response.status_code not in (200, 201):
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _http_error_text(response),
             }
         payload = self._response_json(response)
         if not isinstance(payload, Mapping):
@@ -1732,15 +1766,9 @@ class SyncManager:
                 continue
             trial_config, trial_id = prepared
 
-            result_payload = {
-                "trial_id": trial_id,
-                "config": trial_config,
-                "status": configuration_run.get("status") or "COMPLETED",
-                "metrics": configuration_run.get("measures", {}),
-            }
-            if configuration_run.get("example_measures"):
-                # Same top-level ``measures`` list the live path submits.
-                result_payload["measures"] = configuration_run["example_measures"]
+            result_payload = SyncManager._build_sync_result_payload(
+                trial_id, trial_config, configuration_run
+            )
             try:
                 result_payload = oo_egress.project_for_send(
                     oo_egress.PHASE_RESULTS,
@@ -1748,14 +1776,18 @@ class SyncManager:
                     explicit=self._optimization_only_policy(),
                     session_id=session_id,
                 )
-                response = self._session.post(
+                response = self._post_no_redirect(
                     f"{self.base_url}/sessions/{session_id}/results",
                     json=result_payload,
                     timeout=self._request_timeout,
                     **self._project_request_kwargs(),
                 )
             except Exception as exc:
-                errors.append(f"trial {ordinal}: {exc}")
+                errors.append(
+                    f"trial {ordinal}: {_safe_error_text(exc, (self.api_key,))}"
+                )
+                if isinstance(exc, CredentialRedirectRefused):
+                    break  # terminal: no further sends after a refused redirect
                 continue
 
             if response.status_code in (200, 201):
@@ -1765,9 +1797,7 @@ class SyncManager:
                 )
                 continue
 
-            errors.append(
-                f"trial {ordinal}: {safe_http_error_summary(response.status_code, response.text)}"
-            )
+            errors.append(f"trial {ordinal}: {_http_error_text(response)}")
 
         return {
             "success": not errors,
@@ -1776,6 +1806,23 @@ class SyncManager:
             "errors": errors,
             "configuration_run_ids": configuration_run_ids,
         }
+
+    @staticmethod
+    def _build_sync_result_payload(
+        trial_id: Any,
+        trial_config: Any,
+        configuration_run: dict[str, Any],
+    ) -> dict[str, Any]:
+        result_payload: dict[str, Any] = {
+            "trial_id": trial_id,
+            "config": trial_config,
+            "status": configuration_run.get("status") or "COMPLETED",
+            "metrics": configuration_run.get("measures", {}),
+        }
+        if configuration_run.get("example_measures"):
+            # Same top-level ``measures`` list the live path submits.
+            result_payload["measures"] = configuration_run["example_measures"]
+        return result_payload
 
     @staticmethod
     def _record_synced_result(
@@ -1851,7 +1898,7 @@ class SyncManager:
                 finalize_body,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/finalize",
                 json=finalize_body,
                 timeout=self._request_timeout,
@@ -1861,10 +1908,25 @@ class SyncManager:
                 return {"success": True, "classification": "completed"}
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _http_error_text(response),
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": _safe_error_text(e, (self.api_key,))}
+
+    def _post_no_redirect(self, url: str, **kwargs: Any) -> requests.Response:
+        """The single sync send point: the shared no-redirect POST (egress-guarded).
+
+        A 3xx raises ``CredentialRedirectRefused`` (fixed text) before any body
+        read; callers report it as the failure text and write nothing. The egress
+        policy guard fails closed before any send.
+        """
+        return post_no_redirect_sync(
+            self._session.post,
+            url,
+            operation="sync POST",
+            no_egress=self.no_egress,
+            **kwargs,
+        )
 
     @staticmethod
     def _response_json(response: requests.Response) -> Any:

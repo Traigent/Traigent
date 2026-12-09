@@ -40,7 +40,6 @@ os.environ.setdefault("TRAIGENT_OFFLINE_MODE", "true")
 
 traigent.initialize(
     minimal_logging=True,
-    enable_usage_analytics=False,
 )
 
 # Dataset path relative to this file

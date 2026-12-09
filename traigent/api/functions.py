@@ -389,7 +389,6 @@ def _apply_config_settings(config: TraigentConfig) -> None:
         _GLOBAL_CONFIG["auto_sync"] = config.auto_sync
 
     set_configured_strict_metrics_nulls(config.is_strict_metrics_nulls_enabled())
-    _GLOBAL_CONFIG["enable_usage_analytics"] = config.enable_usage_analytics
 
     _GLOBAL_CONFIG["default_storage_backend"] = (
         "local" if config.is_local_mode() else "cloud"
@@ -754,7 +753,7 @@ def configure_for_budget(
 
     This helper pre-filters candidate models to those that can run at least
     ``min_instances`` evaluations within budget, then derives trial/parallel
-    limits to keep optimization spend bounded.
+    limits sized to the budget.
 
     Args:
         budget_usd: Total spend budget in USD.

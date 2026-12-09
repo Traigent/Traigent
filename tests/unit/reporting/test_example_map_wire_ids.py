@@ -17,6 +17,7 @@ import pytest
 from click.testing import CliRunner
 
 from traigent.cli.main import cli
+from traigent.cloud import _credential_post as _credential_post_mod
 from traigent.core.metadata_helpers import _build_measures_full
 from traigent.evaluators.base import load_dataset_from_file
 from traigent.evaluators.local import LocalEvaluator
@@ -370,6 +371,10 @@ def test_offline_run_then_sync_map_equals_synced_payload_ids(tmp_path, monkeypat
     class _Resp:
         status_code = 200
         text = ""
+        content = b""
+
+        def close(self):
+            return None
 
         def json(self):
             return {"id": "r1"}
@@ -380,6 +385,9 @@ def test_offline_run_then_sync_map_equals_synced_payload_ids(tmp_path, monkeypat
             return _Resp()
 
     monkeypatch.setattr(sync, "_raise_if_backend_egress_disabled", lambda op: None)
+    monkeypatch.setattr(
+        _credential_post_mod, "_raise_if_egress_disabled", lambda *_a: None
+    )
     monkeypatch.setattr(
         sync, "_sync_next_trial", lambda sid: {"success": True, "trial_id": "t1"}
     )
@@ -681,6 +689,10 @@ def _sync_posted_ids(tmp_path, monkeypatch, session):
     class _Resp:
         status_code = 200
         text = ""
+        content = b""
+
+        def close(self):
+            return None
 
         def json(self):
             return {"id": "r1"}
@@ -691,6 +703,9 @@ def _sync_posted_ids(tmp_path, monkeypatch, session):
             return _Resp()
 
     monkeypatch.setattr(sync, "_raise_if_backend_egress_disabled", lambda op: None)
+    monkeypatch.setattr(
+        _credential_post_mod, "_raise_if_egress_disabled", lambda *_a: None
+    )
     monkeypatch.setattr(
         sync, "_sync_next_trial", lambda sid: {"success": True, "trial_id": "t1"}
     )
@@ -951,6 +966,10 @@ def test_synced_map_omits_trials_sync_skips_for_empty_config(tmp_path, monkeypat
     class _Resp:
         status_code = 200
         text = ""
+        content = b""
+
+        def close(self):
+            return None
 
         def json(self):
             return {"id": "r"}
@@ -961,6 +980,9 @@ def test_synced_map_omits_trials_sync_skips_for_empty_config(tmp_path, monkeypat
             return _Resp()
 
     monkeypatch.setattr(sync, "_raise_if_backend_egress_disabled", lambda op: None)
+    monkeypatch.setattr(
+        _credential_post_mod, "_raise_if_egress_disabled", lambda *_a: None
+    )
     monkeypatch.setattr(
         sync, "_sync_next_trial", lambda sid: {"success": True, "trial_id": "t"}
     )

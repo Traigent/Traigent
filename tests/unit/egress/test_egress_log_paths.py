@@ -91,8 +91,8 @@ def test_a_file_swapped_between_the_check_and_the_open_is_refused(
     checked = operator_log_path(target)  # passes: nothing there yet
     real_open = os.open
 
-    def swapping_open(path, flags, mode=0o777):
-        fd = real_open(path, flags, mode)  # creates the log file
+    def swapping_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)  # creates the log file
         os.unlink(target)
         _symlink_or_skip(victim, target)  # swapped right after the open
         return fd

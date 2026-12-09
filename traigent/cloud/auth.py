@@ -18,13 +18,22 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
+from traigent.cloud._credential_post import (
+    REDIRECT_REFUSED_TEXT,
+    CredentialRedirectRefused,
+    post_no_redirect_async,
+    post_no_redirect_sync,
+)
+from traigent.cloud._safe_text import safe_foreign_text, scrub_credentials
 from traigent.cloud.api_key_manager import APIKeyManager
 from traigent.cloud.credential_resolver import CredentialResolver
 from traigent.cloud.password_auth_handler import PasswordAuthHandler
@@ -40,10 +49,18 @@ from traigent.labels.transport_gate import (
 )
 from traigent.security.redaction import redact_sensitive_data
 from traigent.utils.exceptions import AuthenticationError as TraigentAuthenticationError
+from traigent.utils.send_policy import (
+    _is_telemetry_key_validation,
+    _telemetry_key_validation_context,
+    _TelemetryAuthSuppressed,
+    may_send_telemetry,
+)
 
 _VALIDATE_TRANSPORT_ERROR_EVENT = "auth.api_key.validate_transport_error"
 
 APPLICATION_JSON = "application/json"
+_BACKEND_KEY_VALIDATION_OPERATION = "backend key validation"
+_OAUTH2_CLIENT_CREDENTIALS_OPERATION = "OAuth2 client credentials"
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +71,6 @@ MIN_TOKEN_LENGTH = 20  # Minimum acceptable token length
 API_KEY_TOKEN_TTL = 31536000  # 365 days
 SAFE_CREDENTIAL_METADATA_KEYS = {"mode", "auth_source", "expires_at", "scopes"}
 _VALIDATION_BODY_EXCERPT_CHARS = 200
-_TRAIGENT_KEY_PATTERN = re.compile(r"\b(?:uk|tg)_[A-Za-z0-9._-]{16,}\b")
 
 
 class _BackendKeyValidationFailure(str):
@@ -73,17 +89,24 @@ class _BackendKeyValidationFailure(str):
         return obj
 
 
-def _redact_validation_text(value: str | None) -> str | None:
+def _redact_validation_text(
+    value: str | None, known: tuple[str | None, ...] = ()
+) -> str | None:
     if value is None:
         return None
-    redacted = redact_sensitive_data(value)
+    # Scrub first: redact_sensitive_data would otherwise rewrite userinfo and hide
+    # it from the scrubber. Then fail closed on any remaining ``@``.
+    scrubbed = scrub_credentials(value, known)
+    redacted = redact_sensitive_data(scrubbed)
     if not isinstance(redacted, str):
         redacted = str(redacted)
-    return _TRAIGENT_KEY_PATTERN.sub("[REDACTED:api_key]", redacted)
+    return safe_foreign_text(redacted, known, label="HTTP response body")
 
 
-def _validation_body_excerpt(raw_body: str | None) -> str | None:
-    redacted = _redact_validation_text(raw_body)
+def _validation_body_excerpt(
+    raw_body: str | None, known: tuple[str | None, ...] = ()
+) -> str | None:
+    redacted = _redact_validation_text(raw_body, known)
     if redacted is None:
         return None
     return redacted.replace("\r", "\\r").replace("\n", "\\n")[
@@ -500,6 +523,10 @@ class TokenExpiredError(AuthenticationError, ValueError):
     """Token has expired."""
 
     pass
+
+
+class _WithheldKeyValidation(str):
+    """Validator reason for a telemetry send that was withheld, not rejected."""
 
 
 class InvalidCredentialsError(AuthenticationError):
@@ -1060,6 +1087,8 @@ class AuthManager:
 
                 return result
 
+            except _TelemetryAuthSuppressed:
+                raise
             except Exception as e:
                 logger.error(f"Authentication failed: {e}")
                 self._stats["failed_authentications"] += 1
@@ -1477,6 +1506,10 @@ class AuthManager:
         # fail closed — issuing a header on a network error would let any
         # well-formatted string authenticate.
         validation_error = await self._validate_api_key_with_backend(api_key_value)
+        if isinstance(validation_error, _WithheldKeyValidation):
+            raise _TelemetryAuthSuppressed(
+                validation_error
+            )  # no-echo-ok: _WithheldKeyValidation holds only the fixed reasons "backend offline mode enabled" or "telemetry disabled"
         if validation_error is not None:
             session_creation_failure = getattr(
                 validation_error, "session_creation_failure", None
@@ -1776,8 +1809,13 @@ class AuthManager:
         from traigent.config.backend_config import BackendConfig
         from traigent.utils.env_config import is_backend_offline
 
-        if cloud_backend_egress_disabled(self.no_egress):
-            return AuthManager._backend_egress_reason(is_backend_offline())
+        if (reason := self._key_validation_egress_reason()) is not None:
+            return reason
+        no_egress = self.no_egress
+        if cloud_backend_egress_disabled(no_egress):
+            # Without an explicit policy, the guard has already observed offline.
+            offline = no_egress is not True or is_backend_offline()
+            return self._backend_egress_reason(offline)
 
         try:
             backend_api_url = BackendConfig.build_api_base(
@@ -1791,8 +1829,10 @@ class AuthManager:
 
         backend_api_url = await validate_cloud_base_url_async(
             backend_api_url,
-            purpose="backend key validation",
+            purpose=_BACKEND_KEY_VALIDATION_OPERATION,
         )
+        if (reason := self._key_validation_egress_reason()) is not None:
+            return reason
         url = f"{backend_api_url.rstrip('/')}/keys/validate"
 
         validation_payload = {"api_key": api_key}
@@ -1806,11 +1846,16 @@ class AuthManager:
         if not AIOHTTP_AVAILABLE:
             try:
                 loop = asyncio.get_running_loop()
+                send: Callable[..., str | None] = (
+                    self._validate_api_key_with_backend_sync
+                )
+                if _is_telemetry_key_validation():
+                    send = partial(_telemetry_key_validation_context().run, send)
                 # Default executor, not a ``with`` pool: pool exit would join
                 # the worker and hold a cancellation (#3142).
                 return await loop.run_in_executor(
                     None,
-                    self._validate_api_key_with_backend_sync,
+                    send,
                     url,
                     headers,
                     validation_payload,
@@ -1819,8 +1864,8 @@ class AuthManager:
                 return "requests library not available for backend validation"
             except Exception as exc:  # pragma: no cover - defensive thread boundary
                 logger.debug(
-                    _VALIDATE_TRANSPORT_ERROR_EVENT,
-                    extra={"error": str(exc)},
+                    _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
+                    extra={"error": exc.__class__.__name__},
                 )
                 return f"transport error: {exc.__class__.__name__}"
 
@@ -1831,51 +1876,84 @@ class AuthManager:
                     trust_env=True,
                 )
             ) as session:
-                async with session.post(
+                if (reason := self._key_validation_egress_reason()) is not None:
+                    return reason
+                return await post_no_redirect_async(
+                    session,
                     url,
+                    read=lambda response: self._read_key_validation_response(
+                        response, url, headers
+                    ),
+                    operation=_BACKEND_KEY_VALIDATION_OPERATION,
+                    no_egress=self.no_egress,
                     headers=headers,
                     json=validation_payload,
-                    allow_redirects=False,
-                ) as response:
-                    logger.debug(
-                        "auth.api_key.validate_response method=POST url=%s status=%s",
-                        url,
-                        response.status,
-                    )
-                    if response.status == 200:
-                        try:
-                            data = await response.json(content_type=None)
-                        except Exception:
-                            return "backend returned non-JSON success body"
-                        return AuthManager._key_validation_success(
-                            self, url, headers, data, response
-                        )
-                    try:
-                        raw_body = await response.text()
-                    except Exception:
-                        raw_body = None
-                    return self._interpret_backend_key_validation_response(
-                        response.status,
-                        None,
-                        raw_body=raw_body,
-                        headers=response.headers,
-                        url=url,
-                    )
+                )
         except TimeoutError:
             return "backend validation timed out"
+        except CredentialRedirectRefused:
+            return REDIRECT_REFUSED_TEXT
         except Exception as exc:  # pragma: no cover - exercised via unit tests
-            # Note: log the exception type/message but never the key.
+            # Note: log the exception type only; its text may quote a header value (the key).
             logger.debug(
-                _VALIDATE_TRANSPORT_ERROR_EVENT,
-                extra={"error": str(exc)},
+                _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
+                extra={"error": exc.__class__.__name__},
             )
             return f"transport error: {exc.__class__.__name__}"
 
+    async def _read_key_validation_response(
+        self, response: Any, url: str, headers: dict[str, str]
+    ) -> str | None:
+        """Interpret a non-3xx key-validation answer (a 3xx is refused earlier)."""
+        logger.debug(  # no-echo-ok: backend endpoint URL and status code, no credential
+            "auth.api_key.validate_response method=POST url=%s status=%s",
+            url,
+            response.status,
+        )
+        if response.status == 200:
+            try:
+                data = await response.json(content_type=None)
+            except Exception:
+                return "backend returned non-JSON success body"
+            return AuthManager._key_validation_success(
+                self, url, headers, data, response
+            )
+        try:
+            raw_body = await response.text()
+        except Exception:
+            raw_body = None
+        return self._interpret_backend_key_validation_response(
+            response.status,
+            None,
+            raw_body=raw_body,
+            headers=response.headers,
+            url=url,
+            api_key=headers.get("X-API-Key"),
+        )
+
     @staticmethod
     def _backend_egress_reason(offline: bool) -> str:
-        if offline:
-            return "backend offline mode enabled"
-        return "backend egress disabled"
+        reason = (
+            "backend offline mode enabled" if offline else "backend egress disabled"
+        )
+        if offline and _is_telemetry_key_validation():
+            # Offline can interrupt a telemetry validation already in progress.
+            return _WithheldKeyValidation(reason)
+        return reason
+
+    def _key_validation_egress_reason(self) -> str | None:
+        """Return the reason a backend key validation is blocked, if any."""
+        from traigent.utils.env_config import is_backend_offline
+
+        if _is_telemetry_key_validation():
+            if may_send_telemetry():
+                return None
+            return (
+                self._backend_egress_reason(True)
+                if is_backend_offline()
+                else _WithheldKeyValidation("telemetry disabled")
+            )
+        return self._backend_egress_reason(True) if is_backend_offline() else None
 
     def _note_explicitly_unrestricted(self, data: Any) -> None:
         if (
@@ -1905,6 +1983,7 @@ class AuthManager:
         raw_body: str | None = None,
         headers: Any | None = None,
         url: str | None = None,
+        api_key: str | None = None,
     ) -> str | None:
         if status == 200:
             if isinstance(data, dict) and data.get("valid") is True:
@@ -1929,7 +2008,7 @@ class AuthManager:
             part for part in (str(code) if code else None, message, raw_body) if part
         ).lower()
         lower_headers = _headers_to_lower_dict(headers)
-        redacted_body = _redact_validation_text(raw_body)
+        redacted_body = _redact_validation_text(raw_body, (api_key,))
         detail = SessionCreationFailureDetail.from_http_response(
             status,
             redacted_body,
@@ -1940,7 +2019,7 @@ class AuthManager:
             status, body_text, lower_headers
         )
 
-        body_excerpt = _validation_body_excerpt(raw_body)
+        body_excerpt = _validation_body_excerpt(raw_body, (api_key,))
         status_context = f"HTTP {status}"
         if url:
             status_context = f"{status_context} from POST {url}"
@@ -2016,28 +2095,42 @@ class AuthManager:
         from traigent.cloud.client import cloud_backend_egress_disabled
         from traigent.utils.env_config import is_backend_offline
 
-        if cloud_backend_egress_disabled(self.no_egress):
-            if is_backend_offline():
-                return "backend offline mode enabled"
-            return "backend egress disabled"
+        if (reason := self._key_validation_egress_reason()) is not None:
+            return reason
+        no_egress = self.no_egress
+        if cloud_backend_egress_disabled(no_egress):
+            offline = no_egress is not True or is_backend_offline()
+            return self._backend_egress_reason(offline)
 
         try:
             validation_payload = freeze_json_body(validation_payload)
+            if (reason := self._key_validation_egress_reason()) is not None:
+                return reason
             preflight_requests("POST", url, json=validation_payload)
-            response = requests.post(
-                url,
-                headers=headers,
-                json=validation_payload,
-                timeout=15,
-                allow_redirects=False,
+            response = (
+                post_no_redirect_sync(
+                    requests.post,
+                    url,
+                    operation=_BACKEND_KEY_VALIDATION_OPERATION,
+                    no_egress=self.no_egress,
+                    headers=headers,
+                    json=validation_payload,
+                    timeout=15,
+                )
+                if (reason := self._key_validation_egress_reason()) is None
+                else None
             )
+            if response is None:
+                return reason
             observe_requests_response(response)
+        except CredentialRedirectRefused:
+            return REDIRECT_REFUSED_TEXT
         except requests.Timeout:
             return "backend validation timed out"
         except requests.RequestException as exc:
             logger.debug(
-                _VALIDATE_TRANSPORT_ERROR_EVENT,
-                extra={"error": str(exc)},
+                _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
+                extra={"error": exc.__class__.__name__},
             )
             return f"transport error: {exc.__class__.__name__}"
 
@@ -2066,6 +2159,7 @@ class AuthManager:
             raw_body=getattr(response, "text", None),
             headers=getattr(response, "headers", None),
             url=url,
+            api_key=headers.get("X-API-Key"),
         )
 
     # Helper Methods
@@ -2130,7 +2224,7 @@ class AuthManager:
         from traigent.cloud.client import raise_if_cloud_egress_disabled
 
         raise_if_cloud_egress_disabled(
-            "OAuth2 client credentials", no_egress=self.no_egress
+            _OAUTH2_CLIENT_CREDENTIALS_OPERATION, no_egress=self.no_egress
         )
 
         if not AIOHTTP_AVAILABLE:
@@ -2141,7 +2235,7 @@ class AuthManager:
         try:
             cloud_base_url = await validate_cloud_base_url_async(
                 self.config.cloud_base_url or BackendConfig.get_cloud_backend_url(),
-                purpose="OAuth2 client credentials",
+                purpose=_OAUTH2_CLIENT_CREDENTIALS_OPERATION,
             )
         except ValueError as exc:
             logger.warning("Rejected unsafe OAuth2 cloud_base_url: %s", exc)
@@ -2163,11 +2257,22 @@ class AuthManager:
                 trust_env=True,
             )
         ) as session:
-            async with session.post(token_url, data=data) as response:
+            # The client secret is in the body: a 3xx is refused before any body
+            # read (CredentialRedirectRefused), never followed, never a token.
+            async def read(response: Any) -> dict[str, Any]:
                 if response.status == 200:
                     return cast(dict[str, Any], await response.json())
                 await response.text()  # drain body; do not propagate upstream content
                 raise RuntimeError(f"OAuth2 flow failed with HTTP {response.status}")
+
+            return await post_no_redirect_async(
+                session,
+                token_url,
+                read=read,
+                operation=_OAUTH2_CLIENT_CREDENTIALS_OPERATION,
+                no_egress=self.no_egress,
+                data=data,
+            )
 
     async def _refresh_token(self) -> AuthResult:
         """Refresh authentication token.

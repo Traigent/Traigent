@@ -35,6 +35,7 @@ from .models import (
     TVarDecl,
     TVarType,
     TVLHeader,
+    _real_number,
     normalize_tvar_type,
     parse_domain_spec,
 )
@@ -247,6 +248,11 @@ _KNOWN_TVL_SECTIONS = frozenset(
         "policies",  # TVL 1.1 (RFC 0001): operational policy declarations
         "datasets",  # Dataset references for evaluation
         "evaluators",  # Evaluator definitions
+        "composites",  # TVL 1.2+: composite declarations (read, not acted on)
+        "requirements",  # TVL 1.3+: runtime requirements (read, not acted on)
+        "monitors",  # TVL 1.3+: monitors (read, not acted on)
+        "responses",  # TVL 1.3+: responses (read, not acted on)
+        "realizations",  # TVL 1.8: realizations (read, not acted on)
         # Extension/metadata sections tolerated by existing SDK TVL fixtures.
         "spec",
         "units",
@@ -289,6 +295,11 @@ _SECTION_TYPES: dict[str, type | tuple[type, ...]] = {
     "optimization": dict,
     "cvars": list,
     "policies": list,
+    "composites": list,
+    "requirements": list,
+    "monitors": list,
+    "responses": list,
+    "realizations": list,
 }
 
 
@@ -367,6 +378,20 @@ def _validate_choice_membership(
     if not values and normalized_type != "callable":
         issues.append(f"TVAR '{name}' declared domain values must be non-empty")
 
+    # A repeated value is a duplicate configuration in grid search. Compare by
+    # type and value so that 1 and True stay distinct; quadratic is fine for
+    # the handful of values a domain declares.
+    seen_values: list[Any] = []
+    reported: list[Any] = []
+    for value in values:
+        key = (type(value), value)
+        if key in seen_values:
+            if key not in reported:
+                issues.append(f"TVAR '{name}' declared domain repeats {value!r}")
+                reported.append(key)
+        else:
+            seen_values.append(key)
+
     if default is not _MISSING:
         issues.extend(_default_type_issues(name, raw_type, default))
     if default is not _MISSING and default not in values:
@@ -421,6 +446,16 @@ def _validate_range_membership(
         not _is_numeric(resolution) or cast(float, resolution) <= 0
     ):
         issues.append(f"TVAR '{name}' range resolution must be a positive number")
+    elif (
+        resolution is not None
+        and raw_type is not None
+        and normalize_tvar_type(raw_type) == "int"
+        and not float(resolution).is_integer()
+    ):
+        issues.append(
+            f"TVAR '{name}' int range resolution must be a positive integer, "
+            f"got {resolution!r}"
+        )
 
     if default is _MISSING:
         return issues
@@ -834,6 +869,7 @@ def _validate_tvar_type_field(name: str, tvar_def: dict[str, Any]) -> list[str]:
 def _validate_tvars_list_structure(tvars: list[Any]) -> list[str]:
     """Validate structure of tvars section (TVL 0.9 array format)."""
     issues: list[str] = []
+    first_index: dict[str, int] = {}
 
     for idx, tvar_def in enumerate(tvars):
         if not isinstance(tvar_def, dict):
@@ -846,6 +882,15 @@ def _validate_tvars_list_structure(tvars: list[Any]) -> list[str]:
         if not isinstance(name, str) or not name:
             issues.append(f"TVAR at index {idx} missing required 'name' string")
             name = f"<index {idx}>"
+        elif name in first_index:
+            # Last-wins would silently drop the earlier domain from
+            # configuration_space while both entries stay in tvars.
+            issues.append(
+                f"duplicate TVAR name '{name}' at tvars[{idx}] "
+                f"(first declared at tvars[{first_index[name]}])"
+            )
+        else:
+            first_index[name] = idx
 
         issues.extend(_validate_tvar_type_field(name, tvar_def))
         raw_type = tvar_def.get("type")
@@ -2157,7 +2202,12 @@ def _parse_banded_objective(
             f"Banded objective '{name}' test must be 'TOST', got '{test_type}'"
         )
 
-    alpha = float(band_spec.get("alpha", 0.05))
+    try:
+        alpha = _real_number(band_spec.get("alpha", 0.05), "alpha")
+    except ValueError as exc:
+        raise TVLValidationError(
+            "Banded objective alpha must be a real number"
+        ) from exc
     if not 0 < alpha < 1:
         raise TVLValidationError(
             f"Banded objective '{name}' alpha must be in (0, 1), got {alpha}"

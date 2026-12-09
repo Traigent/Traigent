@@ -20,15 +20,27 @@ import uuid
 from typing import TYPE_CHECKING, Any, cast
 
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
+from traigent.cloud._credential_post import (
+    CredentialRedirectRefused,
+    post_no_redirect_async,
+)
 from traigent.cloud.url_security import validate_cloud_base_url_async
 from traigent.core.constants import MAX_RETRIES
-from traigent.labels.transport_gate import gate_session
-from traigent.utils.exceptions import RateLimitError
+from traigent.labels.transport_gate import TransportGateRefusal, gate_session
+from traigent.utils.exceptions import NonRetryableError, RateLimitError
+from traigent.utils.optimization_only_egress import OptimizationOnlyRefusal
 
 if TYPE_CHECKING:
     from traigent.cloud.auth import AuthResult
 
 logger = logging.getLogger(__name__)
+
+
+class LoginRefused(NonRetryableError):
+    """The login POST was refused before or instead of a normal answer.
+
+    Terminal: the development mock-token fallback never runs after it.
+    """
 
 
 class PasswordAuthHandler:
@@ -287,52 +299,39 @@ class PasswordAuthHandler:
 
         async def perform_login():
             async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
-                async with session.post(
+                return await post_no_redirect_async(
+                    session,
                     login_url,
+                    read=lambda response: PasswordAuthHandler._read_login_response(
+                        response, InvalidCredentialsError
+                    ),
+                    operation="password authentication",
+                    no_egress=self.no_egress,
                     json={
                         "email": credentials["email"],
                         "password": credentials["password"],
                     },
                     headers={"Content-Type": "application/json"},
                     timeout=aiohttp.ClientTimeout(total=30),
-                    # Never let aiohttp replay the credentials POST on a
-                    # 307/308; a 3xx is a failure (#1975).
-                    allow_redirects=False,
-                ) as response:
-                    await PasswordAuthHandler._check_login_response(
-                        response, InvalidCredentialsError
-                    )
+                )
 
-                    data = await response.json()
-                    if not data.get("success"):
-                        raise ValueError("Authentication failed")
-
-                    token_data = data.get("data", {})
-                    access_token = token_data.get("access_token", "")
-                    expires_in = token_data.get("expires_in", 3600)
-
-                    if access_token and "." in access_token:
-                        try:
-                            expires_in = PasswordAuthHandler._jwt_expiry(
-                                access_token, expires_in
-                            )
-                        except Exception as exc:
-                            logger.debug(f"Failed to parse JWT expiry: {exc}")
-
-                    token_data["expires_in"] = expires_in
-                    return token_data
+        async def login_refusal_terminal():
+            try:
+                return await perform_login()
+            except (TransportGateRefusal, OptimizationOnlyRefusal):
+                raise LoginRefused("Backend authentication refused") from None
 
         try:
             # Login is a non-idempotent POST with no Idempotency-Key: never
             # replay it on an ambiguous failure (#1975).
             result = await client.execute_with_retry(
                 single_shot_unkeyed_auth_call(
-                    perform_login, passthrough=(InvalidCredentialsError,)
+                    login_refusal_terminal, passthrough=(InvalidCredentialsError,)
                 ),
                 operation_name="backend_authentication",
             )
             return cast(dict[str, Any] | None, result)
-        except InvalidCredentialsError:
+        except (InvalidCredentialsError, LoginRefused, CredentialRedirectRefused):
             raise
         except Exception as exc:
             if self._is_mock_auth_fallback_enabled():
@@ -357,9 +356,10 @@ class PasswordAuthHandler:
         return expires_in
 
     @staticmethod
-    async def _check_login_response(
+    async def _read_login_response(
         response: Any, invalid_credentials_error: type[Exception]
-    ) -> None:
+    ) -> dict[str, Any]:
+        """Interpret a non-3xx login answer (a 3xx never reaches this reader)."""
         if response.status == 401:
             raise invalid_credentials_error("Invalid credentials")
         if response.status == 429:
@@ -370,6 +370,23 @@ class PasswordAuthHandler:
             raise RuntimeError(
                 f"Backend authentication failed with HTTP {response.status}"
             )
+
+        data = await response.json()
+        if not data.get("success"):
+            raise ValueError("Authentication failed")
+
+        token_data = data.get("data", {})
+        access_token = token_data.get("access_token", "")
+        expires_in = token_data.get("expires_in", 3600)
+
+        if access_token and "." in access_token:
+            try:
+                expires_in = PasswordAuthHandler._jwt_expiry(access_token, expires_in)
+            except Exception:
+                logger.debug("Failed to parse JWT expiry")
+
+        token_data["expires_in"] = expires_in
+        return cast(dict[str, Any], token_data)
 
     def _build_dev_token_payload(
         self, credentials: dict[str, str] | None = None

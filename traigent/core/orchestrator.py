@@ -755,6 +755,10 @@ class OptimizationOrchestrator:
         self._agent_key: str | None = kwargs.pop("agent_key", None)
         # Content-less session options (group 1); None unless optimize() set them.
         self._content_less: Any = kwargs.pop("content_less", None)
+        # Crew declaration (set by OptimizedFunction; content, session metadata only)
+        # and the closed binding the backend answered with.
+        self.crew_declaration: Any = None
+        self.crew_binding: Any = None
         # Best-config environment whose agent head is captured at step start,
         # and the promotion precondition captured for the current run.
         self.head_environment: str | None = None
@@ -3976,27 +3980,6 @@ class OptimizationOrchestrator:
 
         return trial_count, "continue"
 
-    async def _submit_usage_analytics(self) -> None:
-        """Submit usage analytics if enabled."""
-
-        from traigent.utils.local_analytics import (
-            LocalAnalytics,
-            usage_analytics_allowed,
-        )
-
-        if not usage_analytics_allowed(self.traigent_config):
-            logger.debug("Skipping analytics submission: usage analytics is gated off")
-            return
-
-        try:
-            analytics = LocalAnalytics(self.traigent_config)
-            await asyncio.wait_for(analytics.submit_usage_stats(), timeout=10.0)
-            logger.debug("Analytics submitted after optimization completion")
-        except TimeoutError:
-            logger.debug("Analytics submission timed out")
-        except Exception as exc:
-            logger.debug("Analytics submission failed: %s", exc)
-
     def collect_workflow_span(self, span_data: SpanPayload) -> None:
         """Collect a workflow span for later submission. Delegates to WorkflowTraceManager."""
         self._workflow_trace_manager.collect_span(span_data)
@@ -4176,7 +4159,13 @@ class OptimizationOrchestrator:
             dataset_id=getattr(self, "dataset_id", None),
             **head_environment_kwargs,
             **({"content_less": self._content_less} if self._content_less else {}),
+            **(
+                {"crew_declaration": self.crew_declaration}
+                if self.crew_declaration is not None
+                else {}
+            ),
         )
+        self.crew_binding = getattr(session_context, "crew_binding", None)
         session_id: str | None = session_context.session_id
         self._active_session_id = session_id
         self._promotion_precondition = self._promotion_precondition_from(
@@ -6086,8 +6075,6 @@ class OptimizationOrchestrator:
         result.metadata["persistence_status"] = persistence_status
         self.traigent_config.persistence_status = persistence_status
 
-        await self._submit_usage_analytics()
-
         # Submit collected workflow traces and graph to backend
         # (#1938: never to a session the backend already closed server-side)
         if (
@@ -6830,8 +6817,8 @@ class OptimizationOrchestrator:
                     "trials, so the cost limit cannot bound spend and the "
                     f"default safety limit of "
                     f"{enforcer.config.fallback_trial_limit} trials applied "
-                    "(TRAIGENT_FALLBACK_TRIAL_LIMIT). Pass max_trials=... to "
-                    "run more."
+                    "(TRAIGENT_FALLBACK_TRIAL_LIMIT). In a local run, pass "
+                    "max_trials=... to run more; a managed run keeps this limit."
                 )
         return None
 

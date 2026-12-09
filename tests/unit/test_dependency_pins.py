@@ -65,7 +65,7 @@ def test_litellm_specifier_admits_later_1x_minor():
 
 
 def test_litellm_specifier_admits_security_floor_1_112_2():
-    """The floor is the AIKIDO-2026-31520 / -652241 security floor: 1.112.2 in, 1.112.1 out."""
+    """The floor is the GHSA-mr5r-2ffj-28wp / security floor: 1.112.2 in, 1.112.1 out."""
     raw_spec = _get_litellm_specifier_from_pyproject()
     spec_set = SpecifierSet(raw_spec)
     assert spec_set.contains("1.112.2"), (

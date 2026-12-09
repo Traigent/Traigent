@@ -116,6 +116,7 @@ from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.tvl.options import TVLOptions
 from traigent.tvl.promotion_gate import PromotionGate
 from traigent.tvl.spec_loader import TVLSpecArtifact, load_tvl_spec
+from traigent.utils.crew_declaration import validate_crew_declaration
 from traigent.utils.exceptions import (
     ConfigurationError,
     TraigentWarning,
@@ -3337,12 +3338,28 @@ def _attach_optimized_function_extras(
             optimized_func._surrogate_evaluator_name = surrogate_evaluator_name
 
 
+def _validate_crew_declaration_args(crew: Any, role: Any, agents: Any) -> Any:
+    """Validate ``crew`` / ``role`` (both or neither, backend key rules, no ``agents=``).
+
+    Errors are fixed strings: the supplied keys are content and are never echoed.
+    """
+    declaration = validate_crew_declaration(crew, role)
+    if declaration is not None and agents:
+        raise ValueError(
+            "crew and role cannot be combined with agents=; declare the crew on "
+            "single-agent functions only."
+        )
+    return declaration
+
+
 def optimize(  # NOSONAR(S107)
     *,
     objectives: list[str] | ObjectiveSchema | None = None,
     configuration_space: dict[str, Any] | ConfigSpace | None = None,
     experiment_name: str | None = None,
     agent_name: str | None = None,
+    crew: str | None = None,
+    role: str | None = None,
     run_title: str | None = None,
     run_description: str | None = None,
     content_less: bool | None = None,
@@ -3422,6 +3439,17 @@ def optimize(  # NOSONAR(S107)
             the function name, objectives, and knobs. Note the derived default
             changes when knobs or objectives change, so set this explicitly to hold
             one history across a changing search space.
+        crew: Name of the crew this agent belongs to (1-128 characters from
+            ``A-Z a-z 0-9 _ -``). Declare it together with ``role``; either alone raises
+            ``ValueError``, as does an invalid key. Not allowed with ``agents=``. The crew
+            and role keys are sent only as session metadata ``crew_declaration`` when the
+            session is created; they are never written to spans, logs, telemetry or local
+            result files. The backend confirms the membership only when the portal already
+            agrees, otherwise it records a proposal for a portal editor. After a connected
+            run, ``func.crew_binding`` holds the closed result (``status`` in ``bound``,
+            ``pending_portal``, ``conflict``, ``disabled``, ``unknown``, plus ids, never
+            names). Offline runs and older backends report ``unknown``.
+        role: The role this agent plays in ``crew`` (1-128 characters). See ``crew``.
         run_title: Optional title for THIS run, stating what it is testing — e.g.
             ``"Check best router model"``. Free to differ on every run; it never
             affects agent identity, cohorting, scoring, or recommendations. Trimmed
@@ -3522,8 +3550,9 @@ def optimize(  # NOSONAR(S107)
             parallel_config: Consolidated parallel configuration (ParallelConfig
                 or dict). Preferred path for controlling concurrency.
             max_total_examples: Global sample budget across all trials.
-                Setting it explicitly also counts as consent to run trials
-                whose cost cannot be measured (see "Cost safeguards"), but it
+                In a local run, setting it explicitly also counts as consent
+                to run trials whose cost cannot be measured (see "Cost
+                safeguards"), but it
                 does not raise ``max_trials``. When passed to ``.optimize()``
                 it is kept on the function object for later calls.
             samples_include_pruned: Whether pruned trials count toward the sample budget.
@@ -3534,18 +3563,18 @@ def optimize(  # NOSONAR(S107)
                 for managed/cloud runs.
 
         Cost safeguards:
-            cost_limit: Maximum USD spending per optimization run. Defaults to
-                TRAIGENT_RUN_COST_LIMIT env var or $2.00. It cannot bound
-                spend it cannot see: when a trial's cost cannot be measured
-                (no LLM usage captured) and the run was not sized explicitly,
-                the run stops at a default safety limit of 10 trials
-                (TRAIGENT_FALLBACK_TRIAL_LIMIT) with warning
-                ``COST_UNMEASURED_TRIAL_LIMIT_REACHED``. Passing
-                ``max_trials`` explicitly (here or to ``.optimize()``) runs up
-                to that many trials instead, with warning
-                ``COST_UNMEASURED_TRIALS_RAN``; ``max_total_examples`` also
-                counts as consent but does not raise ``max_trials``.
-                ``max_trials=None`` does not count.
+            cost_limit: Planned maximum USD spend per optimization run (actual
+                spend can exceed it). Defaults to
+                TRAIGENT_RUN_COST_LIMIT env var or $2.00. Passing
+                ``cost_approved=True`` without a Python ``cost_limit`` uses
+                $2.00 even if TRAIGENT_RUN_COST_LIMIT is set (a nonempty
+                TRAIGENT_RUN_COST_LIMIT still makes the cap explicit). It
+                cannot bound spend it cannot see. If a trial's cost cannot
+                be measured, the run may fail (``OptimizationError`` caused by
+                ``CostTrackingRequiredError``) or stop early; see
+                docs/user-guide/cost_capture.md for when each applies. Explicit ``max_trials`` or ``max_total_examples`` can
+                change that early stop in a local run. ``max_trials=None`` does
+                not count.
                 The limit is enforced between trials, not inside one: a
                 single expensive trial can overshoot it by roughly that
                 trial's cost (plus in-flight parallel trials) before the next
@@ -3560,7 +3589,7 @@ def optimize(  # NOSONAR(S107)
                 instead of a single-call default. Defaults to 1.
             metric_limit: Soft cumulative stop for a named completed-trial metric.
                 Requires metric_name. Use for counters such as total tokens or
-                cumulative latency, not hard money-spend control.
+                cumulative latency, not spend control (use cost_limit for that).
             metric_name: Metric summed by metric_limit.
             semantic_saturation: Opt-in stop condition config matching
                 TraigentSchema
@@ -3708,6 +3737,8 @@ def optimize(  # NOSONAR(S107)
         logger.debug("Traigent disabled via TRAIGENT_DISABLED env var, returning no-op")
 
         return _passthrough_decorator
+
+    crew_declaration_value = _validate_crew_declaration_args(crew, role, agents)
 
     legacy_args = _parse_legacy_args(legacy)
     max_trials_explicit = _is_max_trials_explicit(runtime_overrides, legacy_args)
@@ -4278,6 +4309,8 @@ def optimize(  # NOSONAR(S107)
             **optimized_function_kwargs,
             **_explicit_runtime_override_kwargs(combined_runtime_overrides),
         )
+        if crew_declaration_value is not None:
+            optimized_func.crew_declaration = crew_declaration_value
         _attach_optimized_function_extras(
             optimized_func,
             func,

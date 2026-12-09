@@ -14,6 +14,8 @@ from traigent.cli import auth_commands
 from traigent.cli.auth_commands import STORAGE_SECURE, TraigentAuthCLI
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME
 
+pytestmark = pytest.mark.backend_online
+
 
 class _FakeResponse:
     def __init__(self, status: int, payload: dict[str, Any]) -> None:

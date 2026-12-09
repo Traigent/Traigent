@@ -20,10 +20,12 @@ from traigent.cloud.api_operations import ApiOperations
 from traigent.cloud.client import CloudServiceError, TraigentCloudClient
 from traigent.cloud.governance import build_tvl_governance, promotion_policy_to_wire
 from traigent.cloud.models import SessionCreationRequest
-from traigent.config.types import _reset_deprecation_warning_state_for_tests
-from traigent.config.types import TraigentConfig
-from traigent.core.session_types import SessionCreationFailureDetail
+from traigent.config.types import (
+    TraigentConfig,
+    _reset_deprecation_warning_state_for_tests,
+)
 from traigent.core.optimized_function import OptimizedFunction
+from traigent.core.session_types import SessionCreationFailureDetail
 
 # SDK #2033: opt into the connected/backend code paths (see pyproject markers).
 pytestmark = pytest.mark.backend_online
@@ -344,7 +346,6 @@ class TestContractGate:
             callbacks=None,
             traigent_config=TraigentConfig(
                 no_egress=True,
-                enable_usage_analytics=False,
             ),
             effective_parallel_trials=None,
             samples_include_pruned_value=True,

@@ -52,6 +52,18 @@ from traigent.utils.artifact_fingerprints import (
     artifact_fingerprints_to_wire,
     fingerprint_meta_to_wire,
 )
+from traigent.utils.crew_declaration import (
+    SESSION_CREATE_REDIRECT_REFUSED as _SESSION_CREATE_REDIRECT_REFUSED,
+)
+from traigent.utils.crew_declaration import UNKNOWN_BINDING
+from traigent.utils.crew_declaration import (
+    crew_declaration_in_body as _crew_declaration_in_body,
+)
+from traigent.utils.crew_declaration import (
+    crew_declaration_to_wire,
+    parse_crew_binding,
+    without_crew_declaration,
+)
 from traigent.utils.env_config import is_backend_offline
 from traigent.utils.error_handler import OfflineModeError
 from traigent.utils.error_handler import TraigentError as HelpfulTraigentError
@@ -1359,9 +1371,11 @@ class TraigentCloudClient(BaseTraigentClient):
 
         async def submit_request():
             """Internal function to submit request with proper error handling."""
+            self._raise_if_backend_egress_disabled("submit optimization")
             headers = await self._get_headers()
             headers["Idempotency-Key"] = idempotency_key
             try:
+                self._raise_if_backend_egress_disabled("submit optimization")
                 async with session.post(
                     url, json=request_data, headers=headers
                 ) as response:
@@ -1395,6 +1409,8 @@ class TraigentCloudClient(BaseTraigentClient):
         try:
             result = await submit_with_retry()
             return cast(dict[str, Any], result)
+        except CloudEgressBlockedError:
+            raise
         except Exception as e:
             if hasattr(e, "last_exception") and isinstance(
                 e.last_exception, CloudServiceError
@@ -1519,10 +1535,13 @@ class TraigentCloudClient(BaseTraigentClient):
 
             url = f"{self.api_base_url}/optimization/recommendations"
             params = _tvar_recommendations_params(agent_type, metric, tvar_names)
+            headers = await self._get_headers()
+            if cloud_backend_egress_disabled(self.no_egress):
+                return RecommendationBundle.empty()
             request = self._aio_session.get(
                 url,
                 params=params,
-                headers=await self._get_headers(),
+                headers=headers,
             )
             response_candidate = (
                 await request if asyncio.iscoroutine(request) else request
@@ -1606,7 +1625,9 @@ class TraigentCloudClient(BaseTraigentClient):
             dict with status on success/final failure, or None to signal retry.
         """
         self._raise_if_backend_egress_disabled("check service status")
-        request = self._aio_session.get(url, headers=await self._get_headers())  # type: ignore[union-attr]
+        headers = await self._get_headers()
+        self._raise_if_backend_egress_disabled("check service status")
+        request = self._aio_session.get(url, headers=headers)  # type: ignore[union-attr]
         response_candidate = await request if asyncio.iscoroutine(request) else request
 
         if hasattr(response_candidate, "__aenter__"):
@@ -1706,8 +1727,10 @@ class TraigentCloudClient(BaseTraigentClient):
         params = {"cascade": "true" if cascade else "false"}
 
         try:
+            headers = await self._get_headers()
+            self._raise_if_backend_egress_disabled("delete session")
             async with self._aio_session.delete(
-                url, params=params, headers=await self._get_headers()
+                url, params=params, headers=headers
             ) as response:
                 if response.status in {200, 202, 204}:
                     self._session_owners.pop(session_id, None)
@@ -1770,8 +1793,10 @@ class TraigentCloudClient(BaseTraigentClient):
 
         url = f"{self.api_base_url}/sessions"
         try:
+            headers = await self._get_headers()
+            self._raise_if_backend_egress_disabled("list sessions")
             async with self._aio_session.get(
-                url, params=params, headers=await self._get_headers()
+                url, params=params, headers=headers
             ) as response:
                 if response.status != 200:
                     error_text = await response.text()
@@ -1884,14 +1909,31 @@ class TraigentCloudClient(BaseTraigentClient):
             )
 
             declared_metrics = oo_egress.declared_from_session_payload(request_data)
+            send_policy = oo_egress.policy_of(self, headers, url)
+            if oo_egress.is_active(send_policy):
+                # Per-request optimization-only egress: never a declaration.
+                request_data = without_crew_declaration(request_data)
             request_data = oo_egress.project_for_send(
                 oo_egress.PHASE_SESSION_CREATE_AUTO,
                 request_data,
-                explicit=oo_egress.policy_of(self, headers, url),
+                explicit=send_policy,
             )
+            # The send decision, read off the final body: a binding is only
+            # honoured when a declaration actually went out.
+            crew_declaration_sent = _crew_declaration_in_body(request_data)
+            # A declaration-bearing POST never follows a redirect: aiohttp keeps the
+            # body on 307/308, so the target (even cross-origin) would receive it.
+            send_options: dict[str, Any] = (
+                {"allow_redirects": False} if crew_declaration_sent else {}
+            )
+            self._raise_if_backend_egress_disabled("create session")
             async with self._aio_session.post(
-                url, json=request_data, headers=headers
+                url, json=request_data, headers=headers, **send_options
             ) as response:
+                if crew_declaration_sent and 300 <= response.status < 400:
+                    raise CloudServiceError(
+                        _SESSION_CREATE_REDIRECT_REFUSED
+                    )  # no-echo-ok: module constant fixed text
                 if response.status == 201:
                     data = await response.json()
                     if content_less_ctx is not None:
@@ -1907,6 +1949,8 @@ class TraigentCloudClient(BaseTraigentClient):
                                 policy=oo_egress.policy_of(self, headers, url),
                             )
                     result = self._deserialize_session_response(data)
+                    if not crew_declaration_sent:
+                        result.crew_binding = UNKNOWN_BINDING
                     oo_egress.register_session_objectives(
                         result.session_id, declared_metrics
                     )
@@ -1992,6 +2036,7 @@ class TraigentCloudClient(BaseTraigentClient):
                 session_id=session_id,
             )
 
+            self._raise_if_backend_egress_disabled("get next trial")
             async with self._aio_session.post(
                 url, json=request_data, headers=headers
             ) as response:
@@ -2088,6 +2133,7 @@ class TraigentCloudClient(BaseTraigentClient):
                 session_id=session_id,
             )
 
+            self._raise_if_backend_egress_disabled("submit trial result")
             async with self._aio_session.post(
                 url, json=request_data, headers=headers
             ) as response:
@@ -2146,6 +2192,7 @@ class TraigentCloudClient(BaseTraigentClient):
                 explicit=oo_egress.policy_of(self, headers, url),
             )
 
+            self._raise_if_backend_egress_disabled("finalize session")
             async with self._aio_session.post(
                 url, json=request_data, headers=headers
             ) as response:
@@ -2221,6 +2268,14 @@ class TraigentCloudClient(BaseTraigentClient):
         # typed builder emits the identical fields.
         payload.update(session_dataset_identity_to_wire(request))
         payload.update(session_content_identity_to_wire(request))
+        # Standard typed path only: content-less and optimization_only never send it.
+        from traigent.cloud import content_less as _content_less
+
+        send_crew = not _content_less.is_enabled(
+            _content_less.options_of(request)
+        ) and not oo_egress.is_active(oo_egress.policy_of(self))
+        # Added after filter_wire_metadata (which drops any hand-put raw value).
+        payload["metadata"].update(crew_declaration_to_wire(request, send=send_crew))
         if request.budget is not None:
             payload["budget"] = request.budget
         if request.constraints is not None:
@@ -2279,6 +2334,7 @@ class TraigentCloudClient(BaseTraigentClient):
             estimated_duration=data.get("estimated_duration"),
             billing_estimate=data.get("billing_estimate"),
             metadata=data.get("metadata", {}),
+            crew_binding=parse_crew_binding(data.get("crew_binding")),
         )
 
     def _serialize_next_trial_request(
@@ -2504,10 +2560,12 @@ class TraigentCloudClient(BaseTraigentClient):
             url = f"{self.api_base_url}/agent/optimize"
             payload = self._serialize_agent_optimization_request(request)
 
+            headers = await self._get_headers()
+            self._raise_if_backend_egress_disabled("start agent optimization")
             async with self._aio_session.post(
                 url,
                 json=payload,
-                headers=await self._get_headers(),
+                headers=headers,
                 timeout=aiohttp.ClientTimeout(total=300),  # 5 minute timeout
             ) as response:
                 if response.status == 200:
@@ -2531,6 +2589,8 @@ class TraigentCloudClient(BaseTraigentClient):
             raise_detached(
                 CloudServiceError(f"Network error starting agent optimization: {e}")
             )
+        except CloudEgressBlockedError:
+            raise
         except Exception as e:
             await self._reset_http_session("agent_optimize failure")
             raise_detached(
@@ -2586,10 +2646,12 @@ class TraigentCloudClient(BaseTraigentClient):
             url = f"{self.api_base_url}/agent/execute"
             payload = self._serialize_agent_execution_request(request)
 
+            headers = await self._get_headers()
+            self._raise_if_backend_egress_disabled("execute agent")
             async with self._aio_session.post(
                 url,
                 json=payload,
-                headers=await self._get_headers(),
+                headers=headers,
                 timeout=aiohttp.ClientTimeout(total=120),  # 2 minute timeout
             ) as response:
                 if response.status == 200:
@@ -2606,6 +2668,8 @@ class TraigentCloudClient(BaseTraigentClient):
         except aiohttp.ClientError as e:
             await self._reset_http_session("agent_execute network error")
             raise_detached(CloudServiceError(f"Network error executing agent: {e}"))
+        except CloudEgressBlockedError:
+            raise
         except Exception as e:
             await self._reset_http_session("agent_execute failure")
             raise_detached(CloudServiceError(f"Network error executing agent: {e}"))
@@ -2632,9 +2696,11 @@ class TraigentCloudClient(BaseTraigentClient):
         try:
             url = f"{self.api_base_url}/agent/optimize/{optimization_id}/status"
 
+            headers = await self._get_headers()
+            self._raise_if_backend_egress_disabled("get agent optimization status")
             async with self._aio_session.get(
                 url,
-                headers=await self._get_headers(),
+                headers=headers,
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as response:
                 if response.status == 200:
@@ -2651,6 +2717,8 @@ class TraigentCloudClient(BaseTraigentClient):
             raise_detached(
                 CloudServiceError(f"Network error getting optimization status: {e}")
             )
+        except CloudEgressBlockedError:
+            raise
         except Exception as e:
             await self._reset_http_session("agent_status failure")
             raise_detached(
@@ -2677,9 +2745,11 @@ class TraigentCloudClient(BaseTraigentClient):
         try:
             url = f"{self.api_base_url}/agent/optimize/{optimization_id}/cancel"
 
+            headers = await self._get_headers()
+            self._raise_if_backend_egress_disabled("cancel agent optimization")
             async with self._aio_session.post(
                 url,
-                headers=await self._get_headers(),
+                headers=headers,
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as response:
                 if response.status == 200:
@@ -2695,6 +2765,8 @@ class TraigentCloudClient(BaseTraigentClient):
             raise_detached(
                 CloudServiceError(f"Network error canceling optimization: {e}")
             )
+        except CloudEgressBlockedError:
+            raise
         except Exception as e:
             await self._reset_http_session("agent_cancel failure")
             raise_detached(

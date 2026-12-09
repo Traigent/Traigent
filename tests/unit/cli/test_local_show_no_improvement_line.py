@@ -21,7 +21,6 @@ def _env(root: Path) -> dict[str, str]:
         "TRAIGENT_MINIMAL_LOGGING": "true",
         "TRAIGENT_OFFLINE": "true",
         "TRAIGENT_OFFLINE_MODE": "true",
-        "TRAIGENT_ENABLE_USAGE_ANALYTICS": "false",
     }
 
 

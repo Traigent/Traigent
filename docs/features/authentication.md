@@ -74,7 +74,7 @@ export TRAIGENT_BACKEND_URL=https://your-backend.example.com
 In this mode, if no endpoint is configured (`TRAIGENT_BACKEND_URL`, `TRAIGENT_API_URL`
 or stored `traigent auth login` credentials) the SDK raises `EndpointNotConfiguredError`
 (a `ConfigurationError`) before any network call. The vendor portal link, signup hint,
-local-usage analytics endpoint, dataset-converter default and CSP backend origin are
+dataset-converter default and CSP backend origin are
 also disabled. A configured endpoint that is unreachable fails with a connection error;
 the SDK never retries against a vendor URL. Set `TRAIGENT_WEB_URL` to get portal links
 that do not derive from the backend host. Default (SaaS) behaviour is unchanged.

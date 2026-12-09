@@ -10,6 +10,15 @@ from tests._git_isolation import scrubbed_git_env
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LOCAL_GATE = REPO_ROOT / "scripts" / "local_gate.sh"
+NO_ECHO_SCRIPTS = ("check_no_echo.py", "no_echo_step.sh")
+
+
+def _copy_no_echo_scripts(repo: Path) -> None:
+    """The gate's no-echo section runs these; sandbox repos need the real ones."""
+    for name in NO_ECHO_SCRIPTS:
+        shutil.copy2(
+            REPO_ROOT / "scripts" / "ci" / name, repo / "scripts" / "ci" / name
+        )
 
 
 def _run_git(repo: Path, *args: str) -> None:
@@ -41,6 +50,7 @@ def _make_gate_repo(tmp_path: Path) -> tuple[Path, Path]:
     (repo / "tests" / "unit").mkdir(parents=True)
     gate = repo / "scripts" / "local_gate.sh"
     shutil.copy2(LOCAL_GATE, gate)
+    _copy_no_echo_scripts(repo)
     (repo / "scripts" / "ci" / "spine_preflight.py").write_text(
         "raise SystemExit(0)\n", encoding="utf-8"
     )
@@ -184,6 +194,7 @@ def _schema_gate_script(tmp_path: Path, pin: str | None) -> Path:
     repo = tmp_path / "gate"
     (repo / "scripts" / "ci").mkdir(parents=True)
     shutil.copy2(LOCAL_GATE, repo / "scripts" / "local_gate.sh")
+    _copy_no_echo_scripts(repo)
     (repo / "scripts" / "ci" / "spine_preflight.py").write_text(
         "raise SystemExit(0)\n", encoding="utf-8"
     )

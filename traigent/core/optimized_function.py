@@ -230,7 +230,7 @@ _reject_removed_mock_parameters = reject_removed_mock_parameters
 _REMOVED_ALIAS_MESSAGES: dict[str, str] = {
     "budget_limit": (
         "budget_limit parameter was removed in 0.13.0. Use cost_limit=<USD> for "
-        "hard spend control, or metric_limit=<value> with metric_name=<name> "
+        "spend control, or metric_limit=<value> with metric_name=<name> "
         "instead."
     ),
     "budget_metric": (
@@ -1194,6 +1194,11 @@ class OptimizedFunction[**P, R]:
     #: Declarations from ``@traigent.requirement`` below ``@optimize``; set by the
     #: decorator only when present, so absence stays absence (read via getattr).
     requirements: Any
+    #: ``CrewDeclaration`` from ``optimize(crew=..., role=...)`` (content: never logged).
+    crew_declaration: Any = None
+    #: Closed ``CrewBinding`` (status and ids, no names) from the last run's session
+    #: create; None until a run with a declared crew has created its session.
+    crew_binding: Any = None
 
     def __init__(
         self,
@@ -2535,9 +2540,12 @@ class OptimizedFunction[**P, R]:
                 (issue #1980). Pass the *same* instance to several ``optimize()``
                 calls (e.g. baseline -> search -> holdout) to cap the *total*
                 cost / examples / wall-clock across all of them; per-operation
-                limits still apply and can never exceed the shared cap. Examples
-                and the deadline are hard limits; the monetary cap is a lower bound
-                when cost is unobservable (see ``ExecutionBudget`` docs). ``None``
+                limits still apply alongside the shared cap. A first batch of
+                spend can exceed the remaining budget, and the deadline allows
+                the watchdog grace for a hung trial. Examples are counted when a run
+                reports an example count (a result without one can debit zero),
+                and overlapping calls are not guaranteed to hold the cap.
+                The recorded spend is a lower bound when cost is unobservable (see ``ExecutionBudget`` docs). ``None``
                 (default) leaves behavior unchanged.
             apply: ``True`` (default, the only supported value right now)
                 makes this an *advancing* run: when it finishes, its winner is
@@ -3878,6 +3886,7 @@ class OptimizedFunction[**P, R]:
         orchestrator.task_type = self.task_type
         orchestrator.dataset_id = self.dataset_id
         orchestrator.head_environment = self._csm.best_config_environment
+        orchestrator.crew_declaration = self.crew_declaration
         # The identity the SDK's own development log is stamped with, so that
         # auto-discovery can later load only an artifact that is ours.
         orchestrator.head_function_ref = function_ref_for(self._csm.func)
@@ -3955,6 +3964,8 @@ class OptimizedFunction[**P, R]:
                             function_name=self.experiment_name,
                         )
 
+                self._adopt_crew_binding(orchestrator)
+
                 # Store results
                 self._optimization_results = result
                 self._csm.append_optimization_result(result)
@@ -3967,6 +3978,7 @@ class OptimizedFunction[**P, R]:
                 self._state = OptimizationState.OPTIMIZED
 
             except BaseException:
+                self._adopt_crew_binding(orchestrator)
                 # Set state to ERROR on failure -- including CancelledError and
                 # KeyboardInterrupt (BaseException), which used to leave the
                 # wrapper stuck in OPTIMIZING, where current_config raises.
@@ -4229,8 +4241,8 @@ class OptimizedFunction[**P, R]:
         writes ``result.metadata["execution_budget"]`` (consumed / remaining per
         dimension, ``untracked_trials``, ``cost_tracking``) and appends the
         ``"EXECUTION_BUDGET_UNTRACKED_COST"`` warning code when cost tracking is
-        incomplete — so a caller reading the monetary cap knows it was a lower
-        bound, not a hard guarantee. No-op when no budget was attached, keeping the
+        incomplete — so a caller reading the monetary cap knows the recorded
+        spend is a lower bound. No-op when no budget was attached, keeping the
         result shape byte-identical for the absent path.
         """
         budget: ExecutionBudget | None = getattr(orchestrator, "execution_budget", None)
@@ -4267,9 +4279,8 @@ class OptimizedFunction[**P, R]:
             message = (
                 "ExecutionBudget: cost tracking was "
                 f"{snapshot.cost_tracking!r} ({snapshot.untracked_trials} of "
-                f"{snapshot.trials} trial(s) had unobservable cost). The consumed "
-                "cost is a LOWER BOUND and the monetary cap is not a hard "
-                "guarantee on this run; the examples and deadline caps stayed hard."
+                f"{snapshot.trials} trial(s) had unobservable cost). The recorded "
+                "spend may be lower than the real spend."
             )
             if message not in result.warnings:
                 result.warnings.append(message)
@@ -6130,6 +6141,16 @@ Remediation:
     def agent_name(self) -> str:
         """Preferred alias of :pyattr:`experiment_name` — the agent's stable identity."""
         return self.experiment_name
+
+    def _adopt_crew_binding(self, orchestrator: Any) -> None:
+        """Expose the session's closed crew binding as ``crew_binding`` (``unknown``
+        when the run was offline or the backend sent none)."""
+        if self.crew_declaration is None:
+            return
+        from traigent.utils.crew_declaration import UNKNOWN_BINDING
+
+        binding = getattr(orchestrator, "crew_binding", None)
+        self.crew_binding = binding if binding is not None else UNKNOWN_BINDING
 
     @property
     def declared_agent_name(self) -> str | None:

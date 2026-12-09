@@ -137,7 +137,7 @@ async def _run(reps: int, script=None, evaluator=None) -> Any:
         optimizer=_OneConfigOptimizer({"param1": [1]}, ["accuracy"]),
         evaluator=evaluator,
         max_trials=1,
-        config=TraigentConfig(no_egress=True, enable_usage_analytics=False),
+        config=TraigentConfig(no_egress=True),
         winner_stability_reps=reps,
     )
 
