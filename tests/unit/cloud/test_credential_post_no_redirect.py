@@ -992,8 +992,20 @@ def test_cli_login_non_text_charset_error_body_does_not_raise(monkeypatch, tmp_p
 
 @pytest.mark.parametrize(
     "payload",
-    [["LoginShapeCanary3307"], {"success": True, "data": "LoginShapeCanary3307"}],
-    ids=["list", "data-string"],
+    [
+        ["LoginShapeCanary3307"],
+        {"success": True, "data": "LoginShapeCanary3307"},
+        {"success": False, "data": []},
+        {"success": False, "data": ["LoginShapeCanary3307"]},
+        {"success": True, "data": None},
+    ],
+    ids=[
+        "list",
+        "data-string",
+        "failure-data-empty-list",
+        "failure-data-list",
+        "data-null",
+    ],
 )
 def test_cli_login_200_non_object_json_is_unexpected_response(
     monkeypatch, tmp_path, payload
@@ -1008,6 +1020,46 @@ def test_cli_login_200_non_object_json_is_unexpected_response(
     _assert_fixed_failure(
         result, "Authentication failed: unexpected response", "LoginShapeCanary3307"
     )
+    assert "Authentication failed: Authentication failed" not in result.output
+    assert "invalid credentials" not in result.output
+
+
+def test_cli_key_precheck_non_text_charset_body_does_not_raise(monkeypatch, tmp_path):
+    from traigent.cli import auth_commands
+
+    seeded = {
+        "api_key": "tg_" + "e" * 61,  # pragma: allowlist secret
+        "user": {"email": "stored@example.com"},
+    }
+
+    def respond(path):
+        if path.endswith("/keys/validate"):
+            return (
+                200,
+                {"Content-Type": "application/json; charset=base64"},
+                json.dumps({"valid": True}).encode(),
+            )
+        return 401, {"Content-Type": "application/json"}, b"{}"
+
+    from click.testing import CliRunner
+
+    _cli_env(monkeypatch, tmp_path, auth_commands)
+    assert auth_commands.TraigentAuthCLI()._save_credentials(seeded) is not None
+    origin = _Loopback(respond)
+    monkeypatch.setenv("TRAIGENT_BACKEND_URL", origin.url)
+    monkeypatch.setenv("TRAIGENT_API_URL", origin.url)
+    try:
+        result = CliRunner().invoke(auth_commands.auth, ["login", "--non-interactive"])
+    finally:
+        origin.close()
+    assert any(h.endswith("/keys/validate") for h in origin.hits), origin.hits
+    # Indeterminate path: stored credentials kept, password login proceeds and
+    # (here) fails with HTTP 401 -> exit 1.
+    assert "Could not validate the stored API key (unreadable reply)" in result.output
+    assert not isinstance(result.exception, LookupError)
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1, result.output
+    assert auth_commands.TraigentAuthCLI()._load_stored_credentials() == seeded
 
 
 def test_cli_key_precheck_debug_log_carries_no_transport_text(

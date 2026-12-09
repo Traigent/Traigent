@@ -760,7 +760,10 @@ class TraigentAuthCLI:
             ) as session:
 
                 async def read(response: Any) -> KeyCheckResult:
-                    response_text = await response.text()
+                    try:
+                        response_text = await response.text()
+                    except (UnicodeDecodeError, LookupError):
+                        response_text = ""
 
                     if verbose:
                         console.print(f"[dim]Response status: {response.status}[/dim]")
@@ -1347,11 +1350,13 @@ class TraigentAuthCLI:
                     "Invalid JSON response from backend"
                 ) from None
 
-            if not isinstance(login_data, dict):
+            # Shape first: a malformed payload is never "invalid credentials",
+            # whatever its ``success`` flag says.
+            if not isinstance(login_data, dict) or not isinstance(
+                login_data.get("data", {}), dict
+            ):
                 console.print(BACKEND_RESPONSE_HEADER)
-                raise AuthenticationError(
-                    "Authentication failed: unexpected response"
-                ) from None
+                raise AuthenticationError("unexpected response") from None
 
             if not login_data.get("success"):
                 console.print(BACKEND_RESPONSE_HEADER)
@@ -1361,11 +1366,6 @@ class TraigentAuthCLI:
                 ) from None
 
             token_data = login_data.get("data", {})
-            if not isinstance(token_data, dict):
-                console.print(BACKEND_RESPONSE_HEADER)
-                raise AuthenticationError(
-                    "Authentication failed: unexpected response"
-                ) from None
             jwt_token = token_data.get("access_token")
             refresh_token = token_data.get("refresh_token")
 
