@@ -205,6 +205,9 @@ print("PROBE:" + json.dumps({{
     "traigent_file": traigent.__file__,
     "env": {{k: os.environ.get(k) for k in {_PIN_VARS!r}}},
     "source": get_model_cost_map_source_info(),
+    "input_cost_gpt4o_mini": litellm.model_cost.get("gpt-4o-mini", {{}}).get(
+        "input_cost_per_token"
+    ),
 }}))
 """
 
@@ -308,3 +311,8 @@ def test_live_prices_opt_out_leaves_litellm_pin_unset(tmp_path: Path) -> None:
     assert source["url"].endswith("/x.json")
     warning = f"Failed to fetch remote model cost map from {source['url']}"
     assert source["fallback_reason"] or warning in result["stderr"], result["stderr"]
+    # The fallback must actually be the active source: the bundled map, with
+    # usable prices. A remote map loaded after a failed-fetch warning must fail.
+    assert source["source"] == "local", source
+    price = result["input_cost_gpt4o_mini"]
+    assert isinstance(price, (int, float)) and price > 0, price
