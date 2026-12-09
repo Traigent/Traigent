@@ -59,6 +59,8 @@ from traigent.utils.send_policy import (
 _VALIDATE_TRANSPORT_ERROR_EVENT = "auth.api_key.validate_transport_error"
 
 APPLICATION_JSON = "application/json"
+_BACKEND_KEY_VALIDATION_OPERATION = "backend key validation"
+_OAUTH2_CLIENT_CREDENTIALS_OPERATION = "OAuth2 client credentials"
 
 logger = logging.getLogger(__name__)
 
@@ -1827,7 +1829,7 @@ class AuthManager:
 
         backend_api_url = await validate_cloud_base_url_async(
             backend_api_url,
-            purpose="backend key validation",
+            purpose=_BACKEND_KEY_VALIDATION_OPERATION,
         )
         if (reason := self._key_validation_egress_reason()) is not None:
             return reason
@@ -1882,7 +1884,7 @@ class AuthManager:
                     read=lambda response: self._read_key_validation_response(
                         response, url, headers
                     ),
-                    operation="backend key validation",
+                    operation=_BACKEND_KEY_VALIDATION_OPERATION,
                     no_egress=self.no_egress,
                     headers=headers,
                     json=validation_payload,
@@ -2109,7 +2111,7 @@ class AuthManager:
                 post_no_redirect_sync(
                     requests.post,
                     url,
-                    operation="backend key validation",
+                    operation=_BACKEND_KEY_VALIDATION_OPERATION,
                     no_egress=self.no_egress,
                     headers=headers,
                     json=validation_payload,
@@ -2222,7 +2224,7 @@ class AuthManager:
         from traigent.cloud.client import raise_if_cloud_egress_disabled
 
         raise_if_cloud_egress_disabled(
-            "OAuth2 client credentials", no_egress=self.no_egress
+            _OAUTH2_CLIENT_CREDENTIALS_OPERATION, no_egress=self.no_egress
         )
 
         if not AIOHTTP_AVAILABLE:
@@ -2233,7 +2235,7 @@ class AuthManager:
         try:
             cloud_base_url = await validate_cloud_base_url_async(
                 self.config.cloud_base_url or BackendConfig.get_cloud_backend_url(),
-                purpose="OAuth2 client credentials",
+                purpose=_OAUTH2_CLIENT_CREDENTIALS_OPERATION,
             )
         except ValueError as exc:
             logger.warning("Rejected unsafe OAuth2 cloud_base_url: %s", exc)
@@ -2267,7 +2269,7 @@ class AuthManager:
                 session,
                 token_url,
                 read=read,
-                operation="OAuth2 client credentials",
+                operation=_OAUTH2_CLIENT_CREDENTIALS_OPERATION,
                 no_egress=self.no_egress,
                 data=data,
             )

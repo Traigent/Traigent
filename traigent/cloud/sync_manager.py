@@ -1766,15 +1766,9 @@ class SyncManager:
                 continue
             trial_config, trial_id = prepared
 
-            result_payload = {
-                "trial_id": trial_id,
-                "config": trial_config,
-                "status": configuration_run.get("status") or "COMPLETED",
-                "metrics": configuration_run.get("measures", {}),
-            }
-            if configuration_run.get("example_measures"):
-                # Same top-level ``measures`` list the live path submits.
-                result_payload["measures"] = configuration_run["example_measures"]
+            result_payload = SyncManager._build_sync_result_payload(
+                trial_id, trial_config, configuration_run
+            )
             try:
                 result_payload = oo_egress.project_for_send(
                     oo_egress.PHASE_RESULTS,
@@ -1812,6 +1806,23 @@ class SyncManager:
             "errors": errors,
             "configuration_run_ids": configuration_run_ids,
         }
+
+    @staticmethod
+    def _build_sync_result_payload(
+        trial_id: Any,
+        trial_config: Any,
+        configuration_run: dict[str, Any],
+    ) -> dict[str, Any]:
+        result_payload: dict[str, Any] = {
+            "trial_id": trial_id,
+            "config": trial_config,
+            "status": configuration_run.get("status") or "COMPLETED",
+            "metrics": configuration_run.get("measures", {}),
+        }
+        if configuration_run.get("example_measures"):
+            # Same top-level ``measures`` list the live path submits.
+            result_payload["measures"] = configuration_run["example_measures"]
+        return result_payload
 
     @staticmethod
     def _record_synced_result(
