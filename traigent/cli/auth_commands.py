@@ -179,7 +179,13 @@ def _raise_if_refused(check: KeyCheckResult) -> None:
 
 
 async def _read_status_headers_text(response: Any) -> tuple[int, Any, str]:
-    return response.status, response.headers, await response.text()
+    # An undecodable body must not raise (the exception text would carry server
+    # bytes); it is never printed on non-200, so an empty text is enough.
+    try:
+        text = await response.text()
+    except UnicodeDecodeError:
+        text = ""
+    return response.status, response.headers, text
 
 
 def _format_backend_error_message(
@@ -774,7 +780,7 @@ class TraigentAuthCLI:
         except (TimeoutError, aiohttp.ClientError) as e:
             logger.debug(f"API key validation failed: {e}")
             if verbose:
-                console.print(f"[dim]Connection error: {e}[/dim]")
+                console.print(f"[dim]Connection error ({type(e).__name__})[/dim]")
             reason = "timeout" if isinstance(e, TimeoutError) else "network error"
             return KeyCheckResult(KeyCheckState.INDETERMINATE, reason=reason)
 
@@ -1196,7 +1202,7 @@ class TraigentAuthCLI:
             return False
         except NETWORK_ERRORS as exc:
             error_type = type(exc).__name__
-            console.print(f"[red]❌ Connection error ({error_type}): {exc}[/red]")
+            console.print(f"[red]❌ Connection error ({error_type})[/red]")
             console.print(MSG_CHECK_NETWORK)
             return False
 
@@ -1312,7 +1318,7 @@ class TraigentAuthCLI:
         console.print(f"[dim]POST {login_url}[/dim]")
 
         async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
-            status, resp_headers, response_text = await _post_credential(
+            status, _resp_headers, response_text = await _post_credential(
                 session,
                 login_url,
                 read=_read_status_headers_text,
@@ -1324,12 +1330,6 @@ class TraigentAuthCLI:
             if status != 200:
                 console.print(BACKEND_RESPONSE_HEADER)
                 console.print(f"[red]Status Code: {status}[/red]")
-                safe_headers = {
-                    k: v
-                    for k, v in resp_headers.items()
-                    if k.lower() in ("content-type", "x-request-id", "x-trace-id")
-                }
-                console.print(f"[red]Headers: {safe_headers}[/red]")
                 console.print("[red]Body: <suppressed>[/red]")
                 raise AuthenticationError(  # no-echo-ok: integer HTTP status code, no response content
                     f"Authentication failed (HTTP {status})"
@@ -1347,8 +1347,7 @@ class TraigentAuthCLI:
 
             if not login_data.get("success"):
                 console.print(BACKEND_RESPONSE_HEADER)
-                error_msg = login_data.get("error", "Unknown error")
-                console.print(f"[red]Error: {error_msg}[/red]")
+                console.print("[red]Error: login rejected by the backend[/red]")
                 raise InvalidCredentialsError(
                     "Authentication failed: invalid credentials"
                 ) from None
@@ -1691,7 +1690,7 @@ class TraigentAuthCLI:
         except NETWORK_ERRORS as e:
             self._record_password_login_failure()
             error_type = type(e).__name__
-            console.print(f"\n[red]❌ Connection error ({error_type}): {e}[/red]")
+            console.print(f"\n[red]❌ Connection error ({error_type})[/red]")
             console.print("\nCould not connect to the authentication server.")
             console.print(MSG_CHECK_NETWORK)
             return False
@@ -2010,7 +2009,7 @@ class TraigentAuthCLI:
             return False
         except NETWORK_ERRORS as e:
             error_type = type(e).__name__
-            console.print(f"[red]❌ Refresh failed ({error_type}): {e}[/red]")
+            console.print(f"[red]❌ Refresh failed ({error_type})[/red]")
             console.print(MSG_RUN_LOGIN_AGAIN)
             return False
 
