@@ -947,3 +947,135 @@ def test_cli_stored_key_check_redirect_refusal_is_terminal(
         assert SERVER_TEXT not in result.output and SECRET not in result.output
     finally:
         origin.close()
+
+
+# --- #3395 named limits L1-L4 ----------------------------------------------------------
+
+
+def _assert_fixed_failure(result, line: str, canary: str) -> None:
+    assert line in result.output, result.output
+    assert canary not in _everything_printed(result)
+    assert result.exit_code == 1, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_cli_login_timeout_prints_type_name_only(monkeypatch, tmp_path):
+    from click.testing import CliRunner
+
+    from traigent.cli import auth_commands
+
+    canary = "TimeoutCanary5190"
+    _cli_env(monkeypatch, tmp_path, auth_commands)
+    monkeypatch.setenv("TRAIGENT_BACKEND_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("TRAIGENT_API_URL", "http://127.0.0.1:9")
+    with patch.object(
+        auth_commands, "_post_credential", AsyncMock(side_effect=TimeoutError(canary))
+    ):
+        result = CliRunner().invoke(auth_commands.auth, ["login", "--non-interactive"])
+    _assert_fixed_failure(result, "Connection timed out (TimeoutError)", canary)
+
+
+def test_cli_login_non_text_charset_error_body_does_not_raise(monkeypatch, tmp_path):
+    canary = "CharsetCanary8842"
+    result, origin = _cli_login_against(
+        monkeypatch,
+        tmp_path,
+        lambda _p: (
+            401,
+            {"Content-Type": "application/json; charset=base64"},
+            json.dumps({"error": canary}).encode(),
+        ),
+    )
+    assert len(origin.hits) == 1 and origin.hits[0].endswith("/auth/login")
+    _assert_fixed_failure(result, "Authentication failed (HTTP 401)", canary)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [["LoginShapeCanary3307"], {"success": True, "data": "LoginShapeCanary3307"}],
+    ids=["list", "data-string"],
+)
+def test_cli_login_200_non_object_json_is_unexpected_response(
+    monkeypatch, tmp_path, payload
+):
+    body = json.dumps(payload).encode()
+    result, origin = _cli_login_against(
+        monkeypatch,
+        tmp_path,
+        lambda _p: (200, {"Content-Type": "application/json"}, body),
+    )
+    assert len(origin.hits) == 1 and origin.hits[0].endswith("/auth/login")
+    _assert_fixed_failure(
+        result, "Authentication failed: unexpected response", "LoginShapeCanary3307"
+    )
+
+
+def test_cli_key_precheck_debug_log_carries_no_transport_text(
+    monkeypatch, tmp_path, caplog
+):
+    import logging
+    import socket
+    import traceback
+
+    from click.testing import CliRunner
+
+    from traigent.cli import auth_commands
+
+    canary = "PrecheckLogCanary6618"
+    _cli_env(monkeypatch, tmp_path, auth_commands)
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    srv.settimeout(0.2)
+    stop = threading.Event()
+    paths: list[str] = []
+
+    def serve() -> None:
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                continue
+            try:
+                conn.settimeout(2)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                paths.append(data.split(b" ", 2)[1].decode("latin-1"))
+                conn.sendall(f"HTTP/1.1 4O1 {canary}\r\n\r\n".encode())
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{srv.getsockname()[1]}"
+    monkeypatch.setenv("TRAIGENT_BACKEND_URL", url)
+    monkeypatch.setenv("TRAIGENT_API_URL", url)
+    try:
+        seeded = {
+            "api_key": "tg_" + "d" * 61,  # pragma: allowlist secret
+            "user": {"email": "stored@example.com"},
+        }
+        assert auth_commands.TraigentAuthCLI()._save_credentials(seeded) is not None
+        with caplog.at_level(logging.DEBUG):
+            result = CliRunner().invoke(
+                auth_commands.auth, ["login", "--non-interactive"]
+            )
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        srv.close()
+    assert any(p.endswith("/keys/validate") for p in paths), paths
+    validation = [r for r in caplog.records if "API key validation failed" in r.msg]
+    assert validation, [r.getMessage() for r in caplog.records]
+    for rec in caplog.records:
+        text = rec.getMessage() + repr(rec.args)
+        if rec.exc_info:
+            text += "".join(traceback.format_exception(*rec.exc_info))
+        assert canary not in text
+    _assert_fixed_failure(result, "Connection error (", canary)
