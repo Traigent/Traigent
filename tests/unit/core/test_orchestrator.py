@@ -3296,8 +3296,17 @@ class TestStopReasonInResult:
         assert result.stop_reason == "timeout"
 
     @pytest.mark.asyncio
-    async def test_stop_reason_timeout_parallel(self, sample_dataset):
-        """Parallel timeout is checked between batches and reports timeout."""
+    async def test_stop_reason_timeout_parallel(self, sample_dataset, monkeypatch):
+        """Parallel timeout is checked between batches and reports timeout.
+
+        The orchestrator's wall clock is replaced by a fake clock that only
+        moves when an evaluation runs. Real setup time (cold lazy imports of
+        the session/cost stack) therefore cannot consume the 0.05s budget before
+        the first batch, and the first batch always completes before the
+        between-batch timeout check fires.
+        """
+        import traigent.core.orchestrator as orchestrator_module
+
         parallel_trials = 3
         config_space = {"param1": (0, 1)}
         optimizer = MockOptimizer(config_space, ["accuracy"])
@@ -3305,6 +3314,31 @@ class TestStopReasonInResult:
 
         evaluator = MockEvaluator(metrics=["accuracy"])
         evaluator.set_evaluation_delay(0.08)
+
+        # Fake wall clock. Start well above zero: _start_time == 0.0 is falsy
+        # and would disable the timeout check.
+        clock = {"now": 1000.0}
+        real_time = time
+
+        class _FakeClockTime:
+            @staticmethod
+            def time() -> float:
+                return clock["now"]
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_time, name)
+
+        monkeypatch.setattr(orchestrator_module, "time", _FakeClockTime())
+
+        # Each evaluation advances the fake clock by its configured delay, so
+        # after the first batch elapsed >= timeout (0.05s) deterministically.
+        original_evaluate = evaluator.evaluate
+
+        async def evaluate_on_fake_clock(*args: Any, **kwargs: Any) -> Any:
+            clock["now"] += 0.08
+            return await original_evaluate(*args, **kwargs)
+
+        evaluator.evaluate = evaluate_on_fake_clock
 
         orchestrator = OptimizationOrchestrator(
             optimizer=optimizer,
