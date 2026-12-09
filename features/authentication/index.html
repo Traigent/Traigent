@@ -5200,7 +5200,7 @@ deployment that must never contact the vendor cloud can require an explicit endp
 <p>In this mode, if no endpoint is configured (<code>TRAIGENT_BACKEND_URL</code>, <code>TRAIGENT_API_URL</code>
 or stored <code>traigent auth login</code> credentials) the SDK raises <code>EndpointNotConfiguredError</code>
 (a <code>ConfigurationError</code>) before any network call. The vendor portal link, signup hint,
-local-usage analytics endpoint, dataset-converter default and CSP backend origin are
+dataset-converter default and CSP backend origin are
 also disabled. A configured endpoint that is unreachable fails with a connection error;
 the SDK never retries against a vendor URL. Set <code>TRAIGENT_WEB_URL</code> to get portal links
 that do not derive from the backend host. Default (SaaS) behaviour is unchanged.</p>

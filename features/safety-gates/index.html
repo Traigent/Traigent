@@ -3665,7 +3665,8 @@ approval also covers the later real run.</p>
 <span class="nb">export</span><span class="w"> </span><span class="nv">TRAIGENT_CUSTOM_MODEL_PRICING_FILE</span><span class="o">=</span>.traigent/model-pricing.json
 </code></pre></div>
 <h2 id="ci-run-approval">CI Run Approval<a class="headerlink" href="#ci-run-approval" title="Permanent link">&para;</a></h2>
-<p>Optimization in CI requires explicit approval. The recommended
+<p>Optimization in CI requires explicit approval for <code>local</code> execution mode (the
+SDK-side CI gate returns immediately in other modes). The recommended
 environment approval is:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">TRAIGENT_RUN_APPROVED</span><span class="o">=</span><span class="m">1</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">TRAIGENT_APPROVED_BY</span><span class="o">=</span><span class="s2">"your_name"</span>

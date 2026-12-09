@@ -4204,7 +4204,7 @@
 - <strong>Credential rotation</strong>: Built-in rotation helpers and access tracking
 - <strong>Audit logging</strong>: All credential operations are logged</p>
 <h2 id="seamless-injection-safety">Seamless Injection Safety<a class="headerlink" href="#seamless-injection-safety" title="Permanent link">&para;</a></h2>
-<p>Seamless injection already uses AST-based rewrites in <code>traigent/config/providers.py</code>. No migration is required; <code>injection_mode="seamless"</code> is the safe default.</p>
+<p>Seamless injection already uses AST-based rewrites in <code>traigent/config/providers.py</code>. No migration is required. <code>injection_mode="seamless"</code> is opt-in; the default is <code>"context"</code>. Seamless mode rewrites your function's source in memory (AST transform and compile). The rewrite step rejects <code>import</code>, <code>exec</code> and <code>eval</code>; that restriction applies to the rewrite only. If the rewrite rejects the function, the fallback can still run the original function when a tuned key matches one of its parameters. See <a href="../../security/network-and-behaviour-manifest/">the network and behaviour manifest</a>.</p>
 <h2 id="authentication-setup">Authentication Setup<a class="headerlink" href="#authentication-setup" title="Permanent link">&para;</a></h2>
 <h3 id="saml-configuration">SAML Configuration<a class="headerlink" href="#saml-configuration" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">traigent.security.auth</span><span class="w"> </span><span class="kn">import</span> <span class="n">SAMLAuthProvider</span>
@@ -4332,19 +4332,16 @@
 </thead>
 <tbody>
 <tr>
-<td>0.10.x</td>
+<td>0.34.x (latest)</td>
 <td>:white_check_mark:</td>
 </tr>
 <tr>
-<td>0.9.x</td>
-<td>:white_check_mark:</td>
-</tr>
-<tr>
-<td>&lt; 0.9</td>
+<td>&lt; 0.34</td>
 <td>:x:</td>
 </tr>
 </tbody>
 </table>
+<p>Traigent is pre-1.0: security fixes are released for the latest 0.x minor release.</p>
 <h2 id="reporting-security-issues">Reporting Security Issues<a class="headerlink" href="#reporting-security-issues" title="Permanent link">&para;</a></h2>
 <p>If you discover a security vulnerability in Traigent, please report it to:
 - Email: security@traigent.ai

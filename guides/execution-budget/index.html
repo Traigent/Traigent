@@ -3447,21 +3447,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#honesty-what-is-and-isnt-a-hard-guarantee" class="md-nav__link">
+  <a href="#when-limits-take-effect" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Honesty — what is, and isn't, a hard guarantee
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#out-of-scope-this-version" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Out of scope (this version)
+        When limits take effect
       
     </span>
   </a>
@@ -3489,223 +3478,181 @@
 
 
 <h1 id="execution-budget-guide-experimental">Execution Budget Guide (Experimental)<a class="headerlink" href="#execution-budget-guide-experimental" title="Permanent link">&para;</a></h1>
-<blockquote>
-<p><strong>Status: experimental (issue #1980).</strong> <code>ExecutionBudget</code> is the SDK's first
-cross-call budgeting seam. The API may change in a future minor version — pin
-your version if you depend on it in production.</p>
-</blockquote>
-<p><code>ExecutionBudget</code> puts <strong>one total cap</strong> on cost, examples, and wall-clock time
-that is shared across direct <code>evaluate()</code> and <code>optimize()</code> calls. It is the tool
-for a multi-phase workflow — for example a <strong>baseline → search → holdout</strong>
-pipeline — where baseline and holdout are evaluations and search is optimization,
-but you want the <em>whole</em> pipeline to stay under a single budget.</p>
-<p>Without it, three phases each with <code>cost_limit=$1</code> can spend <code>$3</code> total. With one
-shared <code>ExecutionBudget(max_cost_usd=1.0)</code>, the three phases together stop once
-<code>$1</code> is spent, wherever in the pipeline that happens.</p>
+<p><code>ExecutionBudget</code> shares cost, example, and time limits across calls. Pass the
+same budget to each phase of a workflow, such as baseline evaluation,
+optimization, and holdout evaluation.</p>
 <h2 id="creating-a-budget">Creating a budget<a class="headerlink" href="#creating-a-budget" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">traigent</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">traigent.evaluators</span><span class="w"> </span><span class="kn">import</span> <span class="n">LocalEvaluator</span>
-
-<span class="n">budget</span> <span class="o">=</span> <span class="n">traigent</span><span class="o">.</span><span class="n">ExecutionBudget</span><span class="p">(</span>
-    <span class="n">max_cost_usd</span><span class="o">=</span><span class="mf">5.0</span><span class="p">,</span>        <span class="c1"># total USD across every attached run</span>
-    <span class="n">max_examples</span><span class="o">=</span><span class="mi">2_000</span><span class="p">,</span>      <span class="c1"># total example evaluations across every attached run</span>
-    <span class="n">deadline_seconds</span><span class="o">=</span><span class="mi">1800</span><span class="p">,</span>   <span class="c1"># wall-clock deadline from first attach (30 min)</span>
-<span class="p">)</span>
-</code></pre></div>
-<p>At least one of <code>max_cost_usd</code>, <code>max_examples</code>, <code>deadline_seconds</code>, or
-<code>max_budget_debit_usd</code> must be set.
-Any value <code>&lt;= 0</code> raises <code>ConfigurationError</code> at construction (a nonpositive cap
-would block every trial before it starts). Unset dimensions are unbounded.</p>
-<p><code>enforce_untracked_cost=False</code> (default) preserves today's permissive behavior;
-set it to <code>True</code> to fail closed the moment cost becomes unobservable (see
-<a href="#honesty-what-is-and-isnt-a-hard-guarantee">Honesty</a>).</p>
+<p>Set at least one of <code>max_cost_usd</code>, <code>max_examples</code>, <code>deadline_seconds</code>, or
+<code>max_budget_debit_usd</code>. Nonpositive limits raise <code>ConfigurationError</code>.
+Unset cost, example, and time limits leave those dimensions unbounded.</p>
 <h2 id="attaching-a-budget-explicit-keyword">Attaching a budget — explicit keyword<a class="headerlink" href="#attaching-a-budget-explicit-keyword" title="Permanent link">&para;</a></h2>
-<p>The <strong>only</strong> way to attach a budget in this version is the explicit <code>budget=</code>
-keyword. Pass the <strong>same instance</strong> to every direct evaluator call and
-<code>optimize()</code> / <code>optimize_sync()</code> call in the workflow:</p>
-<div class="highlight"><pre><span></span><code><span class="n">budget</span> <span class="o">=</span> <span class="n">traigent</span><span class="o">.</span><span class="n">ExecutionBudget</span><span class="p">(</span><span class="n">max_cost_usd</span><span class="o">=</span><span class="mf">5.0</span><span class="p">,</span> <span class="n">max_examples</span><span class="o">=</span><span class="mi">2_000</span><span class="p">)</span>
+<p>Pass <code>budget=</code> to <code>evaluate()</code>, <code>optimize()</code>, or <code>optimize_sync()</code>. The context
+manager starts the clock if needed on entry and makes <code>final_snapshot</code> available
+on exit. Pass the budget explicitly even inside the context manager.</p>
+<p>This example shares an example limit across three phases. The optimization
+uses a rule-based function and reports zero model cost with <code>with_usage()</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
 
-<span class="n">evaluator</span> <span class="o">=</span> <span class="n">LocalEvaluator</span><span class="p">(</span><span class="n">metrics</span><span class="o">=</span><span class="p">[</span><span class="s2">"accuracy"</span><span class="p">])</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">traigent</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">traigent.evaluators</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dataset</span><span class="p">,</span> <span class="n">LocalEvaluator</span>
 
-<span class="n">baseline</span> <span class="o">=</span> <span class="k">await</span> <span class="n">evaluator</span><span class="o">.</span><span class="n">evaluate</span><span class="p">(</span><span class="n">answer</span><span class="p">,</span> <span class="p">{},</span> <span class="n">baseline_dataset</span><span class="p">,</span> <span class="n">budget</span><span class="o">=</span><span class="n">budget</span><span class="p">)</span>
-<span class="n">search</span> <span class="o">=</span> <span class="k">await</span> <span class="n">answer</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">budget</span><span class="o">=</span><span class="n">budget</span><span class="p">)</span>  <span class="c1"># same instance</span>
-<span class="n">holdout</span> <span class="o">=</span> <span class="k">await</span> <span class="n">evaluator</span><span class="o">.</span><span class="n">evaluate</span><span class="p">(</span><span class="n">answer</span><span class="p">,</span> <span class="p">{},</span> <span class="n">holdout_dataset</span><span class="p">,</span> <span class="n">budget</span><span class="o">=</span><span class="n">budget</span><span class="p">)</span>
-</code></pre></div>
-<p>Each phase spends down the shared remaining. When the shared budget is exhausted,
-the current phase stops gracefully with <code>result.stop_reason == "execution_budget"</code>,
-and any later <code>evaluate()</code> or <code>optimize()</code> phase stops immediately before doing
-work it cannot admit. Direct evaluators expose the same additive
-<code>result.execution_budget</code> snapshot as their accounting result.</p>
-<p>There is <strong>no ambient/implicit attach</strong> (no context-var, no global). This is a
-deliberate choice: <code>optimize_sync()</code> runs the optimization in a worker thread when
-a loop is already running, and thread-local ambient state does not propagate there
-— an implicit budget would be silently ignored in exactly that path. An explicit
-argument is deterministic and testable.</p>
-<p><code>ExecutionBudget</code> <strong>is</strong> a context manager, but only to (1) start the wall-clock
-deadline on <code>__enter__</code> and (2) freeze a final snapshot on <code>__exit__</code>. It never
-suppresses exceptions and never ambient-attaches:</p>
-<div class="highlight"><pre><span></span><code><span class="k">with</span> <span class="n">traigent</span><span class="o">.</span><span class="n">ExecutionBudget</span><span class="p">(</span><span class="n">deadline_seconds</span><span class="o">=</span><span class="mi">600</span><span class="p">)</span> <span class="k">as</span> <span class="n">budget</span><span class="p">:</span>
-    <span class="k">await</span> <span class="n">answer</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">budget</span><span class="o">=</span><span class="n">budget</span><span class="p">)</span>
-    <span class="k">await</span> <span class="n">answer</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">budget</span><span class="o">=</span><span class="n">budget</span><span class="p">)</span>
-<span class="nb">print</span><span class="p">(</span><span class="n">budget</span><span class="o">.</span><span class="n">final_snapshot</span><span class="o">.</span><span class="n">as_dict</span><span class="p">())</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">baseline_answer</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">value</span>
+
+
+<span class="n">search_data</span> <span class="o">=</span> <span class="n">Dataset</span><span class="p">([</span><span class="n">traigent</span><span class="o">.</span><span class="n">EvaluationExample</span><span class="p">({</span><span class="s2">"value"</span><span class="p">:</span> <span class="mi">2</span><span class="p">},</span> <span class="mi">3</span><span class="p">)])</span>
+
+
+<span class="nd">@traigent</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span>
+    <span class="n">configuration_space</span><span class="o">=</span><span class="p">{</span><span class="s2">"offset"</span><span class="p">:</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">]},</span>
+    <span class="n">objectives</span><span class="o">=</span><span class="p">[</span><span class="s2">"accuracy"</span><span class="p">],</span>
+    <span class="n">evaluation</span><span class="o">=</span><span class="p">{</span><span class="s2">"eval_dataset"</span><span class="p">:</span> <span class="n">search_data</span><span class="p">},</span>
+    <span class="n">offline</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">algorithm</span><span class="o">=</span><span class="s2">"grid"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">answer</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
+    <span class="n">offset</span> <span class="o">=</span> <span class="n">traigent</span><span class="o">.</span><span class="n">get_config</span><span class="p">()[</span><span class="s2">"offset"</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">traigent</span><span class="o">.</span><span class="n">with_usage</span><span class="p">(</span><span class="n">value</span> <span class="o">+</span> <span class="n">offset</span><span class="p">,</span> <span class="n">total_cost</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
+    <span class="n">evaluator</span> <span class="o">=</span> <span class="n">LocalEvaluator</span><span class="p">(</span><span class="n">metrics</span><span class="o">=</span><span class="p">[</span><span class="s2">"accuracy"</span><span class="p">])</span>
+    <span class="n">baseline_data</span> <span class="o">=</span> <span class="n">Dataset</span><span class="p">([</span><span class="n">traigent</span><span class="o">.</span><span class="n">EvaluationExample</span><span class="p">({</span><span class="s2">"value"</span><span class="p">:</span> <span class="mi">2</span><span class="p">},</span> <span class="mi">3</span><span class="p">)])</span>
+    <span class="n">holdout_data</span> <span class="o">=</span> <span class="n">Dataset</span><span class="p">([</span><span class="n">traigent</span><span class="o">.</span><span class="n">EvaluationExample</span><span class="p">({</span><span class="s2">"value"</span><span class="p">:</span> <span class="mi">5</span><span class="p">},</span> <span class="mi">6</span><span class="p">)])</span>
+
+    <span class="k">with</span> <span class="n">traigent</span><span class="o">.</span><span class="n">ExecutionBudget</span><span class="p">(</span><span class="n">max_examples</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span> <span class="k">as</span> <span class="n">budget</span><span class="p">:</span>
+        <span class="n">baseline</span> <span class="o">=</span> <span class="k">await</span> <span class="n">evaluator</span><span class="o">.</span><span class="n">evaluate</span><span class="p">(</span>
+            <span class="n">baseline_answer</span><span class="p">,</span> <span class="p">{},</span> <span class="n">baseline_data</span><span class="p">,</span> <span class="n">budget</span><span class="o">=</span><span class="n">budget</span>
+        <span class="p">)</span>
+        <span class="n">search</span> <span class="o">=</span> <span class="k">await</span> <span class="n">answer</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">max_trials</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">budget</span><span class="o">=</span><span class="n">budget</span><span class="p">)</span>
+        <span class="n">offset</span> <span class="o">=</span> <span class="n">search</span><span class="o">.</span><span class="n">best_config</span><span class="p">[</span><span class="s2">"offset"</span><span class="p">]</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">tuned_answer</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">value</span> <span class="o">+</span> <span class="n">offset</span>
+
+        <span class="n">holdout</span> <span class="o">=</span> <span class="k">await</span> <span class="n">evaluator</span><span class="o">.</span><span class="n">evaluate</span><span class="p">(</span><span class="n">tuned_answer</span><span class="p">,</span> <span class="p">{},</span> <span class="n">holdout_data</span><span class="p">,</span> <span class="n">budget</span><span class="o">=</span><span class="n">budget</span><span class="p">)</span>
+
+    <span class="nb">print</span><span class="p">(</span><span class="n">baseline</span><span class="o">.</span><span class="n">execution_budget</span><span class="p">[</span><span class="s2">"consumed_examples"</span><span class="p">])</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">search</span><span class="o">.</span><span class="n">metadata</span><span class="p">[</span><span class="s2">"execution_budget"</span><span class="p">][</span><span class="s2">"consumed_examples"</span><span class="p">])</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">holdout</span><span class="o">.</span><span class="n">execution_budget</span><span class="p">[</span><span class="s2">"consumed_examples"</span><span class="p">])</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">budget</span><span class="o">.</span><span class="n">final_snapshot</span><span class="o">.</span><span class="n">as_dict</span><span class="p">()[</span><span class="s2">"remaining_examples"</span><span class="p">])</span>
+
+
+<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span>
 </code></pre></div>
 <h2 id="per-operation-limits-still-apply">Per-operation limits still apply<a class="headerlink" href="#per-operation-limits-still-apply" title="Permanent link">&para;</a></h2>
-<p>Existing per-run limits (<code>cost_limit</code>, <code>max_total_examples</code>, <code>timeout</code>) remain
-fully supported and are <strong>combined</strong> with the shared cap: the effective per-run
-allowance is <code>min(per-run limit, shared remaining)</code>. A per-run limit can only make
-a run <em>tighter</em>, never let it exceed the shared cumulative cap.</p>
-<p>The examples pool and the wall-clock <code>timeout</code> are clamped down to the shared
-remaining at run start. The <strong>cost</strong> dimension is handled differently: the per-run
-<code>cost_limit</code> is <em>not</em> lowered — it stays your own pre-run approval gate — while the
-shared cumulative cost is enforced mid-run, at <strong>batch/trial boundaries</strong>, by the
-budget's stop condition and its pre-batch admission gate (which, in parallel mode,
-reserves budget for the <em>whole</em> next batch — see
-<a href="#honesty-what-is-and-isnt-a-hard-guarantee">Honesty</a>). This is deliberate: it
-stops a small shared <code>max_cost_usd</code> from manufacturing a spurious pre-run
-<code>CostLimitExceeded</code> decline against your (larger) <code>cost_limit</code>. The run instead
-<strong>starts and stops gracefully</strong> with <code>stop_reason == "execution_budget"</code> once the
-shared cost is spent.</p>
-<div class="highlight"><pre><span></span><code><span class="c1"># Per-run cost_limit=2.0, but shared remaining is 0.50 -&gt; this run stops at ~0.50</span>
-<span class="c1"># with stop_reason == "execution_budget" (never a pre-run CostLimitExceeded).</span>
-<span class="k">await</span> <span class="n">answer</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">cost_limit</span><span class="o">=</span><span class="mf">2.0</span><span class="p">,</span> <span class="n">budget</span><span class="o">=</span><span class="n">traigent</span><span class="o">.</span><span class="n">ExecutionBudget</span><span class="p">(</span><span class="n">max_cost_usd</span><span class="o">=</span><span class="mf">0.50</span><span class="p">))</span>
-</code></pre></div>
+<p>At the start of optimization, the SDK can lower the per-run example cap and
+timeout to the shared budget's remaining examples and time. The per-run
+<code>cost_limit</code> still governs cost approval. The SDK checks the shared cost cap
+at batch and trial boundaries.</p>
 <h2 id="explicit-allowances-for-unpriced-calls">Explicit allowances for unpriced calls<a class="headerlink" href="#explicit-allowances-for-unpriced-calls" title="Permanent link">&para;</a></h2>
-<p>When provider cost is unknown, a caller may explicitly allocate a conservative
-allowance to each call. This bounds <strong>allocation debits</strong>, not the provider's
-actual USD charge. Unknown actual cost stays unknown. This API is available from
-SDK 0.32.0; SDK 0.31.1 and earlier do not contain it.</p>
-<div class="highlight"><pre><span></span><code><span class="n">budget</span> <span class="o">=</span> <span class="n">traigent</span><span class="o">.</span><span class="n">ExecutionBudget</span><span class="p">(</span><span class="n">max_budget_debit_usd</span><span class="o">=</span><span class="mf">0.21</span><span class="p">)</span>
+<p>Use <code>max_budget_debit_usd</code> to cap allowances you allocate to calls whose cost
+you cannot price. Call <code>reserve_debit()</code> before each provider call you want to
+cover. The reservation accounts for both settled spend allowances and
+outstanding reservations. It releases the lock before the provider call.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">traigent</span>
 
-<span class="k">def</span><span class="w"> </span><span class="nf">call_provider</span><span class="p">():</span>
-    <span class="n">lease</span> <span class="o">=</span> <span class="n">budget</span><span class="o">.</span><span class="n">reserve_debit</span><span class="p">(</span><span class="mf">0.05</span><span class="p">)</span>  <span class="c1"># refuses BEFORE placing an unfunded call</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">example_call</span><span class="p">():</span>
+    <span class="k">return</span> <span class="s2">"Example response"</span>
+
+
+<span class="n">budget</span> <span class="o">=</span> <span class="n">traigent</span><span class="o">.</span><span class="n">ExecutionBudget</span><span class="p">(</span><span class="n">max_budget_debit_usd</span><span class="o">=</span><span class="mf">0.21</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">call_with_allowance</span><span class="p">():</span>
+    <span class="n">lease</span> <span class="o">=</span> <span class="n">budget</span><span class="o">.</span><span class="n">reserve_debit</span><span class="p">(</span><span class="mf">0.05</span><span class="p">)</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">existing_provider_call</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">example_call</span><span class="p">()</span>
     <span class="k">finally</span><span class="p">:</span>
-        <span class="n">lease</span><span class="o">.</span><span class="n">settle_debit</span><span class="p">()</span>           <span class="c1"># retains 0.05 even on failure/cancellation</span>
+        <span class="n">lease</span><span class="o">.</span><span class="n">settle_debit</span><span class="p">()</span>
 
-<span class="n">result</span> <span class="o">=</span> <span class="k">await</span> <span class="n">answer</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">budget</span><span class="o">=</span><span class="n">budget</span><span class="p">)</span>
-<span class="n">local_allocation</span> <span class="o">=</span> <span class="n">budget</span><span class="o">.</span><span class="n">debit_snapshot</span><span class="p">()</span>
-<span class="nb">print</span><span class="p">(</span><span class="n">local_allocation</span><span class="o">.</span><span class="n">consumed_budget_debit_usd</span><span class="p">)</span>
-<span class="nb">print</span><span class="p">(</span><span class="n">local_allocation</span><span class="o">.</span><span class="n">remaining_budget_debit_usd</span><span class="p">)</span>
+
+<span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">4</span><span class="p">):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">call_with_allowance</span><span class="p">())</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">budget</span><span class="o">.</span><span class="n">debit_snapshot</span><span class="p">()</span><span class="o">.</span><span class="n">remaining_budget_debit_usd</span><span class="p">)</span>
 </code></pre></div>
-<p>The caller's provider-call door alone reserves and settles; the SDK engine never
-automatically charges an allocation debit. The same ledger can cover baseline,
-search, holdout, retries, fallback calls, and direct calls when each uses that
-door. Four 0.05 settlements from 0.21 leave 0.01; another 0.05 reservation raises
-<code>BudgetDebitExceeded</code> (import from <code>traigent.core.execution_budget</code>). In an
-attached optimization this stops gracefully with <code>stop_reason="execution_budget"</code>
-and retains completed trials and any detailed partial example rows. Outside
-optimization, callers handle this typed early-stop exception themselves.</p>
-<p>Reservations count both consumed and in-flight allocations atomically across
-threads and async callers in this process. No lock spans the provider call.
-Failure and cancellation do not refund a reservation. Call <code>lease.release_debit()</code>
-only after proving the request was never placed or was nonbillable. A lease can
-be settled or released once, only by its owning budget. An optional finite,
-nonnegative <code>lease.settle_debit(amount)</code> records an explicit allocation settlement;
-larger amounts are retained without clamping and prevent future admission after
-an overrun. Record actual observed cost separately through existing usage
-telemetry or <code>record_external</code>; a debit settlement never supplies that telemetry.</p>
-<p>A refused large reservation does not exhaust or poison the shared object: a later
-phase can still reserve a smaller affordable amount. The optimizer's current run
-stops after refusal; it does not silently retry with a smaller allowance.</p>
-<p><code>debit_snapshot()</code> is a separate local view containing <code>max_budget_debit_usd</code>,
-<code>consumed_budget_debit_usd</code>, <code>reserved_budget_debit_usd</code>,
-<code>remaining_budget_debit_usd</code>, and <code>overrun_budget_debit_usd</code>. These fields never
-extend the existing <code>snapshot()</code>, result metadata, backend payloads, cost floors,
-winner cost statistics, billing, or observability. No distributed or persistent
-reservation guarantee is provided. Memory is proportional to open leases; close
-each reservation in its provider door.</p>
-<p>Actual-cost <code>max_cost_usd</code>, explicit <code>cost_limit</code> / <code>TRAIGENT_RUN_COST_LIMIT</code>,
-strict tracking, and cost-objective refusals remain independent and unchanged.
-An explicit actual-cost cap still refuses unknown actual cost. Do not mirror a
-nominal allowance into an actual-cost cap or clear a caller-supplied cost cap to
-make an unpriced run proceed.</p>
+<p>Four settlements of 0.05 from 0.21 leave 0.01. Another 0.05 reservation raises
+<code>BudgetDebitExceeded</code>. The refusal leaves the balance available for a smaller
+reservation. If the refusal propagates from a search trial using that same
+budget, the search can stop with <code>result.stop_reason == "execution_budget"</code>
+and keep the pruned trial with any available partial example results.</p>
+<p>When the call raises or is cancelled, the <code>finally</code> block still
+settles the allowance. Use <code>lease.release_debit()</code> for a request you know was
+never placed or was nonbillable. Each lease can be settled or released once.</p>
+<p>By default, settlement consumes the amount reserved. Pass a finite,
+nonnegative amount to <code>lease.settle_debit(amount)</code> to settle explicitly.
+A settlement that takes the balance over the cap is recorded in full and
+blocks further reservations.</p>
+<p>Read allocation amounts in <code>debit_snapshot()</code>, including the maximum,
+consumed, reserved, remaining, and overrun amounts. The ledger lives in the
+current process. Track observed provider charges separately, for example
+with <code>record_external()</code>. Explicit per-run cost limits still apply to trials
+whose actual costs are unmeasured.</p>
 <h2 id="reading-what-was-consumed">Reading what was consumed<a class="headerlink" href="#reading-what-was-consumed" title="Permanent link">&para;</a></h2>
-<p>After a run, the budget's state is on the result metadata (the result shape is
-unchanged — this is additive):</p>
-<div class="highlight"><pre><span></span><code><span class="n">snap</span> <span class="o">=</span> <span class="n">result</span><span class="o">.</span><span class="n">metadata</span><span class="p">[</span><span class="s2">"execution_budget"</span><span class="p">]</span>
-<span class="n">snap</span><span class="p">[</span><span class="s2">"consumed_cost"</span><span class="p">],</span> <span class="n">snap</span><span class="p">[</span><span class="s2">"remaining_cost"</span><span class="p">]</span>         <span class="c1"># remaining is None when unbounded</span>
-<span class="n">snap</span><span class="p">[</span><span class="s2">"consumed_examples"</span><span class="p">],</span> <span class="n">snap</span><span class="p">[</span><span class="s2">"remaining_examples"</span><span class="p">]</span>
-<span class="n">snap</span><span class="p">[</span><span class="s2">"elapsed_seconds"</span><span class="p">],</span> <span class="n">snap</span><span class="p">[</span><span class="s2">"remaining_seconds"</span><span class="p">]</span>
-<span class="n">snap</span><span class="p">[</span><span class="s2">"trials"</span><span class="p">],</span> <span class="n">snap</span><span class="p">[</span><span class="s2">"untracked_trials"</span><span class="p">],</span> <span class="n">snap</span><span class="p">[</span><span class="s2">"cost_tracking"</span><span class="p">]</span>
-</code></pre></div>
-<p>You can also read the live object directly: <code>budget.remaining_cost</code>,
-<code>budget.remaining_examples</code>, <code>budget.remaining_seconds</code> (each <code>float("inf")</code> when
-that dimension is unbounded), <code>budget.consumed_cost</code>, <code>budget.snapshot()</code>.</p>
+<p>An optimization result exposes the budget snapshot in
+<code>result.metadata["execution_budget"]</code>. A direct local evaluation exposes it as
+<code>result.execution_budget</code>. The snapshot includes consumed and remaining cost,
+examples, and time, along with trial counts and cost-tracking status.
+<code>exhausted_dimension</code> reports the exhausted balance as <code>"cost"</code>, <code>"examples"</code>,
+or <code>"deadline"</code>. It reports <code>"untracked_cost"</code> if <code>enforce_untracked_cost=True</code>
+blocks work because cost tracking is incomplete. When none of those conditions
+applies, it is <code>None</code>.</p>
+<p>The serialized snapshot uses <code>None</code> for unbounded remaining amounts. The live
+properties <code>remaining_cost</code>, <code>remaining_examples</code>, and <code>remaining_seconds</code>
+use <code>float("inf")</code> for unbounded amounts.</p>
 <h3 id="recording-work-the-optimizer-cant-see">Recording work the optimizer can't see<a class="headerlink" href="#recording-work-the-optimizer-cant-see" title="Permanent link">&para;</a></h3>
-<p>Production calls (<code>fn.run()</code> / <code>fn(...)</code>) and other raw provider usage are <strong>not</strong>
-auto-debited. If you want them to count against the same budget, record them
-explicitly — e.g. from <code>with_usage()</code> data:</p>
-<div class="highlight"><pre><span></span><code><span class="n">budget</span><span class="o">.</span><span class="n">record_external</span><span class="p">(</span><span class="n">cost_usd</span><span class="o">=</span><span class="mf">0.012</span><span class="p">,</span> <span class="n">examples</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+<p>Use <code>record_external()</code> to count observed costs or examples from production
+calls or other work outside a budgeted evaluation or optimization.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">traigent</span>
+
+<span class="n">budget</span> <span class="o">=</span> <span class="n">traigent</span><span class="o">.</span><span class="n">ExecutionBudget</span><span class="p">(</span><span class="n">max_cost_usd</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">max_examples</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
+<span class="n">budget</span><span class="o">.</span><span class="n">record_external</span><span class="p">(</span><span class="n">cost_usd</span><span class="o">=</span><span class="mf">0.012</span><span class="p">,</span> <span class="n">examples</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">budget</span><span class="o">.</span><span class="n">snapshot</span><span class="p">()</span><span class="o">.</span><span class="n">as_dict</span><span class="p">())</span>
 </code></pre></div>
 <h3 id="agents-that-make-no-model-calls">Agents that make no model calls<a class="headerlink" href="#agents-that-make-no-model-calls" title="Permanent link">&para;</a></h3>
-<p>Cost with no captured usage is <strong>unknown</strong>, never <code>$0</code>: an unmeasured example would
-otherwise rank as the cheapest. If an example path genuinely makes no model calls
-(a rule-based or lookup agent), say so by wrapping its return value in
-<code>traigent.with_usage(value, total_cost=0)</code>. That records a <em>measured</em> <code>$0</code>:</p>
-<div class="highlight"><pre><span></span><code><span class="nd">@traigent</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span>
-    <span class="n">configuration_space</span><span class="o">=</span><span class="p">{</span><span class="s2">"threshold"</span><span class="p">:</span> <span class="p">[</span><span class="mf">0.2</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.8</span><span class="p">]},</span>
-    <span class="n">objectives</span><span class="o">=</span><span class="p">[</span><span class="s2">"accuracy"</span><span class="p">,</span> <span class="s2">"cost"</span><span class="p">],</span>
-    <span class="n">eval_dataset</span><span class="o">=</span><span class="s2">"qa.jsonl"</span><span class="p">,</span>
-<span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">answer</span><span class="p">(</span><span class="n">question</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
-    <span class="n">threshold</span> <span class="o">=</span> <span class="n">traigent</span><span class="o">.</span><span class="n">get_config</span><span class="p">()[</span><span class="s2">"threshold"</span><span class="p">]</span>
-    <span class="n">value</span> <span class="o">=</span> <span class="n">rule_based_answer</span><span class="p">(</span><span class="n">question</span><span class="p">,</span> <span class="n">threshold</span><span class="p">)</span>  <span class="c1"># no provider call</span>
-    <span class="k">return</span> <span class="n">traigent</span><span class="o">.</span><span class="n">with_usage</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">total_cost</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-</code></pre></div>
-<p>Unwrapped, the same function reports cost as unmeasured and a strict run
-(<code>TRAIGENT_REQUIRE_COST_TRACKING</code>) names this fix in its error.</p>
-<h2 id="honesty-what-is-and-isnt-a-hard-guarantee">Honesty — what is, and isn't, a hard guarantee<a class="headerlink" href="#honesty-what-is-and-isnt-a-hard-guarantee" title="Permanent link">&para;</a></h2>
+<p>For a rule-based or lookup path that incurs no model charges, return
+<code>traigent.with_usage(value, total_cost=0)</code> during optimization to report
+zero cost explicitly. See the shared-budget example above.</p>
+<h2 id="when-limits-take-effect">When limits take effect<a class="headerlink" href="#when-limits-take-effect" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Examples are a hard limit.</strong> Observable on every execution path, so exhaustion
-  is enforced deterministically.</li>
-<li><strong>The wall-clock deadline is enforced at trial boundaries.</strong> Between trials it is
-  a hard stop. A single <em>hung</em> trial (a deadlocked sampler, a stuck provider call)
-  may overrun the deadline by the orchestrator's watchdog grace — 25% of the
-  remaining budget, floored at <code>1s</code> and capped at <code>5min</code> — before the watchdog
-  aborts it. So the deadline is hard at trial granularity, not a mid-trial
-  guillotine.</li>
-<li><strong>The monetary cap is a hard limit only when cost is fully observable.</strong> On raw
-  provider paths, self-hosted models, or unpriced models the SDK cannot see the
-  true cost of a call, so a trial may debit <code>$0</code> it actually cost money for. When
-  that happens:</li>
-<li><code>snapshot()["cost_tracking"]</code> is <code>"partial"</code> or <code>"untracked"</code> (not
-    <code>"complete"</code>), and <code>budget.was_any_cost_untracked</code> is <code>True</code>;</li>
-<li>the result gains the <code>EXECUTION_BUDGET_UNTRACKED_COST</code> warning code and a
-    human-readable warning; and</li>
-<li><strong>the consumed cost is a lower bound</strong> — the SDK will not claim a hard monetary
-    guarantee it cannot honor.</li>
+<li><strong>Examples.</strong> A direct local evaluation admits examples from the shared
+  pool. Optimization clamps its example pool to the remaining allowance at
+  run start.</li>
+<li><strong>Time.</strong> Optimization checks the deadline between trials. A trial already
+  in progress can run past it.</li>
+<li><strong>Cost.</strong> Optimization checks the shared balance before admitting a batch
+  and accounts for reported spend as trials finish. The first batch can start
+  without a cost estimate that fits. The actual spend of a batch can exceed the
+  remaining balance. Concurrent optimization runs can make admission
+  decisions against the same remaining balance.</li>
+<li><strong>Direct local evaluation.</strong> The SDK checks remaining time and cost before
+  starting the evaluation, then records observed cost when the evaluation
+  returns. One evaluation phase can exceed the remaining time or cost.</li>
+<li><strong>Incomplete cost tracking.</strong> A trial with unknown cost can debit its known
+  spend while marking cost tracking incomplete. Calling <code>record_external()</code>
+  without <code>cost_usd</code> also marks tracking incomplete. If an optimization
+  finishes with <code>cost_tracking</code> of <code>"partial"</code> or <code>"untracked"</code>,
+  <code>result.warning_codes</code> includes <code>EXECUTION_BUDGET_UNTRACKED_COST</code> and the
+  warning describes consumed cost as a lower bound. Set
+  <code>enforce_untracked_cost=True</code> to block the start of a direct evaluation
+  or the next batch of optimization trials once the budget records
+  incomplete tracking. A direct call to <code>reserve_debit()</code> uses the allowance
+  limit and can succeed while cost tracking is incomplete.</li>
 </ul>
-<p><code>enforce_untracked_cost=True</code> <strong>fails closed mid-run only for trials that report
-  no cost</strong> (<code>cost is None</code>, e.g. a raw-provider trial with no usage data): the next
-  admission after such a trial stops with <code>stop_reason == "execution_budget"</code>. A
-  model that is merely <em>unpriced</em> but reports a concrete <code>$0</code> is <strong>not</strong> caught
-  mid-run — that debit is indistinguishable from a genuinely free <code>$0</code> trial. The
-  silent-<code>$0</code> path is reconciled at <strong>finalization</strong> (folded into <code>cost_tracking</code>
-  via the cost enforcer's unknown-cost mode and the <code>UNPRICED_MODEL_RUNTIME</code>
-  warning) and surfaced as a lower-bound cost, not stopped while running.
-- <strong>The cost cap is enforced at batch/trial boundaries, not per token.</strong> The shared
-  remaining is checked by the pre-batch admission gate before each batch and by the
-  stop condition between trials — never mid-call. In <strong>parallel</strong> mode a batch of up
-  to <code>parallel_trials</code> trials is admitted together, so the gate only admits a batch
-  when the shared remaining can fund the whole batch's <em>estimated</em> cost. That makes
-  the cap a <strong>tight bound of ± one batch</strong> (± one trial in sequential mode): any
-  overshoot is at most one batch's worth of newly-admitted work, and only occurs
-  when trials cost more than their pre-batch estimate. It is <strong>not</strong> a per-trial-exact
-  hard ceiling. Examples and the wall-clock deadline are unaffected by this (examples
-  stay bounded by the sample-pool clamp and per-trial ceilings even under parallelism).</p>
-<h2 id="out-of-scope-this-version">Out of scope (this version)<a class="headerlink" href="#out-of-scope-this-version" title="Permanent link">&para;</a></h2>
-<ul>
-<li>No persistent / cross-process / distributed budget (in-process only).</li>
-<li>No auto-debit of <code>run()</code> / <code>__call__</code> production calls — use <code>record_external()</code>.</li>
-<li>No ambient/implicit attach — the explicit <code>budget=</code> keyword is the API.</li>
-<li>No cross-run cost <em>reservation</em>: the shared cost is debited from actuals and
-  enforced at batch/trial-boundary admission (the per-run <code>cost_limit</code> is not
-  clamped), so several runs sharing one budget <strong>concurrently</strong> can race on
-  admission, and a single run can overshoot the shared cap by about one <strong>batch's</strong>
-  actual cost in parallel mode (about one <strong>trial's</strong> in sequential mode). Run
-  phases sequentially, with <code>parallel_trials=1</code>, if you need the tightest cap.</li>
-</ul>
+<p>When the shared budget prevents the search loop from starting its next batch
+of trials, including when it blocks admission for incomplete cost tracking,
+the optimization records <code>result.stop_reason == "execution_budget"</code>. A direct
+local evaluation sets the same stop reason when a dimension it checks (time,
+examples, USD, or incomplete cost tracking when <code>enforce_untracked_cost=True</code>,
+reported as <code>exhausted_dimension</code>) is exhausted at entry or
+after it records the evaluation's cost. The caller-reserved allowance
+(<code>max_budget_debit_usd</code>) is not one of those checks, so a budget funded only
+by that allowance can be used up while direct evaluation still runs; the
+search loop checks the allowance separately. The budget can also stop
+repeat evaluations of the best configuration while leaving the search's
+stop reason in place.</p>
 
 
 

@@ -1635,6 +1635,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="What each builder emits">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#executing-the-audit-sampling-locally" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Executing the audit sampling locally
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3704,6 +3721,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="What each builder emits">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#executing-the-audit-sampling-locally" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Executing the audit sampling locally
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -4083,6 +4117,9 @@ it with <code>E_UNSUPPORTED_IN_RELEASE</code>, naming the feature.</p>
 </table>
 <p>The module context (tvars, objectives, evaluation set, environment) comes from the
 <code>@traigent.optimize</code> function. For tests pass <code>Tuning(..., module_context={...})</code>.</p>
+<h3 id="executing-the-audit-sampling-locally">Executing the audit sampling locally<a class="headerlink" href="#executing-the-audit-sampling-locally" title="Permanent link">&para;</a></h3>
+<p>The SDK executes the <code>hash_bernoulli_committed_v1</code> sampling a <code>RandomAudit</code> declares, on your machine. <code>sampler_from_monitor(monitor, window_id=...)</code> returns a <code>CommittedSampler</code> (or <code>None</code> when the monitor declares no sampling, i.e. a census). The window id is required and non-empty. The rate must be strictly between 0 and 1. A key you supply must be <code>bytes</code> of at least 32 bytes; use a fresh key per window. Publish <code>sampler.commitment()</code> (mode, window id, rate, SHA-256 of the secret key) before the window starts, call <code>sampler.keep(unit_id)</code> per unit, and store kept units in your own store (the SDK writes no unit ids and sends nothing anywhere). The choice depends only on the key, window id and unit id, never on an outcome, so assign unit ids before the outcome is known and never re-draw them. The selection probability is <code>ceil(rate * 2^64) / 2^64</code>, within <code>2^-64</code> of the rate.</p>
+<p>After the window, <code>sampler.reveal()</code> gives the key and <code>verify_sampling(commitment, key, eligible_unit_ids, kept_unit_ids)</code> recomputes the whole selection: it is true only if the kept ids are exactly the eligible ids the key selects. Record the commitment somewhere it cannot later change before the window opens, and keep the complete list of eligible unit ids, not only the kept ones; the key stays on your side until the window closes.</p>
 <h2 id="the-human-decision-this-controller-takes">The human decision this controller takes<a class="headerlink" href="#the-human-decision-this-controller-takes" title="Permanent link">&para;</a></h2>
 <p>The local loop asks a person once, and <code>traigent tune status</code> (or <code>status --text</code>) shows what
 the decision is about.</p>

@@ -3449,7 +3449,7 @@ Optional egress-shaping modes (opt-in, off by default): <code>TRAIGENT_OPTIMIZAT
 <h2 id="what-strict-mode-does">What strict mode does<a class="headerlink" href="#what-strict-mode-does" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Code: <code>traigent/config/backend_config.py</code> <code>is_strict_endpoint_mode()</code>, <code>get_default_cloud_url_or_raise()</code>, <code>EndpointNotConfiguredError</code> (a <code>ConfigurationError</code>).</li>
-<li>With no endpoint set, every URL resolver (<code>get_backend_url</code>, <code>get_cloud_backend_url</code>, <code>get_*_api_url</code>, <code>get_cloud_web_url</code>) raises instead of returning <code>https://portal.traigent.ai</code>. Signup hints, the usage-analytics endpoint, the dataset converter and the CSP origin also drop the vendor default.</li>
+<li>With no endpoint set, every URL resolver (<code>get_backend_url</code>, <code>get_cloud_backend_url</code>, <code>get_*_api_url</code>, <code>get_cloud_web_url</code>) raises instead of returning <code>https://portal.traigent.ai</code>. Signup hints, the dataset converter and the CSP origin also drop the vendor default.</li>
 <li>It does not change default (non-strict) behaviour.</li>
 </ul>
 <h2 id="proof-of-no-fallback">Proof of no fallback<a class="headerlink" href="#proof-of-no-fallback" title="Permanent link">&para;</a></h2>

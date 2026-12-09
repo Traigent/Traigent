@@ -1998,10 +1998,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#mock-provenance-in-result-metadata" class="md-nav__link">
+  <a href="#simulated-model-calls-in-results" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Mock provenance in result metadata
+        Simulated model calls in results
       
     </span>
   </a>
@@ -2020,10 +2020,32 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#when-a-run-stops-because-cost-was-not-measured" class="md-nav__link">
+  <a href="#reading-cost-results" class="md-nav__link">
     <span class="md-ellipsis">
       
-        When a run stops because cost was not measured
+        Reading cost results
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#per-run-cost-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-run cost limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#when-unmeasured-cost-stops-a-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When unmeasured cost stops a run
       
     </span>
   </a>
@@ -3546,10 +3568,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#mock-provenance-in-result-metadata" class="md-nav__link">
+  <a href="#simulated-model-calls-in-results" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Mock provenance in result metadata
+        Simulated model calls in results
       
     </span>
   </a>
@@ -3568,10 +3590,32 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#when-a-run-stops-because-cost-was-not-measured" class="md-nav__link">
+  <a href="#reading-cost-results" class="md-nav__link">
     <span class="md-ellipsis">
       
-        When a run stops because cost was not measured
+        Reading cost results
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#per-run-cost-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-run cost limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#when-unmeasured-cost-stops-a-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When unmeasured cost stops a run
       
     </span>
   </a>
@@ -3599,12 +3643,9 @@
 
 
 <h1 id="token-and-cost-capture">Token and Cost Capture<a class="headerlink" href="#token-and-cost-capture" title="Permanent link">&para;</a></h1>
-<p>Traigent charges each trial for the LLM calls its examples make. It reads the
-provider's reported usage (prompt and completion tokens), prices it, and
-records <code>input_tokens</code>, <code>output_tokens</code>, <code>total_tokens</code>, <code>input_cost</code>,
-<code>output_cost</code> and <code>total_cost</code> on every example and trial.</p>
-<p>This page lists which calls are captured, how to price a model Traigent does
-not know, and what a trial reports when nothing was captured.</p>
+<p>Traigent can use captured LLM usage to compute trial token counts and cost.
+It can use a provider-reported cost or price captured tokens. To retain example
+results in a direct local evaluation, set <code>detailed=True</code> on <code>LocalEvaluator</code>.</p>
 <h2 id="what-is-captured">What is captured<a class="headerlink" href="#what-is-captured" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -3616,109 +3657,79 @@ not know, and what a trial reports when nothing was captured.</p>
 </thead>
 <tbody>
 <tr>
-<td>LangChain <code>ChatOpenAI</code>, <code>ChatAnthropic</code>, Bedrock chat models: <code>invoke</code>, <code>ainvoke</code>, <code>abatch</code>, <code>stream</code>, <code>astream</code></td>
-<td>always (patched by the evaluator)</td>
-<td><code>ainvoke</code>/<code>abatch</code> are captured (<a href="https://github.com/Traigent/Traigent/issues/2424">#2424</a>, <a href="https://github.com/Traigent/Traigent/issues/2445">#2445</a>). <code>stream</code>/<code>astream</code> capture the last chunk, which carries usage only with <code>stream_usage=True</code>; without it the call is reported as unmeasured, not <code>$0</code></td>
+<td>LangChain <code>ChatOpenAI</code>, <code>ChatAnthropic</code>, and supported Bedrock chat models</td>
+<td>The evaluator patches supported calls such as <code>invoke</code> and <code>ainvoke</code></td>
+<td>Stream capture uses usage from the final chunk.</td>
 </tr>
 <tr>
 <td><code>litellm.completion</code> / <code>litellm.acompletion</code></td>
-<td>always (patched by the evaluator)</td>
-<td>streaming calls are not captured</td>
+<td>The evaluator's capture patch is active and the call is non-streaming</td>
+<td>Token reporting depends on usage data. A positive response cost or an available LiteLLM cost estimate can supply cost without token usage. The patch skips streams.</td>
 </tr>
 <tr>
 <td>Traigent's <code>BedrockChatClient</code></td>
-<td>always</td>
+<td>Capture is active and the response carries usage</td>
 <td></td>
 </tr>
 <tr>
-<td>Raw OpenAI SDK, sync and async: <code>chat.completions.create</code>, <code>chat.completions.parse</code> (also <code>beta.chat.completions.parse</code>), <code>completions.create</code>, <code>responses.create</code>, <code>responses.parse</code>, and the <code>with_raw_response</code> form of each</td>
-<td>the OpenAI override is active (see below)</td>
-<td>non-streaming calls that return <code>usage</code>. Responses API <code>input_tokens</code>/<code>output_tokens</code> are counted as prompt/completion tokens. Your code still receives the normal return value; a <code>with_raw_response</code> result is parsed once and the parsed object is cached, so your own <code>.parse()</code> returns it</td>
+<td>OpenAI SDK, sync and async</td>
+<td>The OpenAI override is active and the supported, non-streaming call returns usage</td>
+<td>See the methods below.</td>
 </tr>
 <tr>
-<td>Raw Anthropic SDK, sync and async: <code>messages.create</code>, and <code>messages.stream</code> (usage is read from the final message when the <code>with</code> block exits)</td>
-<td>the Anthropic override is active (<code>framework_targets=["anthropic.Anthropic", "anthropic.AsyncAnthropic"]</code> or <code>override_anthropic()</code>)</td>
-<td><code>usage.input_tokens</code>/<code>output_tokens</code> (<a href="https://github.com/Traigent/Traigent/issues/3250">#3250</a>). <code>create(stream=True)</code> and a <code>messages.stream</code> abandoned before its final event report no usage and stay unmeasured, never estimated from text length. Cache read/write tokens, which Anthropic reports beside <code>input_tokens</code>, are not priced separately yet (same as <code>ChatAnthropic</code>), so a prompt-cached call's cost is a lower bound</td>
+<td>Anthropic SDK, sync and async</td>
+<td>Call <code>traigent.integrations.override_anthropic()</code> for the process, or set both <code>auto_override_frameworks=True</code> and <code>framework_targets=["anthropic.Anthropic", "anthropic.AsyncAnthropic"]</code> in the decorator's <code>injection</code> options</td>
+<td>Captures usage from <code>messages.create</code> for non-streaming calls and from the final message of <code>messages.stream</code> on context exit, if available.</td>
 </tr>
 <tr>
-<td>Direct <code>google.genai</code> calls (Gemini API or Vertex AI client)</td>
-<td>never</td>
-<td>Traigent does not patch this client, so these calls are outside cost tracking. A trial can show a cost of 0.0, and a run with a cost cap can stop with an unmeasured-cost error. Calling Gemini through <code>litellm.completion</code> gets its usage captured.</td>
+<td>Direct <code>google.genai</code> calls</td>
+<td>Outside the SDK's client capture</td>
+<td>Gemini calls through LiteLLM follow the LiteLLM rules above.</td>
 </tr>
 </tbody>
 </table>
 <h3 id="raw-openai-sdk-calls-including-openai-compatible-gateways">Raw OpenAI SDK calls (including OpenAI-compatible gateways)<a class="headerlink" href="#raw-openai-sdk-calls-including-openai-compatible-gateways" title="Permanent link">&para;</a></h3>
-<p>An agent that calls the OpenAI SDK directly is captured when the OpenAI
-framework override is active. Either turn it on for the whole process:</p>
+<p>Enable the OpenAI framework override for the process with this call.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">traigent.integrations.llms.openai</span><span class="w"> </span><span class="kn">import</span> <span class="n">enable_openai_optimization</span>
 
-<span class="n">enable_openai_optimization</span><span class="p">()</span>  <span class="c1"># patches openai.OpenAI and openai.AsyncOpenAI</span>
+<span class="n">enable_openai_optimization</span><span class="p">()</span>
 </code></pre></div>
-<p>or name the classes on the decorator:</p>
-<div class="highlight"><pre><span></span><code><span class="n">client</span> <span class="o">=</span> <span class="n">openai</span><span class="o">.</span><span class="n">OpenAI</span><span class="p">(</span><span class="n">base_url</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"LLM_BASE_URL"</span><span class="p">])</span>  <span class="c1"># build it once</span>
-
-
-<span class="nd">@traigent</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span>
-    <span class="n">configuration_space</span><span class="o">=</span><span class="p">{</span><span class="s2">"model"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"gpt-5.4-mini"</span><span class="p">,</span> <span class="s2">"gpt-5.2"</span><span class="p">]},</span>
-    <span class="n">objectives</span><span class="o">=</span><span class="p">[</span><span class="s2">"accuracy"</span><span class="p">,</span> <span class="s2">"cost"</span><span class="p">],</span>
-    <span class="n">eval_dataset</span><span class="o">=</span><span class="s2">"data.jsonl"</span><span class="p">,</span>
-    <span class="n">auto_override_frameworks</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-    <span class="n">framework_targets</span><span class="o">=</span><span class="p">[</span><span class="s2">"openai.OpenAI"</span><span class="p">,</span> <span class="s2">"openai.AsyncOpenAI"</span><span class="p">],</span>
-<span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">answer</span><span class="p">(</span><span class="n">question</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-    <span class="n">response</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">chat</span><span class="o">.</span><span class="n">completions</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
-        <span class="n">model</span><span class="o">=</span><span class="s2">"gpt-5.4-mini"</span><span class="p">,</span>  <span class="c1"># replaced by the trial's model</span>
-        <span class="n">messages</span><span class="o">=</span><span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="n">question</span><span class="p">}],</span>
-    <span class="p">)</span>
-    <span class="k">return</span> <span class="n">response</span><span class="o">.</span><span class="n">choices</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">message</span><span class="o">.</span><span class="n">content</span>
-</code></pre></div>
-<p>Every call made while an example runs is charged, so an agent that calls the
-model several times per example is billed for all of them.</p>
-<p>Coverage limits:</p>
+<p>For decorator-scoped overrides, set <code>auto_override_frameworks=True</code> and
+<code>framework_targets=["openai.OpenAI", "openai.AsyncOpenAI"]</code> in the
+<code>injection</code> options on <code>@traigent.optimize</code>.</p>
 <ul>
-<li><strong>The override must be active.</strong> Without <code>enable_openai_optimization()</code> or
-  <code>framework_targets</code>, raw OpenAI calls are not captured (issue
-  <a href="https://github.com/Traigent/Traigent/issues/2441">#2441</a> tracks
-  capture that needs no opt-in).</li>
-<li><strong>Streaming calls (<code>stream=True</code>) are not captured.</strong> A stream's usage
-  arrives only after your code reads it, and only with
-  <code>stream_options={"include_usage": True}</code>. The example is reported as
-  unmeasured, not as <code>$0</code>.</li>
-<li><strong>Responses without <code>usage</code></strong> (some gateways omit it) are not captured.
-  They are reported as unmeasured.</li>
-<li><strong>Not captured:</strong> streaming forms (<code>stream=True</code>, <code>chat.completions.stream</code>,
-  <code>responses.stream</code>), <code>completions.create</code> on a gateway that omits <code>usage</code>,
-  and any other method (embeddings, images, audio, <code>responses.retrieve</code>).
-  A client whose <code>with_raw_response</code> accessor was first used before the
-  override was activated keeps the unpatched method: build the client after
-  enabling the override, or access <code>with_raw_response</code> only afterwards.</li>
-<li>The new parse and Responses paths are capture-only: Traigent records their
-  usage but does not inject trial parameters (<code>model</code>, <code>temperature</code>, ...)
-  into them. Only <code>chat.completions.create</code> and <code>completions.create</code> receive
-  injected parameters.</li>
-<li>When LangChain's <code>ChatOpenAI.invoke</code> or <code>litellm.completion</code> makes the
-  OpenAI call for you, that wrapper records the usage and the underlying
-  OpenAI call is not counted a second time.</li>
+<li>Supported capture methods include <code>chat.completions.create</code>,
+  <code>chat.completions.parse</code>, <code>beta.chat.completions.parse</code>, <code>completions.create</code>,
+  <code>responses.create</code>, and <code>responses.parse</code>, including their
+  <code>with_raw_response</code> forms.</li>
+<li>The Responses API's <code>input_tokens</code> and <code>output_tokens</code> count as prompt and
+  completion tokens.</li>
+<li>Activate the override before first accessing a client's <code>with_raw_response</code>
+  methods. The SDK parses those responses for usage and caches the parsed object
+  for your <code>.parse()</code> call.</li>
+<li>For parameter injection, the override supports <code>chat.completions.create</code>
+  and <code>completions.create</code>.</li>
 </ul>
 <h2 id="pricing-a-model-traigent-does-not-know">Pricing a model Traigent does not know<a class="headerlink" href="#pricing-a-model-traigent-does-not-know" title="Permanent link">&para;</a></h2>
-<p>Traigent prices tokens from LiteLLM's model table. A gateway alias such as
-<code>acme-gateway/house-model</code> is not in that table, so its calls are
-<strong>unpriced</strong>: tokens are recorded, cost is not known. What happens next
-depends on <code>TRAIGENT_STRICT_COST_ACCOUNTING</code>:</p>
-<ul>
-<li><code>true</code>: an unpriced model raises.</li>
-<li>unset: a run whose objectives include <code>cost</code> is strict at runtime, so it
-  stops at the first call that has neither a table price nor a
-  provider-reported cost. A run without a <code>cost</code> objective records the call at
-  <code>$0</code> and the result carries an <code>UNPRICED_MODEL_RUNTIME</code> warning.</li>
-<li><code>false</code>: explicit opt-out. The call is recorded at <code>$0</code> with the same
-  warning. The trial is flagged <code>cost_unpriced</code>, and a flagged trial is left
-  out of cost ranking (best config, Pareto front, weighted scores), so a
-  placeholder <code>$0</code> never wins as "cheapest".</li>
-</ul>
-<p>Give the alias a price with <code>TRAIGENT_CUSTOM_MODEL_PRICING_JSON</code> (inline) or
-<code>TRAIGENT_CUSTOM_MODEL_PRICING_FILE</code> (path to the same JSON). Prices are USD
-per token:</p>
+<p>Traigent can price captured tokens using LiteLLM's model table. If a gateway
+alias such as <code>acme-gateway/house-model</code> has no matching rate, supply one to
+price its tokens.</p>
+<p><code>TRAIGENT_STRICT_COST_ACCOUNTING</code> sets strict runtime cost accounting
+explicitly. When unset, a <code>cost</code> objective enables strict runtime cost
+accounting for that optimization. If a trial reaches cost accounting with
+missing or unpriced cost, strict mode raises <code>CostTrackingRequiredError</code>.
+If a trial fails solely on provider errors and every call raises before
+returning a response, the run can continue with that trial's spend marked unknown.</p>
+<p>For an unpriced model, supply rates as shown below. For an optimized function
+path that makes no model calls, return <code>traigent.with_usage(value, total_cost=0)</code>
+to report zero explicitly. To turn off strict accounting, set
+<code>TRAIGENT_STRICT_COST_ACCOUNTING=false</code>. If you enabled
+<code>TRAIGENT_REQUIRE_COST_TRACKING</code>, turn that off as well to allow missing or
+unpriced trial costs. An explicit cost limit can still refuse an unmeasured
+trial.</p>
+<p>Give the alias a price in USD per token with
+<code>TRAIGENT_CUSTOM_MODEL_PRICING_JSON</code> or point
+<code>TRAIGENT_CUSTOM_MODEL_PRICING_FILE</code> to a file with the same JSON.</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">TRAIGENT_CUSTOM_MODEL_PRICING_JSON</span><span class="o">=</span><span class="s1">'{</span>
 <span class="s1">  "acme-gateway/house-model": {</span>
 <span class="s1">    "input_cost_per_token": 0.000002,</span>
@@ -3726,11 +3737,11 @@ per token:</p>
 <span class="s1">  }</span>
 <span class="s1">}'</span>
 </code></pre></div>
-<p>The key must be the model name Traigent prices. In the custom-evaluator lane
-that is the trial's <code>model</code> setting when the configuration has one, otherwise
-the model the response reports.</p>
-<h2 id="mock-provenance-in-result-metadata">Mock provenance in result metadata<a class="headerlink" href="#mock-provenance-in-result-metadata" title="Permanent link">&para;</a></h2>
-<p>A result records whether its LLM calls were simulated in <code>result.metadata</code>:</p>
+<p>Use the model name Traigent prices as the key. For a custom evaluator, the SDK
+reads the model from the captured response. If the response omits the model,
+the SDK uses the trial's <code>model</code> setting.</p>
+<h2 id="simulated-model-calls-in-results">Simulated model calls in results<a class="headerlink" href="#simulated-model-calls-in-results" title="Permanent link">&para;</a></h2>
+<p>Optimization results can record whether model calls were simulated in <code>result.metadata</code>.</p>
 <table>
 <thead>
 <tr>
@@ -3741,99 +3752,80 @@ the model the response reports.</p>
 <tbody>
 <tr>
 <td><code>mock_llm_run</code></td>
-<td><code>True</code> if any mock response was served during the run, <code>False</code> if the run's calls were real.</td>
+<td>When the SDK observes calls, <code>True</code> means it served a mock response and <code>False</code> means it observed only real calls.</td>
 </tr>
 <tr>
 <td><code>mock_llm_mixed</code></td>
-<td>Present and <code>True</code> only when both mock and real calls were observed.</td>
+<td>When the SDK observes calls, <code>True</code> means it observed both simulated and real calls.</td>
 </tr>
 </tbody>
 </table>
-<p>Both keys are saved and restored by <code>PersistenceManager</code>. A result saved before
-these keys existed, or built by hand, has no <code>mock_llm_run</code> key: that means
-<strong>unknown</strong>, not <code>False</code>. Read it with <code>result.metadata.get("mock_llm_run")</code> and
-treat <code>None</code> as "not recorded". The results table labels a recorded mock run,
-and hedges an unrecorded result only while mock mode is on in the process.</p>
+<p>When the SDK observes no calls, it falls back to the mock settings it saw
+when each trial started or at run start.</p>
+<p>Read <code>result.metadata.get("mock_llm_run")</code> and treat <code>None</code> as "not recorded".
+The results table labels a recorded mock run. With mock mode active, it also
+labels results that lack that record.</p>
 <h2 id="when-nothing-was-captured">When nothing was captured<a class="headerlink" href="#when-nothing-was-captured" title="Permanent link">&para;</a></h2>
-<p>A missing measurement is not a free call. When a custom-evaluator example has
-no captured usage, its result has <code>metadata["llm_usage_measured"] = False</code>
-and no token or cost keys. When no example in a trial was measured, the
-trial's token and cost totals are left out of its metrics (or set to <code>None</code>
-when <code>TRAIGENT_STRICT_METRICS_NULLS=true</code>) instead of being reported as <code>0</code>.
-When only some examples were measured, the totals cover those examples and a
-warning names the coverage.</p>
-<p>The same holds for a <code>cost</code> objective: a trial with no measured example has
-no <code>cost</code> (or <code>None</code> under strict nulls), never <code>0.0</code>; <code>cost_unmeasured</code> is
-<code>1.0</code> on a trial where any example had no measured cost, and token counts
-estimated from text length (input from the dataset or prompt template, output from the returned string, about 4 characters per token; a system message written inside your function is not counted, so the estimate can be well below the provider's count) are labelled with <code>tokens_estimated</code> and are never priced. The results
-table shows the cost as <code>unmeasured</code>. Weighted <code>best_config</code> selection counts a
-missing cost as the worst cost, the Pareto front leaves out a trial that is
-missing a configured objective, and the batch composite score gives such a
-trial the failed-trial score instead of scoring it on quality alone. A
-constraint written as <code>metrics.get("cost", 0) &lt;= limit</code> still accepts unmeasured
-trials (<a href="https://github.com/Traigent/Traigent/issues/2446">#2446</a>, item 3);
-write <code>metrics.get("cost") is not None and metrics["cost"] &lt;= limit</code> instead.
-Workflow spans for an unmeasured trial, and for a failed or pruned trial that
-recorded no cost, send the known spend as <code>cost_usd</code> (<code>0.0</code> when none was
-reported) together with the metadata flag <code>traigent.cost_unmeasured: true</code>; the
-flag, not the number, says the cost is not a measurement. Run summaries
-(<code>get_summary()</code>, <code>experiment_stats</code>) withhold <code>total_cost</code> and report <code>cost_unmeasured_trials</code>
-and <code>cost_lower_bound</code> when any trial's cost is unmeasured.</p>
-<p>A run that stops before the grid is exhausted records why in
-<code>result.metadata["stop_detail"]</code> and prints it under the results table: the SDK
-default <code>max_trials=10</code> when none was passed, an explicit <code>max_trials</code>, or the
-unmeasured-cost safety limit.
-A <code>metric_limit</code> on a cost metric leaves unmeasured trials out of its running
-total rather than failing the run. Two run-level warnings say what happened:</p>
-<ul>
-<li><code>COST_OBJECTIVE_NO_USAGE_CAPTURED</code>: no trial captured usage, so the cost
-  column is unmeasured. Under strict cost accounting the run fails instead.</li>
-<li><code>COST_OBJECTIVE_PARTIAL_USAGE_CAPTURED</code>: some successful trials captured
-  usage and others did not; the cost comparison covers only the measured ones.</li>
-</ul>
-<h2 id="when-a-run-stops-because-cost-was-not-measured">When a run stops because cost was not measured<a class="headerlink" href="#when-a-run-stops-because-cost-was-not-measured" title="Permanent link">&para;</a></h2>
-<p>The cost limit (<code>cost_limit=</code> on <code>@traigent.optimize</code> or <code>.optimize()</code>, or
-<code>TRAIGENT_RUN_COST_LIMIT</code>, default <code>$2.00</code>) can only bound spend it can see.
-When any trial reports no cost, what happens depends on whether you sized the
-run yourself.</p>
-<p><strong>You did not set <code>max_trials</code> or <code>max_total_examples</code>.</strong> Traigent is
-conservative: the run stops at a default safety limit of 10 trials
-(<code>TRAIGENT_FALLBACK_TRIAL_LIMIT</code> changes it) with
-<code>stop_reason == "cost_limit"</code>. One unmeasured trial is enough, even if every
-other trial was measured. The result carries the
-<code>COST_UNMEASURED_TRIAL_LIMIT_REACHED</code> warning code and a message, which is also
-logged, that says how many trials were unmeasured and how many were measured.</p>
-<p><strong>You set <code>max_trials</code> or <code>max_total_examples</code> explicitly</strong>, on the decorator,
-on <code>OptimizedFunction(...)</code>, or on <code>.optimize()</code>/<code>.optimize_sync()</code>. That is
-taken as consent: the safety limit does not apply, and the run goes up to the
-size you set. Set <code>max_trials</code> to run more trials. <code>max_total_examples</code> caps the
-total number of examples across trials and also counts as your explicit
-consent, but it does not raise <code>max_trials</code>, which defaults to 10, so on its
-own it never yields more than 10 trials. The measured part of the spend is still
-bounded by <code>cost_limit</code>. The result carries <code>COST_UNMEASURED_TRIALS_RAN</code>, and a
-cost-objective run also carries <code>COST_OBJECTIVE_NO_USAGE_CAPTURED</code> or
-<code>COST_OBJECTIVE_PARTIAL_USAGE_CAPTURED</code>. "Explicitly" means you passed the
-argument; passing the same value as the default counts.</p>
-<p>To continue after the safety stop, either:</p>
-<ol>
-<li><strong>Get cost measured for every configuration.</strong> Call the model through a
-   captured client (the table above).
-   In a mixed run, find why the unmeasured configurations report no usage: a
-   gateway that omits <code>usage</code>, a streaming call, or an uncaptured client. A
-   fully measured run is bounded by its cost budget instead of the trial limit,
-   so raise <code>cost_limit</code> if the budget is what stops you.</li>
-<li><strong>Size the run yourself.</strong> Set <code>max_trials</code> explicitly to run more trials,
-   for example <code>func.optimize_sync(max_trials=50)</code>. <code>max_total_examples</code> caps
-   total examples and also counts as your explicit consent, but does not raise
-   the default <code>max_trials</code> of 10. Traigent cannot tell you what the unmeasured
-   trials cost.</li>
-</ol>
+<p>When usage capture is enabled and available for a custom evaluator, an
+<code>ExampleResult</code> that the SDK enriches without captured usage gets
+<code>metadata["llm_usage_measured"] = False</code>. If the evaluator raises and the SDK
+creates a failed row, that row can omit the key. The evaluator logs a coverage
+warning if it captures usage for only some examples.</p>
+<p>A custom evaluator can report zero provider attempts with
+<code>metrics["provider_attempts"] = 0</code> on a failed example. If every example failed
+before calling a provider and its metrics report zero attempts, the trial
+can report <code>total_cost == 0.0</code> without setting <code>cost_unmeasured</code>.</p>
+<h2 id="reading-cost-results">Reading cost results<a class="headerlink" href="#reading-cost-results" title="Permanent link">&para;</a></h2>
+<p>For local evaluation metrics, <code>cost</code> is the total for the trial and
+<code>cost_per_example_mean</code> is the mean across examples with measured cost.
+<code>tokens_estimated</code> is set when some token counts were estimated from text
+length. Those counts provide no evidence of billed spend.</p>
+<p>Check <code>cost_unmeasured</code> before interpreting a trial's numeric <code>cost</code> as a
+total. For a flagged trial, the results table shows <code>≥</code> when
+<code>cost_lower_bound</code> is positive and otherwise shows <code>unmeasured</code>. For a
+constraint requiring known cost within a limit, require a numeric
+<code>metrics.get("cost")</code> within the limit and reject trials flagged
+<code>cost_unmeasured</code>.</p>
+<p>When run summaries (<code>get_summary()</code> and <code>experiment_stats</code>) count unmeasured
+trials, they show <code>total_cost</code> as <code>None</code> and report <code>cost_unmeasured_trials</code>
+and <code>cost_lower_bound</code>. The lower bound is <code>None</code> when there is no positive
+known spend.</p>
+<h2 id="per-run-cost-limits">Per-run cost limits<a class="headerlink" href="#per-run-cost-limits" title="Permanent link">&para;</a></h2>
+<p>The SDK uses the per-run cost limit to check the estimate before asking for
+approval and to decide whether to start more trials during the run. A trial
+already running can spend more than estimated and take the run over the limit.
+Parallel trials already running can add to the overrun.</p>
+<p>Set <code>cost_limit</code> on the decorator or optimization call. When omitted, the SDK
+normally reads <code>TRAIGENT_RUN_COST_LIMIT</code>, with a default of $2.00. Passing the
+Python argument <code>cost_approved=True</code> without a Python <code>cost_limit</code> skips the
+approval prompt and uses $2.00 even if <code>TRAIGENT_RUN_COST_LIMIT</code> sets a
+different amount. In that case, a nonempty <code>TRAIGENT_RUN_COST_LIMIT</code> makes
+the cap count as explicit for the unmeasured-cost check.</p>
+<p>With an explicit cost limit, a non-failed trial that completes with
+unmeasured cost raises <code>CostTrackingRequiredError</code>, even when you set
+<code>max_trials</code> or <code>max_total_examples</code>.</p>
+<h2 id="when-unmeasured-cost-stops-a-run">When unmeasured cost stops a run<a class="headerlink" href="#when-unmeasured-cost-stops-a-run" title="Permanent link">&para;</a></h2>
+<p>When a run uses the inherited default cost limit and continues after an
+unmeasured trial, it can switch to a trial-count fallback. The fallback
+defaults to 10 trials and can be set with <code>TRAIGENT_FALLBACK_TRIAL_LIMIT</code>.
+A fallback stop can report <code>stop_reason == "cost_limit"</code> and
+<code>COST_UNMEASURED_TRIAL_LIMIT_REACHED</code> in <code>result.warning_codes</code>.</p>
+<p>After a fallback stop, capture priced usage or report a cost metric for
+every configuration. You can also explicitly size a local optimization
+with <code>max_trials</code> or <code>max_total_examples</code> to waive the trial-count fallback.
+Passing the default trial count explicitly also qualifies. <code>max_total_examples</code>
+caps examples across all trials and leaves the ordinary <code>max_trials</code> default
+of 10 in place. Managed optimization (optimization where Traigent's service chooses which configurations to try) can still apply the fallback with
+explicit sizing.</p>
+<p>The per-run cost limit still applies to known spend. When a local result
+returns after running unmeasured trials under the waiver, check
+<code>result.warning_codes</code> for <code>COST_UNMEASURED_TRIALS_RAN</code>.</p>
+<p>For runs stopped by a trial, sample, or cost limit, check
+<code>result.metadata.get("stop_detail")</code> for an explanation. The results table
+prints this explanation when present.</p>
 <p>A <code>max_total_examples</code> passed to <code>.optimize()</code> or <code>.optimize_sync()</code> is kept on
 the function object, so later calls on the same object keep that sample budget
 (and keep counting as explicitly sized) until you change it.</p>
-<p>Build the OpenAI client once, outside the optimized function, as in the
-examples above. The override injects the trial's <code>model</code> and sampling
-parameters at <code>chat.completions.create</code>, not into the client constructor.</p>
 
 
 

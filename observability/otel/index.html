@@ -3449,7 +3449,7 @@
 <code>-anthropic</code>, <code>-langchain</code> or <code>-bedrock</code> for third-party instrumentors).</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">traigent.observability.otel</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">otel</span>
 
-<span class="n">otel</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">api_key</span><span class="o">=</span><span class="s2">"tg_..."</span><span class="p">,</span> <span class="n">service_name</span><span class="o">=</span><span class="s2">"support-bot"</span><span class="p">)</span>   <span class="c1"># metadata-only by default</span>
+<span class="n">otel</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">api_key</span><span class="o">=</span><span class="s2">"tg_..."</span><span class="p">,</span> <span class="n">service_name</span><span class="o">=</span><span class="s2">"support-bot"</span><span class="p">)</span>   <span class="c1"># metadata-only by default  # pragma: allowlist secret</span>
 
 <span class="nd">@otel</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="s2">"answer"</span><span class="p">,</span> <span class="n">as_type</span><span class="o">=</span><span class="s2">"chain"</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">answer</span><span class="p">(</span><span class="n">question</span><span class="p">):</span> <span class="o">...</span>
@@ -3493,10 +3493,11 @@ can only tighten):</p>
 </tbody>
 </table>
 <p>The SDK declares its mode as the resource attribute <code>traigent.content_mode.v1</code>.
-The declaration never grants permission. <strong>The current receiver drops content
-attributes in every mode</strong>, so <code>record</code> sends content that is then discarded
-server-side; storing content will require a future authenticated project
-policy.</p>
+The declaration never grants permission. In <code>record</code> mode the SDK sends the
+captured content. Whether the backend stores it depends on the project's storage
+settings, and it can be retained as sent; do not treat <code>record</code> as safe for
+sensitive content. The same statement applies to <code>record</code> in
+<a href="../../api-reference/telemetry/">telemetry</a>.</p>
 <h3 id="boundaries-you-must-know">Boundaries you must know<a class="headerlink" href="#boundaries-you-must-know" title="Permanent link">&para;</a></h3>
 <ul>
 <li>The content policy protects only spans that leave through Traigent's

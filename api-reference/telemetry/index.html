@@ -4298,7 +4298,7 @@
 <h1 id="traigent-telemetry-documentation">Traigent Telemetry Documentation<a class="headerlink" href="#traigent-telemetry-documentation" title="Permanent link">&para;</a></h1>
 <p>This document describes what telemetry data Traigent SDK collects, how it's used, retention policies, and how to opt-out.</p>
 <h2 id="overview">Overview<a class="headerlink" href="#overview" title="Permanent link">&para;</a></h2>
-<p>Traigent SDK collects telemetry data to improve the optimization experience and help diagnose issues. In the open-source build, telemetry stays local unless you opt into managed services. Telemetry can be completely disabled.</p>
+<p>Traigent SDK collects telemetry data to improve the optimization experience and help diagnose issues. While a run with <code>offline=True</code> is in flight, the SDK starts no new backend sessions or trials; that scope ends when the run ends. For a process-wide guarantee, set <code>TRAIGENT_OFFLINE_MODE=true</code>. In portal-backed (connected) mode, session and trial data is sent to the backend. <code>TRAIGENT_DISABLE_TELEMETRY</code> is narrower than offline mode and does not stop portal-backed session and trial egress (see <em>Opting Out of Telemetry</em>).</p>
 <h2 id="what-data-is-collected">What Data is Collected<a class="headerlink" href="#what-data-is-collected" title="Permanent link">&para;</a></h2>
 <h3 id="optimization-metrics">Optimization Metrics<a class="headerlink" href="#optimization-metrics" title="Permanent link">&para;</a></h3>
 <p>During optimization runs, Traigent collects:</p>
@@ -4358,8 +4358,8 @@ This trial-level redaction is gated by the run's effective
 <code>@traigent.optimize(..., privacy_enabled=True)</code> for new code; that decorator
 keyword is deprecated and emits a warning. Use <code>offline=True</code> instead when the
 requirement is that tuned string values — including at session creation —
-never leave.</p>
-<p>Use <code>offline=True</code> when your policy requires no Traigent backend egress at all:</p>
+never leave during that run.</p>
+<p>Use <code>offline=True</code> when your policy requires no new Traigent backend sessions, trials or analytics during that run (for a process-wide guarantee, also set <code>TRAIGENT_OFFLINE_MODE=true</code>):</p>
 <div class="highlight"><pre><span></span><code><span class="nd">@traigent</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span>
     <span class="n">algorithm</span><span class="o">=</span><span class="s2">"grid"</span><span class="p">,</span>
     <span class="n">offline</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -4379,8 +4379,8 @@ carry no privacy guarantee.</p>
 <p>Use <code>TRAIGENT_DISABLE_TELEMETRY=true</code> for SDK telemetry opt-out, effective
 <code>TraigentConfig.privacy_enabled</code> privacy mode to redact tuned string config
 values on per-trial submissions made after session creation, and
-<code>offline=True</code> for zero Traigent backend egress, including at session
-creation.</p>
+<code>offline=True</code> to stop new Traigent backend sessions and trials during that run, including at session
+creation. Set <code>TRAIGENT_OFFLINE_MODE=true</code> for a process-wide guarantee.</p>
 <h3 id="observe-content-egress"><code>@observe</code> Content Egress<a class="headerlink" href="#observe-content-egress" title="Permanent link">&para;</a></h3>
 <p>The <code>@observe</code> decorator and <code>ObserveContext</code> are metadata-only by default. They
 can send trace names, observation names, status, timing, tags, environment,
@@ -4399,6 +4399,7 @@ modes are:</p>
 <li><code>redacted</code>: send <code>{"redacted": true}</code> placeholders for input and output</li>
 <li><code>record</code>: send captured input and output content</li>
 </ul>
+<p>In <code>record</code> mode the SDK sends the captured input and output content to the backend. Whether the backend stores it depends on the project's storage settings, and it can be retained as sent. Use <code>metadata</code> unless you accept the content leaving your environment (see <a href="../../observability/otel/">OpenTelemetry observability</a>).</p>
 <p><code>redact_input=True</code> and <code>redact_output=True</code> force redaction placeholders for the
 corresponding side even when <code>content_mode="record"</code>. The transport still applies
 pattern-based secret scrubbing before send, but that scrubber is a final safety
@@ -4523,12 +4524,12 @@ which runs it described. The FAQ then answered the same question the other way,
 calling telemetry local-only, so the file gave two answers and a reader could
 pick either. Both are rewritten here and below, scoped by path, because the path
 is what decides whether Traigent receives anything at all.</p>
-<p><strong>No-egress runs</strong> (<code>offline=True</code>): Traigent receives nothing. Everything above
+<p><strong>No-egress runs</strong> (<code>offline=True</code>): while the run is in flight, the SDK checks the offline scope at send time and does not send new sessions or trials. A request from another, connected run that already passed its send-time check before the offline scope began is not cancelled and may still reach the backend. The scope ends with the run, so set <code>TRAIGENT_OFFLINE_MODE=true</code> for a process-wide guarantee. Everything above
 is written to your disk and used by your own run. There is nothing here for
-Traigent to use. <code>TRAIGENT_DISABLE_TELEMETRY=true</code> is a different lever: it
-silences SDK observability-telemetry emission but does not stop portal-backed
-session and trial egress. Use <code>offline=True</code> when the requirement is no
-Traigent backend egress at all.</p>
+Traigent to use. <code>TRAIGENT_DISABLE_TELEMETRY=true</code> is a different lever, with the
+narrower scope listed under <em>Complete Opt-Out</em>: it does not stop portal-backed
+session and trial egress. Use <code>offline=True</code> to stop new backend sessions,
+trials and analytics for that run.</p>
 <p><strong>Portal-backed runs</strong>: Traigent receives the data described in <em>What Data is
 Collected</em> above, minus the content listed in <em>What is NOT Collected</em>. That
 material is used to:</p>
@@ -4551,7 +4552,7 @@ it, because they are never sent. Your prompts are not part of it <strong>unless 
 tune them as configuration values</strong> - a prompt variant used as a tuned
 configuration value is sent on the default path (see <em>Data Boundary and
 No-Egress Runs</em> above) and is therefore inside this aggregate set;
-<code>offline=True</code> is the only lever that withholds it - privacy-mode redaction
+<code>offline=True</code> on that run is the lever that withholds it (or <code>TRAIGENT_OFFLINE_MODE=true</code> process-wide) - privacy-mode redaction
 applies to per-trial submissions, not to the configuration space sent at
 session creation.</p>
 <p>That aggregate is statistical: which settings tended to help which kinds of
@@ -4565,9 +4566,15 @@ paraphrase it.</p>
 <h2 id="data-retention">Data Retention<a class="headerlink" href="#data-retention" title="Permanent link">&para;</a></h2>
 <p><strong>No-egress runs</strong>:
 - All data is stored <strong>locally</strong> on your machine
-- Data is kept in <code>~/.traigent/</code>, your specified <code>local_storage_path</code>, or <code>TRAIGENT_RESULTS_FOLDER</code>;
-  that includes <code>incentive_state.json</code> (hint counters) and <code>.analytics_id</code> (anonymous id).
-  <code>TRAIGENT_DISABLE_HINTS=1</code> writes no <code>incentive_state.json</code> at all (and skips the hint-path usage-stats update and its background analytics submission)
+- Data is kept in <code>~/.traigent/</code>, your specified <code>local_storage_path</code>, or <code>TRAIGENT_RESULTS_FOLDER</code>.
+  A measured local run writes only under that folder; nothing is written under your home directory
+  when the folder is set. The folder holds the run's own results (sessions, experiments,
+  trials and <code>index.json</code>), and the upgrade-hint path adds two files to it:
+  <code>incentive_state.json</code> (hint counters) and <code>cache/session_summary_index.json</code> (a session
+  summary index). Setting <code>TRAIGENT_DISABLE_HINTS</code> to <code>1</code>, <code>true</code>, <code>yes</code> or <code>on</code>
+  (case-insensitive, surrounding spaces ignored) stops the hint path, so neither of those two
+  files is written. Any other value, including <code>0</code> and <code>false</code>, or leaving it unset, keeps the
+  hint path on and both files are written
 - You control retention - delete files as needed
 - No data is sent to the Traigent backend</p>
 <p><strong>Portal-backed runs</strong>:
@@ -4576,7 +4583,15 @@ paraphrase it.</p>
 - You can request data deletion at any time</p>
 <h2 id="opting-out-of-telemetry">Opting Out of Telemetry<a class="headerlink" href="#opting-out-of-telemetry" title="Permanent link">&para;</a></h2>
 <h3 id="complete-opt-out">Complete Opt-Out<a class="headerlink" href="#complete-opt-out" title="Permanent link">&para;</a></h3>
-<p>To completely disable all telemetry collection, set the environment variable:</p>
+<p><code>TRAIGENT_DISABLE_TELEMETRY</code> is narrower than offline mode. It does this:</p>
+<ul>
+<li>stops <code>traigent.observability.otel.init()</code> from building an exporter</li>
+<li>suppresses <code>ObservabilityClient</code> delivery, checked at send time</li>
+<li>suppresses the optimization tracing add-on (<code>TRAIGENT_TRACE_ENABLED</code>) and the workflow trace client, checked at send time</li>
+</ul>
+<p>It does <strong>not</strong> stop portal-backed session and trial submissions in connected mode (tuned config-space values, configuration IDs/schema and numeric metrics keep going to the Traigent backend).</p>
+<p><code>TRAIGENT_OFFLINE_MODE=true</code> stops new backend sessions and trials process-wide, and the same send-time checks suppress observability, tracing and workflow-trace delivery. <code>offline=True</code> applies these only while its run is in flight.</p>
+<p>To disable these emissions, set the environment variable:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">TRAIGENT_DISABLE_TELEMETRY</span><span class="o">=</span><span class="nb">true</span>
 </code></pre></div>
 <p>Or in Python before importing Traigent:</p>
@@ -4586,19 +4601,22 @@ paraphrase it.</p>
 <span class="kn">import</span><span class="w"> </span><span class="nn">traigent</span>
 </code></pre></div>
 <h3 id="usage-analytics">Usage Analytics<a class="headerlink" href="#usage-analytics" title="Permanent link">&para;</a></h3>
-<p>Usage analytics is a separate, default-on lane: when a backend API key is set,
-local runs and <code>traigent sessions list</code> can send one anonymous-id session of
-aggregate statistics (session and trial totals, average config-space size and
-improvement, recent-session count, days since first use, SDK version) to the
-Traigent backend. It carries no prompts, outputs, dataset content or
-configuration values. Every one of these stops it, on all three send paths (post-run
-orchestrator, the incentive/hint manager, and the CLI):</p>
+<p>The SDK no longer sends usage analytics. A run end, the upgrade hint and
+<code>traigent local show</code> / <code>traigent local list</code> send no usage statistics to the
+Traigent backend, and a run never waits on analytics.</p>
+<p>The upgrade hint still runs locally after a local-mode run, and it writes two files in
+your results folder. Nothing in either file is sent anywhere.</p>
 <ul>
-<li><code>TRAIGENT_DISABLE_TELEMETRY=true</code> (same accepted values as below)</li>
-<li><code>TRAIGENT_OFFLINE_MODE=true</code> or <code>offline=True</code> on the decorator or config</li>
-<li><code>TraigentConfig(no_egress=True)</code></li>
-<li><code>TraigentConfig(enable_usage_analytics=False)</code>; the default stays <code>True</code></li>
+<li><code>incentive_state.json</code>: session and trial totals, hints shown, achievements.</li>
+<li><code>cache/session_summary_index.json</code>: an index of your local session summaries, refreshed
+  when the hint looks at your sessions.</li>
 </ul>
+<p><code>TRAIGENT_DISABLE_HINTS</code> set to <code>1</code>, <code>true</code>, <code>yes</code> or <code>on</code> (case-insensitive, surrounding
+spaces ignored) stops the hint path, so neither file is created or updated. Any other value,
+including <code>0</code> and <code>false</code>, or no value at all, leaves the hint path on and both files are
+written. <code>traigent local list</code> and <code>traigent local show</code> write no new files.</p>
+<p>No anonymous id file is written, and there is no <code>TraigentConfig</code> setting that
+turns usage analytics on or off, because the SDK sends none.</p>
 <h3 id="accepted-values">Accepted Values<a class="headerlink" href="#accepted-values" title="Permanent link">&para;</a></h3>
 <p>The following values are recognized as "opt-out" (case-insensitive):
 - <code>"true"</code>
@@ -4637,7 +4655,7 @@ backend concern.</p>
 - <code>timestamp</code>: ISO 8601 timestamp
 - <code>payload</code>: Additional event-specific data</p>
 <h2 id="local-storage-structure">Local Storage Structure<a class="headerlink" href="#local-storage-structure" title="Permanent link">&para;</a></h2>
-<p>When using <code>offline=True</code>, data is stored locally:</p>
+<p>During a run with <code>offline=True</code>, data is stored locally:</p>
 <div class="highlight"><pre><span></span><code>~/.traigent/
 ├── sessions/
 │   ├── 20260101_120000_my_function.json  # Optimization session record (trials + metadata)
@@ -4647,7 +4665,7 @@ backend concern.</p>
 │   └── ...
 └── .locks/
 </code></pre></div>
-<p><code>incentive_state.json</code> and <code>.analytics_id</code> are written next to <code>sessions/</code>, in the same
+<p><code>incentive_state.json</code> is written next to <code>sessions/</code>, in the same
 folder. You can customize the storage location:</p>
 <div class="highlight"><pre><span></span><code><span class="nd">@traigent</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span>
     <span class="n">local_storage_path</span><span class="o">=</span><span class="s2">"./my_optimizations"</span><span class="p">,</span>
@@ -4693,7 +4711,7 @@ all string/free-text config values are redacted while preserving the tuned keys.
 <p>For HIPAA compliance or handling sensitive data:</p>
 <ol>
 <li>
-<p><strong>Use <code>offline=True</code> for Zero Traigent Egress</strong>:
+<p><strong>Use <code>offline=True</code> to stop new backend sessions, trials and analytics during that run</strong> (for a process-wide guarantee, also set <code>TRAIGENT_OFFLINE_MODE=true</code>) :
    <div class="highlight"><pre><span></span><code><span class="nd">@traigent</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span>
     <span class="n">algorithm</span><span class="o">=</span><span class="s2">"grid"</span><span class="p">,</span>
     <span class="n">offline</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -4702,7 +4720,7 @@ all string/free-text config values are redacted while preserving the tuned keys.
 </code></pre></div></p>
 </li>
 <li>
-<p><strong>Disable Telemetry</strong>:
+<p><strong>Optionally also set <code>TRAIGENT_DISABLE_TELEMETRY</code></strong>: this suppresses <code>otel.init()</code> export and observability, tracing and workflow-trace delivery, but does not stop portal-backed session and trial egress, so it is not a substitute for <code>offline=True</code>:
    <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">TRAIGENT_DISABLE_TELEMETRY</span><span class="o">=</span><span class="nb">true</span>
 </code></pre></div></p>
 </li>
@@ -4770,8 +4788,10 @@ interpreter exit.</p>
 <h3 id="q-is-telemetry-enabled-by-default">Q: Is telemetry enabled by default?<a class="headerlink" href="#q-is-telemetry-enabled-by-default" title="Permanent link">&para;</a></h3>
 <p><strong>A</strong>: Yes, for local optimization metadata. The default portal-backed path can
 send tuned config-space values, configuration IDs/schema, and numeric metrics;
-use privacy-mode redaction when backend coordination is needed without tuned
-string values, or <code>offline=True</code> for zero Traigent backend egress.</p>
+session creation sends the configuration space itself, including tuned string
+choices, so privacy-mode redaction of per-trial configuration values does not
+keep those strings off the backend. Use <code>offline=True</code> to stop new Traigent backend
+egress during that run; the send-time check and its one exception are described in the no-egress paragraph above (<code>TRAIGENT_OFFLINE_MODE=true</code> for a process-wide guarantee).</p>
 <h3 id="q-how-do-i-verify-telemetry-is-disabled">Q: How do I verify telemetry is disabled?<a class="headerlink" href="#q-how-do-i-verify-telemetry-is-disabled" title="Permanent link">&para;</a></h3>
 <p><strong>A</strong>: Check the environment variable:
 <div class="highlight"><pre><span></span><code><span class="nb">echo</span><span class="w"> </span><span class="nv">$TRAIGENT_DISABLE_TELEMETRY</span>
@@ -4786,12 +4806,12 @@ string values, or <code>offline=True</code> for zero Traigent backend egress.</p
 <p><strong>A</strong>: The <code>TRAIGENT_DISABLE_TELEMETRY</code> environment variable is process-wide.
 Use <code>offline=True</code> when you need to disable Traigent backend egress for a run.</p>
 <h3 id="q-where-can-i-see-what-telemetry-data-was-collected">Q: Where can I see what telemetry data was collected?<a class="headerlink" href="#q-where-can-i-see-what-telemetry-data-was-collected" title="Permanent link">&para;</a></h3>
-<p><strong>A</strong>: With <code>offline=True</code>, check the JSON files in <code>~/.traigent/sessions/</code>. They
+<p><strong>A</strong>: For a run with <code>offline=True</code>, check the JSON files in <code>~/.traigent/sessions/</code>. They
 contain the same trial metadata and metrics emitted to telemetry listeners.</p>
 <h3 id="q-does-any-of-this-reach-traigent">Q: Does any of this reach Traigent?<a class="headerlink" href="#q-does-any-of-this-reach-traigent" title="Permanent link">&para;</a></h3>
 <p><strong>A</strong>: Only on the portal-backed path - see <em>What Data is Collected</em> and <em>What
 is NOT Collected</em> above for what that path sends. A no-egress run
-(<code>offline=True</code>) sends nothing. This answer used to read "telemetry is local-only in the
+(<code>offline=True</code>) sends no new data while it is in flight, except a request from another connected run that already passed its send-time check before the scope began; set <code>TRAIGENT_OFFLINE_MODE=true</code> for a process-wide guarantee. This answer used to read "telemetry is local-only in the
 open-source version", which was true of a no-egress run and wrong about the
 default portal-backed one, and it sat one page below a section listing what
 Traigent does with the data it receives. Two answers to one question is worse

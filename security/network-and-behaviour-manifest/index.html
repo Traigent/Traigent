@@ -3541,14 +3541,15 @@ third-party contact in every workload [R]):</p>
 <span class="nb">export</span><span class="w"> </span><span class="nv">TRAIGENT_OFFLINE_MODE</span><span class="o">=</span><span class="nb">true</span>
 </code></pre></div>
 <p><strong>Residual risk — import order.</strong> If the application imports <code>litellm</code> <em>before</em>
-<code>traigent</code>, litellm fetches its price table at its own import, before the SDK
-can set any default [R: workload <code>import_litellm_first</code>]. Only the environment
-variable set before the process starts prevents that; the SDK's own default
-pin cannot, because it only runs when <code>traigent/__init__.py</code> first executes,
-which is already too late. The egress test keeps this as a strict xfail
+<code>traigent</code>, litellm by default fetches its price table at its own import,
+before the SDK can set any default [R: workload <code>import_litellm_first</code>]. Setting
+<code>LITELLM_LOCAL_MODEL_COST_MAP=True</code> before the process starts, or in code before
+the first <code>litellm</code> import, is one way to prevent that; the SDK's own default pin cannot, because it
+only runs when <code>traigent/__init__.py</code> first executes, which is already too
+late. The egress test keeps this as a strict xfail
 (<code>test_litellm_imported_first_reaches_no_third_party_host</code>).</p>
-<p><strong>What happens when the network is blocked.</strong> In <code>docker run --network none</code>
-every workload completed [R, evidence §5]. A refused DNS lookup costs litellm
+<p>With litellm 1.111.0, that import-order case can also end the process with a non-zero exit status. It can exit with status 134 (observed intermittently; in one run of 10 fresh processes, 10 of 10 did). To reproduce, with the two LiteLLM variables unset, start a fresh Python process for each of 10 iterations of <code>import litellm</code> in a <code>python:3.12</code> container started with <code>--network none</code>, with litellm 1.111.0 installed from a local wheel directory (<code>pip install --no-index --find-links /wh litellm==1.111.0</code>), and check each exit status. In the same setup, importing <code>traigent</code> first with default settings, and setting <code>LITELLM_LOCAL_MODEL_COST_MAP=True</code> and <code>LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS=True</code> before the first <code>litellm</code> import, each gave 0 aborts in 10 runs. litellm accepts only <code>true</code> (any case) for these two variables, so <code>1</code> or <code>yes</code> do not count, and importing <code>traigent</code> first does not replace such a value.</p>
+<p><strong>What happens when the network is blocked.</strong> In the recorder runs described here (litellm 1.98.0, <code>docker run --network none</code>), every workload completed [R]. A refused DNS lookup costs litellm
 well under a second (default vs pinned <code>optimize_mock</code>: 11.9 s vs 11.3/11.7 s),
 so the 5 s litellm timeout was not observed; it would apply only where a
 firewall silently <em>drops</em> packets — unmeasured. The Hugging Face path is
@@ -3582,7 +3583,7 @@ different: 8 attempts and about 22 s added (32.5 s vs 10.3 s with
 </tr>
 <tr>
 <td><code>import litellm</code> before <code>import traigent</code></td>
-<td><code>raw.githubusercontent.com:443</code> (residual — see above; pins/opt-out cannot help here)</td>
+<td><code>raw.githubusercontent.com:443</code> (residual — see above; Traigent's default settings are applied too late to prevent this fetch)</td>
 <td>stub only</td>
 </tr>
 <tr>
@@ -3673,8 +3674,8 @@ own audit.</p>
 </tr>
 <tr>
 <td><code>local_storage_path</code> (per function), else <code>TRAIGENT_RESULTS_FOLDER</code>, else <code>~/.traigent/</code></td>
-<td><code>incentive_state.json</code> (hint counters, no hint written when <code>TRAIGENT_DISABLE_HINTS</code> is set) and <code>.analytics_id</code> (anonymous random id)</td>
-<td><code>traigent/utils/incentives.py</code>, <code>traigent/utils/local_analytics.py</code></td>
+<td>The upgrade-hint path writes two files here, kept locally; nothing is sent: <code>incentive_state.json</code> (hint counters) and <code>cache/session_summary_index.json</code> (session summary index). <code>TRAIGENT_DISABLE_HINTS</code> set to <code>1</code>, <code>true</code>, <code>yes</code> or <code>on</code> (case-insensitive, surrounding spaces ignored) stops both. Any other value, including <code>0</code> and <code>false</code>, or no value, leaves both written after a local run. <code>traigent local list</code> and <code>traigent local show</code> write no new files</td>
+<td><code>traigent/utils/incentives.py</code>, <code>traigent/storage/local_storage.py</code></td>
 </tr>
 <tr>
 <td>System temp dir</td>
