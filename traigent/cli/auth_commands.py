@@ -778,7 +778,9 @@ class TraigentAuthCLI:
             # and login stops (see ``_raise_if_refused``).
             return KeyCheckResult(KeyCheckState.REFUSED, reason=REDIRECT_REFUSED_TEXT)
         except (TimeoutError, aiohttp.ClientError) as e:
-            logger.debug("API key validation failed (%s)", type(e).__name__)
+            logger.debug(  # no-echo-ok: exception class name only, no message
+                "API key validation failed (%s)", type(e).__name__
+            )
             if verbose:
                 console.print(f"[dim]Connection error ({type(e).__name__})[/dim]")
             reason = "timeout" if isinstance(e, TimeoutError) else "network error"
