@@ -303,15 +303,14 @@ def test_live_prices_opt_out_leaves_litellm_pin_unset(tmp_path: Path) -> None:
         assert result["env"][name] is None, f"{name} set despite live-prices opt-out"
     source = result["source"]
     assert source["is_env_forced"] is False
-    # litellm tried the remote path and fell back to the bundled map. The
-    # fallback_reason field is populated only by some litellm releases: 1.112.x
-    # sets it, 1.113.0 leaves it None after the same 404 (its Rust core owns the
-    # fetch). The "Failed to fetch remote model cost map from <url>" warning is
-    # logged by both, so either one is accepted as evidence of the attempt.
+    # No assertion that litellm attempted the remote fetch: that is undocumented
+    # and version-dependent. On 1.112.x the fetch runs at import (HTTP 404, a
+    # fallback_reason and a warning are recorded); on 1.113.0 nothing is
+    # requested at import (a loopback server sees zero requests, fallback_reason
+    # is None, stderr is empty). The invariant here is only that the opt-out
+    # leaves the pin unset and the bundled map is what is active.
     assert source["url"].endswith("/x.json")
-    warning = f"Failed to fetch remote model cost map from {source['url']}"
-    assert source["fallback_reason"] or warning in result["stderr"], result["stderr"]
-    # The fallback must actually be the active source: the bundled map, with
+    # The active source must be the bundled map, with
     # usable prices. A remote map loaded after a failed-fetch warning must fail.
     assert source["source"] == "local", source
     price = result["input_cost_gpt4o_mini"]
