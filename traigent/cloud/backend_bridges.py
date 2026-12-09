@@ -29,7 +29,6 @@ from traigent.utils.wire_text import filter_wire_metadata
 from .models import (
     AgentSpecification,
     OptimizationRequest,
-    SessionCreationRequest,
     TrialSuggestion,
 )
 
@@ -49,16 +48,6 @@ class BackendExperimentRequest:
     model_parameters_data: dict[str, Any]  # Model parameters creation data
     measures: list[str]  # Measure IDs
     experiment_parameters: dict[str, Any]  # Additional experiment config
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class BackendExperimentRunRequest:
-    """Request to create backend experiment run from SDK session."""
-
-    experiment_id: str
-    # Complete experiment snapshot; carries no run id (the server mints it)
-    experiment_data: dict[str, Any]
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -172,38 +161,6 @@ class SDKBackendBridge:
             measures=measures,
             experiment_parameters=experiment_parameters,
             metadata=sanitize_backend_metadata(request.metadata),
-        )
-
-    def session_creation_to_backend_run(
-        self, session_request: SessionCreationRequest, experiment_id: str
-    ) -> BackendExperimentRunRequest:
-        """Convert SDK session creation to backend experiment run.
-
-        Args:
-            session_request: SDK session creation request
-            experiment_id: Backend experiment ID
-
-        Returns:
-            Backend experiment run request
-        """
-        # The run id is minted by the server and returned in the create response;
-        # the body never carries ``id`` or ``run_id``.
-        experiment_data = {
-            "function_name": session_request.function_name,
-            "configuration_space": session_request.configuration_space,
-            "objectives": session_request.objectives,
-            "dataset_metadata": session_request.dataset_metadata,
-            "max_trials": session_request.max_trials,
-            "optimization_strategy": session_request.optimization_strategy,
-            "user_id": session_request.user_id,
-            "billing_tier": session_request.billing_tier,
-            "experiment_id": experiment_id,
-        }
-
-        return BackendExperimentRunRequest(
-            experiment_id=experiment_id,
-            experiment_data=experiment_data,
-            metadata=session_request.metadata,
         )
 
     def trial_suggestion_to_config_run(

@@ -1644,40 +1644,6 @@ def create_local_experiment(
     )
 
 
-def create_local_experiment_run(
-    run_id: str,
-    experiment_id: str,
-    function_name: str,
-    configuration_space: dict[str, Any],
-    objectives: list[str],
-    max_trials: int = 10,
-    dataset_size: int = 100,
-) -> ExperimentRunDTO:
-    """Create an experiment run DTO for local mode."""
-    return ExperimentRunDTO(
-        id=run_id,
-        experiment_id=experiment_id,
-        experiment_data={
-            "configurations": {
-                "infrastructure": {
-                    "compute": ["cpu"],  # Array format for experiment run
-                    "memory": [8192],  # Array of MB values
-                    "timeout": [3600],  # Array of seconds
-                },
-                "parameters": {
-                    "function_name": function_name,
-                    "configuration_space": configuration_space,
-                    "objectives": objectives,
-                    "max_trials": max_trials,
-                },
-            },
-            "metadata": {"dataset_size": dataset_size, "privacy_mode": True},
-        },
-        metadata={"execution_mode": "local", "privacy_mode": True},
-        status="not_started",  # Set correct status for backend compatibility
-    )
-
-
 def create_local_configuration_run(
     config_id: str,
     experiment_run_id: str,
