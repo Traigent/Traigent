@@ -55,7 +55,7 @@ Save this as `support_agent.py`. The function stands in for an LLM call, so it n
 ```python
 import traigent
 
-PRICE = {"claude-haiku-4-5": 0.0002, "claude-sonnet-4-6": 0.002}
+PRICE = {"claude-haiku-5-5": 0.0002, "claude-sonnet-5-5": 0.002}
 
 
 def exact_match(output, expected, **_):
@@ -67,17 +67,17 @@ def exact_match(output, expected, **_):
     objectives=["accuracy", "cost"],
     scoring_function=exact_match,
     configuration_space={
-        "model": ["claude-haiku-4-5", "claude-sonnet-4-6"],
+        "model": ["claude-haiku-5-5", "claude-sonnet-5-5"],
         "temperature": [0.0, 0.7],
     },
     offline=True,
 )
 def answer(question: str):
     cfg = traigent.get_config()
-    model = cfg.get("model", "claude-haiku-4-5")
+    model = cfg.get("model", "claude-haiku-5-5")
     # Stand-in for a real LLM call. Replace it with your provider client.
     reply = {"What is 2+2?": "4", "Capital of France?": "Paris"}.get(question, "unknown")
-    if model == "claude-haiku-4-5" and cfg.get("temperature", 0) > 0.5:
+    if model == "claude-haiku-5-5" and cfg.get("temperature", 0) > 0.5:
         reply = "unknown"
     return traigent.with_usage(reply, total_cost=PRICE[model], input_tokens=20, output_tokens=5)
 ```
@@ -89,7 +89,7 @@ Save this as `eval.jsonl`, one example per line:
 {"input": {"question": "Capital of France?"}, "output": "Paris"}
 ```
 
-Use real model names such as `claude-haiku-4-5`. A made-up name fails the pre-run cost check (see Troubleshooting).
+Use real model names such as `claude-haiku-5-5`.
 
 ## 4. Ask the agent to tune it
 
@@ -108,7 +108,7 @@ The agent should call these tools in order. The excerpts below are real output f
 
 ```json
 "configuration_space": {
-  "model": {"values": ["claude-haiku-4-5", "claude-sonnet-4-6"]},
+  "model": {"values": ["claude-haiku-5-5", "claude-sonnet-5-5"]},
   "temperature": {"low": 0.0, "high": 2.0, "default": 0.7}
 }
 ```
@@ -121,11 +121,11 @@ The agent should call these tools in order. The excerpts below are real output f
 
 If your project has no dataset yet, the agent can call **`scaffold_eval`** instead. It writes `eval.draft.jsonl` and a manifest, and returns `"approval_status": "draft"`. Draft examples are placeholders. Review or replace every one before you trust a result.
 
-**`estimate_cost`** with `dataset_path="eval.jsonl"`, `max_trials=4`, `model="claude-haiku-4-5"`:
+**`estimate_cost`** with `dataset_path="eval.jsonl"`, `max_trials=4`, `model="claude-haiku-5-5"`:
 
 ```json
 {"dataset_examples": 2, "max_trials": 4, "llm_calls_upper_bound": 8,
- "estimated_total_cost_usd": 0.024, "pricing_source": "sdk_estimation_table"}
+ "estimated_total_cost_usd": 0.0024, "pricing_source": "sdk_pricing_resolver"}
 ```
 
 The upper bound is `max_trials` times the number of examples. It assumes one model call per example and 1000 tokens per call.
@@ -135,7 +135,7 @@ The upper bound is `max_trials` times the number of examples. It assumes one mod
 ```json
 {"ok": true, "mode": "mock", "algorithm": "grid",
  "results": [{"function_name": "answer",
-   "best_config": {"temperature": 0.0, "model": "claude-haiku-4-5"},
+   "best_config": {"temperature": 0.0, "model": "claude-haiku-5-5"},
    "best_metrics": {"accuracy": 1.0, "cost": 0.0004},
    "total_trials": 4, "stop_reason": "max_trials_reached"}]}
 ```
@@ -143,10 +143,10 @@ The upper bound is `max_trials` times the number of examples. It assumes one mod
 The response also carries the printed trial table:
 
 ```text
-│ ★  1 │  claude-haiku-4-5  │     0.0      │  100.0%   │ $0.00040  │    2/2    │
-│    2 │ claude-sonnet-4-6  │     0.0      │  100.0%   │ $0.00400  │    2/2    │
-│    3 │  claude-haiku-4-5  │     0.7      │   0.0%    │ $0.00040  │    2/2    │
-│    4 │ claude-sonnet-4-6  │     0.7      │  100.0%   │ $0.00400  │    2/2    │
+│ ★  1 │  claude-haiku-5-5  │     0.0      │  100.0%   │ $0.00040  │    2/2    │
+│    2 │ claude-sonnet-5-5  │     0.0      │  100.0%   │ $0.00400  │    2/2    │
+│    3 │  claude-haiku-5-5  │     0.7      │   0.0%    │ $0.00040  │    2/2    │
+│    4 │ claude-sonnet-5-5  │     0.7      │  100.0%   │ $0.00400  │    2/2    │
 ```
 
 Trial 1 wins: it is as accurate as trial 2 and ten times cheaper. Trial 3 shows why temperature matters for this function.

@@ -33,7 +33,11 @@ from traigent.hooks.validator import (
 )
 from traigent.tuned_variables.detection_types import DetectionResult
 from traigent.tuned_variables.detector import TunedVariableDetector
-from traigent.utils.cost_calculator import UnknownModelError, _is_dated_snapshot_of
+from traigent.utils.cost_calculator import (
+    UnknownModelError,
+    _is_dated_snapshot_of,
+    cost_from_tokens,
+)
 from traigent.utils.env_config import mock_cost_preflight_guidance
 from traigent.utils.exceptions import CostLimitExceeded
 from traigent.utils.exceptions import ValidationError as TraigentValidationError
@@ -627,9 +631,25 @@ def _estimate_model_cost_per_call(model: str | None) -> tuple[float | None, str 
                 if cost_per_1k is not None:
                     break
 
-    if cost_per_1k is None:
+    if cost_per_1k is not None:
+        return cost_per_1k * (DEFAULT_TOKENS_PER_QUERY / 1000), "sdk_estimation_table"
+
+    # The static table lags current-generation models. Fall back to the same
+    # canonical resolver the pre-run cost check uses (``cost_from_tokens``,
+    # strict), so the estimate and the pre-run check agree. Offline, and it
+    # honours custom pricing overrides. Unresolvable names stay unpriced.
+    try:
+        input_per_1k, _ = cost_from_tokens(1000, 0, model, strict=True)
+        _, output_per_1k = cost_from_tokens(0, 1000, model, strict=True)
+    except (RuntimeError, UnknownModelError):
         return None, None
-    return cost_per_1k * (DEFAULT_TOKENS_PER_QUERY / 1000), "sdk_estimation_table"
+    if input_per_1k + output_per_1k <= 0:
+        return None, None  # same "no non-zero price" rule as the pre-run check
+    blended_per_1k = (input_per_1k + output_per_1k) / 2
+    return (
+        blended_per_1k * (DEFAULT_TOKENS_PER_QUERY / 1000),
+        "sdk_pricing_resolver",
+    )
 
 
 def estimate_cost_tool(
@@ -657,7 +677,7 @@ def estimate_cost_tool(
         "Upper-bound LLM calls = max_trials * dataset example count.",
         "Assumes one model invocation per trial/example and no retries/tool fan-out.",
         (
-            "When model pricing is available, the SDK hook pricing table is used "
+            "When model pricing is available, the SDK pricing is used "
             f"with {DEFAULT_TOKENS_PER_QUERY} tokens per call."
         ),
         "Actual provider billing depends on prompt size, output size, retries, tools, and provider pricing.",
