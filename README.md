@@ -105,6 +105,8 @@ traigent first-prompt --agent codex
 
 `traigent onboard` detects your project and agent and prints or runs these setup steps.
 
+Tutorial: [Tune an AI agent from Claude Code or Codex](docs/guides/tune-an-agent-from-claude-code.md).
+
 Details: [Local MCP server](docs/features/mcp-server.md), [Onboarding and CLI](docs/features/onboarding.md), [Agent skill](docs/agent-skill.md).
 
 ## Using it in your own code

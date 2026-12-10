@@ -64,6 +64,7 @@ nav:
       - Walkthrough: walkthrough.md
   - Guides:
       - Developer Guides:
+          - Tune an Agent from Claude Code or Codex: guides/tune-an-agent-from-claude-code.md
           - Execution Modes: guides/execution-modes.md
           - Evaluation: guides/evaluation.md
           - Local Guards (Block Destructive Tool Calls): guides/local-guards.md
