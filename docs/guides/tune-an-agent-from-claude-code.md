@@ -8,7 +8,7 @@ Time: about 15 minutes.
 
 - Python 3.12 or newer.
 - Claude Code (`claude`) or Codex (`codex`) installed and signed in.
-- A new empty project directory. The MCP tools only read files under the directory the server starts in. The one exception is the dataset tools (`validate_dataset`, `estimate_cost`), which read under `TRAIGENT_DATASET_ROOT` when you set it.
+- A new empty project directory. Start the server and your coding agent from it: the tools reject script paths outside it (see Troubleshooting, `path_rejected`).
 
 ## 1. Install
 
