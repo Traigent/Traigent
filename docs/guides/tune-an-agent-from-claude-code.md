@@ -8,7 +8,7 @@ Time: about 15 minutes.
 
 - Python 3.12 or newer.
 - Claude Code (`claude`) or Codex (`codex`) installed and signed in.
-- A new empty project directory. The MCP tools only read files under the directory the server starts in.
+- A new empty project directory. The MCP tools only read files under the directory the server starts in. The one exception is the dataset tools (`validate_dataset`, `estimate_cost`), which read under `TRAIGENT_DATASET_ROOT` when you set it.
 
 ## 1. Install
 
@@ -151,7 +151,7 @@ The response also carries the printed trial table:
 
 Trial 1 wins: it is as accurate as trial 2 and ten times cheaper. Trial 3 shows why temperature matters for this function.
 
-**`get_results`** with no arguments lists saved runs from `.traigent/` in your project. Each entry has a `result_name`, the best configuration and a session summary.
+**`get_results`** with no arguments lists saved runs from `.traigent/` in your project. Each entry has a `name` (pass it as `result_name` to `get_results` or `export_evidence`), plus keys such as `best_config`, `best_score`, `objectives`, `status`, `total_trials` and `session_summary`.
 
 **`export_evidence`** writes a Markdown and a JSON report:
 
@@ -168,15 +168,22 @@ You can run the same run without the agent: `python -c "import asyncio, support_
 
 Mock numbers are placeholders from a simulated run, not measurements of any model. To get real numbers:
 
-1. Replace the stand-in reply in `support_agent.py` with a call to your provider, and export its API key, for example `OPENAI_API_KEY`.
+1. Replace the stand-in reply in `support_agent.py` with a call to your provider, and export its API key, for example `OPENAI_API_KEY`. Also remove the hard-coded `PRICE` table and the fixed `total_cost`, `input_tokens` and `output_tokens` values in the `traigent.with_usage` call, because they would keep reporting placeholder cost. Either pass the usage and cost your provider returns for each call to `with_usage`, or use a client whose usage the SDK captures itself (for example the OpenAI SDK with `enable_openai_optimization()`, LangChain chat models, LiteLLM). See [Token and cost capture](../user-guide/cost_capture.md) for which clients are covered.
 2. Review your dataset. Real mode refuses a draft manifest that no human approved.
 3. Ask the agent to call `run_optimization` with `mode="real"`, `confirm=true` and a positive `cost_limit` in US dollars.
 
-Without both `confirm=true` and `cost_limit`, the tool returns:
+With `mode="real"` and no `confirm=true`, the tool returns:
 
 ```json
 {"ok": false, "refused": true,
  "message": "Real optimization spends provider tokens/money. Re-run with confirm=true and an explicit positive cost_limit to start a real run."}
+```
+
+With `confirm=true` but no positive `cost_limit`, it returns:
+
+```json
+{"ok": false, "refused": true,
+ "message": "Real optimization requires an explicit positive cost_limit."}
 ```
 
 A real run blocks the MCP server until it finishes, so keep `max_trials` small the first time.
