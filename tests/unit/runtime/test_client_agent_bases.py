@@ -29,6 +29,26 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     return calls
 
 
+def test_create_and_tvl_import_use_the_project_level_path(
+    seen: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = RuntimeClient("proj-1", base_url=ORIGIN, api_key="k")
+    monkeypatch.setattr(
+        RuntimeClient,
+        "send",
+        lambda self, method, url, body=None, **_kw: (
+            seen.append((method, url)),
+            (201, {}, {}),
+        )[1],
+    )
+    client.create_requirement({})
+    client.import_tvl({})
+    assert seen == [
+        ("POST", f"{ORIGIN}/api/v1/projects/proj-1/production-requirements"),
+        ("POST", f"{ORIGIN}/api/v1/projects/proj-1/production-requirements/tvl-import"),
+    ]
+
+
 def test_prefixes_are_distinct() -> None:
     assert API_PREFIX == "/api/v1beta/projects"
     assert AGENT_API_PREFIX == "/api/v1/projects"
@@ -44,7 +64,7 @@ def test_breaches_and_next_step_use_project_level_agent_paths(seen: list) -> Non
     ]
 
 
-def test_requirements_stay_on_v1beta(seen: list) -> None:
+def test_list_requirements_stays_on_v1beta(seen: list) -> None:
     client = RuntimeClient("proj-1", base_url=ORIGIN, api_key="k")
     client.list_requirements()
     assert seen == [

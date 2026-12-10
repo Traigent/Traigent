@@ -20,6 +20,7 @@ from traigent.evaluation import (
     ScoreRecordDTO,
     TypedMeasureDTO,
 )
+from traigent.evaluation.config import EvaluationConfig
 from traigent.utils.exceptions import AuthenticationError, TraigentConnectionError
 
 
@@ -759,7 +760,9 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
             data["example_id"] = "example_001"
         return {"data": data}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="proj_1"), request_sender=request_sender
+    )
 
     candidate = client.preview_evaluation_dataset_example_from_trace(
         "trace_001",
@@ -776,7 +779,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
 
     assert calls[0] == (
         "POST",
-        "/api/v1beta/observability/traces/trace_001/evaluation-dataset-example-candidate",
+        "/api/v1beta/projects/proj_1/observability/traces/trace_001/evaluation-dataset-example-candidate",
         {
             "evaluation_dataset_id": "eval_dataset_001",
             "input_text": "What is the release gate?",
@@ -785,7 +788,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
     )
     assert calls[1] == (
         "POST",
-        "/api/v1beta/evaluation-datasets/eval_dataset_001/examples/from-trace",
+        "/api/v1/projects/proj_1/evaluation-datasets/eval_dataset_001/examples/from-trace",
         {
             "source_trace_id": "trace_001",
             "input_text": "What is the release gate?",
@@ -813,6 +816,48 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
             expected_output="raw",
             corrected_expected_output="corrected",
         )
+
+
+def test_create_example_from_trace_exact_url_and_envelope_unwrap():
+    calls = []
+
+    def sender(method, path, payload):
+        calls.append((method, path))
+        return {
+            "success": True,
+            "message": "created",
+            "data": {
+                "evaluation_dataset_id": "d 1",
+                "source_trace_id": "t1",
+                "example_id": "ex_1",
+            },
+        }
+
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="proj 1"), request_sender=sender
+    )
+    created = client.create_evaluation_dataset_example_from_trace(
+        "d 1", source_trace_id="t1"
+    )
+    assert calls == [
+        (
+            "POST",
+            "/api/v1/projects/proj%201/evaluation-datasets/d%201/examples/from-trace",
+        )
+    ]
+    assert created.example_id == "ex_1"
+
+
+def test_create_example_from_trace_refuses_without_project(monkeypatch):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    calls = []
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id=None),
+        request_sender=lambda *a: calls.append(a),
+    )
+    with pytest.raises(ValueError, match="project_id is required"):
+        client.create_evaluation_dataset_example_from_trace("d", source_trace_id="t")
+    assert calls == []
 
 
 def test_get_next_annotation_queue_item_returns_none_for_empty_queue():
@@ -1166,8 +1211,6 @@ from contextlib import contextmanager  # noqa: E402
 from urllib import request as _urllib_request  # noqa: E402
 
 from opentelemetry.sdk.trace import TracerProvider as _SdkTracerProvider  # noqa: E402
-
-from traigent.evaluation.config import EvaluationConfig  # noqa: E402
 
 _TRACEPARENT_RE = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-0[0-9a-f]$")
 

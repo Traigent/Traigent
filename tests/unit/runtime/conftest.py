@@ -18,6 +18,8 @@ PROJECT = "proj-1"
 REACTIVE_PROJECT = FIXTURE_PROJECT
 AGENT = "agent-1"
 PREFIX = f"/api/v1beta/projects/{PROJECT}"
+#: Create and tvl-import live on the stable project mount; the list GET stays on ``PREFIX``.
+STABLE_PREFIX = f"/api/v1/projects/{PROJECT}"
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN = Path(__file__).parent / "golden"
 
@@ -46,7 +48,12 @@ class FakeBackend:
                         "raw": raw.decode(),
                     }
                 )
-                suffix = path[len(PREFIX) :] if path.startswith(PREFIX) else path
+                if path.startswith(PREFIX):
+                    suffix = path[len(PREFIX) :]
+                elif path.startswith(STABLE_PREFIX + "/production-requirements"):
+                    suffix = path[len(STABLE_PREFIX) :]
+                else:
+                    suffix = path
                 handler = outer.routes.get((self.command, suffix))
                 status, payload = (
                     handler(body) if handler else (404, {"error_code": "not_found"})

@@ -115,6 +115,10 @@ class RuntimeClient:
         agent = quote(agent_ref, safe="/")
         return f"{self._origin}{AGENT_API_PREFIX}/{project}/agents/{agent}{suffix}"
 
+    def _agent_url_project(self, suffix: str) -> str:
+        """Stable project-level address (``/api/v1/projects/{project_id}{suffix}``)."""
+        return f"{self._origin}{AGENT_API_PREFIX}/{quote(self.project_id, safe='')}{suffix}"
+
     def request(
         self, method: str, suffix: str, body: dict[str, Any] | None = None
     ) -> tuple[int, Any]:
@@ -216,16 +220,18 @@ class RuntimeClient:
     def create_requirement(
         self, body: dict[str, Any]
     ) -> tuple[int, dict[str, Any] | None]:
-        """``POST /production-requirements``; 409 is returned, not raised."""
-        status, parsed = self.request("POST", "/production-requirements", body)
+        """``POST /api/v1/projects/{project_id}/production-requirements``; 409 is returned, not raised."""
+        status, parsed, _headers = self.send(
+            "POST", self._agent_url_project("/production-requirements"), body
+        )
         if status == 409 and _closed_code(status, parsed) == "requirement_exists":
             return status, None
         return status, self._expect(status, parsed, (200, 201))
 
     def import_tvl(self, body: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
         """``POST /production-requirements/tvl-import``: 201 created, 200 identical, 409."""
-        status, parsed = self.request(
-            "POST", "/production-requirements/tvl-import", body
+        status, parsed, _headers = self.send(
+            "POST", self._agent_url_project("/production-requirements/tvl-import"), body
         )
         if status == 409 and _closed_code(status, parsed) == "requirement_exists":
             return status, None

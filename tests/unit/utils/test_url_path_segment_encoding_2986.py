@@ -91,7 +91,8 @@ def _observability(c, i):
     ids=["admin", "evaluation", "observability"],
 )
 @pytest.mark.parametrize("hostile", HOSTILE_IDS)
-def test_hostile_ids_are_encoded_as_one_segment(factory, cases, hostile):
+def test_hostile_ids_are_encoded_as_one_segment(factory, cases, hostile, monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj-1")
     seen, sender = _capture()
     client = factory(request_sender=sender)
     encoded = quote(hostile, safe="")
@@ -109,7 +110,8 @@ def test_hostile_ids_are_encoded_as_one_segment(factory, cases, hostile):
 
 
 @pytest.mark.parametrize("dot", [".", ".."])
-def test_evaluation_trace_routes_reject_dot_segments(dot):
+def test_evaluation_trace_routes_reject_dot_segments(dot, monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj-1")
     seen, sender = _capture()
     client = EvaluationClient(request_sender=sender)
     with pytest.raises(ValueError):

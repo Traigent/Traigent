@@ -1,7 +1,7 @@
 """Egress allowlist pins for the project-level agent satellites.
 
 Production breaches and next-step are GET reads on ``/api/v1/projects/{project_id}/agents/
-{agent_ref}/...``; production-requirements stay on ``/api/v1beta``. The retired
+{agent_ref}/...``; the production-requirements list GET stays on ``/api/v1beta``. The retired
 ``/agent-readiness/...`` routes must stay refused.
 """
 
@@ -41,3 +41,23 @@ def test_retired_agent_readiness_routes_are_refused(url: str) -> None:
 def test_agent_next_step_is_not_writable() -> None:
     with pytest.raises(oo.OptimizationOnlyRefusal):
         oo.enforce_outgoing("POST", NEXT_STEP, {}, "{}", explicit=True)
+
+
+LIST_REQUIREMENTS = (
+    "https://api.example.test/api/v1beta/projects/proj-1/production-requirements"
+)
+MOVED_POSTS = [
+    API + "/projects/proj-1/production-requirements",
+    API + "/projects/proj-1/production-requirements/tvl-import",
+    API + "/projects/proj-1/evaluation-datasets/ds-1/examples/from-trace",
+]
+
+
+def test_requirements_list_get_is_still_allowed() -> None:
+    oo.enforce_outgoing("GET", LIST_REQUIREMENTS, {}, None, explicit=True)
+
+
+@pytest.mark.parametrize("url", MOVED_POSTS)
+def test_moved_content_posts_stay_refused(url: str) -> None:
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        oo.enforce_outgoing("POST", url, {}, "{}", explicit=True)

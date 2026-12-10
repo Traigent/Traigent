@@ -360,12 +360,23 @@ class EvaluationClient:
             payload["expected_output"] = expected_output
         if corrected_expected_output is not None:
             payload["corrected_expected_output"] = corrected_expected_output
-        response = self._request_json(
-            "POST",
-            "/evaluation-datasets/"
-            f"{quote_path_segment(evaluation_dataset_id, field='evaluation_dataset_id')}/examples/from-trace",
-            payload,
+        dataset_segment = quote_path_segment(
+            evaluation_dataset_id, field="evaluation_dataset_id"
         )
+        project_id = (self.config.project_id or "").strip()
+        if not project_id:
+            raise ValueError("project_id is required (config or TRAIGENT_PROJECT_ID).")
+        full_path = (
+            f"/api/v1/projects/{quote_path_segment(project_id, field='project_id')}"
+            f"/evaluation-datasets/{dataset_segment}/examples/from-trace"
+        )
+        if self._request_sender_override is not None:
+            response = cast(
+                dict[str, Any],
+                self._request_sender_override("POST", full_path, payload),
+            )
+        else:
+            response = self._request_json_sync("POST", full_path, payload)
         return EvaluationDatasetExampleFromTraceDTO.from_dict(
             self._unwrap_data(response, "evaluation dataset example from trace")
         )
