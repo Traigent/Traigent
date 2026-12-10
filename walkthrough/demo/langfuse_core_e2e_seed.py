@@ -165,6 +165,20 @@ def phase_env(args: argparse.Namespace) -> dict[str, str]:
     return env
 
 
+def dataset_versions_api_path(args: argparse.Namespace, dataset_id: str) -> str:
+    """Project-scoped dataset versions route; the project id travels in the path."""
+    project_id = (getattr(args, "project_id", None) or "").strip()
+    if project_id in {"", ".", ".."}:
+        raise RuntimeError(
+            "A project id is required for dataset version calls: pass --project-id "
+            "or set TRAIGENT_PROJECT_ID"
+        )
+    return (
+        f"/api/v1/projects/{quote(project_id, safe='')}"
+        f"/datasets/{quote(dataset_id, safe='')}/versions"
+    )
+
+
 def prompts_api_path(args: argparse.Namespace) -> str:
     """Project-scoped prompts route; the project id travels in the path only."""
     project_id = (getattr(args, "project_id", None) or "").strip()
@@ -507,7 +521,7 @@ def add_dataset_version_lineage(
     v1_payload = api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/versions",
+        dataset_versions_api_path(args, dataset_id),
         {"version_label": v1_label, "description": "Pre-mutation snapshot"},
     )
     api_post_json(
@@ -523,13 +537,13 @@ def add_dataset_version_lineage(
     v2_payload = api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/versions",
+        dataset_versions_api_path(args, dataset_id),
         {"version_label": v2_label, "description": "Post-mutation snapshot"},
     )
     versions_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/versions",
+        dataset_versions_api_path(args, dataset_id),
     )
 
     write_json(output_dir / "dataset-versions.json", versions_payload)
