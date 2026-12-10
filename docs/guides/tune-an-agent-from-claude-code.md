@@ -89,7 +89,7 @@ Save this as `eval.jsonl`, one example per line:
 {"input": {"question": "Capital of France?"}, "output": "Paris"}
 ```
 
-Use real model names such as `claude-haiku-5-5`. A name the SDK cannot price fails the pre-run cost check (see Troubleshooting).
+Use real model names such as `claude-haiku-5-5`.
 
 ## 4. Ask the agent to tune it
 
