@@ -12,7 +12,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from traigent.cloud.dtos import (
     create_local_configuration_run,
     create_local_experiment,
-    create_local_experiment_run,
 )
 
 
@@ -63,32 +62,8 @@ def test_dtos():
     print(f"   - Serialized keys: {list(exp_dict.keys())}")
     print(f"   - Has nullables: {'agent_id' in exp_dict}")
 
-    # 2. Test Experiment Run DTO
-    print("\n2. Creating Experiment Run DTO:")
-    run = create_local_experiment_run(
-        run_id="test_run_001",
-        experiment_id="test_exp_001",
-        function_name="test_function",
-        configuration_space={
-            "temperature": [0.1, 0.3, 0.5, 0.7, 0.9],
-            "max_tokens": [100, 150, 200],
-        },
-        objectives=["maximize"],
-        max_trials=10,
-        dataset_size=100,
-    )
-
-    print(f"   - ID: {run.id}")
-    print(f"   - Experiment ID: {run.experiment_id}")
-    print(f"   - Experiment Data: {type(run.experiment_data)}")
-    print(f"   - Metadata: {run.metadata}")
-
-    # Convert to dict
-    run_dict = run.to_dict()
-    print(f"   - Serialized keys: {list(run_dict.keys())}")
-
-    # 3. Test Configuration Run DTO
-    print("\n3. Creating Configuration Run DTO:")
+    # 2. Test Configuration Run DTO
+    print("\n2. Creating Configuration Run DTO:")
     config = create_local_configuration_run(
         config_id="test_config_001",
         experiment_run_id="test_run_001",
@@ -108,14 +83,11 @@ def test_dtos():
     config_dict = config.to_dict()
     print(f"   - Serialized keys: {list(config_dict.keys())}")
 
-    # 4. Test JSON serialization
-    print("\n4. Testing JSON serialization:")
+    # 3. Test JSON serialization
+    print("\n3. Testing JSON serialization:")
     try:
         json.dumps(exp_dict, indent=2)
         print("   - Experiment DTO: ✅ JSON serializable")
-
-        json.dumps(run_dict, indent=2)
-        print("   - Experiment Run DTO: ✅ JSON serializable")
 
         json.dumps(config_dict, indent=2)
         print("   - Configuration Run DTO: ✅ JSON serializable")
@@ -124,22 +96,22 @@ def test_dtos():
         print(f"   - ❌ JSON serialization failed: {e}")
         assert False, f"JSON serialization failed: {e}"
 
-    # 5. Test privacy features
-    print("\n5. Verifying privacy features:")
+    # 4. Test privacy features
+    print("\n4. Verifying privacy features:")
     print(f"   - Experiment has nullable fields: {exp.agent_id is None}")
     print(
         f"   - Dataset indices are empty: {config.metadata['dataset_subset']['indices'] == []}"
     )
     print(f"   - Privacy metadata set: {exp.metadata.get('privacy_mode')}")
     print(
-        f"   - Execution mode is Edge Analytics: {exp.metadata.get('execution_mode') == 'edge_analytics'}"
+        f"   - Execution mode is local: {exp.metadata.get('execution_mode') == 'local'}"
     )
 
     print("\n✅ All DTO tests passed!")
 
     # Add actual assertions for pytest
     assert exp.metadata.get("privacy_mode")
-    assert exp.metadata.get("execution_mode") in {"edge_analytics"}
+    assert exp.metadata.get("execution_mode") in {"local"}
     assert config.metadata["dataset_subset"]["indices"] == []
 
 

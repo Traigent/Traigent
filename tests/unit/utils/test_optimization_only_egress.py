@@ -970,3 +970,29 @@ def test_free_text_config_parity_fixtures_are_refused_by_the_sdk() -> None:
         oo.project_for_phase(run["phase"], no_text, declared=run["declared"])
     no_id = {k: v for k, v in no_text.items() if k not in ("id", "tenant_id")}
     oo.project_for_phase(run["phase"], no_id, declared=run["declared"])
+
+
+_ID_KEYS = ("id", "run_id")
+
+
+def test_parent_run_create_forwards_no_id_keys() -> None:
+    """The server mints the run id: a create body never carries one, top level or nested."""
+    body = {"metadata": {"agent_id": "a1"}, "experiment_data": {"agent_id": "a1"}}
+    out = oo.project_parent_run_create(body)
+    for key in _ID_KEYS:
+        assert key not in out
+        assert key not in out["experiment_data"]
+    assert not set(oo._PARENT_RUN_ENVELOPE) & set(_ID_KEYS)
+    assert not oo._EXPERIMENT_DATA_KEYS & set(_ID_KEYS)
+
+
+@pytest.mark.parametrize("key", _ID_KEYS)
+@pytest.mark.parametrize("nested", [False, True])
+def test_parent_run_create_refuses_id_keys(key: str, nested: bool) -> None:
+    body: dict[str, Any] = {"metadata": {"agent_id": "a1"}}
+    if nested:
+        body["experiment_data"] = {key: "run_1"}
+    else:
+        body[key] = "run_1"
+    with pytest.raises(oo.MetadataContractViolation):
+        oo.project_parent_run_create(body)
