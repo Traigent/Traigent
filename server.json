@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Traigent/traigent",
+  "title": "Traigent",
+  "description": "Local MCP server for coding agents to tune and evaluate LLM agents with the Traigent SDK",
+  "websiteUrl": "https://traigent.ai",
+  "repository": { "url": "https://github.com/Traigent/Traigent", "source": "github" },
+  "version": "0.35.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "traigent",
+      "version": "0.35.0",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "runtimeArguments": [
+        { "type": "named", "name": "--with", "value": "traigent[mcp]==0.35.0", "description": "Install the version-matched MCP extra." }
+      ],
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" },
+        { "type": "positional", "value": "serve" }
+      ]
+    }
+  ]
+}
