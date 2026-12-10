@@ -160,7 +160,7 @@ Trial 1 wins: it is as accurate as trial 2 and ten times cheaper. Trial 3 shows 
  "markdown_path": ".../.traigent/evidence/answer_..._grid_4_....evidence.md"}
 ```
 
-The report is marked `draft_evidence` whenever a draft manifest from `scaffold_eval` sits in the project and nobody approved it. Set the manifest `approval_status` to `user_approved` after a human reviews the dataset.
+The report is marked `draft_evidence` unless the project has an eval manifest and every manifest in it is approved. A hand-written `eval.jsonl` with no manifest, as in this tutorial, therefore gives `draft_evidence`. A manifest written by `scaffold_eval` starts as `draft`; set its `approval_status` to `user_approved` after a human reviews the dataset.
 
 You can run the same run without the agent: `python -c "import asyncio, support_agent as s; print(asyncio.run(s.answer.optimize(algorithm='grid', max_trials=4)).best_config)"` with `TRAIGENT_MOCK_LLM=true` set.
 
