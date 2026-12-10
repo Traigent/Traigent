@@ -94,36 +94,40 @@ class DomainSpec:
         if self.kind in ("enum", "set"):
             return self.values or []
         if self.kind == "range":
-            if self.range is None:
-                raise ValueError("Range domain has no range defined")
-            lo, hi = self.range
-            if self.resolution is not None and _is_plain_int(lo) and _is_plain_int(hi):
-                int_step = _integral_step(self.resolution)
-                if int_step is None or int_step <= 0:
-                    raise ValueError(
-                        "Int range domain resolution must be a positive integer"
-                    )
-                # A step of 1 enumerates exactly the integers of the continuous
-                # range, so it keeps the (min, max) form it always had.
-                if int_step > 1:
-                    return _int_grid_entry(int(lo), int(hi), int_step)
-                return self.range
-            if (
-                self.resolution is not None
-                and isinstance(lo, float)
-                and isinstance(hi, float)
-            ):
-                step = float(self.resolution)
-                if not math.isfinite(step) or step <= 0 or hi < lo:
-                    raise ValueError("Range domain has invalid resolution or bounds")
-                return _float_grid(lo, hi, step, "Range domain")
-            return self.range
+            return self._range_configuration_space_entry()
         if self.kind == "registry":
             raise ValueError(
                 "Registry domains must be resolved into concrete values via a "
                 "RegistryResolver during spec loading."
             )
         return []
+
+    def _range_configuration_space_entry(
+        self,
+    ) -> list[Any] | tuple[int, int] | tuple[float, float] | dict[str, Any]:
+        """Range-kind half of :meth:`to_configuration_space_entry`."""
+        if self.range is None:
+            raise ValueError("Range domain has no range defined")
+        lo, hi = self.range
+        if self.resolution is None:
+            return self.range
+        if _is_plain_int(lo) and _is_plain_int(hi):
+            int_step = _integral_step(self.resolution)
+            if int_step is None or int_step <= 0:
+                raise ValueError(
+                    "Int range domain resolution must be a positive integer"
+                )
+            # A step of 1 enumerates exactly the integers of the continuous
+            # range, so it keeps the (min, max) form it always had.
+            if int_step > 1:
+                return _int_grid_entry(int(lo), int(hi), int_step)
+            return self.range
+        if isinstance(lo, float) and isinstance(hi, float):
+            step = float(self.resolution)
+            if not math.isfinite(step) or step <= 0 or hi < lo:
+                raise ValueError("Range domain has invalid resolution or bounds")
+            return _float_grid(lo, hi, step, "Range domain")
+        return self.range
 
 
 @dataclass(slots=True)
@@ -906,7 +910,9 @@ def _real_number(value: object, field_name: str) -> float:
     A quoted number such as ``"0.05"`` is a spec error, not a value to coerce.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{field_name} must be a real number, got {value!r}")
+        raise ValueError(  # no-echo-ok: field_name is a code-owned literal ("alpha"); the value is not echoed
+            f"{field_name} must be a real number"
+        )
     return float(value)
 
 

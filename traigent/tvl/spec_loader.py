@@ -2205,7 +2205,9 @@ def _parse_banded_objective(
     try:
         alpha = _real_number(band_spec.get("alpha", 0.05), "alpha")
     except ValueError as exc:
-        raise TVLValidationError(f"Banded objective '{name}' {exc}") from exc
+        raise TVLValidationError(
+            "Banded objective alpha must be a real number"
+        ) from exc
     if not 0 < alpha < 1:
         raise TVLValidationError(
             f"Banded objective '{name}' alpha must be in (0, 1), got {alpha}"
