@@ -87,6 +87,76 @@ class _BackendKeyValidationFailure(str):
         return obj
 
 
+_VALIDATE_FAILED_REASON_CATEGORIES = frozenset(
+    {
+        "unauthorized",
+        "forbidden",
+        "rate_limited",
+        "server_error",
+        "http_error",
+        "transport_error",
+        "timeout",
+        "redirect_refused",
+        "non_json_body",
+        "backend_url_unavailable",
+        "requests_missing",
+        "key_reported_invalid",
+        "egress_disabled",
+        "other",
+    }
+)
+
+# Exact texts returned by the backend key validators for non-HTTP failures.
+_VALIDATE_FAILED_EXACT_CATEGORIES = {
+    "backend reported key invalid": "key_reported_invalid",
+    "backend returned non-JSON success body": "non_json_body",
+    "backend validation timed out": "timeout",
+    REDIRECT_REFUSED_TEXT: "redirect_refused",
+    "backend URL not configured": "backend_url_unavailable",
+    "requests library not available for backend validation": "requests_missing",
+    "backend offline mode enabled": "egress_disabled",
+    "backend egress disabled": "egress_disabled",
+}
+
+# Fixed leading text of reasons that append a class name or exception text.
+_VALIDATE_FAILED_PREFIX_CATEGORIES = (
+    ("transport error: ", "transport_error"),
+    ("backend URL unavailable: ", "backend_url_unavailable"),
+)
+
+
+def _validate_failed_reason_category(reason: str) -> str:
+    """Map a failed key validation to a closed category token.
+
+    Uses only the HTTP status carried on the structured failure, or equality
+    and fixed-prefix matches against this module's own reason texts. Response
+    bodies, URLs and the key are never inspected.
+    """
+    if isinstance(reason, _BackendKeyValidationFailure):
+        detail = reason.session_creation_failure
+        status = detail.status_code if detail is not None else None
+        if isinstance(status, int) and not isinstance(status, bool):
+            if status == 401:
+                return "unauthorized"
+            if status == 403:
+                return "forbidden"
+            if status == 429:
+                return "rate_limited"
+            if status >= 500:
+                return "server_error"
+            return "http_error"
+        category = _VALIDATE_FAILED_EXACT_CATEGORIES.get(str.__str__(reason))
+        return category if category is not None else "other"
+    text = str.__str__(reason)
+    category = _VALIDATE_FAILED_EXACT_CATEGORIES.get(text)
+    if category is not None:
+        return category
+    for prefix, prefix_category in _VALIDATE_FAILED_PREFIX_CATEGORIES:
+        if text.startswith(prefix):
+            return prefix_category
+    return "other"
+
+
 def _redact_validation_text(
     value: str | None, known: tuple[str | None, ...] = ()
 ) -> str | None:
@@ -1516,7 +1586,9 @@ class AuthManager:
                 "auth.api_key.validate_failed",
                 extra={
                     "auth_mode": AuthMode.API_KEY.value,
-                    "reason": validation_error,
+                    "reason_category": _validate_failed_reason_category(
+                        validation_error
+                    ),
                 },
             )
             return AuthResult(
