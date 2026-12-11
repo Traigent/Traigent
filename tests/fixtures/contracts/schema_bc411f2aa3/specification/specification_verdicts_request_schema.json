@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_verdicts_request_schema.json",
+  "title": "Specification Verdicts Request",
+  "description": "Body of PUT /api/v1/projects/{project_id}/agents/{agent_ref}/specification/runs/{configuration_run_ref}/verdicts: the complete Requirement verdicts of one configuration run against one specification revision, pushed once by a local tool as client attestations; the server stores them as sent and does not recompute them. The body does not accept verification_status. Each entry names a Requirement by requirement_ref and requirement_revision and must be bound to a Realization of the specification revision (closed 422 verdict_without_binding otherwise); every declared promotion monitor appears exactly once (closed 422 verdict_monitors_incomplete). Verdicts, reasons and refs are closed enums or patterned refs; there is no free text. set_digest = sha256: + lowercase hex of SHA-256(UTF8(\"traigent.specification.verdicts.v1\") || 0x00 || jcs_v1(body)); the reference implementation and the shared vectors ship with this package.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "specification_revision",
+    "verdicts"
+  ],
+  "properties": {
+    "specification_revision": {
+      "$ref": "./specification_common_schema.json#/definitions/Revision",
+      "description": "The revision number of this Agent's specification the verdicts judge."
+    },
+    "verdicts": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "./specification_common_schema.json#/definitions/RequirementVerdictEntry"
+      }
+    }
+  }
+}

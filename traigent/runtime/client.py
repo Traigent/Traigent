@@ -14,7 +14,10 @@ from urllib.parse import quote, urlparse
 from traigent.cloud.url_security import is_plain_http_origin_parts
 from traigent.config.backend_config import BackendConfig
 from traigent.runtime.model import (
-    E_BACKEND,
+    E_BACKEND,  # no-echo-ok: closed code and fixed argument name
+)
+from traigent.runtime.model import (
+    E_BAD_REFERENCE,
     E_EGRESS,
     E_INVALID,
     E_NO_CREDENTIALS,
@@ -27,6 +30,15 @@ API_PREFIX = "/api/v1beta/projects"
 AGENT_API_PREFIX = "/api/v1/projects"
 _TIMEOUT = (5.0, 30.0)
 _CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# Shapes of the issued references on the specification routes. A value of any other
+# shape is refused before a request is built, and the refusal names only the argument.
+_AGENT_REF_RE = re.compile(r"agentref_[0-9a-f]{32}")
+_CONFIGURATION_RUN_REF_RE = re.compile(
+    r"(?:configuration_run_[0-9a-f]{32}|trial_[0-9a-f]{16})"
+)
+_REQUIREMENT_ID_RE = re.compile(r"req_[0-9a-f]{32}")
+_CURSOR_RE = re.compile(r"[A-Za-z0-9_-]+\.[0-9a-f]{32}")
+_REQUIREMENT_STATUSES = frozenset({"confirmed", "retired"})
 #: Codes the backend is known to emit on these routes; anything else is ``backend_error``.
 KNOWN_CODES = frozenset(
     {
@@ -93,6 +105,37 @@ def _rows_only(items: list[Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _require_shape(value: Any, pattern: re.Pattern[str], name: str) -> str:
+    """Return ``value`` when it is a string of the issued shape; else a closed error.
+
+    The error carries the argument name only, never the value.
+    """
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise RuntimeRequirementError(  # no-echo-ok: closed code and fixed argument name
+            E_BAD_REFERENCE, name
+        )
+    return value
+
+
+def _page_params(
+    limit: int | None, cursor: str | None, extra: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    params: dict[str, Any] = dict(extra or {})
+    if limit is not None:
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= 100
+        ):
+            raise RuntimeRequirementError(  # no-echo-ok: closed code and fixed argument name
+                E_BAD_REFERENCE, "limit"
+            )
+        params["limit"] = limit
+    if cursor is not None:
+        params["cursor"] = _require_shape(cursor, _CURSOR_RE, "cursor")
+    return params or None
+
+
 class RuntimeClient:
     """Project-scoped calls used by ``apply``, ``watch`` and ``respond``."""
 
@@ -114,6 +157,10 @@ class RuntimeClient:
         project = quote(self.project_id, safe="")
         agent = quote(agent_ref, safe="/")
         return f"{self._origin}{AGENT_API_PREFIX}/{project}/agents/{agent}{suffix}"
+
+    def _specification_url(self, agent_ref: str, suffix: str = "") -> str:
+        _require_shape(agent_ref, _AGENT_REF_RE, "agent_ref")
+        return self._agent_url(agent_ref, f"/specification{suffix}")
 
     def request(
         self, method: str, suffix: str, body: dict[str, Any] | None = None
@@ -256,3 +303,115 @@ class RuntimeClient:
         )
         step: dict[str, Any] = self._expect(status, parsed, (200,))
         return step
+
+    # -- specification routes ---------------------------------------------------
+    def specification_sync(
+        self, agent_ref: str, body: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """``PUT .../specification``: 201 new revision stored, 200 identical to the head."""
+        status, parsed, _headers = self.send(
+            "PUT", self._specification_url(agent_ref), body
+        )
+        return status, self._expect(status, parsed, (200, 201))
+
+    def specification_get(self, agent_ref: str) -> dict[str, Any]:
+        """``GET .../specification``: the head revision."""
+        status, parsed, _headers = self.send("GET", self._specification_url(agent_ref))
+        body_out: dict[str, Any] = self._expect(status, parsed, (200,))
+        return body_out
+
+    def specification_put_verdicts(
+        self, agent_ref: str, configuration_run_ref: str, body: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """``PUT .../specification/runs/{configuration_run_ref}/verdicts``.
+
+        201 first write of the run's verdict set, 200 exact replay (same ``set_digest``).
+        """
+        _require_shape(
+            configuration_run_ref, _CONFIGURATION_RUN_REF_RE, "configuration_run_ref"
+        )
+        url = self._specification_url(
+            agent_ref, f"/runs/{configuration_run_ref}/verdicts"
+        )
+        status, parsed, _headers = self.send("PUT", url, body)
+        return status, self._expect(status, parsed, (200, 201))
+
+    def specification_get_verdicts(
+        self,
+        agent_ref: str,
+        configuration_run_ref: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """``GET .../specification/runs/{configuration_run_ref}/verdicts``: one page."""
+        _require_shape(
+            configuration_run_ref, _CONFIGURATION_RUN_REF_RE, "configuration_run_ref"
+        )
+        url = self._specification_url(
+            agent_ref, f"/runs/{configuration_run_ref}/verdicts"
+        )
+        params = _page_params(limit, cursor)
+        status, parsed, _headers = self.send("GET", url, params=params)
+        body_out: dict[str, Any] = self._expect(status, parsed, (200,))
+        return body_out
+
+    def list_specification_requirements(
+        self,
+        agent_ref: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        status: str | None = None,
+        blocks_promotion: bool | None = None,
+    ) -> dict[str, Any]:
+        """``GET .../specification/requirements``: one page, optionally filtered.
+
+        ``status`` is ``"confirmed"`` or ``"retired"``.
+        """
+        extra: dict[str, Any] = {}
+        if status is not None:
+            if status not in _REQUIREMENT_STATUSES:
+                raise RuntimeRequirementError(  # no-echo-ok: closed code and fixed argument name
+                    E_BAD_REFERENCE, "status"
+                )
+            extra["status"] = status
+        if blocks_promotion is not None:
+            if not isinstance(blocks_promotion, bool):
+                raise RuntimeRequirementError(  # no-echo-ok: closed code and fixed argument name
+                    E_BAD_REFERENCE, "blocks_promotion"
+                )
+            extra["blocks_promotion"] = "true" if blocks_promotion else "false"
+        url = self._specification_url(agent_ref, "/requirements")
+        params = _page_params(limit, cursor, extra)
+        code, parsed, _headers = self.send("GET", url, params=params)
+        body_out: dict[str, Any] = self._expect(code, parsed, (200,))
+        return body_out
+
+    def list_specification_realizations(
+        self,
+        agent_ref: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """``GET .../specification/realizations``: one page."""
+        url = self._specification_url(agent_ref, "/realizations")
+        params = _page_params(limit, cursor)
+        status, parsed, _headers = self.send("GET", url, params=params)
+        body_out: dict[str, Any] = self._expect(status, parsed, (200,))
+        return body_out
+
+    def get_specification_requirement(
+        self, agent_ref: str, requirement_id: str
+    ) -> dict[str, Any]:
+        """``GET .../specification/requirements/{requirement_id}``.
+
+        ``requirement_id`` is the server-issued id from the sync response or the list,
+        not the local ref.
+        """
+        _require_shape(requirement_id, _REQUIREMENT_ID_RE, "requirement_id")
+        url = self._specification_url(agent_ref, f"/requirements/{requirement_id}")
+        status, parsed, _headers = self.send("GET", url)
+        body_out: dict[str, Any] = self._expect(status, parsed, (200,))
+        return body_out

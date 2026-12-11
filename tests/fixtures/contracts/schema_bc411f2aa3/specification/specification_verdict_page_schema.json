@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_verdict_page_schema.json",
+  "title": "Specification Verdict Page",
+  "description": "Success envelope of GET .../runs/{configuration_run_ref}/verdicts: one page of the stored verdicts of the configuration run (cursor pagination, limit default 20, maximum 100), with the specification revision they judge and the digest of the stored set. An Agent run with no stored set is the closed 404.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "success",
+    "message",
+    "data"
+  ],
+  "properties": {
+    "success": {
+      "const": true,
+      "x-content-class": "closed_enum"
+    },
+    "message": {
+      "const": "Verdicts retrieved",
+      "x-content-class": "closed_enum"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "specification_revision_id",
+        "set_digest",
+        "items",
+        "page",
+        "verification_status"
+      ],
+      "properties": {
+        "specification_revision_id": {
+          "$ref": "./specification_common_schema.json#/definitions/SpecificationRevisionId"
+        },
+        "set_digest": {
+          "$ref": "./specification_common_schema.json#/definitions/Digest"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "./specification_verdict_item_schema.json"
+          }
+        },
+        "page": {
+          "$ref": "../fleet_observe/fleet_observe_responses_schema.json#/definitions/Page"
+        },
+        "verification_status": {
+          "$ref": "./specification_common_schema.json#/definitions/VerificationStatus"
+        }
+      }
+    }
+  }
+}

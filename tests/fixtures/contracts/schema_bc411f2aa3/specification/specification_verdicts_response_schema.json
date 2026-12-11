@@ -1,0 +1,50 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_verdicts_response_schema.json",
+  "title": "Specification Verdicts Response",
+  "description": "Closed success envelope of PUT .../runs/{configuration_run_ref}/verdicts: 201 for the first write of the run's verdict set, 200 for an exact replay (the same set_digest; nothing changes).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "success",
+    "message",
+    "data"
+  ],
+  "properties": {
+    "success": {
+      "const": true,
+      "x-content-class": "closed_enum"
+    },
+    "message": {
+      "const": "Verdicts stored",
+      "x-content-class": "closed_enum"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "specification_revision_id",
+        "set_digest",
+        "verdict_count",
+        "verification_status"
+      ],
+      "properties": {
+        "specification_revision_id": {
+          "$ref": "./specification_common_schema.json#/definitions/SpecificationRevisionId"
+        },
+        "set_digest": {
+          "$ref": "./specification_common_schema.json#/definitions/Digest"
+        },
+        "verdict_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "x-content-class": "number"
+        },
+        "verification_status": {
+          "$ref": "./specification_common_schema.json#/definitions/VerificationStatus"
+        }
+      }
+    }
+  }
+}

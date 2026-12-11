@@ -8,6 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `RuntimeClient` methods for the specification operations: `specification_sync`, `specification_get`, `specification_put_verdicts`, `specification_get_verdicts`, `list_specification_requirements`, `list_specification_realizations` and `get_specification_requirement`. Agent, run and requirement references and paging values are checked against their issued shape before any request; a bad value raises `invalid_reference` naming only the argument, never the value. The existing `list_requirements` (production requirements) is unchanged.
 - CI check "no new echo" (`scripts/ci/check_no_echo.py`, run in `required-pr-gate` and `scripts/local_gate.sh`): a line a PR adds under `traigent/` must not put a non-literal message in a `raise X(...)` or a logger call (and a logger call may not pass further positional arguments), unless it carries `# no-echo-ok: <reason>`. Existing lines are not checked.
 - `@traigent.optimize(crew=..., role=...)` declares which crew and role an agent plays. Both are required together, are validated locally (crew: 1-128 characters of `A-Z a-z 0-9 _ -`; role: 1-128 characters) and cannot be combined with `agents=`. They are sent only as session metadata `crew_declaration` on session create, never in spans, logs, telemetry or local result files. `func.crew_binding` exposes the backend's closed answer (`status` plus ids); an older backend or an offline run reads `unknown`. A conflict with portal membership logs one fixed warning.
 

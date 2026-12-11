@@ -1,0 +1,169 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/requirement_schema.json",
+  "title": "Requirement",
+  "description": "One Requirement of an Agent as pushed by the local tool. Closed: no statement, label or other text. The limit and predicate are closed structured fields (TVL names) and the decision method and parameters live on the promotion monitors.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "local_ref",
+    "revision",
+    "kind",
+    "status",
+    "blocks_promotion",
+    "content_class",
+    "content_fp1",
+    "content_location",
+    "limit_form",
+    "unit",
+    "promotion_monitors"
+  ],
+  "properties": {
+    "local_ref": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementRef"
+    },
+    "revision": {
+      "$ref": "./specification_common_schema.json#/definitions/Revision"
+    },
+    "kind": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementKind"
+    },
+    "status": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementStatus"
+    },
+    "limit_form": {
+      "$ref": "./specification_common_schema.json#/definitions/LimitForm"
+    },
+    "unit": {
+      "$ref": "./specification_common_schema.json#/definitions/Unit"
+    },
+    "violation": {
+      "$ref": "./specification_common_schema.json#/definitions/Predicate"
+    },
+    "among": {
+      "$ref": "./specification_common_schema.json#/definitions/Predicate"
+    },
+    "max_rate": {
+      "$ref": "./specification_common_schema.json#/definitions/DecimalString"
+    },
+    "of": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementRef"
+    },
+    "within_hours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000,
+      "x-content-class": "number"
+    },
+    "max_stale_windows": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000,
+      "x-content-class": "number"
+    },
+    "aggregate": {
+      "$ref": "./specification_common_schema.json#/definitions/Aggregate"
+    },
+    "bound": {
+      "$ref": "./specification_common_schema.json#/definitions/Bound"
+    },
+    "blocks_promotion": {
+      "type": "boolean",
+      "x-content-class": "closed_enum"
+    },
+    "content_class": {
+      "const": "requirement_statement",
+      "description": "Closed class of the content this entry fingerprints.",
+      "x-content-class": "closed_enum"
+    },
+    "content_fp1": {
+      "$ref": "./specification_common_schema.json#/definitions/ContentFp1"
+    },
+    "content_location": {
+      "$ref": "./specification_common_schema.json#/definitions/ContentLocation"
+    },
+    "promotion_monitors": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "$ref": "./specification_common_schema.json#/definitions/PromotionMonitor"
+      },
+      "description": "Ordered promotion monitors of this Requirement; declaration order is significant (it breaks ties between equal outcomes). Empty: a runtime-only Requirement with no promotion verdict and no Realization."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "rate_bound"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "violation",
+          "max_rate"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "zero_tolerance"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "violation"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "aggregate_bound"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "aggregate",
+          "bound"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "recovery_time"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "within_hours"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "evidence_liveness"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "max_stale_windows",
+          "of"
+        ]
+      }
+    }
+  ]
+}

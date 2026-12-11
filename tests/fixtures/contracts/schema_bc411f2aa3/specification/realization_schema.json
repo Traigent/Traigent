@@ -1,0 +1,83 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/realization_schema.json",
+  "title": "Realization",
+  "description": "One Realization of a Requirement as pushed by the local tool: implementation references, the checker where one applies, the pinned Evaluator version, tagged example counts per partition and the missing parts. status is optional (absent means stale). Closed: no stale reason; no Metric thresholds or combination rule. The content_class, content_fp1 and content_location fields are optional as a group: all three when the Realization has text (content_fp1 is the fp1 of that text), none when it has no text; a partial group is refused.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "local_ref",
+    "revision",
+    "requirement_ref",
+    "requirement_revision",
+    "lint_state",
+    "example_counts",
+    "implementation",
+    "evaluator_version_id",
+    "missing_part"
+  ],
+  "properties": {
+    "local_ref": {
+      "$ref": "./specification_common_schema.json#/definitions/RealizationRef"
+    },
+    "revision": {
+      "$ref": "./specification_common_schema.json#/definitions/Revision"
+    },
+    "requirement_ref": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementRef"
+    },
+    "requirement_revision": {
+      "$ref": "./specification_common_schema.json#/definitions/Revision"
+    },
+    "status": {
+      "$ref": "./specification_common_schema.json#/definitions/RealizationStatus"
+    },
+    "lint_state": {
+      "$ref": "./specification_common_schema.json#/definitions/LintState"
+    },
+    "implementation": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "$ref": "./specification_common_schema.json#/definitions/ImplementationRef"
+      }
+    },
+    "checker": {
+      "$ref": "./specification_common_schema.json#/definitions/CheckerId"
+    },
+    "evaluator_version_id": {
+      "$ref": "./specification_common_schema.json#/definitions/EvaluatorVersionId"
+    },
+    "missing_part": {
+      "$ref": "./specification_common_schema.json#/definitions/MissingPart"
+    },
+    "example_counts": {
+      "$ref": "./specification_common_schema.json#/definitions/ExampleCounts"
+    },
+    "content_class": {
+      "const": "realization_text",
+      "description": "Closed class of the content this entry fingerprints.",
+      "x-content-class": "closed_enum"
+    },
+    "content_fp1": {
+      "$ref": "./specification_common_schema.json#/definitions/ContentFp1"
+    },
+    "content_location": {
+      "$ref": "./specification_common_schema.json#/definitions/ContentLocation"
+    }
+  },
+  "dependencies": {
+    "content_class": [
+      "content_fp1",
+      "content_location"
+    ],
+    "content_fp1": [
+      "content_class",
+      "content_location"
+    ],
+    "content_location": [
+      "content_class",
+      "content_fp1"
+    ]
+  }
+}

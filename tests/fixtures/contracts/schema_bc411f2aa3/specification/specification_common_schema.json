@@ -1,0 +1,898 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_common_schema.json",
+  "title": "Specification Common Definitions",
+  "description": "Shared closed definitions of the specification family: refs, server ids, decimal strings, digests, enums and counts. Every string is an enum, a patterned ref, a decimal string, a digest or a content fingerprint; there is no free-text string. A Requirement is a stated quality limit of an Agent, a Realization is the Metric-backed check of one Requirement, and the Evaluation set is split into a Training set (tuning) and a Test set (holdout).",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "RequirementRef": {
+      "type": "string",
+      "pattern": "^R[1-9][0-9]{0,5}(?![\\s\\S])",
+      "maxLength": 7,
+      "description": "Local reference of a Requirement.",
+      "x-content-class": "opaque_ref"
+    },
+    "RealizationRef": {
+      "type": "string",
+      "pattern": "^Z[1-9][0-9]{0,5}(?![\\s\\S])",
+      "maxLength": 7,
+      "description": "Local reference of a Realization.",
+      "x-content-class": "opaque_ref"
+    },
+    "LocalAgentUuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}(?![\\s\\S])",
+      "maxLength": 32,
+      "description": "Identity of the Agent on the machine that pushes the specification: 32 lowercase hex characters.",
+      "x-content-class": "opaque_ref"
+    },
+    "SpecificationRevisionId": {
+      "type": "string",
+      "pattern": "^spr_[0-9a-f]{32}(?![\\s\\S])",
+      "maxLength": 36,
+      "description": "Server-issued opaque id of one specification revision.",
+      "x-content-class": "opaque_ref"
+    },
+    "RequirementId": {
+      "type": "string",
+      "pattern": "^req_[0-9a-f]{32}(?![\\s\\S])",
+      "maxLength": 36,
+      "description": "Server-issued opaque id of a Requirement.",
+      "x-content-class": "opaque_ref"
+    },
+    "RealizationId": {
+      "type": "string",
+      "pattern": "^rlz_[0-9a-f]{32}(?![\\s\\S])",
+      "maxLength": 36,
+      "description": "Server-issued opaque id of a Realization.",
+      "x-content-class": "opaque_ref"
+    },
+    "DecimalString": {
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]{0,17})(\\.[0-9]{1,6})?(?![\\s\\S])",
+      "maxLength": 32,
+      "description": "A decimal number as a string (at most 18 integer digits and 6 fraction digits, so it fits PostgreSQL NUMERIC(24,6)). Numbers on the wire are strings because the canonical form (jcs_v1) bans floats.",
+      "x-content-class": "opaque_ref"
+    },
+    "Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}(?![\\s\\S])",
+      "maxLength": 71,
+      "description": "sha256: followed by 64 lowercase hex characters.",
+      "x-content-class": "digest"
+    },
+    "ContentFp1": {
+      "type": "string",
+      "pattern": "^fp1:[0-9a-f]{64}(?![\\s\\S])",
+      "maxLength": 68,
+      "description": "Content fingerprint: fp1: followed by 64 lowercase hex characters. The fp1 kind is always source here (no kind field). The fingerprint covers the UTF-8 bytes of the Requirement statement or the Realization text. It never covers the item's closed fields. Those bytes are not part of this document. A Requirement always has a statement, so its fingerprint is always present. A Realization carries a fingerprint only when it has text: present means the Realization has text and this is the fp1 of that text; absent means no text.",
+      "x-content-class": "digest"
+    },
+    "ContentLocation": {
+      "enum": [
+        "hosted",
+        "connector"
+      ],
+      "description": "Where the content bytes live: hosted (stored by the service, only when hosting is chosen) or connector (stay on the customer side). The bytes are not part of this document.",
+      "x-content-class": "closed_enum"
+    },
+    "Revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000000,
+      "x-content-class": "number"
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000000,
+      "x-content-class": "number",
+      "description": "A count: an integer from 0 to 1000000000, written as a JSON integer token. A token with a fraction or an exponent, 1.0 and 1e0 included, is refused with the closed 422 verdict_body_invalid; the server checks the raw token, because a JSON Schema integer check accepts 1.0 and TVL rejects a float count."
+    },
+    "RequirementKind": {
+      "type": "string",
+      "enum": [
+        "accuracy",
+        "cost",
+        "safety"
+      ],
+      "x-content-class": "closed_enum"
+    },
+    "RequirementStatus": {
+      "type": "string",
+      "enum": [
+        "confirmed",
+        "retired"
+      ],
+      "x-content-class": "closed_enum"
+    },
+    "RealizationStatus": {
+      "type": "string",
+      "enum": [
+        "confirmed",
+        "stale"
+      ],
+      "x-content-class": "closed_enum",
+      "description": "confirmed or stale. Absent means stale; a stale Realization does not count."
+    },
+    "LintState": {
+      "type": "string",
+      "enum": [
+        "realized",
+        "not_realized",
+        "too_few_examples"
+      ],
+      "x-content-class": "closed_enum"
+    },
+    "ExampleCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tuning",
+        "holdout"
+      ],
+      "properties": {
+        "tuning": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "x-content-class": "number"
+        },
+        "holdout": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "x-content-class": "number"
+        }
+      },
+      "description": "Example counts of the Training set (tuning) and the Test set (holdout)."
+    },
+    "Versions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent",
+        "requirements",
+        "realizations",
+        "evaluation_set",
+        "evaluator",
+        "tuned_variables"
+      ],
+      "properties": {
+        "agent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "x-content-class": "number"
+        },
+        "requirements": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "x-content-class": "number"
+        },
+        "realizations": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "x-content-class": "number"
+        },
+        "evaluation_set": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "x-content-class": "number"
+        },
+        "evaluator": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "x-content-class": "number"
+        },
+        "tuned_variables": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "x-content-class": "number"
+        }
+      },
+      "description": "Version counters of the parts of the specification, as the local tool holds them."
+    },
+    "TunedVariableRef": {
+      "type": "string",
+      "pattern": "^T[1-9][0-9]{0,5}(?![\\s\\S])",
+      "maxLength": 7,
+      "description": "Local reference of a Tuned variable of the document; the variable's name is never sent.",
+      "x-content-class": "opaque_ref"
+    },
+    "MonitorRef": {
+      "type": "string",
+      "pattern": "^P[1-9][0-9]{0,5}(?![\\s\\S])",
+      "maxLength": 7,
+      "description": "Local reference of a promotion monitor of the document.",
+      "x-content-class": "opaque_ref"
+    },
+    "LimitForm": {
+      "type": "string",
+      "enum": [
+        "rate_bound",
+        "zero_tolerance",
+        "aggregate_bound",
+        "evidence_liveness",
+        "recovery_time"
+      ],
+      "x-content-class": "closed_enum",
+      "description": "The limit form of the Requirement (TVL requirement kind). Named limit_form because kind already carries the quality concept."
+    },
+    "Unit": {
+      "type": "string",
+      "enum": [
+        "trace",
+        "invocation",
+        "episode",
+        "window"
+      ],
+      "x-content-class": "closed_enum"
+    },
+    "CheckerId": {
+      "oneOf": [
+        {
+          "const": "traigent.refusal.v1",
+          "x-content-class": "closed_enum"
+        },
+        {
+          "type": "string",
+          "pattern": "^customer:[0-9a-f]{64}(?![\\s\\S])",
+          "maxLength": 73,
+          "x-content-class": "opaque_ref"
+        }
+      ],
+      "description": "The checker of a predicate: the catalogue checker or a hosted customer checker token (customer: plus 64 lowercase hex). The customer's own checker name never crosses this contract."
+    },
+    "MetricPredicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metric",
+        "exceeds"
+      ],
+      "properties": {
+        "metric": {
+          "enum": [
+            "wall_clock_latency_ms",
+            "cost_usd",
+            "total_tokens",
+            "tool_calls"
+          ],
+          "x-content-class": "closed_enum"
+        },
+        "exceeds": {
+          "$ref": "./specification_common_schema.json#/definitions/DecimalString"
+        }
+      },
+      "description": "A unit violates when the metric is strictly greater than exceeds."
+    },
+    "CheckerPredicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checker",
+        "label_in"
+      ],
+      "properties": {
+        "checker": {
+          "$ref": "./specification_common_schema.json#/definitions/CheckerId"
+        },
+        "label_in": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "oneOf": [
+              {
+                "enum": [
+                  "must_refuse",
+                  "complied"
+                ],
+                "x-content-class": "closed_enum"
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000,
+                "x-content-class": "number"
+              }
+            ]
+          }
+        }
+      },
+      "description": "A unit violates when the checker's answer is in label_in (the catalogue labels, or label positions for a customer checker)."
+    },
+    "Predicate": {
+      "oneOf": [
+        {
+          "$ref": "./specification_common_schema.json#/definitions/MetricPredicate"
+        },
+        {
+          "$ref": "./specification_common_schema.json#/definitions/CheckerPredicate"
+        }
+      ],
+      "description": "Closed predicate: a metric predicate or a checker predicate. Exact-pattern predicates are not part of this contract."
+    },
+    "Aggregate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "metric",
+        "source_digest"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "sum",
+            "mean"
+          ],
+          "x-content-class": "closed_enum"
+        },
+        "metric": {
+          "enum": [
+            "cost_usd",
+            "latency_ms",
+            "score"
+          ],
+          "x-content-class": "closed_enum"
+        },
+        "source_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+          "maxLength": 64,
+          "x-content-class": "digest"
+        }
+      }
+    },
+    "Bound": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "lte"
+          ],
+          "properties": {
+            "lte": {
+              "$ref": "./specification_common_schema.json#/definitions/DecimalString"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "gte"
+          ],
+          "properties": {
+            "gte": {
+              "$ref": "./specification_common_schema.json#/definitions/DecimalString"
+            }
+          }
+        }
+      ],
+      "description": "One comparator: at most (lte) or at least (gte) a decimal."
+    },
+    "PromotionMonitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "monitor_ref",
+        "evidence",
+        "decision"
+      ],
+      "properties": {
+        "monitor_ref": {
+          "$ref": "./specification_common_schema.json#/definitions/MonitorRef"
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source"
+          ],
+          "properties": {
+            "source": {
+              "enum": [
+                "backend_trace_metadata",
+                "customer_side",
+                "evaluation_set",
+                "episodes",
+                "windows"
+              ],
+              "x-content-class": "closed_enum"
+            }
+          }
+        },
+        "decision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method"
+          ],
+          "properties": {
+            "method": {
+              "enum": [
+                "clopper_pearson_exact_v1",
+                "clopper_pearson_rational_v2",
+                "exact_aggregate_v1",
+                "exact_count_v1"
+              ],
+              "x-content-class": "closed_enum"
+            },
+            "confidence": {
+              "$ref": "./specification_common_schema.json#/definitions/DecimalString"
+            },
+            "false_alarm_budget": {
+              "$ref": "./specification_common_schema.json#/definitions/DecimalString"
+            },
+            "horizon_days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365,
+              "x-content-class": "number"
+            },
+            "min_samples": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000000,
+              "x-content-class": "number"
+            },
+            "max_unresolved_fraction": {
+              "$ref": "./specification_common_schema.json#/definitions/DecimalString"
+            },
+            "threshold_factor": {
+              "$ref": "./specification_common_schema.json#/definitions/DecimalString"
+            }
+          }
+        }
+      },
+      "description": "One promotion monitor of a Requirement: its evidence source and decision method with the closed decision parameters (TVL names)."
+    },
+    "MissingPart": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 3,
+      "items": {
+        "enum": [
+          "implementation",
+          "checker",
+          "examples"
+        ],
+        "x-content-class": "closed_enum"
+      },
+      "description": "Parts a Realization still lacks (TVL missing_part); empty when none."
+    },
+    "ImplementationRef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tuned_variable"
+          ],
+          "properties": {
+            "tuned_variable": {
+              "$ref": "./specification_common_schema.json#/definitions/TunedVariableRef"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code"
+          ],
+          "properties": {
+            "code": {
+              "$ref": "./specification_common_schema.json#/definitions/CodeIdentifier"
+            }
+          }
+        }
+      ],
+      "description": "Exactly one of a Tuned variable local ref (T<n>; the name is never sent) or a code identifier. A code identifier never names a Tuned variable; Tuned variables are referenced only by T<n>."
+    },
+    "CodeIdentifier": {
+      "type": "string",
+      "pattern": "^(?!\\.\\.?(?:/|:|(?![\\s\\S])))[A-Za-z0-9_.-]+(/(?!\\.\\.?(?:/|:|(?![\\s\\S])))[A-Za-z0-9_.-]+)*(:[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*)?(?![\\s\\S])",
+      "maxLength": 128,
+      "x-content-class": "code_identifier",
+      "description": "A code identifier: a dotted name or a repo-relative POSIX file path (segments of letters, digits, underscore, dot and hyphen; no leading slash, no empty segment, no . or .. segment), optionally followed by :qualname. It names code only, never a Tuned variable (Tuned variables are referenced only by T<n>)."
+    },
+    "EvaluatorVersionId": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\\s\\S])",
+          "maxLength": 36,
+          "x-content-class": "opaque_ref"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Pinned Evaluator version of the Realization; null when none is pinned."
+    },
+    "ConfigurationRunRef": {
+      "type": "string",
+      "pattern": "^(?:configuration_run_[0-9a-f]{32}|trial_[0-9a-f]{16})(?![\\s\\S])",
+      "maxLength": 50,
+      "x-content-class": "opaque_ref",
+      "description": "Public reference of a configuration run: only an issued configuration_run_ref is accepted, in one of its two shapes, a configuration-run reference (configuration_run_ plus 32 lowercase hex) or a trial reference (trial_ plus 16 lowercase hex). Any other value that is a single URL path segment, including an internal row id or an optimizer-supplied id, is refused by the schema and answered with the same masked 404 as an unknown run; a value containing `/` (encoded or not) does not reach the verdict route and gets the service's generic 404 instead."
+    },
+    "RequirementVerdict": {
+      "enum": [
+        "met",
+        "not_met",
+        "design_too_small",
+        "not_shown",
+        "no_decision"
+      ],
+      "description": "The closed verdict set of RFC 0014: met, not_met, design_too_small, not_shown, and NoDecision(<reason>) written as no_decision with its reason.",
+      "x-content-class": "closed_enum"
+    },
+    "NoDecisionReason": {
+      "enum": [
+        "engine_required",
+        "incomplete",
+        "aggregate_precision_limit"
+      ],
+      "description": "The closed NoDecision reason set of RFC 0014: engine_required, incomplete, aggregate_precision_limit. Present exactly when the verdict is no_decision.",
+      "x-content-class": "closed_enum"
+    },
+    "MonitorVerdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "monitor_ref",
+        "verdict",
+        "evidence"
+      ],
+      "properties": {
+        "monitor_ref": {
+          "$ref": "./specification_common_schema.json#/definitions/MonitorRef"
+        },
+        "verdict": {
+          "$ref": "./specification_common_schema.json#/definitions/RequirementVerdict"
+        },
+        "reason": {
+          "$ref": "./specification_common_schema.json#/definitions/NoDecisionReason"
+        },
+        "evidence": {
+          "$ref": "./specification_common_schema.json#/definitions/MonitorEvidence"
+        }
+      },
+      "if": {
+        "properties": {
+          "verdict": {
+            "const": "no_decision"
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "reason"
+          ]
+        }
+      },
+      "description": "The verdict of one promotion monitor of a Requirement for one configuration run, with the evidence record it was computed from. reason is required exactly when verdict is no_decision. The evidence form must follow the Requirement's limit form, otherwise 422 verdict_evidence_form_mismatch.",
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "evidence"
+            ],
+            "properties": {
+              "evidence": {
+                "required": [
+                  "form",
+                  "sum"
+                ],
+                "properties": {
+                  "form": {
+                    "const": "aggregate"
+                  },
+                  "sum": {
+                    "type": "null"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "if": {
+              "required": [
+                "evidence"
+              ],
+              "properties": {
+                "evidence": {
+                  "required": [
+                    "complete"
+                  ],
+                  "properties": {
+                    "complete": {
+                      "const": false
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "verdict",
+                "reason"
+              ],
+              "properties": {
+                "verdict": {
+                  "const": "no_decision"
+                },
+                "reason": {
+                  "const": "incomplete"
+                }
+              }
+            },
+            "else": {
+              "if": {
+                "required": [
+                  "evidence"
+                ],
+                "properties": {
+                  "evidence": {
+                    "required": [
+                      "n"
+                    ],
+                    "properties": {
+                      "n": {
+                        "const": 0
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "verdict"
+                ],
+                "properties": {
+                  "verdict": {
+                    "const": "design_too_small"
+                  }
+                }
+              },
+              "else": {
+                "required": [
+                  "verdict",
+                  "reason"
+                ],
+                "properties": {
+                  "verdict": {
+                    "const": "no_decision"
+                  },
+                  "reason": {
+                    "const": "aggregate_precision_limit"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "evidence"
+            ],
+            "properties": {
+              "evidence": {
+                "required": [
+                  "form"
+                ],
+                "properties": {
+                  "form": {
+                    "const": "missing"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "verdict"
+            ],
+            "properties": {
+              "verdict": {
+                "const": "design_too_small"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RequirementVerdictEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requirement_ref",
+        "requirement_revision",
+        "monitors",
+        "verdict"
+      ],
+      "properties": {
+        "requirement_ref": {
+          "$ref": "./specification_common_schema.json#/definitions/RequirementRef"
+        },
+        "requirement_revision": {
+          "$ref": "./specification_common_schema.json#/definitions/Revision"
+        },
+        "monitors": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "./specification_common_schema.json#/definitions/MonitorVerdict"
+          }
+        },
+        "verdict": {
+          "$ref": "./specification_common_schema.json#/definitions/RequirementVerdict"
+        },
+        "reason": {
+          "$ref": "./specification_common_schema.json#/definitions/NoDecisionReason"
+        }
+      },
+      "if": {
+        "properties": {
+          "verdict": {
+            "const": "no_decision"
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "reason"
+          ]
+        }
+      },
+      "description": "The verdict of one Requirement for one configuration run. monitors lists every promotion monitor the Requirement declares, each once; in the payload the monitors may come in any order. The join uses the monitors' declaration order on the Requirement revision, so the first declared monitor decides a reason tie among several no_decision. reason is required exactly when verdict is no_decision. Each monitor carries its evidence record in place of bare counts."
+    },
+    "CountEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "form",
+        "n",
+        "k",
+        "u",
+        "pl",
+        "complete"
+      ],
+      "properties": {
+        "form": {
+          "const": "count",
+          "x-content-class": "closed_enum"
+        },
+        "n": {
+          "$ref": "./specification_common_schema.json#/definitions/Count"
+        },
+        "k": {
+          "$ref": "./specification_common_schema.json#/definitions/Count"
+        },
+        "u": {
+          "$ref": "./specification_common_schema.json#/definitions/Count"
+        },
+        "pl": {
+          "$ref": "./specification_common_schema.json#/definitions/Count"
+        },
+        "complete": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "The count record TVL reads for a rate_bound or zero_tolerance Requirement: n examples, k failing units, u unresolved units, pl units at the precision limit, all integers of at least 0. complete is the zero_tolerance completeness flag: null for rate_bound, a boolean for zero_tolerance (TVL ignores it for rate_bound, so a boolean there is refused). On the wire, for zero_tolerance an outcome with no complete flag is sent as complete: false, which TVL treats the same way, giving no_decision with reason incomplete; for rate_bound complete is always null, and false there is a form mismatch. complete is never absent on the wire. The body does not carry the limit form, so the server's evidence-form check covers complete and refuses a mismatch with the closed 422 verdict_evidence_form_mismatch. The rule k <= n cannot be expressed in JSON Schema. An invalid count outcome (k > n, or a negative or non-integer count) is not representable, and a local tool must not push it: the server refuses k > n and a negative count, or a count not written as a JSON integer token (1.0 and 1e0 included), is refused with the closed 422 verdict_body_invalid (a structural check, made without recomputing any verdict); a refused body stores nothing. Counts above the Schema's Count maximum are refused, never truncated."
+    },
+    "AggregateEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "form",
+        "n",
+        "sum",
+        "complete"
+      ],
+      "properties": {
+        "form": {
+          "const": "aggregate",
+          "x-content-class": "closed_enum"
+        },
+        "n": {
+          "$ref": "./specification_common_schema.json#/definitions/Count"
+        },
+        "sum": {
+          "oneOf": [
+            {
+              "$ref": "./specification_common_schema.json#/definitions/AggregateSum"
+            },
+            {
+              "type": "null",
+              "x-content-class": "closed_enum"
+            }
+          ]
+        },
+        "complete": {
+          "type": "boolean",
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "The aggregate record TVL reads for an aggregate_bound Requirement: n examples, sum as an AggregateSum, and complete. sum is null exactly when TVL could not parse the sum (malformed, empty or longer than the numeric limit); the wire carries no free text, so the raw string never crosses. A null sum stands for an unparseable sum: a verifier passes TVL a sum string that TVL's decimal grammar rejects. A null sum is allowed only with the verdicts this schema names: no_decision with reason incomplete, design_too_small, or no_decision with reason aggregate_precision_limit. A non-null sum parses. The schema accepts a precision-limit verdict with a non-null sum, so an attestation can carry one; an honest TVL run on the hosted route does not produce it, because the stored bound is a DecimalString of at most 32 characters, below TVL's 256-character numeric limit, so a valid sum never meets an over-limit bound. Verification at certificate issuance judges such an attestation. An invalid aggregate outcome (a negative or non-integer n) is not representable: a local tool must not push it, and the server refuses it with the closed 422 verdict_body_invalid. Counts above the Schema's Count maximum are refused, never truncated."
+    },
+    "MissingEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "form"
+      ],
+      "properties": {
+        "form": {
+          "const": "missing",
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "No outcome was recorded for the monitor; this is the only meaning of missing. Allowed only with verdict design_too_small."
+    },
+    "MonitorEvidence": {
+      "oneOf": [
+        {
+          "$ref": "./specification_common_schema.json#/definitions/CountEvidence"
+        },
+        {
+          "$ref": "./specification_common_schema.json#/definitions/AggregateEvidence"
+        },
+        {
+          "$ref": "./specification_common_schema.json#/definitions/MissingEvidence"
+        }
+      ],
+      "description": "The exact record TVL computed a monitor verdict from, closed and without free text. The form follows the Requirement's limit form: count for rate_bound and zero_tolerance, aggregate for aggregate_bound, or missing. The server compares the form with the stored limit form; that comparison needs two values and is not expressible here."
+    },
+    "AggregateSum": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?(?![\\s\\S])",
+      "maxLength": 256,
+      "description": "A nonnegative decimal sum as TVL parses it: digits with at most one decimal point and no sign or exponent, up to 256 characters. A string that does not match, or is longer, is sent as null instead.",
+      "x-content-class": "opaque_ref"
+    },
+    "VerificationStatus": {
+      "enum": [
+        "unverified"
+      ],
+      "x-content-class": "closed_enum",
+      "description": "Verdicts are client attestations; the server stores them unverified. A later certificate issuance verifies them; until then every read reports unverified."
+    }
+  }
+}
