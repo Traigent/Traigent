@@ -18,6 +18,7 @@ PROJECT = "proj-1"
 REACTIVE_PROJECT = FIXTURE_PROJECT
 AGENT = "agent-1"
 PREFIX = f"/api/v1beta/projects/{PROJECT}"
+WRITE_PREFIX = f"/api/v1/projects/{PROJECT}"
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN = Path(__file__).parent / "golden"
 
@@ -46,7 +47,11 @@ class FakeBackend:
                         "raw": raw.decode(),
                     }
                 )
-                suffix = path[len(PREFIX) :] if path.startswith(PREFIX) else path
+                suffix = path
+                if path.startswith(PREFIX):
+                    suffix = path[len(PREFIX) :]
+                elif path.startswith(f"{WRITE_PREFIX}/production-requirements"):
+                    suffix = path[len(WRITE_PREFIX) :]
                 handler = outer.routes.get((self.command, suffix))
                 status, payload = (
                     handler(body) if handler else (404, {"error_code": "not_found"})

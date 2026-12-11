@@ -52,6 +52,23 @@ def test_requirements_stay_on_v1beta(seen: list) -> None:
     ]
 
 
+def test_requirement_writes_use_the_v1_project_address(monkeypatch) -> None:
+    sent: list = []
+
+    def fake_send(self, method, url, body=None, **kw):
+        sent.append((method, url))
+        return 201, {"id": "x"}, {}
+
+    monkeypatch.setattr(RuntimeClient, "send", fake_send)
+    client = RuntimeClient("proj-1", base_url=ORIGIN, api_key="k")
+    client.create_requirement({})
+    client.import_tvl({})
+    assert sent == [
+        ("POST", f"{ORIGIN}/api/v1/projects/proj-1/production-requirements"),
+        ("POST", f"{ORIGIN}/api/v1/projects/proj-1/production-requirements/tvl-import"),
+    ]
+
+
 def test_agent_ref_and_project_are_url_encoded(seen: list) -> None:
     client = RuntimeClient("proj 1", base_url=ORIGIN, api_key="k")
     client.get_next_step("agent?x")

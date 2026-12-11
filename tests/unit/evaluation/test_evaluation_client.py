@@ -390,8 +390,8 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
         },
     )
 
-    assert measure_calls[0][1] == "/api/v1beta/measures"
-    assert measure_calls[1][1] == "/api/v1beta/measures/measure_quality"
+    assert measure_calls[0][1] == "/api/v1/measures"
+    assert measure_calls[1][1] == "/api/v1/measures/measure_quality"
     assert created_measure.value_type == "categorical"
     assert updated_measure.value_type == "boolean"
 
@@ -1416,3 +1416,32 @@ def test_target_filters_accept_exact_boundaries_on_create():
     calls: list = []
     _create_with_filters(at_limits, calls)
     assert calls[0][2]["target_filters"] == at_limits
+
+
+def test_project_bound_client_uses_v1_project_addresses() -> None:
+    calls: list[tuple[str, str]] = []
+
+    def sender(method: str, path: str, payload: dict | None):
+        calls.append((method, path))
+        return {"data": {}}
+
+    client = EvaluationClient(
+        config=EvaluationConfig(
+            backend_origin="https://api.example.com", project_id="proj_1"
+        ),
+        request_sender=sender,
+    )
+    client._request_measure_json("GET", "")
+    client._request_measure_json("GET", "/measure_quality")
+    try:
+        client.create_evaluation_dataset_example_from_trace(
+            "ds_1", source_trace_id="trace_1"
+        )
+    except Exception:  # response shape is irrelevant here
+        pass
+    assert calls[0] == ("GET", "/api/v1/projects/proj_1/measures")
+    assert calls[1] == ("GET", "/api/v1/projects/proj_1/measures/measure_quality")
+    assert calls[2] == (
+        "POST",
+        "/api/v1/projects/proj_1/evaluation-datasets/ds_1/examples/from-trace",
+    )

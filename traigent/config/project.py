@@ -31,8 +31,9 @@ def scope_api_path(api_path: str, project_id: str | None) -> str:
         "/api/v1/optimization-comparisons/"
     ):
         return normalized
-    if normalized == "/api/v1/measures":
-        return f"/api/v1beta/projects/{project_segment}/measures"
+    if normalized == "/api/v1/measures" or normalized.startswith("/api/v1/measures/"):
+        suffix = normalized[len("/api/v1") :]
+        return f"/api/v1/projects/{project_segment}{suffix}"
     if normalized.startswith("/api/v1/"):
         suffix = normalized[len("/api/v1") :]
         return f"/api/v1beta/projects/{project_segment}{suffix}"

@@ -7,7 +7,7 @@ import time
 from collections.abc import Iterator
 from typing import Any, Literal, cast, overload
 from urllib import error, request
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from traigent.cloud.url_security import open_no_redirect
 from traigent.evaluation.config import EvaluationConfig
@@ -360,12 +360,22 @@ class EvaluationClient:
             payload["expected_output"] = expected_output
         if corrected_expected_output is not None:
             payload["corrected_expected_output"] = corrected_expected_output
-        response = self._request_json(
-            "POST",
-            "/evaluation-datasets/"
-            f"{quote_path_segment(evaluation_dataset_id, field='evaluation_dataset_id')}/examples/from-trace",
-            payload,
+        dataset_segment = quote_path_segment(
+            evaluation_dataset_id, field="evaluation_dataset_id"
         )
+        if self.config.project_id:
+            response = self._send_full_path(
+                "POST",
+                f"/api/v1/projects/{quote(self.config.project_id, safe='')}"
+                f"/evaluation-datasets/{dataset_segment}/examples/from-trace",
+                payload,
+            )
+        else:
+            response = self._request_json(
+                "POST",
+                f"/evaluation-datasets/{dataset_segment}/examples/from-trace",
+                payload,
+            )
         return EvaluationDatasetExampleFromTraceDTO.from_dict(
             self._unwrap_data(response, "evaluation dataset example from trace")
         )
@@ -765,7 +775,16 @@ class EvaluationClient:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        full_path = f"{self.config.measures_api_path}{path}"
+        return self._send_full_path(
+            method, f"{self.config.measures_api_path}{path}", payload
+        )
+
+    def _send_full_path(
+        self,
+        method: str,
+        full_path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any],

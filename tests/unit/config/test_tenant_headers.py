@@ -120,7 +120,7 @@ def test_project_scope_helpers_normalize_paths_and_blank_env(monkeypatch) -> Non
         "/api/v1beta/projects/project_alpha/prompts", "project_beta"
     ) == ("/api/v1beta/projects/project_alpha/prompts")
     assert scope_api_path("/api/v1/measures", "project_alpha") == (
-        "/api/v1beta/projects/project_alpha/measures"
+        "/api/v1/projects/project_alpha/measures"
     )
     assert (
         scope_api_path("/api/v1/analytics/runs/run_123/report", "project_alpha")
