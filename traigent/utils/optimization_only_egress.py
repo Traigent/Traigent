@@ -3417,7 +3417,7 @@ ALLOWED_ROUTES: tuple[Route, ...] = (
         r"/configuration-runs/[^/]+/(?:status|measures|summary-stats)",
         PHASE_CONFIGURATION_RUN,
     ),
-    _route("PUT", r"/experiment-runs/runs/[^/]+", PHASE_CONFIGURATION_RUN),
+    _route("PUT", r"/experiment-runs/runs/[^/]+/status", PHASE_CONFIGURATION_RUN),
     _route("POST", r"/experiments/[^/]+/runs", PHASE_PARENT_RUN),
     _route("POST", r"/best-configs", PHASE_BEST_CONFIG),
     _route("POST", r"/director/sessions", None, "director"),

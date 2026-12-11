@@ -506,7 +506,7 @@ class FakeBackend:
                         },
                     }
             if method == "PUT" and re.search(
-                r"/(status|measures)$|/experiment-runs/runs/", p
+                r"/(status|measures)$|/experiment-runs/runs/[^/]+/status$", p
             ):
                 return 200, {"success": True}
             if method == "POST" and p.endswith("/best-configs"):
