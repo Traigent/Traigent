@@ -293,7 +293,9 @@ class RuntimeClient:
             if not isinstance(body, dict):
                 raise RuntimeRequirementError(E_BACKEND, "response")
             return body
-        raise RuntimeRequirementError(_closed_code(status, body, extra_codes))
+        raise RuntimeRequirementError(
+            _closed_code(status, body, extra_codes)
+        )  # no-echo-ok: closed code from a fixed set, never body text
 
     def _expect_specification(self, status: int, body: Any, ok: tuple[int, ...]) -> Any:
         return self._expect(status, body, ok, SPECIFICATION_ERROR_CODES)
