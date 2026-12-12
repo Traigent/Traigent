@@ -9,7 +9,7 @@ from __future__ import annotations
 import http.client
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NoReturn
 from urllib import error, request
 from urllib.parse import quote
 
@@ -215,21 +215,7 @@ class BenchmarkClient:
                 parsed = json.loads(body) if body else {}
                 return parsed
         except error.HTTPError as e:
-            # Reading the error body can itself fail (a truncated body, a reset); that
-            # failure is never allowed to chain the transport error.
-            try:
-                err_body = e.read().decode("utf-8", errors="replace") if e.fp else ""
-            except Exception:  # noqa: BLE001 - body is optional diagnostics
-                err_body = ""
-            try:
-                summary = safe_http_error_summary(e.code, err_body)
-            except Exception:  # noqa: BLE001 - a summary failure never chains e
-                summary = f"HTTP {e.code} | unknown"
-            if e.code == 401:
-                raise_detached(
-                    AuthenticationError(f"Authentication failed ({summary})")
-                )
-            raise_detached(ClientError(f"Benchmark generation failed ({summary})"))
+            self._raise_for_http_error(e)
         except error.URLError as e:
             reason = safe_foreign_text(
                 str(e.reason), (self.config.api_key,), label=type(e).__name__
@@ -243,22 +229,9 @@ class BenchmarkClient:
             # The partial body is response content; keep it out of the error.
             raise_detached(ClientError(_INCOMPLETE_READ_TEXT))
         except json.JSONDecodeError as e:
-            # Keep the parser's own coordinates; blank every non-newline character
-            # of the document so the response body is not echoed.
-            masked = "".join(ch if ch == "\n" else " " for ch in e.doc)
-            raise_detached(json.JSONDecodeError(e.msg, masked, e.pos))
-        except (UnicodeEncodeError, ValueError) as e:
-            if _is_header_value_rejection(e):
-                # http.client rejects a header value (non-Latin-1 or control
-                # characters) and quotes it in its message; name only the headers.
-                raise_detached(ClientError(_INVALID_HEADER_TEXT))
-            raise_detached(
-                ValueError(
-                    safe_foreign_text(
-                        str(e), (self.config.api_key,), label=type(e).__name__
-                    )
-                )
-            )
+            self._raise_masked_json_error(e)
+        except ValueError as e:  # includes UnicodeEncodeError
+            self._raise_for_value_error(e)
         except OptimizationOnlyRefusal as refusal:
             # The privacy gate's typed refusal carries only an operation name; keep
             # the type and error code, but never chain the transport frame.
@@ -269,6 +242,45 @@ class BenchmarkClient:
             raise_detached(
                 ClientError(f"Benchmark request failed ({type(e).__name__})")
             )
+
+    @staticmethod
+    def _raise_masked_json_error(e: json.JSONDecodeError) -> NoReturn:
+        # Keep the parser's own coordinates; blank every non-newline character
+        # of the document so the response body is not echoed.
+        masked = "".join(ch if ch == "\n" else " " for ch in e.doc)
+        raise_detached(json.JSONDecodeError(e.msg, masked, e.pos))
+
+    @staticmethod
+    def _http_error_summary(e: error.HTTPError) -> str:
+        # Reading the error body can itself fail (a truncated body, a reset); that
+        # failure is never allowed to chain the transport error.
+        try:
+            err_body = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        except Exception:  # noqa: BLE001 - body is optional diagnostics
+            err_body = ""
+        try:
+            return safe_http_error_summary(e.code, err_body)
+        except Exception:  # noqa: BLE001 - a summary failure never chains e
+            return f"HTTP {e.code} | unknown"
+
+    def _raise_for_http_error(self, e: error.HTTPError) -> NoReturn:
+        summary = self._http_error_summary(e)
+        if e.code == 401:
+            raise_detached(AuthenticationError(f"Authentication failed ({summary})"))
+        raise_detached(ClientError(f"Benchmark generation failed ({summary})"))
+
+    def _raise_for_value_error(self, e: ValueError) -> NoReturn:
+        if _is_header_value_rejection(e):
+            # http.client rejects a header value (non-Latin-1 or control
+            # characters) and quotes it in its message; name only the headers.
+            raise_detached(ClientError(_INVALID_HEADER_TEXT))
+        raise_detached(
+            ValueError(
+                safe_foreign_text(
+                    str(e), (self.config.api_key,), label=type(e).__name__
+                )
+            )
+        )
 
     @staticmethod
     def _response_to_dataset(response: dict[str, Any], description: str) -> Dataset:

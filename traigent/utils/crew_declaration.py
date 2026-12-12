@@ -137,7 +137,7 @@ def crew_declaration_to_wire(
     if declaration is None:
         return {}
     if not send:
-        logger.info(NOT_SENT_MESSAGE)
+        logger.info(NOT_SENT_MESSAGE)  # no-echo-ok: module constant fixed text
         return {}
     return {DECLARATION_METADATA_KEY: declaration.to_wire()}
 

@@ -53,7 +53,7 @@ def _validate_p_values(p_values: Sequence[float]) -> None:
     """
     for i, p in enumerate(p_values):
         if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 <= p <= 1:
-            raise ValueError(
+            raise ValueError(  # no-echo-ok: i is an integer list index; the supplied p-value is not echoed
                 f"Invalid p-value at index {i} in p_values: "
                 "must be a finite number in the range [0, 1]"
             )
