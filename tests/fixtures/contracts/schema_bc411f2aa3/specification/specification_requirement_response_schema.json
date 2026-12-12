@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_requirement_response_schema.json",
+  "title": "Specification Requirement Response",
+  "description": "Success envelope of GET specification/requirements/{requirement_id}.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "success",
+    "message",
+    "data"
+  ],
+  "properties": {
+    "success": {
+      "const": true,
+      "x-content-class": "closed_enum"
+    },
+    "message": {
+      "const": "Specification retrieved",
+      "x-content-class": "closed_enum"
+    },
+    "data": {
+      "$ref": "./specification_requirement_item_schema.json"
+    }
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_sync_request_schema.json",
+  "title": "Specification Sync Request",
+  "description": "Body of PUT /api/v1/projects/{project_id}/agents/{agent_ref}/specification. base_revision 0 is the first push. A Requirement with at least one promotion monitor is realized by exactly one Realization of the same document, matched by requirement_ref and requirement_revision (closed 409 realization_binding_missing when it has none, closed 422 realization_binding_invalid when it has several or a Realization binds no such Requirement). A Requirement with no promotion monitor needs no Realization. The server recomputes document_digest from the submitted document and never trusts the claimed value (a difference is the closed 422 document_digest_mismatch). document_digest = sha256: + lowercase hex of SHA-256(UTF8(\"traigent.specification.sync.v1\") || 0x00 || jcs_v1(document without document_digest)); the reference implementation and the shared vectors ship with this package (traigent_schema/data/specification/digest_vectors.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "local_agent_uuid",
+    "base_revision",
+    "document_digest",
+    "versions",
+    "requirements",
+    "realizations"
+  ],
+  "properties": {
+    "local_agent_uuid": {
+      "$ref": "./specification_common_schema.json#/definitions/LocalAgentUuid"
+    },
+    "base_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000000,
+      "x-content-class": "number"
+    },
+    "document_digest": {
+      "$ref": "./specification_common_schema.json#/definitions/Digest",
+      "description": "Claimed digest of this document. The server never trusts it: it recomputes the digest from the submitted document and refuses a difference with the closed 422 document_digest_mismatch."
+    },
+    "versions": {
+      "$ref": "./specification_common_schema.json#/definitions/Versions"
+    },
+    "requirements": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "./requirement_schema.json"
+      }
+    },
+    "realizations": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "./realization_schema.json"
+      }
+    }
+  }
+}

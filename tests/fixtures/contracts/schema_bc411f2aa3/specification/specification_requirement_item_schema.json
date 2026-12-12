@@ -1,0 +1,202 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_requirement_item_schema.json",
+  "title": "Specification Requirement Item",
+  "description": "A Requirement as read by an authorised caller: server id, the closed fields, a Realization summary (null for a runtime-only Requirement), content_fp1 and content_location. The statement bytes are not part of this document.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "requirement_id",
+    "local_ref",
+    "revision",
+    "kind",
+    "status",
+    "blocks_promotion",
+    "content_class",
+    "content_fp1",
+    "content_location",
+    "limit_form",
+    "unit",
+    "promotion_monitors",
+    "realization"
+  ],
+  "properties": {
+    "requirement_id": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementId"
+    },
+    "local_ref": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementRef"
+    },
+    "revision": {
+      "$ref": "./specification_common_schema.json#/definitions/Revision"
+    },
+    "kind": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementKind"
+    },
+    "status": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementStatus"
+    },
+    "limit_form": {
+      "$ref": "./specification_common_schema.json#/definitions/LimitForm"
+    },
+    "unit": {
+      "$ref": "./specification_common_schema.json#/definitions/Unit"
+    },
+    "violation": {
+      "$ref": "./specification_common_schema.json#/definitions/Predicate"
+    },
+    "among": {
+      "$ref": "./specification_common_schema.json#/definitions/Predicate"
+    },
+    "max_rate": {
+      "$ref": "./specification_common_schema.json#/definitions/DecimalString"
+    },
+    "of": {
+      "$ref": "./specification_common_schema.json#/definitions/RequirementRef"
+    },
+    "within_hours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000,
+      "x-content-class": "number"
+    },
+    "max_stale_windows": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000,
+      "x-content-class": "number"
+    },
+    "aggregate": {
+      "$ref": "./specification_common_schema.json#/definitions/Aggregate"
+    },
+    "bound": {
+      "$ref": "./specification_common_schema.json#/definitions/Bound"
+    },
+    "blocks_promotion": {
+      "type": "boolean",
+      "x-content-class": "closed_enum"
+    },
+    "content_class": {
+      "const": "requirement_statement",
+      "description": "Closed class of the content this entry fingerprints.",
+      "x-content-class": "closed_enum"
+    },
+    "content_fp1": {
+      "$ref": "./specification_common_schema.json#/definitions/ContentFp1"
+    },
+    "content_location": {
+      "$ref": "./specification_common_schema.json#/definitions/ContentLocation"
+    },
+    "promotion_monitors": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "$ref": "./specification_common_schema.json#/definitions/PromotionMonitor"
+      },
+      "description": "Ordered promotion monitors of this Requirement; declaration order is significant (it breaks ties between equal outcomes). Empty: a runtime-only Requirement with no promotion verdict and no Realization."
+    },
+    "realization": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "lint_state",
+            "example_counts"
+          ],
+          "properties": {
+            "status": {
+              "$ref": "./specification_common_schema.json#/definitions/RealizationStatus"
+            },
+            "lint_state": {
+              "$ref": "./specification_common_schema.json#/definitions/LintState"
+            },
+            "example_counts": {
+              "$ref": "./specification_common_schema.json#/definitions/ExampleCounts"
+            }
+          },
+          "description": "Summary of the Realization of this Requirement. Null when it has none."
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Summary of the Realization of this Requirement; null when it has none."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "rate_bound"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "violation",
+          "max_rate"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "zero_tolerance"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "violation"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "aggregate_bound"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "aggregate",
+          "bound"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "recovery_time"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "within_hours"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "limit_form": {
+            "const": "evidence_liveness"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "max_stale_windows",
+          "of"
+        ]
+      }
+    }
+  ]
+}

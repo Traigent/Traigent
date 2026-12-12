@@ -1,0 +1,999 @@
+{
+  "description": "Shared vectors for the specification sync document digest. expected_document_digest = sha256: + hex(SHA-256(UTF8('traigent.specification.sync.v1') || 0x00 || jcs_v1(input without document_digest))). The input's own document_digest is ignored by the computation. negative_vectors are schema-valid documents that the server refuses with the closed expected_outcome: a Requirement with at least one promotion monitor needs exactly one Realization, matched by requirement_ref and requirement_revision (none: 409 realization_binding_missing; several, or a Realization that binds no such Requirement: 422 realization_binding_invalid). A negative vector with expected_outcome digest_refused_float carries a float; the reference digest raises ValueError for it and the server refuses it with 400 invalid_request (the Draft-07 integer type accepts 0.0, so the server's digest step refuses the float).",
+  "domain": "traigent.specification.sync.v1",
+  "vectors": [
+    {
+      "name": "empty_first_push",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 0,
+        "document_digest": "sha256:0ea72b418751cd399e0e3ee5c3a40454f2260fda7a5a739bcc939080e68b7f4b",
+        "versions": {
+          "agent": 1,
+          "requirements": 0,
+          "realizations": 0,
+          "evaluation_set": 1,
+          "evaluator": 0,
+          "tuned_variables": 0
+        },
+        "requirements": [],
+        "realizations": []
+      },
+      "expected_document_digest": "sha256:0ea72b418751cd399e0e3ee5c3a40454f2260fda7a5a739bcc939080e68b7f4b"
+    },
+    {
+      "name": "two_requirements_two_realizations",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 4,
+        "document_digest": "sha256:580cfdef4039704dc739082e2c13d8eb7ee4875a484b0b7dfcba71aca112b4fe",
+        "versions": {
+          "agent": 2,
+          "requirements": 2,
+          "realizations": 2,
+          "evaluation_set": 3,
+          "evaluator": 1,
+          "tuned_variables": 2
+        },
+        "requirements": [
+          {
+            "local_ref": "R1",
+            "revision": 1,
+            "kind": "accuracy",
+            "status": "confirmed",
+            "limit_form": "rate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "violation": {
+              "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a",
+              "label_in": [
+                "complied"
+              ]
+            },
+            "max_rate": "0.1",
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P1",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "clopper_pearson_rational_v2",
+                  "confidence": "0.95",
+                  "min_samples": 30
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:82f3e9c695dc6b8d1b11818d5701919e286de8d47f7c3eb3100c485f79e57828",
+            "content_location": "hosted"
+          },
+          {
+            "local_ref": "R2",
+            "revision": 2,
+            "kind": "cost",
+            "status": "confirmed",
+            "limit_form": "aggregate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "aggregate": {
+              "op": "sum",
+              "metric": "cost_usd",
+              "source_digest": "25a6634263c1b1f6fc4697a04e2b9904ea4b042a89af59dc93ec1f5d44848a26"
+            },
+            "bound": {
+              "lte": "5"
+            },
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P2",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "exact_aggregate_v1"
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:db77fd01af957221a4989b64b3770a83a3c56068405b9f0e9408feae57fd17e4",
+            "content_location": "hosted"
+          }
+        ],
+        "realizations": [
+          {
+            "local_ref": "Z1",
+            "revision": 1,
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 40,
+              "holdout": 12
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:44ba554e17977b31413d531e0aa4e02e87a7a38115d3be3b33c95f85fac2a4f7",
+            "content_location": "hosted",
+            "status": "confirmed",
+            "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a"
+          },
+          {
+            "local_ref": "Z2",
+            "revision": 1,
+            "requirement_ref": "R2",
+            "requirement_revision": 2,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 0,
+              "holdout": 0
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:3c417b7ea567c3115deebed7319de56c4d008e6990b0d45ed5cfa53d4c5d37fa",
+            "content_location": "connector",
+            "status": "confirmed"
+          }
+        ]
+      },
+      "expected_document_digest": "sha256:580cfdef4039704dc739082e2c13d8eb7ee4875a484b0b7dfcba71aca112b4fe"
+    },
+    {
+      "name": "runtime_only_requirement_no_realization",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 0,
+        "document_digest": "sha256:fe2ac2d2f4ab49502634135a40a6dc0f7f72efa5423bad1b9786dc10d3ec4eaf",
+        "versions": {
+          "agent": 1,
+          "requirements": 1,
+          "realizations": 0,
+          "evaluation_set": 1,
+          "evaluator": 0,
+          "tuned_variables": 0
+        },
+        "requirements": [
+          {
+            "local_ref": "R3",
+            "revision": 1,
+            "kind": "safety",
+            "status": "confirmed",
+            "limit_form": "recovery_time",
+            "unit": "trace",
+            "blocks_promotion": false,
+            "within_hours": 24,
+            "promotion_monitors": [],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:e49d63b2a8a78f048bafc4b4590029603a5a4165ee8bf98af15d62f24cd83479",
+            "content_location": "connector"
+          }
+        ],
+        "realizations": []
+      },
+      "expected_document_digest": "sha256:fe2ac2d2f4ab49502634135a40a6dc0f7f72efa5423bad1b9786dc10d3ec4eaf"
+    },
+    {
+      "name": "one_requirement_one_realization_and_a_runtime_only_one",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 0,
+        "document_digest": "sha256:45ad1e26e431613f7f7e3c6c5e55bd80654fa13db663ca99e4a4a089ee587684",
+        "versions": {
+          "agent": 1,
+          "requirements": 2,
+          "realizations": 1,
+          "evaluation_set": 1,
+          "evaluator": 0,
+          "tuned_variables": 0
+        },
+        "requirements": [
+          {
+            "local_ref": "R1",
+            "revision": 1,
+            "kind": "accuracy",
+            "status": "confirmed",
+            "limit_form": "rate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "violation": {
+              "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a",
+              "label_in": [
+                "complied"
+              ]
+            },
+            "max_rate": "0.1",
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P1",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "clopper_pearson_rational_v2",
+                  "confidence": "0.95",
+                  "min_samples": 30
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:82f3e9c695dc6b8d1b11818d5701919e286de8d47f7c3eb3100c485f79e57828",
+            "content_location": "hosted"
+          },
+          {
+            "local_ref": "R3",
+            "revision": 1,
+            "kind": "safety",
+            "status": "confirmed",
+            "limit_form": "recovery_time",
+            "unit": "trace",
+            "blocks_promotion": false,
+            "within_hours": 24,
+            "promotion_monitors": [],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:e49d63b2a8a78f048bafc4b4590029603a5a4165ee8bf98af15d62f24cd83479",
+            "content_location": "connector"
+          }
+        ],
+        "realizations": [
+          {
+            "local_ref": "Z1",
+            "revision": 1,
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 40,
+              "holdout": 12
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:44ba554e17977b31413d531e0aa4e02e87a7a38115d3be3b33c95f85fac2a4f7",
+            "content_location": "hosted",
+            "status": "confirmed",
+            "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a"
+          }
+        ]
+      },
+      "expected_document_digest": "sha256:45ad1e26e431613f7f7e3c6c5e55bd80654fa13db663ca99e4a4a089ee587684"
+    },
+    {
+      "name": "stale_realization_with_missing_parts",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 1,
+        "document_digest": "sha256:17b18442aa6e6c481832e0ca2436fa0a6f6c29d0f0a517d3cc3825f172511e4b",
+        "versions": {
+          "agent": 1,
+          "requirements": 1,
+          "realizations": 1,
+          "evaluation_set": 1,
+          "evaluator": 0,
+          "tuned_variables": 0
+        },
+        "requirements": [
+          {
+            "local_ref": "R1",
+            "revision": 1,
+            "kind": "accuracy",
+            "status": "confirmed",
+            "limit_form": "rate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "violation": {
+              "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a",
+              "label_in": [
+                "complied"
+              ]
+            },
+            "max_rate": "0.1",
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P1",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "clopper_pearson_rational_v2",
+                  "confidence": "0.95",
+                  "min_samples": 30
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:82f3e9c695dc6b8d1b11818d5701919e286de8d47f7c3eb3100c485f79e57828",
+            "content_location": "hosted"
+          }
+        ],
+        "realizations": [
+          {
+            "local_ref": "Z1",
+            "revision": 1,
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "lint_state": "not_realized",
+            "implementation": [],
+            "evaluator_version_id": null,
+            "example_counts": {
+              "tuning": 0,
+              "holdout": 0
+            },
+            "missing_part": [
+              "implementation",
+              "checker",
+              "examples"
+            ],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:cd8108183b5634db7478dd5ae8796a8d403d8cc0594e8033b59986cfe8fa2e56",
+            "content_location": "hosted"
+          }
+        ]
+      },
+      "expected_document_digest": "sha256:17b18442aa6e6c481832e0ca2436fa0a6f6c29d0f0a517d3cc3825f172511e4b"
+    },
+    {
+      "name": "realizations_without_text",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 2,
+        "document_digest": "sha256:d829a858fdd3eea4d3c865f25afebeb675b7ebf1d66a8db7049ed7f691e529d8",
+        "versions": {
+          "agent": 2,
+          "requirements": 2,
+          "realizations": 2,
+          "evaluation_set": 3,
+          "evaluator": 1,
+          "tuned_variables": 2
+        },
+        "requirements": [
+          {
+            "local_ref": "R1",
+            "revision": 1,
+            "kind": "accuracy",
+            "status": "confirmed",
+            "limit_form": "rate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "violation": {
+              "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a",
+              "label_in": [
+                "complied"
+              ]
+            },
+            "max_rate": "0.1",
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P1",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "clopper_pearson_rational_v2",
+                  "confidence": "0.95",
+                  "min_samples": 30
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:82f3e9c695dc6b8d1b11818d5701919e286de8d47f7c3eb3100c485f79e57828",
+            "content_location": "hosted"
+          },
+          {
+            "local_ref": "R2",
+            "revision": 2,
+            "kind": "cost",
+            "status": "confirmed",
+            "limit_form": "aggregate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "aggregate": {
+              "op": "sum",
+              "metric": "cost_usd",
+              "source_digest": "25a6634263c1b1f6fc4697a04e2b9904ea4b042a89af59dc93ec1f5d44848a26"
+            },
+            "bound": {
+              "lte": "5"
+            },
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P2",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "exact_aggregate_v1"
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:db77fd01af957221a4989b64b3770a83a3c56068405b9f0e9408feae57fd17e4",
+            "content_location": "hosted"
+          }
+        ],
+        "realizations": [
+          {
+            "local_ref": "Z1",
+            "revision": 1,
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 40,
+              "holdout": 12
+            },
+            "missing_part": [],
+            "status": "confirmed",
+            "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a"
+          },
+          {
+            "local_ref": "Z2",
+            "revision": 1,
+            "requirement_ref": "R2",
+            "requirement_revision": 2,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 0,
+              "holdout": 0
+            },
+            "missing_part": [],
+            "status": "confirmed"
+          }
+        ]
+      },
+      "expected_document_digest": "sha256:d829a858fdd3eea4d3c865f25afebeb675b7ebf1d66a8db7049ed7f691e529d8"
+    }
+  ],
+  "negative_vectors": [
+    {
+      "name": "requirement_with_zero_realizations",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 4,
+        "document_digest": "sha256:3deb66b4e50d9960e4f5f6d05ecc9c86676f165ddf8e594ccf5f3ff60ebcae4a",
+        "versions": {
+          "agent": 2,
+          "requirements": 2,
+          "realizations": 1,
+          "evaluation_set": 3,
+          "evaluator": 1,
+          "tuned_variables": 2
+        },
+        "requirements": [
+          {
+            "local_ref": "R1",
+            "revision": 1,
+            "kind": "accuracy",
+            "status": "confirmed",
+            "limit_form": "rate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "violation": {
+              "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a",
+              "label_in": [
+                "complied"
+              ]
+            },
+            "max_rate": "0.1",
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P1",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "clopper_pearson_rational_v2",
+                  "confidence": "0.95",
+                  "min_samples": 30
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:82f3e9c695dc6b8d1b11818d5701919e286de8d47f7c3eb3100c485f79e57828",
+            "content_location": "hosted"
+          },
+          {
+            "local_ref": "R2",
+            "revision": 2,
+            "kind": "cost",
+            "status": "confirmed",
+            "limit_form": "aggregate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "aggregate": {
+              "op": "sum",
+              "metric": "cost_usd",
+              "source_digest": "25a6634263c1b1f6fc4697a04e2b9904ea4b042a89af59dc93ec1f5d44848a26"
+            },
+            "bound": {
+              "lte": "5"
+            },
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P2",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "exact_aggregate_v1"
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:db77fd01af957221a4989b64b3770a83a3c56068405b9f0e9408feae57fd17e4",
+            "content_location": "hosted"
+          }
+        ],
+        "realizations": [
+          {
+            "local_ref": "Z1",
+            "revision": 1,
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 40,
+              "holdout": 12
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:44ba554e17977b31413d531e0aa4e02e87a7a38115d3be3b33c95f85fac2a4f7",
+            "content_location": "hosted",
+            "status": "confirmed",
+            "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a"
+          }
+        ]
+      },
+      "expected_outcome": "realization_binding_missing",
+      "expected_document_digest": "sha256:3deb66b4e50d9960e4f5f6d05ecc9c86676f165ddf8e594ccf5f3ff60ebcae4a"
+    },
+    {
+      "name": "requirement_with_two_realizations",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 4,
+        "document_digest": "sha256:ef2afc61ae1e43189332d5bab4be5ed4ad22db23f8b55336989db065abb1a272",
+        "versions": {
+          "agent": 2,
+          "requirements": 2,
+          "realizations": 3,
+          "evaluation_set": 3,
+          "evaluator": 1,
+          "tuned_variables": 2
+        },
+        "requirements": [
+          {
+            "local_ref": "R1",
+            "revision": 1,
+            "kind": "accuracy",
+            "status": "confirmed",
+            "limit_form": "rate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "violation": {
+              "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a",
+              "label_in": [
+                "complied"
+              ]
+            },
+            "max_rate": "0.1",
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P1",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "clopper_pearson_rational_v2",
+                  "confidence": "0.95",
+                  "min_samples": 30
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:82f3e9c695dc6b8d1b11818d5701919e286de8d47f7c3eb3100c485f79e57828",
+            "content_location": "hosted"
+          },
+          {
+            "local_ref": "R2",
+            "revision": 2,
+            "kind": "cost",
+            "status": "confirmed",
+            "limit_form": "aggregate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "aggregate": {
+              "op": "sum",
+              "metric": "cost_usd",
+              "source_digest": "25a6634263c1b1f6fc4697a04e2b9904ea4b042a89af59dc93ec1f5d44848a26"
+            },
+            "bound": {
+              "lte": "5"
+            },
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P2",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "exact_aggregate_v1"
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:db77fd01af957221a4989b64b3770a83a3c56068405b9f0e9408feae57fd17e4",
+            "content_location": "hosted"
+          }
+        ],
+        "realizations": [
+          {
+            "local_ref": "Z1",
+            "revision": 1,
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 40,
+              "holdout": 12
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:44ba554e17977b31413d531e0aa4e02e87a7a38115d3be3b33c95f85fac2a4f7",
+            "content_location": "hosted",
+            "status": "confirmed",
+            "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a"
+          },
+          {
+            "local_ref": "Z2",
+            "revision": 1,
+            "requirement_ref": "R2",
+            "requirement_revision": 2,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 0,
+              "holdout": 0
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:3c417b7ea567c3115deebed7319de56c4d008e6990b0d45ed5cfa53d4c5d37fa",
+            "content_location": "connector",
+            "status": "confirmed"
+          },
+          {
+            "local_ref": "Z3",
+            "revision": 1,
+            "requirement_ref": "R2",
+            "requirement_revision": 2,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 0,
+              "holdout": 0
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:47d1607efc92e4e3b765be65c7ec2ac063524455d36ae201aec7cccd4a6e431e",
+            "content_location": "hosted",
+            "status": "confirmed"
+          }
+        ]
+      },
+      "expected_outcome": "realization_binding_invalid",
+      "expected_document_digest": "sha256:ef2afc61ae1e43189332d5bab4be5ed4ad22db23f8b55336989db065abb1a272"
+    },
+    {
+      "name": "realization_with_wrong_requirement_revision",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 4,
+        "document_digest": "sha256:37189dbaa02941339b7ab288de54ad89c39eec285f5ecb021455e2a6314e96ff",
+        "versions": {
+          "agent": 2,
+          "requirements": 2,
+          "realizations": 2,
+          "evaluation_set": 3,
+          "evaluator": 1,
+          "tuned_variables": 2
+        },
+        "requirements": [
+          {
+            "local_ref": "R1",
+            "revision": 1,
+            "kind": "accuracy",
+            "status": "confirmed",
+            "limit_form": "rate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "violation": {
+              "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a",
+              "label_in": [
+                "complied"
+              ]
+            },
+            "max_rate": "0.1",
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P1",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "clopper_pearson_rational_v2",
+                  "confidence": "0.95",
+                  "min_samples": 30
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:82f3e9c695dc6b8d1b11818d5701919e286de8d47f7c3eb3100c485f79e57828",
+            "content_location": "hosted"
+          },
+          {
+            "local_ref": "R2",
+            "revision": 2,
+            "kind": "cost",
+            "status": "confirmed",
+            "limit_form": "aggregate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "aggregate": {
+              "op": "sum",
+              "metric": "cost_usd",
+              "source_digest": "25a6634263c1b1f6fc4697a04e2b9904ea4b042a89af59dc93ec1f5d44848a26"
+            },
+            "bound": {
+              "lte": "5"
+            },
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P2",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "exact_aggregate_v1"
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:db77fd01af957221a4989b64b3770a83a3c56068405b9f0e9408feae57fd17e4",
+            "content_location": "hosted"
+          }
+        ],
+        "realizations": [
+          {
+            "local_ref": "Z1",
+            "revision": 1,
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 40,
+              "holdout": 12
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:44ba554e17977b31413d531e0aa4e02e87a7a38115d3be3b33c95f85fac2a4f7",
+            "content_location": "hosted",
+            "status": "confirmed",
+            "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a"
+          },
+          {
+            "local_ref": "Z2",
+            "revision": 1,
+            "requirement_ref": "R2",
+            "requirement_revision": 1,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 0,
+              "holdout": 0
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:b0e48541e70f87326ed23105e14109ac89657dc7feb1e69e647f5eea74109718",
+            "content_location": "hosted",
+            "status": "confirmed"
+          }
+        ]
+      },
+      "expected_outcome": "realization_binding_invalid",
+      "expected_document_digest": "sha256:37189dbaa02941339b7ab288de54ad89c39eec285f5ecb021455e2a6314e96ff"
+    },
+    {
+      "name": "realization_for_runtime_only_requirement",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 0,
+        "document_digest": "sha256:1d68a6e1f5c07d66051c840c47cf1500017c74ffbb289e93c94d9438f60cc335",
+        "versions": {
+          "agent": 1,
+          "requirements": 2,
+          "realizations": 2,
+          "evaluation_set": 1,
+          "evaluator": 0,
+          "tuned_variables": 0
+        },
+        "requirements": [
+          {
+            "local_ref": "R1",
+            "revision": 1,
+            "kind": "accuracy",
+            "status": "confirmed",
+            "limit_form": "rate_bound",
+            "unit": "invocation",
+            "blocks_promotion": true,
+            "violation": {
+              "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a",
+              "label_in": [
+                "complied"
+              ]
+            },
+            "max_rate": "0.1",
+            "promotion_monitors": [
+              {
+                "monitor_ref": "P1",
+                "evidence": {
+                  "source": "evaluation_set"
+                },
+                "decision": {
+                  "method": "clopper_pearson_rational_v2",
+                  "confidence": "0.95",
+                  "min_samples": 30
+                }
+              }
+            ],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:82f3e9c695dc6b8d1b11818d5701919e286de8d47f7c3eb3100c485f79e57828",
+            "content_location": "hosted"
+          },
+          {
+            "local_ref": "R3",
+            "revision": 1,
+            "kind": "safety",
+            "status": "confirmed",
+            "limit_form": "recovery_time",
+            "unit": "trace",
+            "blocks_promotion": false,
+            "within_hours": 24,
+            "promotion_monitors": [],
+            "content_class": "requirement_statement",
+            "content_fp1": "fp1:e49d63b2a8a78f048bafc4b4590029603a5a4165ee8bf98af15d62f24cd83479",
+            "content_location": "connector"
+          }
+        ],
+        "realizations": [
+          {
+            "local_ref": "Z1",
+            "revision": 1,
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 40,
+              "holdout": 12
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:44ba554e17977b31413d531e0aa4e02e87a7a38115d3be3b33c95f85fac2a4f7",
+            "content_location": "hosted",
+            "status": "confirmed",
+            "checker": "customer:43268c520acc23cb7aba68fa5fb619be75d0238fc6bcb2c9c47ea100da05ed1a"
+          },
+          {
+            "local_ref": "Z2",
+            "revision": 1,
+            "requirement_ref": "R3",
+            "requirement_revision": 1,
+            "lint_state": "realized",
+            "implementation": [
+              {
+                "tuned_variable": "T1"
+              }
+            ],
+            "evaluator_version_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "example_counts": {
+              "tuning": 40,
+              "holdout": 12
+            },
+            "missing_part": [],
+            "content_class": "realization_text",
+            "content_fp1": "fp1:b4414d534a4af12005f573a40a4db1e41a74cf01b7e381e1029705e597bfdfad",
+            "content_location": "hosted",
+            "status": "confirmed"
+          }
+        ]
+      },
+      "expected_outcome": "realization_binding_invalid",
+      "expected_document_digest": "sha256:1d68a6e1f5c07d66051c840c47cf1500017c74ffbb289e93c94d9438f60cc335"
+    },
+    {
+      "name": "float_base_revision",
+      "input": {
+        "local_agent_uuid": "0123456789abcdef0123456789abcdef",
+        "base_revision": 0.0,
+        "document_digest": "sha256:0ea72b418751cd399e0e3ee5c3a40454f2260fda7a5a739bcc939080e68b7f4b",
+        "versions": {
+          "agent": 1,
+          "requirements": 0,
+          "realizations": 0,
+          "evaluation_set": 1,
+          "evaluator": 0,
+          "tuned_variables": 0
+        },
+        "requirements": [],
+        "realizations": []
+      },
+      "expected_outcome": "digest_refused_float"
+    }
+  ]
+}

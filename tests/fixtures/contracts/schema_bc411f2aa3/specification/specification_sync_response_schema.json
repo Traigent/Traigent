@@ -1,0 +1,85 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_sync_response_schema.json",
+  "title": "Specification Sync Response",
+  "description": "Closed success envelope {success, message, data} of PUT specification: 201 for a new revision, 200 when the document is identical to the head revision. data maps every local ref to its server id.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "success",
+    "message",
+    "data"
+  ],
+  "properties": {
+    "success": {
+      "const": true,
+      "x-content-class": "closed_enum"
+    },
+    "message": {
+      "const": "Specification stored",
+      "x-content-class": "closed_enum"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "specification_revision_id",
+        "revision",
+        "document_digest",
+        "requirements",
+        "realizations"
+      ],
+      "properties": {
+        "specification_revision_id": {
+          "$ref": "./specification_common_schema.json#/definitions/SpecificationRevisionId"
+        },
+        "revision": {
+          "$ref": "./specification_common_schema.json#/definitions/Revision"
+        },
+        "document_digest": {
+          "$ref": "./specification_common_schema.json#/definitions/Digest"
+        },
+        "requirements": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "local_ref",
+              "requirement_id"
+            ],
+            "properties": {
+              "local_ref": {
+                "$ref": "./specification_common_schema.json#/definitions/RequirementRef"
+              },
+              "requirement_id": {
+                "$ref": "./specification_common_schema.json#/definitions/RequirementId"
+              }
+            }
+          }
+        },
+        "realizations": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "local_ref",
+              "realization_id"
+            ],
+            "properties": {
+              "local_ref": {
+                "$ref": "./specification_common_schema.json#/definitions/RealizationRef"
+              },
+              "realization_id": {
+                "$ref": "./specification_common_schema.json#/definitions/RealizationId"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

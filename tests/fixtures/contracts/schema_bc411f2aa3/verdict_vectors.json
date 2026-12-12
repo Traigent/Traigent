@@ -1,0 +1,875 @@
+{
+  "description": "Shared vectors for the specification verdict set. expected_set_digest = sha256: + hex(SHA-256(UTF8('traigent.specification.verdicts.v1') || 0x00 || jcs_v1(input))). Positive vectors give each of the five RFC 0014 outputs. limits, beside input and never part of the digested body, gives each Requirement's limits in TVL document form (kind, max_rate, aggregate and bound as TVL reads them) and, per monitor, its decision parameters (min_samples, confidence, false_alarm_budget as numbers). Monitor refs are unique within each Requirement verdict, not across the request: two Requirement verdicts may each use the same monitor ref (each vector is one request). Each Requirement's monitors in limits is an ordered JSON array, one item per declared promotion monitor, each carrying its monitor_ref beside its decision parameters; declaration order is the array order, and it is the order that breaks a reason tie in the join, never the order of the monitors in the input. Every monitor verdict and reason and every Requirement verdict and reason in a vector is what the TVL reference implementation returns for these limits and the monitor evidence. The vectors are data for a later verifier, not an upload rule: the server stores verdicts as client attestations and does not recompute them at upload. run_ref_cases gives the configuration_run_ref path values: accepted is exactly an issued configuration_run_ref (configuration_run_ plus 32 lowercase hex, or trial_ plus 16 lowercase hex); any value in refused, including an internal row id or an optimizer-supplied id, gets the same masked 404 as an unknown run.",
+  "domain": "traigent.specification.verdicts.v1",
+  "vectors": [
+    {
+      "name": "only_met",
+      "input": {
+        "specification_revision": 1,
+        "verdicts": [
+          {
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P2",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "met"
+          }
+        ]
+      },
+      "limits": {
+        "R1": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P1",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        }
+      },
+      "expected_set_digest": "sha256:9368f9672f6383e01049210d841dfea2db6aaf64243dc96fa91df38994e3d243"
+    },
+    {
+      "name": "only_not_met",
+      "input": {
+        "specification_revision": 1,
+        "verdicts": [
+          {
+            "requirement_ref": "R2",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "not_met",
+                "evidence": {
+                  "form": "count",
+                  "n": 14,
+                  "k": 4,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P2",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "not_met"
+          }
+        ]
+      },
+      "limits": {
+        "R2": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P1",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        }
+      },
+      "expected_set_digest": "sha256:8cf7dd8172fd9b9c6f67b403fb34fb62fc29dd4aee5fe1216f285e102719cb8e"
+    },
+    {
+      "name": "only_design_too_small",
+      "input": {
+        "specification_revision": 1,
+        "verdicts": [
+          {
+            "requirement_ref": "R3",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "design_too_small",
+                "evidence": {
+                  "form": "count",
+                  "n": 10,
+                  "k": 1,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P2",
+                "verdict": "not_shown",
+                "evidence": {
+                  "form": "count",
+                  "n": 20,
+                  "k": 3,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "design_too_small"
+          }
+        ]
+      },
+      "limits": {
+        "R3": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P1",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        }
+      },
+      "expected_set_digest": "sha256:44a50fb348873d89628d5d4f1e2cfd4fb9cdf85cba0a4e389476ec9d68f53b9d"
+    },
+    {
+      "name": "only_not_shown",
+      "input": {
+        "specification_revision": 1,
+        "verdicts": [
+          {
+            "requirement_ref": "R4",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 1,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P2",
+                "verdict": "not_shown",
+                "evidence": {
+                  "form": "count",
+                  "n": 20,
+                  "k": 3,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "not_shown"
+          }
+        ]
+      },
+      "limits": {
+        "R4": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P1",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        }
+      },
+      "expected_set_digest": "sha256:34d2a5b7dcb930d9f3ea833932ebdd51f2478cd284b4ba3454bddb0622eee8e2"
+    },
+    {
+      "name": "only_no_decision",
+      "input": {
+        "specification_revision": 1,
+        "verdicts": [
+          {
+            "requirement_ref": "R5",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 8,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": true
+                }
+              },
+              {
+                "monitor_ref": "P2",
+                "verdict": "no_decision",
+                "reason": "incomplete",
+                "evidence": {
+                  "form": "count",
+                  "n": 8,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": false
+                }
+              }
+            ],
+            "verdict": "no_decision",
+            "reason": "incomplete"
+          }
+        ]
+      },
+      "limits": {
+        "R5": {
+          "kind": "zero_tolerance",
+          "monitors": [
+            {
+              "monitor_ref": "P1",
+              "decision": {
+                "min_samples": 5
+              }
+            },
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5
+              }
+            }
+          ]
+        }
+      },
+      "expected_set_digest": "sha256:c1c7caf252e49b3a25518f1fab8f895c45967f74ed00c2e7c0f1320167fc5fdf"
+    },
+    {
+      "name": "all_five_outputs",
+      "input": {
+        "specification_revision": 2,
+        "verdicts": [
+          {
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P2",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "met"
+          },
+          {
+            "requirement_ref": "R2",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P3",
+                "verdict": "not_met",
+                "evidence": {
+                  "form": "count",
+                  "n": 14,
+                  "k": 4,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P4",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "not_met"
+          },
+          {
+            "requirement_ref": "R3",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P5",
+                "verdict": "design_too_small",
+                "evidence": {
+                  "form": "count",
+                  "n": 10,
+                  "k": 1,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P6",
+                "verdict": "not_shown",
+                "evidence": {
+                  "form": "count",
+                  "n": 20,
+                  "k": 3,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "design_too_small"
+          },
+          {
+            "requirement_ref": "R4",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P7",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 1,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P8",
+                "verdict": "not_shown",
+                "evidence": {
+                  "form": "count",
+                  "n": 20,
+                  "k": 3,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "not_shown"
+          },
+          {
+            "requirement_ref": "R5",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P9",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 8,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": true
+                }
+              },
+              {
+                "monitor_ref": "P10",
+                "verdict": "no_decision",
+                "reason": "incomplete",
+                "evidence": {
+                  "form": "count",
+                  "n": 8,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": false
+                }
+              }
+            ],
+            "verdict": "no_decision",
+            "reason": "incomplete"
+          }
+        ]
+      },
+      "limits": {
+        "R1": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P1",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        },
+        "R2": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P3",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P4",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        },
+        "R3": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P5",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P6",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        },
+        "R4": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P7",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P8",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        },
+        "R5": {
+          "kind": "zero_tolerance",
+          "monitors": [
+            {
+              "monitor_ref": "P9",
+              "decision": {
+                "min_samples": 5
+              }
+            },
+            {
+              "monitor_ref": "P10",
+              "decision": {
+                "min_samples": 5
+              }
+            }
+          ]
+        }
+      },
+      "expected_set_digest": "sha256:b1adea39340d4c44854fcbd56ea34b093f0762d9e22028799db3acd61de9c97e"
+    },
+    {
+      "name": "empty_set",
+      "input": {
+        "specification_revision": 1,
+        "verdicts": []
+      },
+      "limits": {},
+      "expected_set_digest": "sha256:12b069e36bd06d192b2b9436bbc3002770ff40d4ac1ee845fd6804836536708a"
+    },
+    {
+      "name": "aggregate_and_missing_evidence",
+      "input": {
+        "specification_revision": 1,
+        "verdicts": [
+          {
+            "requirement_ref": "R7",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "met",
+                "evidence": {
+                  "form": "aggregate",
+                  "n": 5,
+                  "sum": "9",
+                  "complete": true
+                }
+              }
+            ],
+            "verdict": "met"
+          },
+          {
+            "requirement_ref": "R8",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P2",
+                "verdict": "design_too_small",
+                "evidence": {
+                  "form": "missing"
+                }
+              }
+            ],
+            "verdict": "design_too_small"
+          }
+        ]
+      },
+      "limits": {
+        "R7": {
+          "kind": "aggregate_bound",
+          "aggregate": {
+            "op": "sum"
+          },
+          "bound": {
+            "lte": "10"
+          },
+          "monitors": [
+            {
+              "monitor_ref": "P1"
+            }
+          ]
+        },
+        "R8": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        }
+      },
+      "expected_set_digest": "sha256:343e198a47d81878a1127e05b5d82cf7a46032e575b367920ee059962c62fb29"
+    },
+    {
+      "name": "two_no_decision_reasons_first_declared_wins",
+      "input": {
+        "specification_revision": 1,
+        "verdicts": [
+          {
+            "requirement_ref": "R9",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "no_decision",
+                "reason": "incomplete",
+                "evidence": {
+                  "form": "count",
+                  "n": 8,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": false
+                }
+              },
+              {
+                "monitor_ref": "P2",
+                "verdict": "no_decision",
+                "reason": "engine_required",
+                "evidence": {
+                  "form": "count",
+                  "n": 8,
+                  "k": 0,
+                  "u": 1,
+                  "pl": 0,
+                  "complete": true
+                }
+              }
+            ],
+            "verdict": "no_decision",
+            "reason": "engine_required"
+          }
+        ]
+      },
+      "limits": {
+        "R9": {
+          "kind": "zero_tolerance",
+          "monitors": [
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5
+              }
+            },
+            {
+              "monitor_ref": "P1",
+              "decision": {
+                "min_samples": 5
+              }
+            }
+          ]
+        }
+      },
+      "expected_set_digest": "sha256:1f05b5b03be6ed47a1bf3d3ed33b581742db00b552a89e3b6bb5661825e9596a"
+    },
+    {
+      "name": "same_monitor_refs_in_two_requirements",
+      "input": {
+        "specification_revision": 1,
+        "verdicts": [
+          {
+            "requirement_ref": "R1",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P2",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "met"
+          },
+          {
+            "requirement_ref": "R2",
+            "requirement_revision": 1,
+            "monitors": [
+              {
+                "monitor_ref": "P1",
+                "verdict": "not_met",
+                "evidence": {
+                  "form": "count",
+                  "n": 14,
+                  "k": 4,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              },
+              {
+                "monitor_ref": "P2",
+                "verdict": "met",
+                "evidence": {
+                  "form": "count",
+                  "n": 29,
+                  "k": 0,
+                  "u": 0,
+                  "pl": 0,
+                  "complete": null
+                }
+              }
+            ],
+            "verdict": "not_met"
+          }
+        ]
+      },
+      "limits": {
+        "R1": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P1",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        },
+        "R2": {
+          "kind": "rate_bound",
+          "max_rate": 0.1,
+          "monitors": [
+            {
+              "monitor_ref": "P1",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            },
+            {
+              "monitor_ref": "P2",
+              "decision": {
+                "min_samples": 5,
+                "false_alarm_budget": 0.05,
+                "confidence": 0.8
+              }
+            }
+          ]
+        }
+      },
+      "expected_set_digest": "sha256:d90002c4b721525878c8bb7ba869b890f7485bb3e0e2b57002c15254660952d0"
+    }
+  ],
+  "run_ref_cases": {
+    "pattern": "^(?:configuration_run_[0-9a-f]{32}|trial_[0-9a-f]{16})(?![\\s\\S])",
+    "accepted": [
+      "configuration_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "configuration_run_0123456789abcdef0123456789abcdef",
+      "trial_0123456789abcdef"
+    ],
+    "refused": [
+      "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
+      "cfg_vauthz_abc123",
+      "run.v2",
+      "configuration_run_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "configuration_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "configuration_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "trial_AAAAAAAAAAAAAAAA",
+      "trial_aaaaaaaaaaaaaaa",
+      "trial_aaaaaaaaaaaaaaaaa",
+      "configuration_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+      ""
+    ]
+  }
+}

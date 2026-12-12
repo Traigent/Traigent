@@ -1,0 +1,415 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Traigent Agent Specification Read Routes",
+    "version": "1.0.0",
+    "description": "Reads of the head revision's Requirements and Realizations by an authorised caller. Every item is closed (enums, patterned refs, digests, counts and fingerprints); the closed sync and head routes stay in specification_endpoints.json."
+  },
+  "paths": {
+    "/api/v1/projects/{project_id}/agents/{agent_ref}/specification/requirements": {
+      "get": {
+        "summary": "List the Requirements of an Agent",
+        "operationId": "specification.list_requirements",
+        "x-asserted-against-backend": false,
+        "description": "Requires project viewer access and agent READ. Cursor-paginated Requirements of the head revision, each with a Realization summary. limit defaults to 20, maximum 100. Unknown, foreign-tenant, other-project, non-member and feature-disabled callers all receive the same SpecificationNotFound body.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "description": "The project of the path; a project the caller cannot use is the closed 404.",
+            "schema": {
+              "type": "string",
+              "pattern": "^project_(default_[0-9a-f]{16}|personal_[0-9a-f]{32}|[0-9a-f]{32})(?![\\s\\S])",
+              "maxLength": 64,
+              "x-content-class": "opaque_ref"
+            }
+          },
+          {
+            "name": "agent_ref",
+            "in": "path",
+            "required": true,
+            "description": "A portal reads this reference from the agent detail response's `agent_ref`.",
+            "schema": {
+              "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "x-content-class": "number"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "../fleet_observe/fleet_observe_responses_schema.json#/definitions/Cursor"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "./specification_common_schema.json#/definitions/RequirementStatus"
+            }
+          },
+          {
+            "name": "blocks_promotion",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "x-content-class": "closed_enum"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of Requirements.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_requirement_list_response_schema.json"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found: unknown project, project outside the caller's scope, agent, specification, Requirement or Realization all return this one closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationNotFound"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request. Closed envelope; nothing is echoed (an unknown field is refused here).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests: rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationRateLimited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "specification_unavailable. Closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationUnavailable"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/agents/{agent_ref}/specification/realizations": {
+      "get": {
+        "summary": "List the Realizations of an Agent",
+        "operationId": "specification.list_realizations",
+        "x-asserted-against-backend": false,
+        "description": "Requires project viewer access and agent READ. Cursor-paginated Realizations of the head revision. limit defaults to 20, maximum 100. Unknown, foreign-tenant, other-project, non-member and feature-disabled callers all receive the same SpecificationNotFound body.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "description": "The project of the path; a project the caller cannot use is the closed 404.",
+            "schema": {
+              "type": "string",
+              "pattern": "^project_(default_[0-9a-f]{16}|personal_[0-9a-f]{32}|[0-9a-f]{32})(?![\\s\\S])",
+              "maxLength": 64,
+              "x-content-class": "opaque_ref"
+            }
+          },
+          {
+            "name": "agent_ref",
+            "in": "path",
+            "required": true,
+            "description": "A portal reads this reference from the agent detail response's `agent_ref`.",
+            "schema": {
+              "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "x-content-class": "number"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "../fleet_observe/fleet_observe_responses_schema.json#/definitions/Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of Realizations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_realization_list_response_schema.json"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found: unknown project, project outside the caller's scope, agent, specification, Requirement or Realization all return this one closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationNotFound"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request. Closed envelope; nothing is echoed (an unknown field is refused here).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests: rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationRateLimited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "specification_unavailable. Closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationUnavailable"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/agents/{agent_ref}/specification/requirements/{requirement_id}": {
+      "get": {
+        "summary": "Get one Requirement of an Agent",
+        "operationId": "specification.get_requirement",
+        "x-asserted-against-backend": false,
+        "description": "Requires project viewer access and agent READ. One Requirement of the head revision by its server Requirement id (req_ plus 32 hex). Unknown, foreign-tenant, other-project, non-member and feature-disabled callers all receive the same SpecificationNotFound body.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "description": "The project of the path; a project the caller cannot use is the closed 404.",
+            "schema": {
+              "type": "string",
+              "pattern": "^project_(default_[0-9a-f]{16}|personal_[0-9a-f]{32}|[0-9a-f]{32})(?![\\s\\S])",
+              "maxLength": 64,
+              "x-content-class": "opaque_ref"
+            }
+          },
+          {
+            "name": "agent_ref",
+            "in": "path",
+            "required": true,
+            "description": "A portal reads this reference from the agent detail response's `agent_ref`.",
+            "schema": {
+              "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+            }
+          },
+          {
+            "name": "requirement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "./specification_common_schema.json#/definitions/RequirementId"
+            },
+            "description": "The server-issued Requirement id, as returned by the sync response and the Requirement list; not the local ref."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Requirement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_requirement_response_schema.json"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found: unknown project, project outside the caller's scope, agent, specification, Requirement or Realization all return this one closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationNotFound"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request. Closed envelope; nothing is echoed (an unknown field is refused here).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests: rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationRateLimited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "specification_unavailable. Closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationUnavailable"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_get_response_schema.json",
+  "title": "Specification Get Response",
+  "description": "Success envelope of GET specification: head revision number, document digest and versions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "success",
+    "message",
+    "data"
+  ],
+  "properties": {
+    "success": {
+      "const": true,
+      "x-content-class": "closed_enum"
+    },
+    "message": {
+      "const": "Specification retrieved",
+      "x-content-class": "closed_enum"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "specification_revision_id",
+        "revision",
+        "document_digest",
+        "versions"
+      ],
+      "properties": {
+        "specification_revision_id": {
+          "$ref": "./specification_common_schema.json#/definitions/SpecificationRevisionId"
+        },
+        "revision": {
+          "$ref": "./specification_common_schema.json#/definitions/Revision"
+        },
+        "document_digest": {
+          "$ref": "./specification_common_schema.json#/definitions/Digest"
+        },
+        "versions": {
+          "$ref": "./specification_common_schema.json#/definitions/Versions"
+        }
+      }
+    }
+  }
+}

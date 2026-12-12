@@ -90,6 +90,7 @@ _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 # Closed error codes (the only text an error carries besides a structural path).
 E_INVALID = "invalid_requirement"
+E_BAD_REFERENCE = "invalid_reference"
 E_INCOMPLETE = "requirement_incomplete"
 E_BAD_WINDOW = "invalid_window"
 E_BAD_ON_BREACH = "invalid_on_breach"

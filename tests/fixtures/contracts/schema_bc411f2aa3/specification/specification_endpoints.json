@@ -1,0 +1,618 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Traigent Agent Specification Routes",
+    "version": "1.0.0",
+    "description": "Closed projection of an Agent's specification pushed by a local tool: the sync, the read of the head revision, and the Requirement verdicts of one configuration run. No free text crosses these routes."
+  },
+  "paths": {
+    "/api/v1/projects/{project_id}/agents/{agent_ref}/specification": {
+      "put": {
+        "summary": "Push the specification of an Agent",
+        "operationId": "specification.sync",
+        "x-asserted-against-backend": false,
+        "description": "Requires project editor access and agent WRITE; a signed-in person or an SDK API key with that access may push. Read-only closed projection pushed by a local tool; the server stores it and never edits the local specification. Order of checks: (1) the server recomputes the digest from the submitted document with the canonical encoding and never trusts document_digest; a difference is the closed 422 document_digest_mismatch, which echoes nothing. A document that contains a float anywhere (0.0 included, because the Draft-07 integer type accepts it) is refused with 400 invalid_request by the server's digest step, before the digest comparison. (2) The other validation refusals, all checked before any write: 422 duplicate_local_ref is returned when two entries of one kind share a local ref; 422 dangling_local_ref is returned when a local ref resolved within the submitted document (R<n>, Z<n> or P<n>) points at an entry that is not in the document; a Tuned variable ref T<n> is the local tool's own id for a Tuned variable, is not carried in the document and is never checked for presence, so it is never a dangling_local_ref; 422 realization_binding_invalid is returned when a Requirement with at least one promotion monitor has more than one Realization in the document, or when a Realization names (by requirement_ref and requirement_revision) no Requirement with at least one promotion monitor; a Requirement with no promotion monitor needs no Realization and has no promotion verdict; 409 realization_binding_missing is returned when a Requirement with at least one promotion monitor has no Realization in the document (each such Requirement is realized by exactly one Realization, matched by requirement_ref and requirement_revision); 409 content_missing is returned when an entry with content_location hosted names content_fp1 that the service holds no content for; 409 specification_conflict_no_head is returned when base_revision is greater than 0 but the Agent has no stored specification yet; 413 is returned when the request body exceeds the size limit. (3) A recomputed digest equal to the head revision's means 200 and nothing is stored (a retry of a push that already succeeded). (4) Otherwise base_revision must equal the head revision (0 for the first push) and the push stores a new revision (201); the response maps each local ref to a server id. (5) Otherwise 409 specification_conflict, which returns the head revision number and digest only. All checks run before any write; on every refusal no row changes. Unknown, foreign-tenant, other-project, non-member and feature-disabled callers all receive the same SpecificationNotFound body.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "description": "The project of the path; a project the caller cannot use is the closed 404.",
+            "schema": {
+              "type": "string",
+              "pattern": "^project_(default_[0-9a-f]{16}|personal_[0-9a-f]{32}|[0-9a-f]{32})(?![\\s\\S])",
+              "maxLength": 64,
+              "x-content-class": "opaque_ref"
+            }
+          },
+          {
+            "name": "agent_ref",
+            "in": "path",
+            "required": true,
+            "description": "A portal reads this reference from the agent detail response's `agent_ref`.",
+            "schema": {
+              "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Identical to the head revision; nothing stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_sync_response_schema.json"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "New revision stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_sync_response_schema.json"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found: unknown project, project outside the caller's scope, agent, specification, Requirement or Realization all return this one closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationNotFound"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "One of specification_conflict (with head_revision and head_document_digest), realization_binding_missing, content_missing, or specification_conflict_no_head.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/SpecificationConflict"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/RealizationBindingMissing"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/ContentMissing"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/SpecificationConflictNoHead"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "One of document_digest_mismatch, duplicate_local_ref, dangling_local_ref, realization_binding_invalid; each body is closed and echoes nothing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/DocumentDigestMismatch"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/DuplicateLocalRef"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/DanglingLocalRef"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/RealizationBindingInvalid"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request. Closed envelope; nothing is echoed (an unknown field is refused here).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests: rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationRateLimited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "specification_unavailable. Closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationUnavailable"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body is too large. Closed body (the repo closed 413 PayloadTooLarge).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../closed_request_error_schema.json#/definitions/PayloadTooLarge"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./specification_sync_request_schema.json"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Get the head specification revision of an Agent",
+        "operationId": "specification.get",
+        "x-asserted-against-backend": false,
+        "description": "Requires project viewer access and agent READ. Head revision number, document digest and versions. Unknown, foreign-tenant, other-project, non-member and feature-disabled callers all receive the same SpecificationNotFound body.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "description": "The project of the path; a project the caller cannot use is the closed 404.",
+            "schema": {
+              "type": "string",
+              "pattern": "^project_(default_[0-9a-f]{16}|personal_[0-9a-f]{32}|[0-9a-f]{32})(?![\\s\\S])",
+              "maxLength": 64,
+              "x-content-class": "opaque_ref"
+            }
+          },
+          {
+            "name": "agent_ref",
+            "in": "path",
+            "required": true,
+            "description": "A portal reads this reference from the agent detail response's `agent_ref`.",
+            "schema": {
+              "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Head revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_get_response_schema.json"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found: unknown project, project outside the caller's scope, agent, specification, Requirement or Realization all return this one closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationNotFound"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests: rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationRateLimited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "specification_unavailable. Closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationUnavailable"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/agents/{agent_ref}/specification/runs/{configuration_run_ref}/verdicts": {
+      "put": {
+        "summary": "Push the Requirement verdicts of one configuration run",
+        "operationId": "specification.put_verdicts",
+        "x-asserted-against-backend": false,
+        "description": "Requires project editor access and agent WRITE. The existing configuration-run access policy also applies: the caller must be allowed to write the run under the run routes' own rule, which is parent-experiment ownership in a shared tenant plus, for an API key, its experiment scope: a key whose scope is project-wide has run access across the project with no grant; a grant-scoped key needs a grant for the run's experiment with the matching write permission, and a grant-scoped key with zero grants is refused. A caller who passes the project and agent checks but not the run access rule receives the masked 404 and nothing is written. A local tool pushes the complete Requirement verdicts of one configuration run, once. Each monitor entry carries the evidence record its verdict was computed from, and the evidence form follows the Requirement's limit form: count for rate_bound and zero_tolerance, aggregate for aggregate_bound, or missing (only with design_too_small). Two app-wide checks run before any route and answer every caller alike, echoing nothing: the 413 for an oversized body and the 400 for a provider credential in the query string. Inside the route, authorization and scope are resolved first: the masked 404 precedes every body and query check, so any caller the masked 404 covers receives that 404 even with a schema-invalid body that is not oversized; 422 applies only to an authorized caller. For an authorized caller, a body that lacks specification_revision, or carries it in the wrong shape, is refused with 422 verdict_body_invalid; the masked 404 for a specification revision that is not this Agent's applies only to a well-formed revision reference. For an authorized caller, a body that fails the request schema (for example a count above the Count maximum, or missing evidence with the verdict met) is refused before checks (2) to (6) with the closed 422 verdict_body_invalid, which names no field and echoes no value. The request schema accepts a count with k greater than n; the server refuses it with the same 422 verdict_body_invalid. Verdicts are client attestations: the server stores them as sent and does not recompute them at upload. Verification happens later, when a certificate is issued; every read reports verification_status unverified. Representable outcomes: missing means only that no outcome was recorded. Which count outcomes are representable is defined once, in CountEvidence. Order of checks, all before any write: (1) the run exists in this tenant and project, the caller may write it under the run access rule above, and it belongs to the Agent of the path, and the specification revision is this Agent's; otherwise the masked 404 SpecificationNotFound, and nothing is written. (2) Each verdict names a Requirement bound to a Realization in that revision and declaring promotion monitors; otherwise 422 verdict_without_binding (a requirement_revision that differs from the one stored in the specification revision is refused with 422 verdict_without_binding); two entries for the same Requirement in one request are 422 verdict_duplicate_requirement. (3) Every declared promotion monitor appears exactly once and no other; otherwise 422 verdict_monitors_incomplete. (4) Each monitor's evidence form matches the limit form of the Requirement revision (a missing form always matches); the form check also covers complete on count evidence: null for rate_bound, a boolean for zero_tolerance; otherwise 422 verdict_evidence_form_mismatch. (5) The run has no verdict set yet: 201 and the set is stored. (6) The run holds a set with the same set_digest: 200 and nothing changes; with a different set_digest: 409 verdicts_conflict. One set per run; it is never amended. On every refusal no row changes. Unknown, foreign-tenant, other-project, non-member and feature-disabled callers all receive the same SpecificationNotFound body, and so does a project member without the editor role: a member who lacks the editor role receives the masked 404 SpecificationNotFound, the same as a non-member, never 403. The one 403 forbidden is for a signed service token, which cannot make this write: it is answered before the store is reached and nothing is written. set_digest keeps array order, so a retry must resend the same order: the same verdicts in a different order are a different set_digest and get 409 verdicts_conflict. An empty verdicts array is a valid set and it claims the run permanently: the run can never hold another set.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "description": "The project of the path; a project the caller cannot use is the closed 404.",
+            "schema": {
+              "type": "string",
+              "pattern": "^project_(default_[0-9a-f]{16}|personal_[0-9a-f]{32}|[0-9a-f]{32})(?![\\s\\S])",
+              "maxLength": 64,
+              "x-content-class": "opaque_ref"
+            }
+          },
+          {
+            "name": "agent_ref",
+            "in": "path",
+            "required": true,
+            "description": "A portal reads this reference from the agent detail response's `agent_ref`.",
+            "schema": {
+              "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+            }
+          },
+          {
+            "name": "configuration_run_ref",
+            "in": "path",
+            "required": true,
+            "description": "The configuration run the verdicts judge, named by its issued configuration_run_ref only, in one of exactly two shapes: a configuration-run reference (configuration_run_ plus 32 lowercase hex) or a trial reference (trial_ plus 16 lowercase hex). Any other value that is a single URL path segment, including an internal row id or an optimizer-supplied id, gets the same masked 404 as an unknown run, as does a value naming no accessible run, including a run that is not this Agent's in this project and tenant. A value containing `/` (encoded or not) does not reach this route and gets the service's generic 404 instead.",
+            "schema": {
+              "$ref": "./specification_common_schema.json#/definitions/ConfigurationRunRef"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact replay: the run already holds a verdict set with the same set_digest; nothing is stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_verdicts_response_schema.json"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "First write: the verdict set of the run is stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_verdicts_response_schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request. Closed envelope; nothing is echoed. A malformed request: the body is not parseable JSON, the content type is wrong, or the query string carries a provider credential (the last is answered before the route, for every caller alike). A body that parses but fails the request schema, an unknown field included, is the 422 verdict_body_invalid, not this.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden. Closed envelope. Only for a signed service token calling this write (the write is for a signed-in person or an API key with run access under the rule above: project-wide scope, or a grant for the run's experiment with write permission); a project member without the editor role gets the masked 404, never 403.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, one closed body: a run not in this project, or not this agent's; a specification revision not this agent's; an unknown project, project outside the caller's scope, agent or specification. Unknown or unbound Requirements are not masked: they are the 422 verdict_without_binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationNotFound"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "verdicts_conflict: the run already holds a verdict set with a different set_digest (one set per run, never amended).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/VerdictsConflict"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body is too large. Closed body (the repo closed 413 PayloadTooLarge). Answered before the route, for every caller alike.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../closed_request_error_schema.json#/definitions/PayloadTooLarge"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "One of verdict_body_invalid, verdict_without_binding, verdict_duplicate_requirement, verdict_monitors_incomplete, verdict_evidence_form_mismatch; each body is closed and echoes nothing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/VerdictBodyInvalid"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/VerdictDuplicateRequirement"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/VerdictWithoutBinding"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/VerdictMonitorsIncomplete"
+                    },
+                    {
+                      "$ref": "./specification_error_schema.json#/definitions/VerdictEvidenceFormMismatch"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests: rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationRateLimited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "specification_unavailable. Closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationUnavailable"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./specification_verdicts_request_schema.json"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Read the Requirement verdicts of one configuration run",
+        "operationId": "specification.get_verdicts",
+        "x-asserted-against-backend": false,
+        "description": "Requires project viewer access and agent READ. The existing configuration-run access policy also applies: the caller must be allowed to read the run under the run routes' own rule, which is parent-experiment ownership in a shared tenant plus, for an API key, its experiment scope: a key whose scope is project-wide has run access across the project with no grant; a grant-scoped key needs a grant for the run's experiment with the matching read permission, and a grant-scoped key with zero grants is refused. A caller who passes the project and agent checks but not the run access rule receives the masked 404. One app-wide check runs before any route and answers every caller alike, echoing nothing: the 400 for a provider credential in the query string. Inside the route, the masked 404 precedes every query check. Cursor-paginated stored verdicts of the run (limit default 20, maximum 100). A Requirement the submission did not judge is absent: absence is never reported as met, and a stored not_shown is distinct from absence. A run with no stored set, and every value that names no run this caller may access in this project and tenant, receives the same SpecificationNotFound body; so do unknown, foreign-tenant, other-project, non-member and feature-disabled callers. Every item and the set report verification_status unverified: the verdicts are client attestations until a later certificate issuance verifies them.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "description": "The project of the path; a project the caller cannot use is the closed 404.",
+            "schema": {
+              "type": "string",
+              "pattern": "^project_(default_[0-9a-f]{16}|personal_[0-9a-f]{32}|[0-9a-f]{32})(?![\\s\\S])",
+              "maxLength": 64,
+              "x-content-class": "opaque_ref"
+            }
+          },
+          {
+            "name": "agent_ref",
+            "in": "path",
+            "required": true,
+            "description": "A portal reads this reference from the agent detail response's `agent_ref`.",
+            "schema": {
+              "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+            }
+          },
+          {
+            "name": "configuration_run_ref",
+            "in": "path",
+            "required": true,
+            "description": "The configuration run the verdicts judge, named by its issued configuration_run_ref only, in one of exactly two shapes: a configuration-run reference (configuration_run_ plus 32 lowercase hex) or a trial reference (trial_ plus 16 lowercase hex). Any other value that is a single URL path segment, including an internal row id or an optimizer-supplied id, gets the same masked 404 as an unknown run, as does a value naming no accessible run, including a run that is not this Agent's in this project and tenant. A value containing `/` (encoded or not) does not reach this route and gets the service's generic 404 instead.",
+            "schema": {
+              "$ref": "./specification_common_schema.json#/definitions/ConfigurationRunRef"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "x-content-class": "number"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "../fleet_observe/fleet_observe_responses_schema.json#/definitions/Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the stored verdicts of the run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_verdict_page_schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request. Closed envelope; nothing is echoed (an unknown field is refused here; a provider credential in the query string is refused before the route, for every caller alike).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, one closed body: a run not in this project or not this agent's, or no stored verdict set for the run; an unknown project, project outside the caller's scope, agent or specification.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationNotFound"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests: rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationRateLimited"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error. Closed envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../optimization/release_acceptance_schema.json#/definitions/ReleaseRefusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "specification_unavailable. Closed body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./specification_error_schema.json#/definitions/SpecificationUnavailable"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

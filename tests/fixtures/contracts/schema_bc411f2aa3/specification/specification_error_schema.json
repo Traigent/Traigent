@@ -1,0 +1,562 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_error_schema.json",
+  "title": "Specification Error Bodies",
+  "description": "Closed error bodies of the specification routes. Errors never echo client-supplied keys or values.",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "SpecificationConflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code",
+        "details"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Specification conflict",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "specification_conflict",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "specification_conflict"
+          ],
+          "x-content-class": "closed_enum"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "head_revision",
+            "head_document_digest"
+          ],
+          "properties": {
+            "head_revision": {
+              "$ref": "./specification_common_schema.json#/definitions/Revision"
+            },
+            "head_document_digest": {
+              "$ref": "./specification_common_schema.json#/definitions/Digest"
+            }
+          },
+          "description": "Head revision number and document digest only, so the caller can rebase."
+        }
+      },
+      "description": "409: base_revision is not the head revision."
+    },
+    "DocumentDigestMismatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Document digest mismatch",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "document_digest_mismatch",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "document_digest_mismatch"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "422: the claimed document_digest differs from the digest the server recomputed. Closed: no client value is echoed."
+    },
+    "SpecificationNotFound": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Specification not found",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "specification_not_found",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "specification_not_found"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "404: the same body for an unknown, foreign-tenant, other-project, non-member or feature-disabled caller, and for an Agent with no pushed specification."
+    },
+    "DuplicateLocalRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Duplicate local ref",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "duplicate_local_ref",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "duplicate_local_ref"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "422: two Requirements or Realizations of the submitted document share one local ref. Closed: no client value is echoed."
+    },
+    "DanglingLocalRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Dangling local ref",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "dangling_local_ref",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "dangling_local_ref"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "422: a local ref resolved within the submitted document (R<n>, Z<n> or P<n>) points at nothing in the document. A Tuned variable ref T<n> is never checked for presence. Closed: no client value is echoed."
+    },
+    "RealizationBindingInvalid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Realization binding invalid",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "realization_binding_invalid",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "realization_binding_invalid"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "422: the submitted bindings are invalid: a Requirement with promotion monitors has more than one Realization, or a Realization names no Requirement with at least one promotion monitor (matched by requirement_ref and requirement_revision). Closed: no client value is echoed."
+    },
+    "RealizationBindingMissing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Realization binding missing",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "realization_binding_missing",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "realization_binding_missing"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "409: a Requirement with at least one promotion monitor has no Realization in the submitted document. Closed: no client value is echoed."
+    },
+    "ContentMissing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Content missing",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "content_missing",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "content_missing"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "409: an entry with content_location hosted names content_fp1 that the service holds no content for. Closed: no client value is echoed."
+    },
+    "SpecificationRateLimited": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code",
+        "retry_after_seconds"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Rate limit exceeded",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "rate_limited",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "rate_limited"
+          ],
+          "x-content-class": "closed_enum"
+        },
+        "retry_after_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "x-content-class": "number"
+        }
+      },
+      "description": "429: too many requests. Closed: only a fixed code and a bounded retry delay."
+    },
+    "SpecificationUnavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Specification service unavailable",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "specification_unavailable",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "specification_unavailable"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "503: the specification service is temporarily unavailable. Closed: no client value is echoed."
+    },
+    "SpecificationConflictNoHead": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Specification conflict: no head",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "specification_conflict_no_head",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "specification_conflict_no_head"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "409: base_revision is greater than 0 but the Agent has no stored specification, so there is no head. Closed: no details and no client value is echoed."
+    },
+    "VerdictWithoutBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Verdict without binding",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "verdict_without_binding",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "verdict_without_binding"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "422: a verdict names a Requirement that is not bound to a Realization in the specification revision, or that declares no promotion monitor. Closed: no client value is echoed."
+    },
+    "VerdictDuplicateRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Verdict duplicate requirement",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "verdict_duplicate_requirement",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "verdict_duplicate_requirement"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "422: two verdict entries in one request name the same Requirement. Closed: no client value is echoed."
+    },
+    "VerdictMonitorsIncomplete": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Verdict monitors incomplete",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "verdict_monitors_incomplete",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "verdict_monitors_incomplete"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "422: a verdict does not list every declared promotion monitor of its Requirement exactly once, or names a monitor the Requirement does not declare. Closed: no client value is echoed."
+    },
+    "VerdictBodyInvalid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Verdict body invalid",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "verdict_body_invalid",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "verdict_body_invalid"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "422: the verdicts body fails the request schema (for example a count above the Count maximum, or missing evidence with the verdict met); an unknown field is refused with 422, never 400. Closed: no field name and no value is echoed."
+    },
+    "VerdictEvidenceFormMismatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Verdict evidence form mismatch",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "verdict_evidence_form_mismatch",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "verdict_evidence_form_mismatch"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "422: a monitor's evidence form does not follow the Requirement's limit form (count for rate_bound and zero_tolerance, aggregate for aggregate_bound; missing is always allowed with design_too_small). Closed: no client value, and not the limit form, is echoed."
+    },
+    "VerdictsConflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "message",
+        "error",
+        "error_code"
+      ],
+      "properties": {
+        "success": {
+          "const": false,
+          "x-content-class": "closed_enum"
+        },
+        "message": {
+          "const": "Verdicts conflict",
+          "x-content-class": "closed_enum"
+        },
+        "error": {
+          "const": "verdicts_conflict",
+          "x-content-class": "closed_enum"
+        },
+        "error_code": {
+          "enum": [
+            "verdicts_conflict"
+          ],
+          "x-content-class": "closed_enum"
+        }
+      },
+      "description": "409: the configuration run already holds a verdict set with a different set_digest. Closed: no client value is echoed."
+    }
+  }
+}

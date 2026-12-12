@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/specification/specification_realization_list_response_schema.json",
+  "title": "Specification Realization List Response",
+  "description": "Success envelope of GET specification/realizations: one page of Realizations.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "success",
+    "message",
+    "data"
+  ],
+  "properties": {
+    "success": {
+      "const": true,
+      "x-content-class": "closed_enum"
+    },
+    "message": {
+      "const": "Specification retrieved",
+      "x-content-class": "closed_enum"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "page"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "./specification_realization_item_schema.json"
+          }
+        },
+        "page": {
+          "$ref": "../fleet_observe/fleet_observe_responses_schema.json#/definitions/Page"
+        }
+      }
+    }
+  }
+}
