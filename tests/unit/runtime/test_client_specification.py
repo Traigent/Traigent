@@ -16,8 +16,12 @@ from jsonschema import Draft7Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT7
 
-from traigent.runtime.client import RuntimeClient
-from traigent.runtime.model import E_BAD_REFERENCE, RuntimeRequirementError
+from traigent.runtime.client import (
+    KNOWN_CODES,
+    SPECIFICATION_ERROR_CODES,
+    RuntimeClient,
+)
+from traigent.runtime.model import E_BACKEND, E_BAD_REFERENCE, RuntimeRequirementError
 
 ROOT = Path(__file__).resolve().parents[2] / "fixtures/contracts/schema_bc411f2aa3"
 ORIGIN = "https://api.example.test"
@@ -269,3 +273,71 @@ def test_a_non_2xx_answer_is_a_closed_error_without_the_body(
     with pytest.raises(RuntimeRequirementError) as err:
         client.specification_get(AGENT)
     assert BAD_VALUE not in str(err.value)
+
+
+def _schema_error_codes() -> set[str]:
+    doc = json.loads(
+        (ROOT / "specification/specification_error_schema.json").read_text()
+    )
+    return {
+        d["properties"]["error_code"]["enum"][0]
+        for d in doc["definitions"].values()
+        if "error_code" in d.get("properties", {})
+    }
+
+
+def test_error_codes_equal_the_contract_list() -> None:
+    assert SPECIFICATION_ERROR_CODES == _schema_error_codes()
+    assert len(SPECIFICATION_ERROR_CODES) == 17
+    # the shared set is not widened by the specification codes
+    assert "specification_not_found" not in KNOWN_CODES
+    assert "verdict_without_binding" not in KNOWN_CODES
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "specification_not_found",
+        "specification_conflict",
+        "specification_conflict_no_head",
+        "verdict_without_binding",
+        "document_digest_mismatch",
+        "verdict_body_invalid",
+        "revision_conflict",
+    ],
+)
+def test_specification_methods_surface_the_contract_code(
+    client: RuntimeClient, sent: dict[str, Any], code: str
+) -> None:
+    sent["reply"] = (409, {"error_code": code, "detail": BAD_VALUE}, {})
+    with pytest.raises(RuntimeRequirementError) as err:
+        client.specification_get(AGENT)
+    assert err.value.code == code
+    assert BAD_VALUE not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["specification_not_found", "specification_conflict", "verdict_body_invalid"],
+)
+def test_existing_methods_keep_collapsing_specification_codes(
+    client: RuntimeClient, sent: dict[str, Any], code: str
+) -> None:
+    sent["reply"] = (409, {"error_code": code}, {})
+    with pytest.raises(RuntimeRequirementError) as err:
+        client.list_requirements()
+    assert err.value.code == E_BACKEND
+
+
+def test_unknown_code_collapses_to_backend_error(
+    client: RuntimeClient, sent: dict[str, Any]
+) -> None:
+    sent["reply"] = (422, {"error_code": "made_up_code", "detail": BAD_VALUE}, {})
+    for call in (
+        lambda: client.specification_get(AGENT),
+        lambda: client.specification_put_verdicts(AGENT, RUN, {}),
+    ):
+        with pytest.raises(RuntimeRequirementError) as err:
+            call()
+        assert err.value.code == E_BACKEND
+        assert BAD_VALUE not in str(err.value)

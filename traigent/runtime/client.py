@@ -67,6 +67,30 @@ KNOWN_CODES = frozenset(
     }
 )
 
+#: Error codes of the specification routes, as the contract lists them. Only the
+#: specification methods surface these; every other method keeps ``KNOWN_CODES``.
+SPECIFICATION_ERROR_CODES = frozenset(
+    {
+        "content_missing",
+        "dangling_local_ref",
+        "document_digest_mismatch",
+        "duplicate_local_ref",
+        "rate_limited",
+        "realization_binding_invalid",
+        "realization_binding_missing",
+        "specification_conflict",
+        "specification_conflict_no_head",
+        "specification_not_found",
+        "specification_unavailable",
+        "verdict_body_invalid",
+        "verdict_duplicate_requirement",
+        "verdict_evidence_form_mismatch",
+        "verdict_monitors_incomplete",
+        "verdict_without_binding",
+        "verdicts_conflict",
+    }
+)
+
 
 def _validated_origin(raw: str) -> str:
     """Return ``raw`` without a trailing slash, or raise a closed error.
@@ -86,10 +110,16 @@ def _validated_origin(raw: str) -> str:
     return str(raw).rstrip("/")
 
 
-def _closed_code(status: int, body: Any) -> str:
+def _closed_code(
+    status: int, body: Any, extra_codes: frozenset[str] = frozenset()
+) -> str:
     if isinstance(body, dict):
         code = body.get("error_code")
-        if isinstance(code, str) and _CODE_RE.fullmatch(code) and code in KNOWN_CODES:
+        if (
+            isinstance(code, str)
+            and _CODE_RE.fullmatch(code)
+            and (code in KNOWN_CODES or code in extra_codes)
+        ):
             return code
     if status == 401:
         return "authentication_required"
@@ -252,12 +282,21 @@ class RuntimeClient:
         """The backend origin (no path), for routes outside the project prefix."""
         return self._origin
 
-    def _expect(self, status: int, body: Any, ok: tuple[int, ...]) -> Any:
+    def _expect(
+        self,
+        status: int,
+        body: Any,
+        ok: tuple[int, ...],
+        extra_codes: frozenset[str] = frozenset(),
+    ) -> Any:
         if status in ok:
             if not isinstance(body, dict):
                 raise RuntimeRequirementError(E_BACKEND, "response")
             return body
-        raise RuntimeRequirementError(_closed_code(status, body))
+        raise RuntimeRequirementError(_closed_code(status, body, extra_codes))
+
+    def _expect_specification(self, status: int, body: Any, ok: tuple[int, ...]) -> Any:
+        return self._expect(status, body, ok, SPECIFICATION_ERROR_CODES)
 
     # -- routes -----------------------------------------------------------------
     def create_requirement(
@@ -312,12 +351,12 @@ class RuntimeClient:
         status, parsed, _headers = self.send(
             "PUT", self._specification_url(agent_ref), body
         )
-        return status, self._expect(status, parsed, (200, 201))
+        return status, self._expect_specification(status, parsed, (200, 201))
 
     def specification_get(self, agent_ref: str) -> dict[str, Any]:
         """``GET .../specification``: the head revision."""
         status, parsed, _headers = self.send("GET", self._specification_url(agent_ref))
-        body_out: dict[str, Any] = self._expect(status, parsed, (200,))
+        body_out: dict[str, Any] = self._expect_specification(status, parsed, (200,))
         return body_out
 
     def specification_put_verdicts(
@@ -334,7 +373,7 @@ class RuntimeClient:
             agent_ref, f"/runs/{configuration_run_ref}/verdicts"
         )
         status, parsed, _headers = self.send("PUT", url, body)
-        return status, self._expect(status, parsed, (200, 201))
+        return status, self._expect_specification(status, parsed, (200, 201))
 
     def specification_get_verdicts(
         self,
@@ -353,7 +392,7 @@ class RuntimeClient:
         )
         params = _page_params(limit, cursor)
         status, parsed, _headers = self.send("GET", url, params=params)
-        body_out: dict[str, Any] = self._expect(status, parsed, (200,))
+        body_out: dict[str, Any] = self._expect_specification(status, parsed, (200,))
         return body_out
 
     def list_specification_requirements(
@@ -385,7 +424,7 @@ class RuntimeClient:
         url = self._specification_url(agent_ref, "/requirements")
         params = _page_params(limit, cursor, extra)
         code, parsed, _headers = self.send("GET", url, params=params)
-        body_out: dict[str, Any] = self._expect(code, parsed, (200,))
+        body_out: dict[str, Any] = self._expect_specification(code, parsed, (200,))
         return body_out
 
     def list_specification_realizations(
@@ -399,7 +438,7 @@ class RuntimeClient:
         url = self._specification_url(agent_ref, "/realizations")
         params = _page_params(limit, cursor)
         status, parsed, _headers = self.send("GET", url, params=params)
-        body_out: dict[str, Any] = self._expect(status, parsed, (200,))
+        body_out: dict[str, Any] = self._expect_specification(status, parsed, (200,))
         return body_out
 
     def get_specification_requirement(
@@ -413,5 +452,5 @@ class RuntimeClient:
         _require_shape(requirement_id, _REQUIREMENT_ID_RE, "requirement_id")
         url = self._specification_url(agent_ref, f"/requirements/{requirement_id}")
         status, parsed, _headers = self.send("GET", url)
-        body_out: dict[str, Any] = self._expect(status, parsed, (200,))
+        body_out: dict[str, Any] = self._expect_specification(status, parsed, (200,))
         return body_out
