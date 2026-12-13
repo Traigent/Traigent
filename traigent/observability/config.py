@@ -582,6 +582,7 @@ class ObservabilityConfig:
         self.project_id = (
             self.project_id.strip() or None if self.project_id is not None else None
         )
+        self._base_api_path = self.api_path
         self.api_path = scope_api_path(self.api_path, self.project_id)
         _require_positive_up_to(
             "batch_size", self.batch_size, MAX_BATCH_SIZE, integer=True
@@ -630,7 +631,7 @@ class ObservabilityConfig:
                 "A project id is required for observability requests; set "
                 "ObservabilityConfig.project_id or TRAIGENT_PROJECT_ID"
             )
-        return self.api_path
+        return str(scope_api_path(self._base_api_path, self.project_id))
 
     def build_headers(self) -> dict[str, str]:
         headers = {

@@ -37,6 +37,7 @@ class CoreMetricsConfig:
         self.project_id = (
             self.project_id.strip() or None if self.project_id is not None else None
         )
+        self._base_api_path = self.api_path
         self.api_path = scope_api_path(self.api_path, self.project_id)
         if self.request_timeout <= 0:
             raise ValueError("request_timeout must be greater than 0")
@@ -44,6 +45,10 @@ class CoreMetricsConfig:
             raise ValueError(
                 f"request_timeout must be less than or equal to {MAX_TIMEOUT_SECONDS}"
             )
+
+    def current_api_path(self) -> str:
+        """The API path scoped to the CURRENT ``project_id``."""
+        return str(scope_api_path(self._base_api_path, self.project_id))
 
     def build_headers(self) -> dict[str, str]:
         headers = {

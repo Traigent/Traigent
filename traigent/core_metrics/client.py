@@ -414,7 +414,7 @@ class CoreMetricsClient:
     def _build_url(self, path: str) -> str:
         if path.startswith("/api/"):
             return f"{self.config.backend_origin}{path}"
-        return f"{self.config.backend_origin}{self.config.api_path}{path}"
+        return f"{self.config.backend_origin}{self.config.current_api_path()}{path}"
 
     @staticmethod
     def _unwrap_data(payload: dict[str, Any], label: str) -> dict[str, Any]:

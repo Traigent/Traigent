@@ -797,7 +797,7 @@ class EvaluationClient:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        full_path = f"{self.config.measures_api_path}{path}"
+        full_path = f"{self.config.current_measures_api_path()}{path}"
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any],
@@ -816,7 +816,7 @@ class EvaluationClient:
                 "A project id is required for evaluator, score and trace "
                 "requests; set EvaluationConfig.project_id or TRAIGENT_PROJECT_ID"
             )
-        full_path = f"{self.config.api_path}{path}"
+        full_path = f"{self.config.current_api_path()}{path}"
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any],
