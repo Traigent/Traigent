@@ -504,17 +504,12 @@ class TokenManager:
         try:
             # Refresh is a non-idempotent POST with no Idempotency-Key (token
             # rotation): never replay it on an ambiguous failure (#1975).
-            try:
-                attempt_result = await client.execute_with_retry(
-                    single_shot_unkeyed_auth_call(
-                        perform_refresh, passthrough=(RefreshRejectedError,)
-                    ),
-                    operation_name="token_refresh",
-                )
-            except asyncio.CancelledError:
-                # The POST may already have rotated the token server-side.
-                self._invalidate_refresh_state()
-                raise
+            attempt_result = await self._execute_refresh_attempt(
+                client,
+                single_shot_unkeyed_auth_call(
+                    perform_refresh, passthrough=(RefreshRejectedError,)
+                ),
+            )
 
             if isinstance(attempt_result, AuthResult):
                 return attempt_result
@@ -568,6 +563,17 @@ class TokenManager:
                 "keeping it: %s",
                 type(post_exc).__name__,
             )
+
+    async def _execute_refresh_attempt(self, client: Any, attempt: Any) -> Any:
+        """Run one retried refresh attempt; a cancelled POST may have rotated the token."""
+        try:
+            return await client.execute_with_retry(
+                attempt, operation_name="token_refresh"
+            )
+        except asyncio.CancelledError:
+            # The POST may already have rotated the token server-side.
+            self._invalidate_refresh_state()
+            raise
 
     async def _commit_refreshed_jwt(self, token_data: dict[str, Any]) -> AuthResult:
         """Install refreshed JWT credentials and build the success result."""

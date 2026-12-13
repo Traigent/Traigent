@@ -108,7 +108,7 @@ def check_rate_digits(rate: Decimal, field: str) -> None:
     while start < end and digits[start] == 0:
         start += 1
     if end - start > MAX_RATE_SIGNIFICANT_DIGITS:
-        raise TuningError(
+        raise TuningError(  # no-echo-ok: field is a code-owned literal (FailureRate.at_most, RandomAudit.rate, CommittedSampler.rate)
             E_INVALID_TUNING, f"{field}: rate has more than 64 significant digits"
         )
 

@@ -57,7 +57,7 @@ class CoreMetricsClient:
     def get_analytics_summary(self, *, days: int = 30) -> ProjectAnalyticsSummaryDTO:
         payload = self._request_json(
             "GET",
-            self._build_query_path("/analytics/summary", days=days),
+            self._build_query_path(self._project_analytics_path("summary"), days=days),
         )
         return ProjectAnalyticsSummaryDTO.from_dict(
             self._unwrap_data(payload, "analytics summary")
@@ -66,7 +66,7 @@ class CoreMetricsClient:
     def get_pricing_catalog(self) -> ProjectPricingCatalogDTO:
         payload = self._request_json(
             "GET",
-            "/analytics/pricing-catalog",
+            self._project_analytics_path("pricing-catalog"),
         )
         return ProjectPricingCatalogDTO.from_dict(
             self._unwrap_data(payload, "pricing catalog")
@@ -81,7 +81,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/dashboards/optimization-overview",
+                self._project_analytics_path("dashboards/optimization-overview"),
                 days=days,
                 limit=limit,
             ),
@@ -99,7 +99,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/dashboards/evaluator-quality",
+                self._project_analytics_path("dashboards/evaluator-quality"),
                 days=days,
                 limit=limit,
             ),
@@ -117,7 +117,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/dashboards/project-usage",
+                self._project_analytics_path("dashboards/project-usage"),
                 days=days,
                 limit=limit,
             ),
@@ -135,7 +135,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/dashboards/observability-summary",
+                self._project_analytics_path("dashboards/observability-summary"),
                 days=days,
                 limit=limit,
             ),
@@ -308,7 +308,7 @@ class CoreMetricsClient:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self.config.api_path}{path}",
+            self._build_url(path),
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,
@@ -355,7 +355,7 @@ class CoreMetricsClient:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self.config.api_path}{path}",
+            self._build_url(path),
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,
@@ -392,6 +392,20 @@ class CoreMetricsClient:
             raise TraigentConnectionError(
                 f"Failed to connect to core metrics backend at {self.config.backend_origin}"
             ) from exc
+
+    def _project_analytics_path(self, suffix: str) -> str:
+        project_id = self.config.project_id
+        if not project_id:
+            raise ClientError(
+                "A project id is required for project analytics; set "
+                "CoreMetricsConfig.project_id or the project environment variable"
+            )
+        return f"/api/v1/projects/{quote(project_id, safe='')}/analytics/{suffix}"
+
+    def _build_url(self, path: str) -> str:
+        if path.startswith("/api/"):
+            return f"{self.config.backend_origin}{path}"
+        return f"{self.config.backend_origin}{self.config.api_path}{path}"
 
     @staticmethod
     def _unwrap_data(payload: dict[str, Any], label: str) -> dict[str, Any]:

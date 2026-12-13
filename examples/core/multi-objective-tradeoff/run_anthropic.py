@@ -415,7 +415,7 @@ def _dump_example_results(
             # "claude-3-5-haiku-latest",
             "claude-sonnet-4-6",
             "claude-haiku-4-5-20251001",
-            # "claude-opus-4-5-20251101",
+            # "claude-opus-4-8",
         ],
         "temperature": [0.1],
         "max_tokens": [128],

@@ -1931,7 +1931,9 @@ class TraigentCloudClient(BaseTraigentClient):
                 url, json=request_data, headers=headers, **send_options
             ) as response:
                 if crew_declaration_sent and 300 <= response.status < 400:
-                    raise CloudServiceError(_SESSION_CREATE_REDIRECT_REFUSED)
+                    raise CloudServiceError(
+                        _SESSION_CREATE_REDIRECT_REFUSED
+                    )  # no-echo-ok: module constant fixed text
                 if response.status == 201:
                     data = await response.json()
                     if content_less_ctx is not None:

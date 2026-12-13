@@ -138,3 +138,50 @@ def test_safe_foreign_text_fails_closed_on_escaped_at_sign(text: str) -> None:
 
     is_fixed = out == "X: details hidden (possible credentials)"
     assert is_fixed, "escaped @ was not replaced by the fixed message"
+
+
+class TestUserinfoPatternLinearTime:
+    """The userinfo pattern must not backtrack super-linearly (Sonar S8786)."""
+
+    def test_adversarial_long_input_without_at_is_fast(self) -> None:
+        import time
+
+        from traigent.cloud._safe_text import scrub_credentials
+
+        text = "a" * 200_000
+        start = time.perf_counter()
+        assert scrub_credentials(text) == text
+        assert time.perf_counter() - start < 2.0
+
+    def test_adversarial_long_run_ending_in_at_is_fast(self) -> None:
+        import time
+
+        from traigent.cloud._safe_text import scrub_credentials
+
+        start = time.perf_counter()
+        assert scrub_credentials("x:/" * 60_000 + "@h") == "[REDACTED]@h"
+        assert time.perf_counter() - start < 2.0
+
+    def test_matches_equal_the_previous_pattern(self) -> None:
+        import re
+
+        from traigent.cloud._safe_text import _redact_userinfo
+
+        old = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:/*|//)?[^\s@]+@")
+        samples = [
+            "https://user:pw@host/x",  # pragma: allowlist secret
+            "http:/u:p@h",
+            "//u:p@h",
+            "u:p@h and v@w",
+            "a b@c",
+            "@@",
+            "x@@y@",
+            "no creds here",
+            "ftp://a'b\"c/d:e@host",
+            "tab\tuser@h\nline2:p@q",
+            "",
+            "a@b@c",
+            "u:p@h @x",
+        ]
+        for text in samples:
+            assert _redact_userinfo(text) == old.sub("[REDACTED]@", text), text

@@ -2451,7 +2451,9 @@ class BackendIntegratedClient:
             except Exception:  # noqa: BLE001 - not the closed envelope
                 body = None
         if is_project_context_required(response.status_code, body):
-            raise CloudServiceError(PROJECT_CONTEXT_REQUIRED_MESSAGE)
+            raise CloudServiceError(
+                PROJECT_CONTEXT_REQUIRED_MESSAGE
+            )  # no-echo-ok: module constant fixed text
 
     def _build_best_config_url(self, config_id: str | None = None) -> str | None:
         """Return a sanitized best-config URL for the configured backend API."""

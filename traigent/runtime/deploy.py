@@ -278,7 +278,7 @@ class DeployController:
             except ProjectContextRequiredError as exc:
                 if attempts == 1:
                     raise  # nothing was sent that could have committed
-                raise DeployHold(
+                raise DeployHold(  # no-echo-ok: exc.code is a closed error-code enum; guidance is a module constant
                     exc.code,
                     ambiguous=True,
                     guidance=PROJECT_CONTEXT_REQUIRED_MESSAGE,
@@ -319,7 +319,7 @@ class DeployController:
             except ReactiveError as exc:
                 if isinstance(exc, ProjectContextRequiredError):
                     # The publish may have committed: the outcome is unresolved.
-                    raise DeployHold(
+                    raise DeployHold(  # no-echo-ok: exc.code is a closed error-code enum; guidance is a module constant
                         exc.code,
                         ambiguous=True,
                         guidance=PROJECT_CONTEXT_REQUIRED_MESSAGE,

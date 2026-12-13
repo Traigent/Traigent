@@ -25,7 +25,7 @@ jobs:
     # repos. Skip cleanly when the repo is private.
     if: ${{ github.event.repository.private == false }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30  # Job-level timeout
+    timeout-minutes: 45  # Job-level timeout
     # Surface SONAR_TOKEN at job scope so the scan step can detect when it is
     # unavailable. Dependabot-triggered runs and PRs from forks do NOT receive
     # repository Actions secrets, so the token is empty there and the upstream
@@ -97,7 +97,11 @@ jobs:
           if [ "$pytest_rc" -ne 0 ]; then
             echo "::error title=Coverage run was not clean::pytest exited ${pytest_rc}. The coverage.xml uploaded below is PARTIAL, so SonarCloud's new-code coverage is a lower bound on this commit, not a measurement of it. Fix the failures before reading the Quality Gate as a statement about the PR."
           fi
-        timeout-minutes: 10  # Step-level timeout for tests
+        # 36,052 unit tests on ubuntu-latest's 2 xdist workers need about 18 minutes
+        # (main run 48405088085, 2026-12-09: collection 2.3 min, 54% done when the
+        # old 10-minute limit hit). 25 leaves headroom under the 30-minute per-step
+        # cap. This lane only produces coverage and gates nothing (pr-gate.yml does).
+        timeout-minutes: 25
         env:
           TRAIGENT_MOCK_LLM: "true"
           TRAIGENT_OFFLINE_MODE: "true"

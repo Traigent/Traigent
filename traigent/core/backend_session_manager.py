@@ -1917,7 +1917,7 @@ class BackendSessionManager:
             ):
                 # Privacy mode withholds the declaration like content-less and
                 # optimization_only: dropped before any body is built, one keyless line.
-                logger.info(NOT_SENT_MESSAGE)
+                logger.info(NOT_SENT_MESSAGE)  # no-echo-ok: module constant fixed text
                 crew_declaration = None
             # Only when declared: a client without the kwarg is never handed it.
             crew_kwargs = (
@@ -1957,7 +1957,9 @@ class BackendSessionManager:
                 crew_binding = result.crew_binding
                 if crew_binding is not None and crew_binding.status == "conflict":
                     # Once per session; a fixed text that never repeats the keys.
-                    logger.warning(CONFLICT_WARNING)
+                    logger.warning(
+                        CONFLICT_WARNING
+                    )  # no-echo-ok: module constant fixed text
             session_id = self.handle_session_creation_result(
                 result,
                 governed_session=bool(promotion_policy or tvl_governance),

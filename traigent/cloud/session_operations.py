@@ -608,9 +608,7 @@ def _offline_session_creation_result(
     optimization_goal: str,
     metadata: dict[str, Any] | None,
 ) -> SessionCreationResult:
-    logger.debug(
-        "Offline mode enabled — skipping backend session creation for %s", function_name
-    )
+    logger.debug("Offline mode enabled — skipping backend session creation")
     fallback_id = self._create_local_fallback_session(
         function_name, search_space, optimization_goal, metadata
     )

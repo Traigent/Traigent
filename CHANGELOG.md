@@ -6,6 +6,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `CoreMetricsClient` analytics summary, pricing catalog and the four dashboard calls now use `/api/v1/projects/{project_id}/analytics/...` (previously `/api/v1beta/analytics/...` or `/api/v1beta/projects/{project_id}/analytics/...`). They need a project id (`CoreMetricsConfig.project_id` or the project environment variable) and raise `ClientError` without one.
+
+## [0.35.0] - 2026-12-08
+
+### Summary of changes since 0.34.3
+
+186 non-merge commits since v0.34.3: 5 feat, 87 fix, 94 other (test, docs, ci, revert, refactor, chore, style).
+
+- feat: crew and role declaration from code (`optimize(crew=, role=)`); best-config and deploy calls always send the explicit project; local execution of RandomAudit committed sampling; end-of-run usage-analytics send removed; TVL loads requirements, monitors, responses, composites, realizations and extended evaluation_set.
+- fix: credentials scrubbed from cloud-client errors and logs; telemetry opt-out and offline mode honoured at send time; stricter TVL validation and p-value checks; plan and dataset input validation; sampling-rate bounds; security bumps (litellm 1.112.2, grpcio, sqlalchemy 2.0.59, filelock 4.3.3, fastapi, mlflow).
+- other: new no-new-echo CI check; docs for telemetry, offline mode, cost and budget behaviour; egress audit and canary test hardening; PyPI keywords and README Integrations list.
+
 ### Added
 
 - `RuntimeClient` methods for the specification operations: `specification_sync`, `specification_get`, `specification_put_verdicts`, `specification_get_verdicts`, `list_specification_requirements`, `list_specification_realizations` and `get_specification_requirement`. Agent, run and requirement references and paging values are checked against their issued shape before any request; a bad value raises `invalid_reference` naming only the argument, never the value. The existing `list_requirements` (production requirements) is unchanged.
@@ -35,6 +47,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Known issues
 
 - With litellm 1.111.0, importing `litellm` before `traigent` on a host without network access can make the process exit non-zero. It can exit with status 134 (observed intermittently; in one run of 10 fresh processes, 10 of 10 did). To reproduce, with the two LiteLLM variables unset, start a fresh Python process for each of 10 iterations of `import litellm` in a `python:3.12` container started with `--network none`, with litellm 1.111.0 installed from a local wheel directory (`pip install --no-index --find-links /wh litellm==1.111.0`), and check each exit status. In the same setup, importing `traigent` first with default settings, and setting `LITELLM_LOCAL_MODEL_COST_MAP=True` and `LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS=True` before the first `litellm` import, each gave 0 aborts in 10 runs. litellm accepts only `true` (any case) for these two variables, so `1` or `yes` do not count, and importing `traigent` first does not replace such a value.
+
+## [0.34.3] - 2026-11-28
+
+### Changed
+
+- Package metadata only: PyPI keywords, project Homepage URL and a README Integrations section. No code changes.
 
 ## [0.34.2] - 2026-11-24
 
