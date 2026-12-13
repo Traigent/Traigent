@@ -95,6 +95,7 @@ integrations = [
     "langchain-text-splitters>=1.1.2",  # Document chunking for RAG; CVE-2025-6985 (XXE) + CVE-2026-41481 (SSRF) fix
     "langchain-google-genai>=2.1.4",  # Google Gemini support via LangChain
     "langgraph-sdk>=0.4.16,<0.5",  # langchain -> langgraph admits 0.4.2/0.4.3 (vulnerable); 0.4.16 drops orjson for meteorjson (PYSEC-2026-4403/4405/4406, no fixed orjson); the [tool.uv] constraint only binds uv, not pip consumers
+    "langsmith>=0.16.12",  # PYSEC-2026-4403/4405/4406: older langsmith needs orjson (no fixed release); 0.16.12 uses meteorjson; pip ignores the [tool.uv] constraint
     "openai>=2.0.0",
     "anthropic>=0.18.0",
     "groq>=0.9.0",  # Groq cloud inference
