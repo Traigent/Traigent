@@ -16,6 +16,7 @@ def _config(**overrides) -> ObservabilityConfig:
     return ObservabilityConfig(
         backend_origin="http://localhost:5000",
         api_key="test-key",  # pragma: allowlist secret
+        project_id="proj_1",
         enable_atexit_flush=False,
         offline_mode=False,
         **overrides,

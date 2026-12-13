@@ -299,7 +299,7 @@ def test_production_requirement_loop_against_real_backend(
         sent = 0
         for offset in range(0, len(rows), 100):
             response = requests.post(
-                f"{url}/api/v1beta/observability/ingest",
+                f"{url}/api/v1beta/projects/{project}/observability/ingest",
                 json={"traces": rows[offset : offset + 100]},
                 headers={"X-API-Key": api_key},
                 timeout=60,

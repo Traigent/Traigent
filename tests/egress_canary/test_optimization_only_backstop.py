@@ -640,3 +640,9 @@ def test_backstop_covers_a_lazy_credential_the_site_guard_cannot_see() -> None:
         with pytest.raises(oo.OptimizationOnlyRefusal):
             asyncio.run(go())
     assert cap.requests == []
+
+
+@pytest.fixture(autouse=True)
+def _project_scoped_requests(monkeypatch):
+    """Evaluator, score and trace requests need a configured project id."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_1")

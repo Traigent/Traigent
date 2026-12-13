@@ -779,6 +779,13 @@ class EvaluationClient:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if path.startswith(("/evaluators", "/scores", "/observability")) and not (
+            self.config.project_id
+        ):
+            raise ClientError(
+                "A project id is required for evaluator, score and trace "
+                "requests; set EvaluationConfig.project_id or TRAIGENT_PROJECT_ID"
+            )
         full_path = f"{self.config.api_path}{path}"
         if self._request_sender_override is not None:
             return cast(

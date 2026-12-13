@@ -198,3 +198,9 @@ def test_langfuse_legacy_trace_id_is_encoded(monkeypatch):
     client._get_auth_header = lambda: {}  # type: ignore[method-assign]
     assert client._get_trace_http_legacy("a/b?c#d") is None
     assert calls == ["http://langfuse.invalid/api/public/traces/a%2Fb%3Fc%23d"]
+
+
+@pytest.fixture(autouse=True)
+def _project_scoped_requests(monkeypatch):
+    """Evaluator, score and trace requests need a configured project id."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_1")

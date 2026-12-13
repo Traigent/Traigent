@@ -3946,7 +3946,7 @@ class ObservabilityClient:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self.config.api_path}{path}",
+            f"{self.config.backend_origin}{self.config.project_api_path()}{path}",
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,

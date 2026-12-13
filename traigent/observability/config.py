@@ -16,6 +16,7 @@ from traigent.config.project import read_optional_project_env, scope_api_path
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 from traigent.identity.workload import resolve_environment
 from traigent.utils.env_config import is_backend_offline, is_truthy
+from traigent.utils.exceptions import ClientError
 from traigent.utils.numeric_checks import require_finite_number
 
 MAX_BATCH_SIZE = 10_000
@@ -620,7 +621,16 @@ class ObservabilityConfig:
 
     @property
     def ingest_url(self) -> str:
-        return f"{self.backend_origin}{self.api_path}/ingest"
+        return f"{self.backend_origin}{self.project_api_path()}/ingest"
+
+    def project_api_path(self) -> str:
+        """The project-scoped observability path; a project id is required."""
+        if not self.project_id:
+            raise ClientError(
+                "A project id is required for observability requests; set "
+                "ObservabilityConfig.project_id or TRAIGENT_PROJECT_ID"
+            )
+        return self.api_path
 
     def build_headers(self) -> dict[str, str]:
         headers = {

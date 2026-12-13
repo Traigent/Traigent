@@ -3958,6 +3958,7 @@ def test_observability_client_logs_ingest_warnings(monkeypatch, caplog):
     client = ObservabilityClient(
         ObservabilityConfig(
             backend_origin="http://localhost:5000",
+            project_id="proj_1",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=10,
             max_buffer_age=0.1,
@@ -4017,6 +4018,7 @@ def test_observability_client_closes_http_errors(
     client = ObservabilityClient(
         ObservabilityConfig(
             backend_origin="http://localhost:5000",
+            project_id="proj_1",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=10,
             max_buffer_age=0.1,
@@ -4051,6 +4053,7 @@ def test_observability_ingest_http_error_attaches_retry_after(monkeypatch):
     client = ObservabilityClient(
         ObservabilityConfig(
             backend_origin="http://localhost:5000",
+            project_id="proj_1",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=10,
             max_buffer_age=0.1,
@@ -6807,3 +6810,13 @@ class TestLegacyPrivacyModeEnvParity:
         assert resolve_client_content_mode("record") == ("metadata", True)
         monkeypatch.setenv("TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT", "true")
         assert resolve_client_content_mode("record") == ("record", True)
+
+
+def test_observability_ingest_requires_project_id(monkeypatch):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    config = ObservabilityConfig(
+        backend_origin="http://localhost:5000",
+        api_key="test-key",  # pragma: allowlist secret
+    )
+    with pytest.raises(ClientError, match="project id is required"):
+        _ = config.ingest_url

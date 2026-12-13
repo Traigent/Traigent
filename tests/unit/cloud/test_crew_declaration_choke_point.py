@@ -175,3 +175,9 @@ async def test_mcp_create_experiment_drops_raw_crew_declaration(monkeypatch, val
     assert captured
     assert CANARY not in json.dumps(captured[0], default=str)
     assert "crew_declaration" not in captured[0]["metadata"]
+
+
+@pytest.fixture(autouse=True)
+def _project_scoped_requests(monkeypatch):
+    """Evaluator, score and trace requests need a configured project id."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_1")

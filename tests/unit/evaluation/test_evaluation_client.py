@@ -20,7 +20,11 @@ from traigent.evaluation import (
     ScoreRecordDTO,
     TypedMeasureDTO,
 )
-from traigent.utils.exceptions import AuthenticationError, TraigentConnectionError
+from traigent.utils.exceptions import (
+    AuthenticationError,
+    ClientError,
+    TraigentConnectionError,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +34,7 @@ def _online_backend(jwt_development_mode, monkeypatch):
     mocked, so no real egress occurs; depends on jwt_development_mode so this
     override runs after it."""
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_1")
 
 
 def test_evaluation_client_lists_and_mutates_evaluators():
@@ -37,7 +42,9 @@ def test_evaluation_client_lists_and_mutates_evaluators():
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if method == "GET" and path.startswith("/api/v1beta/evaluators?"):
+        if method == "GET" and path.startswith(
+            "/api/v1beta/projects/proj_1/evaluators?"
+        ):
             return {
                 "data": {
                     "items": [
@@ -167,16 +174,20 @@ def test_evaluation_client_lists_and_mutates_evaluators():
 
     assert calls[0] == (
         "GET",
-        "/api/v1beta/evaluators?page=1&per_page=20&search=Trace&target_type=observability_trace",
+        "/api/v1beta/projects/proj_1/evaluators?page=1&per_page=20&search=Trace&target_type=observability_trace",
         None,
     )
     assert calls[1][0] == "POST"
-    assert calls[1][1] == "/api/v1beta/evaluators"
+    assert calls[1][1] == "/api/v1beta/projects/proj_1/evaluators"
     assert calls[1][2]["judge_config"]["parameters"]["model_id"] == "gpt-4.1-mini"
-    assert calls[2] == ("GET", "/api/v1beta/evaluators/evaluator_1", None)
+    assert calls[2] == (
+        "GET",
+        "/api/v1beta/projects/proj_1/evaluators/evaluator_1",
+        None,
+    )
     assert calls[3] == (
         "PATCH",
-        "/api/v1beta/evaluators/evaluator_1",
+        "/api/v1beta/projects/proj_1/evaluators/evaluator_1",
         {"description": "Updated judge", "sampling_rate": 0.5, "is_active": False},
     )
     assert listed.items[0].target_type == EvaluationTargetType.OBSERVABILITY_TRACE
@@ -191,7 +202,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if path == "/api/v1beta/evaluators/evaluator_1/execute":
+        if path == "/api/v1beta/projects/proj_1/evaluators/evaluator_1/execute":
             return {
                 "data": {
                     "id": "evalrun_1",
@@ -213,7 +224,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
                     "updated_at": "2026-03-10T12:00:00+00:00",
                 }
             }
-        if path == "/api/v1beta/evaluator-runs/evalrun_1":
+        if path == "/api/v1beta/projects/proj_1/evaluator-runs/evalrun_1":
             status = next(run_statuses)
             return {
                 "data": {
@@ -241,7 +252,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
                     "updated_at": "2026-03-10T12:01:00+00:00",
                 }
             }
-        if path.startswith("/api/v1beta/scores?"):
+        if path.startswith("/api/v1beta/projects/proj_1/scores?"):
             return {
                 "data": {
                     "items": [
@@ -350,7 +361,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
     assert listed_scores.items[0].categories == ["pass", "needs_review", "fail"]
     assert calls[0] == (
         "POST",
-        "/api/v1beta/evaluators/evaluator_1/execute",
+        "/api/v1beta/projects/proj_1/evaluators/evaluator_1/execute",
         {"target_type": "observability_trace", "target_id": "trace_1"},
     )
 
@@ -390,8 +401,8 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
         },
     )
 
-    assert measure_calls[0][1] == "/api/v1beta/measures"
-    assert measure_calls[1][1] == "/api/v1beta/measures/measure_quality"
+    assert measure_calls[0][1] == "/api/v1beta/projects/proj_1/measures"
+    assert measure_calls[1][1] == "/api/v1beta/projects/proj_1/measures/measure_quality"
     assert created_measure.value_type == "categorical"
     assert updated_measure.value_type == "boolean"
 
@@ -425,7 +436,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if path == "/api/v1beta/evaluators/evaluator_1/backfill":
+        if path == "/api/v1beta/projects/proj_1/evaluators/evaluator_1/backfill":
             return {
                 "data": {
                     "evaluator_id": "evaluator_1",
@@ -456,7 +467,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     ],
                 }
             }
-        if path == "/api/v1beta/evaluator-runs/evalrun_1/retry":
+        if path == "/api/v1beta/projects/proj_1/evaluator-runs/evalrun_1/retry":
             return {
                 "data": {
                     "id": "evalrun_retry_1",
@@ -478,7 +489,9 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     "updated_at": "2026-03-10T12:05:00+00:00",
                 }
             }
-        if method == "GET" and path.startswith("/api/v1beta/annotation-queues?"):
+        if method == "GET" and path.startswith(
+            "/api/v1beta/projects/proj_1/annotation-queues?"
+        ):
             return {
                 "data": {
                     "items": [
@@ -512,7 +525,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     },
                 }
             }
-        if path == "/api/v1beta/annotation-queues":
+        if path == "/api/v1beta/projects/proj_1/annotation-queues":
             return {
                 "data": {
                     "id": "queue_1",
@@ -535,7 +548,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                 }
             }
         if method == "GET" and path.startswith(
-            "/api/v1beta/annotation-queues/queue_1/items?"
+            "/api/v1beta/projects/proj_1/annotation-queues/queue_1/items?"
         ):
             return {
                 "data": {
@@ -563,7 +576,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     },
                 }
             }
-        if path == "/api/v1beta/annotation-queues/queue_1/items":
+        if path == "/api/v1beta/projects/proj_1/annotation-queues/queue_1/items":
             return {
                 "data": {
                     "queue_id": "queue_1",
@@ -584,7 +597,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     ],
                 }
             }
-        if path == "/api/v1beta/annotation-queues/queue_1/next":
+        if path == "/api/v1beta/projects/proj_1/annotation-queues/queue_1/next":
             return {
                 "data": {
                     "id": "queueitem_1",
@@ -599,7 +612,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     "updated_at": "2026-03-10T12:02:00+00:00",
                 }
             }
-        if path == "/api/v1beta/annotation-queues/items/queueitem_1":
+        if path == "/api/v1beta/projects/proj_1/annotation-queues/items/queueitem_1":
             return {
                 "data": {
                     "id": "queueitem_1",
@@ -614,7 +627,10 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     "updated_at": "2026-03-10T12:03:00+00:00",
                 }
             }
-        if path == "/api/v1beta/annotation-queues/items/queueitem_1/complete":
+        if (
+            path
+            == "/api/v1beta/projects/proj_1/annotation-queues/items/queueitem_1/complete"
+        ):
             return {
                 "data": {
                     "queue_id": "queue_1",
@@ -702,7 +718,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
 
     assert calls[0] == (
         "POST",
-        "/api/v1beta/evaluators/evaluator_1/backfill",
+        "/api/v1beta/projects/proj_1/evaluators/evaluator_1/backfill",
         {
             "filters": {"search": "trace"},
             "limit": 25,
@@ -710,7 +726,11 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
             "target_type": "observability_trace",
         },
     )
-    assert calls[1] == ("POST", "/api/v1beta/evaluator-runs/evalrun_1/retry", {})
+    assert calls[1] == (
+        "POST",
+        "/api/v1beta/projects/proj_1/evaluator-runs/evalrun_1/retry",
+        {},
+    )
 
 
 def test_evaluation_client_trace_to_dataset_example_helpers():
@@ -776,7 +796,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
 
     assert calls[0] == (
         "POST",
-        "/api/v1beta/observability/traces/trace_001/evaluation-dataset-example-candidate",
+        "/api/v1beta/projects/proj_1/observability/traces/trace_001/evaluation-dataset-example-candidate",
         {
             "evaluation_dataset_id": "eval_dataset_001",
             "input_text": "What is the release gate?",
@@ -785,7 +805,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
     )
     assert calls[1] == (
         "POST",
-        "/api/v1beta/evaluation-datasets/eval_dataset_001/examples/from-trace",
+        "/api/v1beta/projects/proj_1/evaluation-datasets/eval_dataset_001/examples/from-trace",
         {
             "source_trace_id": "trace_001",
             "input_text": "What is the release gate?",
@@ -1416,3 +1436,13 @@ def test_target_filters_accept_exact_boundaries_on_create():
     calls: list = []
     _create_with_filters(at_limits, calls)
     assert calls[0][2]["target_filters"] == at_limits
+
+
+def test_evaluation_client_requires_project_for_evaluator_routes(monkeypatch):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id=None),
+        request_sender=lambda *_a: {"data": {}},
+    )
+    with pytest.raises(ClientError, match="project id is required"):
+        client.list_evaluators()

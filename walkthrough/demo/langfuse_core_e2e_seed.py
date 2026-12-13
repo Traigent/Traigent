@@ -165,6 +165,17 @@ def phase_env(args: argparse.Namespace) -> dict[str, str]:
     return env
 
 
+def project_api_base(args: argparse.Namespace) -> str:
+    """Project-scoped beta API base for observability and score fixtures."""
+    project_id = (getattr(args, "project_id", None) or "").strip()
+    if project_id in {"", ".", ".."}:
+        raise SystemExit(
+            "A project id is required for observability fixtures: pass --project-id "
+            "or set TRAIGENT_PROJECT_ID"
+        )
+    return f"/api/v1beta/projects/{quote(project_id, safe='')}"
+
+
 def prompts_api_path(args: argparse.Namespace) -> str:
     """Project-scoped prompts route; the project id travels in the path only."""
     project_id = (getattr(args, "project_id", None) or "").strip()
@@ -557,7 +568,7 @@ def add_feedback_roundtrip(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        f"{project_api_base(args)}/observability/ingest",
         {
             "traces": [
                 {
@@ -577,7 +588,7 @@ def add_feedback_roundtrip(
     scores_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/scores",
+        f"{project_api_base(args)}/scores",
         {
             "trace_id": trace_id,
             "name": "helpfulness",
@@ -590,7 +601,7 @@ def add_feedback_roundtrip(
     listed_scores = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/scores?trace_id={trace_id}",
+        f"{project_api_base(args)}/scores?trace_id={trace_id}",
     )
 
     write_json(output_dir / "observability-ingest.json", ingest_payload)
@@ -697,7 +708,7 @@ def seed_observability_fixture(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        f"{project_api_base(args)}/observability/ingest",
         {
             "traces": [
                 {
@@ -763,17 +774,17 @@ def seed_observability_fixture(
     trace_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/traces/{quote(trace_id, safe='')}",
+        f"{project_api_base(args)}/observability/traces/{quote(trace_id, safe='')}",
     )
     session_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/sessions/{quote(session_id, safe='')}",
+        f"{project_api_base(args)}/observability/sessions/{quote(session_id, safe='')}",
     )
     user_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/users/{quote(user_id, safe='')}",
+        f"{project_api_base(args)}/observability/users/{quote(user_id, safe='')}",
     )
 
     write_json(output_dir / "observability-fixture-ingest.json", ingest_payload)
@@ -808,7 +819,7 @@ def seed_tool_calling_multistep_trace_fixture(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        f"{project_api_base(args)}/observability/ingest",
         {
             "traces": [
                 {
@@ -968,22 +979,22 @@ def seed_tool_calling_multistep_trace_fixture(
     trace_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/traces/{quote(trace_id, safe='')}",
+        f"{project_api_base(args)}/observability/traces/{quote(trace_id, safe='')}",
     )
     observations_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/traces/{quote(trace_id, safe='')}/observations",
+        f"{project_api_base(args)}/observability/traces/{quote(trace_id, safe='')}/observations",
     )
     session_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/sessions/{quote(session_id, safe='')}",
+        f"{project_api_base(args)}/observability/sessions/{quote(session_id, safe='')}",
     )
     user_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/users/{quote(user_id, safe='')}",
+        f"{project_api_base(args)}/observability/users/{quote(user_id, safe='')}",
     )
 
     write_json(output_dir / "tool-calling-multistep-ingest.json", ingest_payload)
@@ -1540,7 +1551,7 @@ def main() -> int:
             observations_payload = api_get_json(
                 args.backend_url,
                 api_key,
-                f"/api/v1beta/observability/traces/{quote(trace_for_prompt, safe='')}/observations",
+                f"{project_api_base(args)}/observability/traces/{quote(trace_for_prompt, safe='')}/observations",
             )
             write_json(
                 output_path.parent / "trace-to-prompt-observations.json",
@@ -1581,9 +1592,9 @@ def main() -> int:
         )
         backend_urls.update(
             {
-                "trace": f"{args.backend_url.rstrip('/')}/api/v1beta/observability/traces/{quote(trace_id, safe='')}",
-                "session": f"{args.backend_url.rstrip('/')}/api/v1beta/observability/sessions/{quote(session_id, safe='')}",
-                "user": f"{args.backend_url.rstrip('/')}/api/v1beta/observability/users/{quote(user_id, safe='')}",
+                "trace": f"{args.backend_url.rstrip('/')}{project_api_base(args)}/observability/traces/{quote(trace_id, safe='')}",
+                "session": f"{args.backend_url.rstrip('/')}{project_api_base(args)}/observability/sessions/{quote(session_id, safe='')}",
+                "user": f"{args.backend_url.rstrip('/')}{project_api_base(args)}/observability/users/{quote(user_id, safe='')}",
             }
         )
         tag_values = sorted(
@@ -1620,7 +1631,7 @@ def main() -> int:
                 f"{args.frontend_url.rstrip('/')}/observability/traces/{quote(compare_trace_ids[-1], safe='')}"
             )
             backend_urls["prompt_trace"] = (
-                f"{args.backend_url.rstrip('/')}/api/v1beta/observability/traces/{quote(compare_trace_ids[-1], safe='')}"
+                f"{args.backend_url.rstrip('/')}{project_api_base(args)}/observability/traces/{quote(compare_trace_ids[-1], safe='')}"
             )
 
     user_ids = {"guided-demo-user"}

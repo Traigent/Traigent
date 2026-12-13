@@ -528,3 +528,9 @@ def test_schema_defined_bodyless_gets_pass(path: str) -> None:
 def test_other_gets_and_get_bodies_are_refused(path: str, body: Any) -> None:
     with pytest.raises(oo.OptimizationOnlyRefusal):
         _enforce("GET", API + path, body)
+
+
+@pytest.fixture(autouse=True)
+def _project_scoped_requests(monkeypatch):
+    """Evaluator, score and trace requests need a configured project id."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_1")

@@ -20,6 +20,7 @@ def _online_backend(jwt_development_mode, monkeypatch):
     mocked, so no real egress occurs; depends on jwt_development_mode so this
     override runs after it."""
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project_alpha")
 
 
 def test_core_metrics_client_reads_overview_and_trend() -> None:
@@ -817,7 +818,7 @@ def test_core_metrics_client_maps_auth_and_network_errors(
 
         def _raise_auth(*args, **kwargs):
             raise error.HTTPError(
-                url="https://backend.example/api/v1beta/core-metrics/overview",
+                url="https://backend.example/api/v1beta/projects/project_alpha/core-metrics/overview",
                 code=403,
                 msg="forbidden",
                 hdrs=None,
@@ -938,3 +939,15 @@ def test_core_metrics_project_analytics_requires_project_id() -> None:
     with pytest.raises(ClientError, match="project id is required"):
         client.get_analytics_summary()
     assert calls == []
+
+
+def test_core_metrics_overview_and_trend_require_project_id(monkeypatch) -> None:
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id=None),
+        request_sender=lambda *_a, **_k: {"data": {}},
+    )
+    with pytest.raises(ClientError, match="project id is required"):
+        client.get_core_metrics_overview()
+    with pytest.raises(ClientError, match="project id is required"):
+        client.get_experiment_trend("exp_1")

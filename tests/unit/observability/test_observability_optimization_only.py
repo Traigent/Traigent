@@ -32,6 +32,7 @@ def _client() -> ObservabilityClient:
         ObservabilityConfig(
             backend_origin="https://auth.example.com",
             api_key="test-key",  # pragma: allowlist secret
+            project_id="proj_1",
             batch_size=1,
             max_buffer_age=5.0,
             max_queue_size=10,

@@ -652,3 +652,9 @@ class TestProjectClientIter:
         resp = client.list_projects()
         assert hasattr(resp, "pagination")
         assert resp.pagination.has_next is True
+
+
+@pytest.fixture(autouse=True)
+def _project_scoped_requests(monkeypatch):
+    """Evaluator, score and trace requests need a configured project id."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_1")

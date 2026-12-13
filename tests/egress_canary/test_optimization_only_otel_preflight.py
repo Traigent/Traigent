@@ -1528,3 +1528,9 @@ def test_export_exception_text_is_never_logged(
     assert result == SpanExportResult.FAILURE
     assert "RuntimeError" in caplog.text
     _assert_no_cred_logged(caplog)
+
+
+@pytest.fixture(autouse=True)
+def _project_scoped_requests(monkeypatch):
+    """Evaluator, score and trace requests need a configured project id."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_1")
