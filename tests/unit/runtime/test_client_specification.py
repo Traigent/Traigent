@@ -341,3 +341,195 @@ def test_unknown_code_collapses_to_backend_error(
             call()
         assert err.value.code == E_BACKEND
         assert BAD_VALUE not in str(err.value)
+
+
+# -- added: status pairs, release-style codes, cursor shape, request-body field kinds --------
+
+
+def _sync_reply() -> dict[str, Any]:
+    return {
+        "success": True,
+        "message": "Specification stored",
+        "data": {
+            "specification_revision_id": REVISION_ID,
+            "revision": 1,
+            "document_digest": DIGEST,
+            "requirements": [],
+            "realizations": [],
+        },
+    }
+
+
+@pytest.mark.parametrize("status", [200, 201])
+def test_specification_sync_returns_the_status_with_the_body(
+    client: RuntimeClient, sent: dict[str, Any], status: int
+) -> None:
+    sent["reply"] = (status, _sync_reply(), {})
+    got_status, got_body = client.specification_sync(AGENT, _sync_body())
+    assert (got_status, got_body) == (status, _sync_reply())
+
+
+@pytest.mark.parametrize("status", [200, 201])
+def test_specification_put_verdicts_returns_the_status(
+    client: RuntimeClient, sent: dict[str, Any], status: int
+) -> None:
+    sent["reply"] = (status, {"success": True, "data": {}}, {})
+    got, _body = client.specification_put_verdicts(AGENT, RUN, _verdict_body())
+    assert got == status
+
+
+@pytest.mark.parametrize("status", [202, 204, 301, 404])
+def test_sync_refuses_an_unlisted_success_status(
+    client: RuntimeClient, sent: dict[str, Any], status: int
+) -> None:
+    sent["reply"] = (status, {"success": True}, {})
+    with pytest.raises(RuntimeRequirementError):
+        client.specification_sync(AGENT, _sync_body())
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (400, "invalid_request"),
+        (404, "specification_not_found"),
+        (409, "specification_conflict"),
+        (409, "specification_conflict_no_head"),
+        (409, "realization_binding_missing"),
+        (409, "content_missing"),
+        (422, "document_digest_mismatch"),
+        (422, "duplicate_local_ref"),
+        (422, "dangling_local_ref"),
+        (422, "realization_binding_invalid"),
+        (429, "rate_limited"),
+        (500, "internal_error"),
+        (503, "specification_unavailable"),
+    ],
+)
+def test_sync_maps_each_documented_error_code(
+    client: RuntimeClient, sent: dict[str, Any], status: int, code: str
+) -> None:
+    sent["reply"] = (status, {"success": False, "error_code": code}, {})
+    with pytest.raises(RuntimeRequirementError) as err:
+        client.specification_sync(AGENT, _sync_body())
+    assert err.value.code == code
+
+
+def test_every_schema_error_code_is_typed_on_the_run_verdict_route(
+    client: RuntimeClient, sent: dict[str, Any]
+) -> None:
+    for code in sorted(_schema_error_codes()):
+        sent["reply"] = (422, {"success": False, "error_code": code}, {})
+        with pytest.raises(RuntimeRequirementError) as err:
+            client.specification_put_verdicts(AGENT, RUN, _verdict_body())
+        assert err.value.code == code
+
+
+def test_authentication_and_payload_size_refusals_are_closed(
+    client: RuntimeClient, sent: dict[str, Any]
+) -> None:
+    for status, code in (
+        (401, "authentication_required"),
+        (403, "authorization_denied"),
+    ):
+        sent["reply"] = (
+            status,
+            {"success": False, "error_code": "unauthenticated"},
+            {},
+        )
+        with pytest.raises(RuntimeRequirementError) as err:
+            client.specification_get(AGENT)
+        assert err.value.code == code
+    sent["reply"] = (
+        413,
+        {"success": False, "error": BAD_VALUE, "code": "REQUEST_ENTITY_TOO_LARGE"},
+        {},
+    )
+    with pytest.raises(RuntimeRequirementError) as err:
+        client.specification_sync(AGENT, _sync_body())
+    assert err.value.code == "payload_too_large"
+    assert BAD_VALUE not in str(err.value)
+
+
+def test_a_server_issued_padded_cursor_is_accepted(
+    client: RuntimeClient, sent: dict[str, Any]
+) -> None:
+    padded = "eyJ2IjpbMV19==." + "a" * 64
+    sent["reply"] = (200, {"success": True, "data": {}}, {})
+    client.list_specification_realizations(AGENT, cursor=padded)
+    assert sent["calls"][0][3] == {"cursor": padded}
+
+
+def _resolved_string_nodes(
+    path: Path, node: Any, seen: set[str]
+) -> list[dict[str, Any]]:
+    """String-typed nodes of a request schema, following relative refs on disk."""
+    found: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            file_part, _, pointer = ref.partition("#")
+            target = (path.parent / file_part).resolve() if file_part else path
+            key = f"{target}#{pointer}"
+            if key in seen:
+                return found
+            seen.add(key)
+            doc: Any = json.loads(target.read_text())
+            for part in [p for p in pointer.split("/") if p]:
+                doc = doc[part]
+            return _resolved_string_nodes(target, doc, seen)
+        if node.get("type") == "string":
+            found.append(node)
+        for value in node.values():
+            found.extend(_resolved_string_nodes(path, value, seen))
+    elif isinstance(node, list):
+        for item in node:
+            found.extend(_resolved_string_nodes(path, item, seen))
+    return found
+
+
+@pytest.mark.parametrize(
+    "schema_file",
+    [
+        "specification_sync_request_schema.json",
+        "specification_verdicts_request_schema.json",
+    ],
+)
+def test_request_bodies_carry_only_closed_field_kinds(schema_file: str) -> None:
+    allowed = {
+        "closed_enum",
+        "code_identifier",
+        "digest",
+        "number",
+        "opaque_ref",
+    }
+    path = ROOT / "specification" / schema_file
+    nodes = _resolved_string_nodes(path, json.loads(path.read_text()), set())
+    assert nodes
+    kinds = {n.get("x-content-class") for n in nodes}
+    assert kinds <= allowed, kinds - allowed
+
+
+@pytest.mark.parametrize("schema_file", ["sync", "verdicts"])
+def test_outgoing_vector_bodies_validate_and_hold_no_unclassified_text(
+    client: RuntimeClient, sent: dict[str, Any], schema_file: str
+) -> None:
+    sent["reply"] = (201, {"success": True, "data": {}}, {})
+    if schema_file == "sync":
+        body = _sync_body()
+        client.specification_sync(AGENT, body)
+    else:
+        body = _verdict_body()
+        client.specification_put_verdicts(AGENT, RUN, body)
+    _validate(sent["calls"][0][2], f"specification_{schema_file}_request_schema.json")
+
+    def leaves(value: Any) -> list[Any]:
+        if isinstance(value, dict):
+            return [x for v in value.values() for x in leaves(v)]
+        if isinstance(value, list):
+            return [x for v in value for x in leaves(v)]
+        return [value]
+
+    assert all(
+        v is None or isinstance(v, (bool, int, str))
+        for v in leaves(sent["calls"][0][2])
+    )

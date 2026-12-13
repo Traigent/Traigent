@@ -37,7 +37,9 @@ _CONFIGURATION_RUN_REF_RE = re.compile(
     r"(?:configuration_run_[0-9a-f]{32}|trial_[0-9a-f]{16})"
 )
 _REQUIREMENT_ID_RE = re.compile(r"req_[0-9a-f]{32}")
-_CURSOR_RE = re.compile(r"[A-Za-z0-9_-]+\.[0-9a-f]{32}")
+# An issued cursor is a url-safe base64 body (padding allowed), a dot and a lowercase hex
+# signature; the server bounds the whole token at 4096 bytes.
+_CURSOR_RE = re.compile(r"[A-Za-z0-9_=-]{1,3900}\.[0-9a-f]{32,128}")
 _REQUIREMENT_STATUSES = frozenset({"confirmed", "retired"})
 #: Codes the backend is known to emit on these routes; anything else is ``backend_error``.
 KNOWN_CODES = frozenset(
@@ -66,6 +68,11 @@ KNOWN_CODES = frozenset(
         "response_action_unsupported",
     }
 )
+
+#: Release-style refusals the specification routes also answer (400 and 500). 401 and 403
+#: keep the shared ``authentication_required`` and ``authorization_denied`` mapping.
+_SPECIFICATION_REFUSAL_CODES = frozenset({"invalid_request", "internal_error"})
+E_PAYLOAD_TOO_LARGE = "payload_too_large"
 
 #: Error codes of the specification routes, as the contract lists them. Only the
 #: specification methods surface these; every other method keeps ``KNOWN_CODES``.
@@ -298,7 +305,13 @@ class RuntimeClient:
         )  # no-echo-ok: closed code from a fixed set, never body text
 
     def _expect_specification(self, status: int, body: Any, ok: tuple[int, ...]) -> Any:
-        return self._expect(status, body, ok, SPECIFICATION_ERROR_CODES)
+        if status == 413:
+            raise RuntimeRequirementError(
+                E_PAYLOAD_TOO_LARGE
+            )  # no-echo-ok: closed code, never body text
+        return self._expect(
+            status, body, ok, SPECIFICATION_ERROR_CODES | _SPECIFICATION_REFUSAL_CODES
+        )
 
     # -- routes -----------------------------------------------------------------
     def create_requirement(
