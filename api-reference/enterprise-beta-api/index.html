@@ -311,7 +311,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../guides/execution-modes/" class="md-tabs__link">
+        <a href="../../guides/tune-an-agent-from-claude-code/" class="md-tabs__link">
           
   
   
@@ -1424,6 +1424,34 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/tune-an-agent-from-claude-code/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tune an Agent from Claude Code or Codex
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -4226,7 +4254,7 @@
 - <code>Authorization: Bearer &lt;token&gt;</code>
 - <code>X-API-Key: &lt;key&gt;</code>
 - <code>X-Tenant-Id: &lt;tenant_id&gt;</code> when tenant selection is needed in browser/API flows</p>
-<p>Canonical path shape:</p>
+<p>Path shape: every route is project-scoped. The analytics summary, pricing catalog and dashboards live under <code>/api/v1/projects/{project_id}/...</code>; the other routes on this page live under:</p>
 <div class="highlight"><pre><span></span><code>/api/v1beta/projects/{project_id}/...
 </code></pre></div>
 <p>Authorization rules:
@@ -4234,7 +4262,10 @@
 - <code>editor</code>: export generation and other write-like operational actions
 - <code>admin</code>: membership and governance policy management</p>
 <h2 id="analytics-dashboards">Analytics Dashboards<a class="headerlink" href="#analytics-dashboards" title="Permanent link">&para;</a></h2>
-<p>Base path:</p>
+<p>Base path for <code>/summary</code>, <code>/pricing-catalog</code> and the four <code>/dashboards/*</code> routes:</p>
+<div class="highlight"><pre><span></span><code>/api/v1/projects/{project_id}/analytics
+</code></pre></div>
+<p>Base path for <code>/trends/*</code>, <code>/distributions/*</code> and the export routes:</p>
 <div class="highlight"><pre><span></span><code>/api/v1beta/projects/{project_id}/analytics
 </code></pre></div>
 <h3 id="get-summary">GET <code>/summary</code><a class="headerlink" href="#get-summary" title="Permanent link">&para;</a></h3>
