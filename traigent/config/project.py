@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from traigent.config.tenant import read_optional_env
+from traigent.utils.exceptions import ClientError
 
 PROJECT_ENV_VAR = "TRAIGENT_PROJECT_ID"
 
@@ -19,6 +20,11 @@ def scope_api_path(api_path: str, project_id: str | None) -> str:
 
     project_segment = quote(normalized_project_id, safe="")
     if normalized.startswith("/api/v1beta/projects/"):
+        named = unquote(normalized.split("/")[4])
+        if named != normalized_project_id:
+            raise ClientError(
+                "The API path names a different project than the configured project id"
+            )
         return normalized
     if normalized == "/api/v1beta":
         return f"/api/v1beta/projects/{project_segment}"
