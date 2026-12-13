@@ -64,3 +64,5 @@ Then configure your coding agent to launch that command as a stdio MCP server.
 
 Honesty note: the server is a local single-client v1 surface. A running
 optimization blocks the MCP stdio loop until it returns.
+
+Step-by-step tutorial: [Tune an AI agent from Claude Code or Codex](../guides/tune-an-agent-from-claude-code.md).

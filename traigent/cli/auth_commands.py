@@ -183,7 +183,7 @@ async def _read_status_headers_text(response: Any) -> tuple[int, Any, str]:
     # bytes); it is never printed on non-200, so an empty text is enough.
     try:
         text = await response.text()
-    except UnicodeDecodeError:
+    except (UnicodeDecodeError, LookupError):
         text = ""
     return response.status, response.headers, text
 
@@ -760,7 +760,10 @@ class TraigentAuthCLI:
             ) as session:
 
                 async def read(response: Any) -> KeyCheckResult:
-                    response_text = await response.text()
+                    try:
+                        response_text = await response.text()
+                    except (UnicodeDecodeError, LookupError):
+                        response_text = ""
 
                     if verbose:
                         console.print(f"[dim]Response status: {response.status}[/dim]")
@@ -778,7 +781,9 @@ class TraigentAuthCLI:
             # and login stops (see ``_raise_if_refused``).
             return KeyCheckResult(KeyCheckState.REFUSED, reason=REDIRECT_REFUSED_TEXT)
         except (TimeoutError, aiohttp.ClientError) as e:
-            logger.debug(f"API key validation failed: {e}")
+            logger.debug(  # no-echo-ok: exception class name only, no message
+                "API key validation failed (%s)", type(e).__name__
+            )
             if verbose:
                 console.print(f"[dim]Connection error ({type(e).__name__})[/dim]")
             reason = "timeout" if isinstance(e, TimeoutError) else "network error"
@@ -1345,6 +1350,14 @@ class TraigentAuthCLI:
                     "Invalid JSON response from backend"
                 ) from None
 
+            # Shape first: a malformed payload is never "invalid credentials",
+            # whatever its ``success`` flag says.
+            if not isinstance(login_data, dict) or not isinstance(
+                login_data.get("data", {}), dict
+            ):
+                console.print(BACKEND_RESPONSE_HEADER)
+                raise AuthenticationError("unexpected response") from None
+
             if not login_data.get("success"):
                 console.print(BACKEND_RESPONSE_HEADER)
                 console.print("[red]Error: login rejected by the backend[/red]")
@@ -1683,7 +1696,7 @@ class TraigentAuthCLI:
             return False
         except TimeoutError as e:
             self._record_password_login_failure()
-            console.print(f"\n[red]❌ Connection timed out: {e}[/red]")
+            console.print(f"\n[red]❌ Connection timed out ({type(e).__name__})[/red]")
             console.print("\nThe backend server took too long to respond.")
             console.print(MSG_CHECK_NETWORK)
             return False

@@ -23,7 +23,7 @@ Headers commonly used:
 - `X-API-Key: <key>`
 - `X-Tenant-Id: <tenant_id>` when tenant selection is needed in browser/API flows
 
-Canonical path shape:
+Path shape: every route is project-scoped. The analytics summary, pricing catalog and dashboards live under `/api/v1/projects/{project_id}/...`; the other routes on this page live under:
 
 ```text
 /api/v1beta/projects/{project_id}/...
@@ -36,7 +36,13 @@ Authorization rules:
 
 ## Analytics Dashboards
 
-Base path:
+Base path for `/summary`, `/pricing-catalog` and the four `/dashboards/*` routes:
+
+```text
+/api/v1/projects/{project_id}/analytics
+```
+
+Base path for `/trends/*`, `/distributions/*` and the export routes:
 
 ```text
 /api/v1beta/projects/{project_id}/analytics
