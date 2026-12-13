@@ -21,6 +21,9 @@ traigent mcp --help
 
 `traigent mcp --help` lists one command, `serve`. That command starts the local stdio MCP server.
 
+> **Note:** this guide uses a fix that is not yet in a released version (the latest release is 0.35.0). Until the next release, install from the develop branch instead:
+> `pip install "traigent[mcp] @ git+https://github.com/Traigent/Traigent.git@develop"`
+
 ## 2. Connect the MCP server
 
 Register the server from inside your project directory, with the virtual environment active so the agent can find the `traigent` command.
