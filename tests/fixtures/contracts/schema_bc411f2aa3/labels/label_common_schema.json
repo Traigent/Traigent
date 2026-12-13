@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://schemas.traigent.ai/labels/label_common_schema.json",
   "title": "Label Service Common Types",
-  "description": "Shared types for the label service (docs/labels-v0.md). Additive phase-2 contract of the content-less optimization design: opaque references, key and signature encodings, and the ref-keyed maps the optimization schemas reference. Every definition carries its x-content-class.",
+  "description": "Shared types for the label service. Additive phase-2 contract of the content-less optimization design: opaque references, key and signature encodings, and the ref-keyed maps the optimization schemas reference. Every definition carries its x-content-class.",
   "definitions": {
     "SchemaVersion": {
       "x-content-class": "closed_enum",
@@ -27,14 +27,14 @@
       "type": "string",
       "pattern": "^tenant_[0-9a-f]{32}$",
       "maxLength": 39,
-      "description": "Server-issued opaque reference to a tenant: the tenant id, `tenant_<32 lowercase hex>` as the Backend issues it (`enterprise_tenant.py` default id)."
+      "description": "Server-issued opaque reference to a tenant: the tenant id, `tenant_<32 lowercase hex>` as the Backend issues it."
     },
     "ProjectRef": {
       "x-content-class": "opaque_ref",
       "type": "string",
       "pattern": "^project_[0-9a-f]{32}$",
       "maxLength": 40,
-      "description": "Server-issued opaque reference to a project (the key scope: one key pair per project per epoch): the project id, `project_<32 lowercase hex>` as the Backend issues it (`project.py` default id)."
+      "description": "Server-issued opaque reference to a project (the key scope: one key pair per project per epoch): the project id, `project_<32 lowercase hex>` as the Backend issues it."
     },
     "ObjectRef": {
       "x-content-class": "opaque_ref",

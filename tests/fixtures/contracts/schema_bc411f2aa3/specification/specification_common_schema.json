@@ -526,7 +526,7 @@
       "pattern": "^(?:configuration_run_[0-9a-f]{32}|trial_[0-9a-f]{16})(?![\\s\\S])",
       "maxLength": 50,
       "x-content-class": "opaque_ref",
-      "description": "Public reference of a configuration run: only an issued configuration_run_ref is accepted, in one of its two shapes, a configuration-run reference (configuration_run_ plus 32 lowercase hex) or a trial reference (trial_ plus 16 lowercase hex). Any other value that is a single URL path segment, including an internal row id or an optimizer-supplied id, is refused by the schema and answered with the same masked 404 as an unknown run; a value containing `/` (encoded or not) does not reach the verdict route and gets the service's generic 404 instead."
+      "description": "Public reference of a configuration run: only an issued configuration_run_ref is accepted, in one of its two shapes, a configuration-run reference (configuration_run_ plus 32 lowercase hex) or a trial reference (trial_ plus 16 lowercase hex). Any other value that is a non-empty single URL path segment, including an internal row id or an optimizer-supplied id, is refused by the schema and answered with the same masked 404 as an unknown run; an empty value, or a value containing `/` (encoded or not), is not a single path segment: it does not reach the verdict route and gets the service's generic 404 instead."
     },
     "RequirementVerdict": {
       "enum": [

@@ -17,6 +17,7 @@ from traigent.runtime.model import (
     E_BACKEND,  # no-echo-ok: closed code and fixed argument name
 )
 from traigent.runtime.model import (
+    E_BAD_BODY,
     E_BAD_REFERENCE,
     E_EGRESS,
     E_INVALID,
@@ -152,6 +153,34 @@ def _require_shape(value: Any, pattern: re.Pattern[str], name: str) -> str:
             E_BAD_REFERENCE, name
         )
     return value
+
+
+_BODY_VALIDATORS: dict[str, Any] = {}
+
+
+def _require_closed_body(body: Any, kind: str) -> dict[str, Any]:
+    """Return ``body`` when it fits the closed request shape of ``kind``; else a closed error.
+
+    Runs before any transport and whatever the egress policy is. Only the verdict of the
+    check is used; the error names the argument and never a key or a value.
+    """
+    from jsonschema import Draft7Validator
+
+    from traigent.runtime import _specification_request_shapes as shapes
+
+    validator = _BODY_VALIDATORS.get(kind)
+    if validator is None:
+        shape = (
+            shapes.SYNC_REQUEST_SHAPE
+            if kind == "sync"
+            else shapes.VERDICTS_REQUEST_SHAPE
+        )
+        validator = _BODY_VALIDATORS[kind] = Draft7Validator(shape)
+    if not isinstance(body, dict) or not validator.is_valid(body):
+        raise RuntimeRequirementError(  # no-echo-ok: closed code and fixed argument name
+            E_BAD_BODY, "body"
+        )
+    return body
 
 
 def _page_params(
@@ -363,8 +392,9 @@ class RuntimeClient:
         self, agent_ref: str, body: dict[str, Any]
     ) -> tuple[int, dict[str, Any]]:
         """``PUT .../specification``: 201 new revision stored, 200 identical to the head."""
+        url = self._specification_url(agent_ref)
         status, parsed, _headers = self.send(
-            "PUT", self._specification_url(agent_ref), body
+            "PUT", url, _require_closed_body(body, "sync")
         )
         return status, self._expect_specification(status, parsed, (200, 201))
 
@@ -387,7 +417,9 @@ class RuntimeClient:
         url = self._specification_url(
             agent_ref, f"/runs/{configuration_run_ref}/verdicts"
         )
-        status, parsed, _headers = self.send("PUT", url, body)
+        status, parsed, _headers = self.send(
+            "PUT", url, _require_closed_body(body, "verdicts")
+        )
         return status, self._expect_specification(status, parsed, (200, 201))
 
     def specification_get_verdicts(

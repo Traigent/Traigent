@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://schemas.traigent.ai/fleet_observe/fleet_observe_responses_schema.json",
   "title": "fleet_observe_responses_schema.json",
-  "description": "Response envelopes of the six Fleet Observe routes (TRAIG-179), grounded in the API server. Standard {success, message, data} envelope; closed objects; refs, enums, digests, counts and timestamps only. Observability is not privacy-preserving; these shapes carry no customer text. Cross-field facts JSON Schema cannot state (aggregates equal to SQL counts over the snapshot, ranked lists bounded to 5000, cursors bound to one snapshot) are API server behaviour documented in reads.py.",
+  "description": "Response envelopes of the six Fleet Observe routes. Standard {success, message, data} envelope; closed objects; refs, enums, digests, counts and timestamps only. Observability is not privacy-preserving; these shapes carry no customer text. Cross-field facts JSON Schema cannot state (aggregates equal to SQL counts over the snapshot, ranked lists bounded to 5000, cursors bound to one snapshot) are API server behaviour.",
   "anyOf": [
     {
       "$ref": "#/definitions/ImportResponse"

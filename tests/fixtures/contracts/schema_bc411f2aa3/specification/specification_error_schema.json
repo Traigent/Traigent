@@ -494,7 +494,7 @@
           "x-content-class": "closed_enum"
         }
       },
-      "description": "422: the verdicts body fails the request schema (for example a count above the Count maximum, or missing evidence with the verdict met); an unknown field is refused with 422, never 400. Closed: no field name and no value is echoed."
+      "description": "422: a JSON object body that fails the request schema (for example a count above the Count maximum, or missing evidence with the verdict met); an unknown field is refused with 422, never 400. A body that is valid JSON but not an object is the 400 invalid_request instead. Closed: no field name and no value is echoed."
     },
     "VerdictEvidenceFormMismatch": {
       "type": "object",

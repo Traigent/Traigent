@@ -1,5 +1,5 @@
 {
-  "description": "Shared vectors for the specification verdict set. expected_set_digest = sha256: + hex(SHA-256(UTF8('traigent.specification.verdicts.v1') || 0x00 || jcs_v1(input))). Positive vectors give each of the five RFC 0014 outputs. limits, beside input and never part of the digested body, gives each Requirement's limits in TVL document form (kind, max_rate, aggregate and bound as TVL reads them) and, per monitor, its decision parameters (min_samples, confidence, false_alarm_budget as numbers). Monitor refs are unique within each Requirement verdict, not across the request: two Requirement verdicts may each use the same monitor ref (each vector is one request). Each Requirement's monitors in limits is an ordered JSON array, one item per declared promotion monitor, each carrying its monitor_ref beside its decision parameters; declaration order is the array order, and it is the order that breaks a reason tie in the join, never the order of the monitors in the input. Every monitor verdict and reason and every Requirement verdict and reason in a vector is what the TVL reference implementation returns for these limits and the monitor evidence. The vectors are data for a later verifier, not an upload rule: the server stores verdicts as client attestations and does not recompute them at upload. run_ref_cases gives the configuration_run_ref path values: accepted is exactly an issued configuration_run_ref (configuration_run_ plus 32 lowercase hex, or trial_ plus 16 lowercase hex); any value in refused, including an internal row id or an optimizer-supplied id, gets the same masked 404 as an unknown run.",
+  "description": "Shared vectors for the specification verdict set. expected_set_digest = sha256: + hex(SHA-256(UTF8('traigent.specification.verdicts.v1') || 0x00 || jcs_v1(input))). Positive vectors give each of the five RFC 0014 outputs. limits, beside input and never part of the digested body, gives each Requirement's limits in TVL document form (kind, max_rate, aggregate and bound as TVL reads them) and, per monitor, its decision parameters (min_samples, confidence, false_alarm_budget as numbers). Monitor refs are unique within each Requirement verdict, not across the request: two Requirement verdicts may each use the same monitor ref (each vector is one request). Each Requirement's monitors in limits is an ordered JSON array, one item per declared promotion monitor, each carrying its monitor_ref beside its decision parameters; declaration order is the array order, and it is the order that breaks a reason tie in the join, never the order of the monitors in the input. Every monitor verdict and reason and every Requirement verdict and reason in a vector is what the TVL reference implementation returns for these limits and the monitor evidence. The vectors are data for a later verifier, not an upload rule: the server stores verdicts as client attestations and does not recompute them at upload. run_ref_cases gives the configuration_run_ref path values: accepted is exactly an issued configuration_run_ref (configuration_run_ plus 32 lowercase hex, or trial_ plus 16 lowercase hex); any value in refused is a non-empty single path segment, including an internal row id or an optimizer-supplied id, and gets the same masked 404 as an unknown run; any value in generic_404 is an empty value or a value that is not a single path segment (a literal or an encoded slash), does not reach the verdict route, and gets the service's generic 404 instead, not the masked 404.",
   "domain": "traigent.specification.verdicts.v1",
   "vectors": [
     {
@@ -868,8 +868,16 @@
       "trial_AAAAAAAAAAAAAAAA",
       "trial_aaaaaaaaaaaaaaa",
       "trial_aaaaaaaaaaaaaaaaa",
-      "configuration_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
-      ""
+      "configuration_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+    ],
+    "generic_404": [
+      "",
+      "a/b",
+      "configuration_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x",
+      "trial_0123456789abcdef/",
+      "a%2Fb",
+      "a%2fb",
+      "configuration_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%2Fx"
     ]
   }
 }

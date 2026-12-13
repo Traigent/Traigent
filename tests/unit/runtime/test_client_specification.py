@@ -21,7 +21,12 @@ from traigent.runtime.client import (
     SPECIFICATION_ERROR_CODES,
     RuntimeClient,
 )
-from traigent.runtime.model import E_BACKEND, E_BAD_REFERENCE, RuntimeRequirementError
+from traigent.runtime.model import (
+    E_BACKEND,
+    E_BAD_BODY,
+    E_BAD_REFERENCE,
+    RuntimeRequirementError,
+)
 
 ROOT = Path(__file__).resolve().parents[2] / "fixtures/contracts/schema_bc411f2aa3"
 ORIGIN = "https://api.example.test"
@@ -335,7 +340,7 @@ def test_unknown_code_collapses_to_backend_error(
     sent["reply"] = (422, {"error_code": "made_up_code", "detail": BAD_VALUE}, {})
     for call in (
         lambda: client.specification_get(AGENT),
-        lambda: client.specification_put_verdicts(AGENT, RUN, {}),
+        lambda: client.specification_put_verdicts(AGENT, RUN, _verdict_body()),
     ):
         with pytest.raises(RuntimeRequirementError) as err:
             call()
@@ -533,3 +538,96 @@ def test_outgoing_vector_bodies_validate_and_hold_no_unclassified_text(
         v is None or isinstance(v, (bool, int, str))
         for v in leaves(sent["calls"][0][2])
     )
+
+
+MARKER = "zz_marker_9f3"
+
+
+def _with_extra_key(body: dict[str, Any]) -> dict[str, Any]:
+    return {**body, MARKER: MARKER}
+
+
+def _with_nested_extra_key(body: dict[str, Any]) -> dict[str, Any]:
+    out = json.loads(json.dumps(body))
+    for value in out.values():
+        if isinstance(value, list) and value and isinstance(value[0], dict):
+            value[0][MARKER] = MARKER
+            return out
+    raise AssertionError("no nested item to extend")
+
+
+def _with_wrong_type(body: dict[str, Any]) -> dict[str, Any]:
+    out = json.loads(json.dumps(body))
+    for key, value in out.items():
+        if isinstance(value, list):
+            out[key] = MARKER
+            return out
+    raise AssertionError("no list field")
+
+
+def _with_non_dict_item(body: dict[str, Any]) -> dict[str, Any]:
+    out = json.loads(json.dumps(body))
+    for key, value in out.items():
+        if isinstance(value, list) and value:
+            out[key] = [MARKER, *value[1:]]
+            return out
+    raise AssertionError("no list field")
+
+
+@pytest.mark.parametrize("kind", ["sync", "verdicts"])
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _with_extra_key,
+        _with_nested_extra_key,
+        _with_wrong_type,
+        _with_non_dict_item,
+        lambda body: [body],
+        lambda body: {},
+    ],
+)
+def test_an_open_request_body_is_refused_before_transport(
+    client: RuntimeClient, sent: dict[str, Any], kind: str, mutate: Any
+) -> None:
+    if kind == "sync":
+        vectors = json.loads((ROOT / "digest_vectors.json").read_text())["vectors"]
+        good = dict(vectors[1]["input"])
+    else:
+        good = _verdict_body()
+    bad = mutate(good)
+    with pytest.raises(RuntimeRequirementError) as err:
+        if kind == "sync":
+            client.specification_sync(AGENT, bad)
+        else:
+            client.specification_put_verdicts(AGENT, RUN, bad)
+    assert err.value.code == E_BAD_BODY
+    assert MARKER not in str(err.value) and MARKER not in repr(err.value)
+    assert sent["calls"] == []
+
+
+def test_the_packaged_request_shapes_equal_the_pinned_contract() -> None:
+    from traigent.runtime import _specification_request_shapes as shapes
+
+    def deref(node: Any, path: Path) -> Any:
+        if isinstance(node, dict):
+            if "$ref" in node:
+                file_part, _, pointer = node["$ref"].partition("#")
+                target = (path.parent / file_part).resolve() if file_part else path
+                doc: Any = json.loads(target.read_text())
+                for part in [p for p in pointer.split("/") if p]:
+                    doc = doc[part]
+                return deref(doc, target)
+            skip = ("description", "title", "examples", "$id", "$schema")
+            return {k: deref(v, path) for k, v in node.items() if k not in skip}
+        if isinstance(node, list):
+            return [deref(x, path) for x in node]
+        return node
+
+    for name, packaged in (
+        ("sync", shapes.SYNC_REQUEST_SHAPE),
+        ("verdicts", shapes.VERDICTS_REQUEST_SHAPE),
+    ):
+        path = (
+            ROOT / "specification" / f"specification_{name}_request_schema.json"
+        ).resolve()
+        assert deref(json.loads(path.read_text()), path) == packaged

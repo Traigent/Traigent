@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://schemas.traigent.ai/fleet_observe/fleet_observe_common_schema.json",
   "title": "fleet_observe_common_schema.json",
-  "description": "Fleet Observe v1 shared definitions (TRAIG-179, additive). Closed enums, server-issued refs, digests and counts only: no free-text field exists anywhere in this domain. Customer-chosen identifiers (principal names, workload names, labels) are content and cross only as sha256 digests. Observability is not privacy-preserving; these contracts describe what an authorized read observed within a declared boundary and period, nothing wider. Out of scope in v1 (deliberately absent): lineage edges, birth/terminal records, charters, crew tables (the crews design owns crews), builder-company path, cross-tenant federation.",
+  "description": "Fleet Observe v1 shared definitions. Closed enums, server-issued refs, digests and counts only: no free-text field exists anywhere in this domain. Customer-chosen identifiers (principal names, workload names, labels) are content and cross only as sha256 digests. Observability is not privacy-preserving; these contracts describe what an authorized read observed within a declared boundary and period, nothing wider. Out of scope in v1 (deliberately absent): lineage edges, birth/terminal records, charters, crew tables, builder-company path, cross-tenant federation.",
   "definitions": {
     "ClusterRef": {
       "type": "string",
