@@ -6,7 +6,35 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-13
+
+### Summary of changes since 0.35.0
+
+32 commits since v0.35.0 (including merges): 1 public API change, fixes, dependency security updates, docs and CI.
+
+### Changed
+
 - `CoreMetricsClient` analytics summary, pricing catalog and the four dashboard calls now use `/api/v1/projects/{project_id}/analytics/...` (previously `/api/v1beta/analytics/...` or `/api/v1beta/projects/{project_id}/analytics/...`). They need a project id (`CoreMetricsConfig.project_id` or the project environment variable) and raise `ClientError` without one.
+
+### Fixed
+
+- `estimate_cost` (MCP) now prices every model the pre-run cost resolver can price, including current model names.
+- `traigent auth login` (password flow): the login payload shape is validated before success is reported, the stored-key precheck guards against an undecodable response body, and the remaining named limits of password-login output hygiene (#3395) are closed.
+- The `auth.api_key.validate_failed` log record carries a closed `reason_category` instead of free text (CodeQL alert 173).
+
+### Security
+
+- Dependencies: the vulnerable `orjson` is no longer pulled in through `langgraph-sdk` (now 0.4.16) and `langsmith` (now 0.16.12). The `integrations` extra floors `langsmith>=0.16.12` for pip installs.
+
+### Documentation
+
+- New tutorial for tuning an agent from Claude Code or Codex over MCP, using current Claude model names, with notes on which model names fail the pre-run cost check.
+- The analytics path documentation names the v1 project address for the six analytics reads.
+
+### Other
+
+- Added the MCP registry `server.json` (version-matched to the release).
+- CI: the SonarCloud coverage step has a 25-minute timeout.
 
 ## [0.35.0] - 2026-12-08
 
