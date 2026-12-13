@@ -49,6 +49,38 @@ from traigent.utils.pagination import iter_pages
 from traigent.utils.url_segments import quote_path_segment
 from traigent.utils.wire_text import filter_wire_metadata
 
+# Operations that are only served under a project address; every other
+# evaluation operation keeps working without a project.
+_PROJECT_ONLY_OPERATIONS: frozenset[tuple[str, tuple[str, ...]]] = frozenset(
+    {
+        ("POST", ("evaluators",)),
+        ("GET", ("evaluators", "*")),
+        ("PATCH", ("evaluators", "*")),
+        ("POST", ("evaluators", "*", "execute")),
+        ("POST", ("evaluators", "*", "backfill")),
+        ("POST", ("evaluators", "*", "versions")),
+        ("GET", ("evaluators", "*", "versions")),
+        ("GET", ("evaluators", "*", "versions", "*")),
+        ("POST", ("scores",)),
+        (
+            "POST",
+            ("observability", "traces", "*", "evaluation-dataset-example-candidate"),
+        ),
+    }
+)
+
+
+def _is_project_only_operation(method: str, path: str) -> bool:
+    """Return True when (method, path template) needs a project address."""
+    segments = tuple(path.partition("?")[0].strip("/").split("/"))
+    method = method.upper()
+    for op_method, template in _PROJECT_ONLY_OPERATIONS:
+        if op_method != method or len(template) != len(segments):
+            continue
+        if all(t == "*" or t == seg for t, seg in zip(template, segments, strict=True)):
+            return True
+    return False
+
 
 class EvaluationClient:
     """Client for typed measures, evaluator definitions, runs, and scores.
@@ -779,9 +811,7 @@ class EvaluationClient:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if path.startswith(("/evaluators", "/scores", "/observability")) and not (
-            self.config.project_id
-        ):
+        if not self.config.project_id and _is_project_only_operation(method, path):
             raise ClientError(
                 "A project id is required for evaluator, score and trace "
                 "requests; set EvaluationConfig.project_id or TRAIGENT_PROJECT_ID"

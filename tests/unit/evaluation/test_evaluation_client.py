@@ -1438,11 +1438,105 @@ def test_target_filters_accept_exact_boundaries_on_create():
     assert calls[0][2]["target_filters"] == at_limits
 
 
-def test_evaluation_client_requires_project_for_evaluator_routes(monkeypatch):
+RETIRED_EVALUATION_OPERATIONS = [
+    ("POST", "/evaluators"),
+    ("GET", "/evaluators/ev_1"),
+    ("PATCH", "/evaluators/ev_1"),
+    ("POST", "/evaluators/ev_1/execute"),
+    ("POST", "/evaluators/ev_1/backfill"),
+    ("POST", "/evaluators/ev_1/versions"),
+    ("GET", "/evaluators/ev_1/versions"),
+    ("GET", "/evaluators/ev_1/versions/v_1"),
+    ("POST", "/scores"),
+    (
+        "POST",
+        "/observability/traces/tr_1/evaluation-dataset-example-candidate",
+    ),
+]
+
+
+def _no_project_client(monkeypatch):
     monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    calls: list[tuple[str, str]] = []
+
+    def sender(method, path, payload=None):
+        calls.append((method, path))
+        return {"data": {}, "items": []}
+
     client = EvaluationClient(
-        config=EvaluationConfig(project_id=None),
-        request_sender=lambda *_a: {"data": {}},
+        config=EvaluationConfig(project_id=None), request_sender=sender
     )
+    return client, calls
+
+
+def test_evaluation_client_requires_project_for_evaluator_routes(monkeypatch):
+    client, calls = _no_project_client(monkeypatch)
     with pytest.raises(ClientError, match="project id is required"):
-        client.list_evaluators()
+        client.create_evaluator(
+            name="e",
+            target_type="observability_trace",
+            measure_id="m",
+            judge_config={},
+        )
+    assert calls == []
+
+
+@pytest.mark.parametrize(("method", "path"), RETIRED_EVALUATION_OPERATIONS)
+def test_retired_evaluation_operations_refused_without_project(
+    monkeypatch, method, path
+):
+    client, calls = _no_project_client(monkeypatch)
+    with pytest.raises(ClientError, match="project id is required"):
+        client._request_json(method, path, {})
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/evaluators?page=1"),
+        ("GET", "/scores?page=1"),
+        ("GET", "/evaluator-runs/run_1"),
+        ("POST", "/evaluator-runs/run_1/retry"),
+        ("POST", "/evaluation-datasets/ds_1/examples"),
+        ("GET", "/annotation-queues/q_1"),
+        ("POST", "/annotation-queues"),
+        ("PATCH", "/annotation-queues/q_1"),
+        ("POST", "/annotation-queues/q_1/items"),
+        ("PATCH", "/annotation-queues/items/i_1"),
+        ("POST", "/annotation-queues/items/i_1/complete"),
+    ],
+)
+def test_other_evaluation_operations_send_root_request_without_project(
+    monkeypatch, method, path
+):
+    client, calls = _no_project_client(monkeypatch)
+    client._request_json(method, path, {})
+    assert calls == [(method, f"/api/v1beta{path}")]
+
+
+def test_list_scores_and_evaluators_without_project_use_root_paths(monkeypatch):
+    client, calls = _no_project_client(monkeypatch)
+    client.list_scores(
+        target={"target_type": "observability_trace", "target_id": "tr_1"}
+    )
+    client.list_evaluators()
+    assert len(calls) == 2
+    assert calls[0][0] == "GET"
+    assert calls[0][1].startswith("/api/v1beta/scores")
+    assert calls[1][0] == "GET"
+    assert calls[1][1].startswith("/api/v1beta/evaluators")
+    assert not any("/projects/" in c[1] for c in calls)
+
+
+def test_observability_read_without_project_refuses_before_any_http(monkeypatch):
+    from traigent.observability.client import ObservabilityClient
+    from traigent.observability.config import ObservabilityConfig
+
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    client = ObservabilityClient(config=ObservabilityConfig(project_id=None))
+    with patch("urllib.request.urlopen") as urlopen:
+        with pytest.raises(ClientError, match="project id is required"):
+            client.get_trace("tr_1")
+    urlopen.assert_not_called()
