@@ -6,6 +6,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `CoreMetricsClient` analytics summary, pricing catalog and the four dashboard calls now use `/api/v1/projects/{project_id}/analytics/...` (previously `/api/v1beta/analytics/...` or `/api/v1beta/projects/{project_id}/analytics/...`). They need a project id (`CoreMetricsConfig.project_id` or the project environment variable) and raise `ClientError` without one.
+
 ## [0.35.0] - 2026-12-08
 
 ### Summary of changes since 0.34.3

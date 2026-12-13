@@ -103,7 +103,7 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
         response_kind: str = "json",
     ):
         calls.append((method, path, payload, response_kind))
-        if path == "/analytics/summary?days=7":
+        if path == "/api/v1/projects/project_alpha/analytics/summary?days=7":
             return {
                 "data": {
                     "context": {
@@ -158,7 +158,7 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     ],
                 }
             }
-        if path == "/analytics/pricing-catalog":
+        if path == "/api/v1/projects/project_alpha/analytics/pricing-catalog":
             return {
                 "data": {
                     "context": {
@@ -194,7 +194,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     ],
                 }
             }
-        if path == "/analytics/dashboards/optimization-overview?days=7&limit=3":
+        if (
+            path
+            == "/api/v1/projects/project_alpha/analytics/dashboards/optimization-overview?days=7&limit=3"
+        ):
             return {
                 "data": {
                     "context": {
@@ -239,7 +242,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     ],
                 }
             }
-        if path == "/analytics/dashboards/evaluator-quality?days=7&limit=2":
+        if (
+            path
+            == "/api/v1/projects/project_alpha/analytics/dashboards/evaluator-quality?days=7&limit=2"
+        ):
             return {
                 "data": {
                     "context": {
@@ -287,7 +293,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     ],
                 }
             }
-        if path == "/analytics/dashboards/project-usage?days=7&limit=3":
+        if (
+            path
+            == "/api/v1/projects/project_alpha/analytics/dashboards/project-usage?days=7&limit=3"
+        ):
             return {
                 "data": {
                     "context": {
@@ -331,7 +340,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     ],
                 }
             }
-        if path == "/analytics/dashboards/observability-summary?days=7&limit=3":
+        if (
+            path
+            == "/api/v1/projects/project_alpha/analytics/dashboards/observability-summary?days=7&limit=3"
+        ):
             return {
                 "data": {
                     "context": {
@@ -509,7 +521,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
             }
         }
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     summary = client.get_analytics_summary(days=7)
     catalog = client.get_pricing_catalog()
     dashboard = client.get_optimization_overview_dashboard(days=7, limit=3)
@@ -525,29 +540,39 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
         "accuracy", experiment_id="exp_1", bins=5
     )
 
-    assert calls[0] == ("GET", "/analytics/summary?days=7", None, "json")
-    assert calls[1] == ("GET", "/analytics/pricing-catalog", None, "json")
+    assert calls[0] == (
+        "GET",
+        "/api/v1/projects/project_alpha/analytics/summary?days=7",
+        None,
+        "json",
+    )
+    assert calls[1] == (
+        "GET",
+        "/api/v1/projects/project_alpha/analytics/pricing-catalog",
+        None,
+        "json",
+    )
     assert calls[2] == (
         "GET",
-        "/analytics/dashboards/optimization-overview?days=7&limit=3",
+        "/api/v1/projects/project_alpha/analytics/dashboards/optimization-overview?days=7&limit=3",
         None,
         "json",
     )
     assert calls[3] == (
         "GET",
-        "/analytics/dashboards/evaluator-quality?days=7&limit=2",
+        "/api/v1/projects/project_alpha/analytics/dashboards/evaluator-quality?days=7&limit=2",
         None,
         "json",
     )
     assert calls[4] == (
         "GET",
-        "/analytics/dashboards/project-usage?days=7&limit=3",
+        "/api/v1/projects/project_alpha/analytics/dashboards/project-usage?days=7&limit=3",
         None,
         "json",
     )
     assert calls[5] == (
         "GET",
-        "/analytics/dashboards/observability-summary?days=7&limit=3",
+        "/api/v1/projects/project_alpha/analytics/dashboards/observability-summary?days=7&limit=3",
         None,
         "json",
     )
@@ -739,7 +764,7 @@ def test_core_metrics_client_surfaces_missing_required_fields() -> None:
         assert method == "GET"
         assert payload is None
         assert response_kind == "json"
-        assert path == "/analytics/summary?days=30"
+        assert path == "/api/v1/projects/project_alpha/analytics/summary?days=30"
         return {
             "data": {
                 "range_days": 30,
@@ -769,7 +794,10 @@ def test_core_metrics_client_surfaces_missing_required_fields() -> None:
             }
         }
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
 
     with pytest.raises(KeyError, match="context"):
         client.get_analytics_summary()
@@ -813,6 +841,7 @@ def test_core_metrics_client_maps_non_auth_http_errors(
 ) -> None:
     client = CoreMetricsClient(
         config=CoreMetricsConfig(
+            project_id="project_alpha",
             backend_origin="https://backend.example",
             api_key="sk-test",  # pragma: allowlist secret
         )
@@ -820,7 +849,7 @@ def test_core_metrics_client_maps_non_auth_http_errors(
 
     def _raise_error(*args, **kwargs):
         raise error.HTTPError(
-            url="https://backend.example/api/v1beta/analytics/summary",
+            url="https://backend.example/api/v1/projects/project_alpha/analytics/summary",
             code=500,
             msg="boom",
             hdrs=None,
@@ -887,8 +916,25 @@ def test_core_metrics_client_maps_text_request_paths(
 
 def test_core_metrics_client_validates_unwrapped_response_shape() -> None:
     client = CoreMetricsClient(
-        request_sender=lambda *args, **kwargs: {"meta": "missing-data"}
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=lambda *args, **kwargs: {"meta": "missing-data"},
     )
 
     with pytest.raises(ClientError, match="Unexpected response structure"):
         client.get_pricing_catalog()
+
+
+def test_core_metrics_project_analytics_requires_project_id() -> None:
+    calls: list[str] = []
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(
+            backend_origin="https://backend.example",
+            api_key="sk-test",  # pragma: allowlist secret
+            project_id="",
+        ),
+        request_sender=lambda method, path, *a, **k: calls.append(path),
+    )
+
+    with pytest.raises(ClientError, match="project id is required"):
+        client.get_analytics_summary()
+    assert calls == []

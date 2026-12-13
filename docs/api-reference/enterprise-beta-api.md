@@ -36,7 +36,13 @@ Authorization rules:
 
 ## Analytics Dashboards
 
-Base path:
+Base path for `/summary`, `/pricing-catalog` and the four `/dashboards/*` routes:
+
+```text
+/api/v1/projects/{project_id}/analytics
+```
+
+Base path for `/trends/*`, `/distributions/*` and the export routes:
 
 ```text
 /api/v1beta/projects/{project_id}/analytics
