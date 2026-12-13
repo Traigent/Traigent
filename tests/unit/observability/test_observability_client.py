@@ -6821,3 +6821,36 @@ def test_observability_ingest_requires_project_id(monkeypatch):
     )
     with pytest.raises(ClientError, match="project id is required"):
         _ = config.ingest_url
+
+
+def test_observability_ingest_without_project_sends_nothing(monkeypatch):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    attempts: list[object] = []
+
+    def record(*args, **kwargs):
+        attempts.append((args, kwargs))
+        raise AssertionError("network attempted")
+
+    monkeypatch.setattr("traigent.observability.client.request.urlopen", record)
+    client = ObservabilityClient(
+        ObservabilityConfig(
+            backend_origin="http://localhost:5000",
+            api_key="test-key",  # pragma: allowlist secret
+            batch_size=100,
+            max_buffer_age=999.0,
+            enable_atexit_flush=False,
+        ),
+        request_sender=lambda *a: attempts.append(a) or {"data": {}},
+    )
+    opener = type("Opener", (), {"open": staticmethod(record)})()
+    client._http_opener = opener
+    trace_id = client.start_trace("no-project-ingest", trace_id="trace_no_project")
+    client.end_trace(trace_id)
+
+    try:
+        result = client.flush()
+    except ClientError as exc:
+        assert "project id is required" in str(exc)
+    else:
+        assert result.success is False
+    assert attempts == []
