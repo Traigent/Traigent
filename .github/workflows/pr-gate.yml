@@ -511,12 +511,11 @@ jobs:
         run: pytest tests/unit -q --tb=short
       - name: Run Continuous Tuning tests against the pinned TVL toolchain
         # tests/unit/tuning needs a TVL toolchain that understands TVL 1.7. The PyPI
-        # tvl-spec of the runtime-tvl extra (==2.0.0) does not, and this job installs no
+        # tvl-spec of the runtime-tvl extra (==2.0.0) does, but this job installs no
         # tvl-spec, so the step above SKIPS those tests (tests/unit/tuning/conftest.py).
-        # Install the merged public commit from scripts/ci/tvl-pin.txt (single source
-        # of truth) only NOW, after the full run: tests/unit/runtime asserts the 1.4.0
-        # toolchain and must not see this build. TRAIGENT_TVL_REQUIRED=1 turns a missing
-        # or too-old toolchain into a failure instead of a skip.
+        # Install the pinned toolchain from scripts/ci/tvl-pin.txt (single source of
+        # truth) only NOW, after the full run. Both this step and tests/unit/runtime use
+        # tvl-spec 2.0.0. TRAIGENT_TVL_REQUIRED=1 turns a missing or too-old toolchain into a failure instead of a skip.
         env:
           PYTHONPATH: .
           TRAIGENT_TVL_REQUIRED: "1"
