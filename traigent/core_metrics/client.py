@@ -49,7 +49,7 @@ class CoreMetricsClient:
         self._request_sender_override = request_sender
 
     def get_core_metrics_overview(self) -> CoreMetricsOverviewDTO:
-        self._require_project_id("core metrics")
+        self._require_project_id()
         payload = self._request_json("GET", "/core-metrics/overview")
         return CoreMetricsOverviewDTO.from_dict(
             self._unwrap_data(payload, "core metrics overview")
@@ -185,7 +185,7 @@ class CoreMetricsClient:
         )
 
     def get_experiment_trend(self, experiment_id: str) -> CoreExperimentTrendDTO:
-        self._require_project_id("core metrics")
+        self._require_project_id()
         payload = self._request_json(
             "GET", f"/core-metrics/experiments/{quote(experiment_id, safe='')}/trend"
         )
@@ -395,10 +395,10 @@ class CoreMetricsClient:
                 f"Failed to connect to core metrics backend at {self.config.backend_origin}"
             ) from exc
 
-    def _require_project_id(self, label: str) -> None:
+    def _require_project_id(self) -> None:
         if not self.config.project_id:
             raise ClientError(
-                f"A project id is required for {label}; set "
+                "A project id is required for core metrics; set "
                 "CoreMetricsConfig.project_id or the project environment variable"
             )
 
