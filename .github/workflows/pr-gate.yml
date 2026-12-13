@@ -511,7 +511,7 @@ jobs:
         run: pytest tests/unit -q --tb=short
       - name: Run Continuous Tuning tests against the pinned TVL toolchain
         # tests/unit/tuning needs a TVL toolchain that understands TVL 1.7. The PyPI
-        # tvl-spec of the runtime-tvl extra (==1.4.0) does not, and this job installs no
+        # tvl-spec of the runtime-tvl extra (==2.0.0) does not, and this job installs no
         # tvl-spec, so the step above SKIPS those tests (tests/unit/tuning/conftest.py).
         # Install the merged public commit from scripts/ci/tvl-pin.txt (single source
         # of truth) only NOW, after the full run: tests/unit/runtime asserts the 1.4.0
@@ -606,7 +606,7 @@ jobs:
     # The tests in tests/unit/runtime that need the real TVL compiler skip via
     # importorskip when the `runtime-tvl` extra is absent, which is how the
     # `unit` job runs them. This job installs the extra and fails if any of them
-    # skips. tvl-spec is a public PyPI pin (==1.4.0), so no token is needed and fork PRs run
+    # skips. tvl-spec is a public PyPI pin (==2.0.0), so no token is needed and fork PRs run
     # it like `collection`.
     if: ${{ !cancelled() && needs.changes.outputs.runtime_tvl_changed == 'true' && needs.preflight.result == 'success' }}
     runs-on: ubuntu-latest

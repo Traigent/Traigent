@@ -64,7 +64,7 @@ def candidate(
     config: Any = CONFIG,
 ) -> dict[str, Any]:
     if counts == "default":
-        counts = {"answer_promo": {"n": 400, "k": 2}}
+        counts = {"answer_promo": {"n": 400, "k": 2, "u": 0, "pl": 0}}
     return evaluate_candidate(
         promo.requirement,
         CandidateEvidence(config, legacy, counts),
@@ -107,12 +107,27 @@ def test_promotable_candidate_carries_the_join_inputs_and_digests(
 @pytest.mark.parametrize(
     ("legacy", "counts", "verdicts", "joined"),
     [
-        ("Promote", {"answer_promo": {"n": 400, "k": 60}}, ["BREACHED"], "Reject"),
-        ("Reject", {"answer_promo": {"n": 400, "k": 2}}, ["MET"], "Reject"),
-        ("NoDecision", {"answer_promo": {"n": 400, "k": 2}}, ["MET"], "NoDecision"),
         (
             "Promote",
-            {"answer_promo": {"n": 400, "k": 16}},
+            {"answer_promo": {"n": 400, "k": 60, "u": 0, "pl": 0}},
+            ["BREACHED"],
+            "Reject",
+        ),
+        (
+            "Reject",
+            {"answer_promo": {"n": 400, "k": 2, "u": 0, "pl": 0}},
+            ["MET"],
+            "Reject",
+        ),
+        (
+            "NoDecision",
+            {"answer_promo": {"n": 400, "k": 2, "u": 0, "pl": 0}},
+            ["MET"],
+            "NoDecision",
+        ),
+        (
+            "Promote",
+            {"answer_promo": {"n": 400, "k": 16, "u": 0, "pl": 0}},
             ["UNKNOWN(inconclusive)"],
             "NoDecision",
         ),
@@ -124,7 +139,7 @@ def test_promotable_candidate_carries_the_join_inputs_and_digests(
         ),  # absence never promotes
         (
             "promote",
-            {"answer_promo": {"n": 400, "k": 2}},
+            {"answer_promo": {"n": 400, "k": 2, "u": 0, "pl": 0}},
             ["MET"],
             "Promote",
         ),  # SDK gate spelling
@@ -155,7 +170,7 @@ def test_unresolved_units_are_unknown_not_met(promo: Reactive) -> None:
             [100.0, 3000.0, None, float("nan")] + [90.0] * 400, 2000
         )
     }
-    assert counts["answer_promo"] == {"n": 402, "k": 1, "u": 2}
+    assert counts["answer_promo"] == {"n": 402, "k": 1, "u": 2, "pl": 0}
     fact = candidate(promo, counts=counts)
     assert fact["monitor_verdicts"] == [
         "UNKNOWN"
@@ -165,10 +180,12 @@ def test_unresolved_units_are_unknown_not_met(promo: Reactive) -> None:
 @pytest.mark.parametrize(
     "bad",
     [
-        {"answer_promo": {"n": 5, "k": 9}},  # k > n violates conservation
-        {"answer_promo": {"n": -1, "k": 0}},
+        {
+            "answer_promo": {"n": 5, "k": 9, "u": 0, "pl": 0}
+        },  # k > n violates conservation
+        {"answer_promo": {"n": -1, "k": 0, "u": 0, "pl": 0}},
         {"answer_promo": {"k": 1}},
-        {"answer_promo": {"n": 1.5, "k": 0}},
+        {"answer_promo": {"n": 1.5, "k": 0, "u": 0, "pl": 0}},
     ],
     ids=["k-gt-n", "negative", "missing-n", "float-n"],
 )
@@ -190,7 +207,9 @@ def test_gate_digest_binds_contract_candidate_decision_and_verdicts(
     base = candidate(promo)
     other_contract = evaluate_candidate(
         promo.requirement,
-        CandidateEvidence(CONFIG, "Promote", {"answer_promo": {"n": 400, "k": 2}}),
+        CandidateEvidence(
+            CONFIG, "Promote", {"answer_promo": {"n": 400, "k": 2, "u": 0, "pl": 0}}
+        ),
         contract_digest="b" * 64,
         tokens=promo.tokens,
     )
@@ -205,7 +224,7 @@ def test_gate_digest_binds_contract_candidate_decision_and_verdicts(
         != base["gate_result_digest"]
     )
     assert (
-        candidate(promo, counts={"answer_promo": {"n": 400, "k": 60}})[
+        candidate(promo, counts={"answer_promo": {"n": 400, "k": 60, "u": 0, "pl": 0}})[
             "gate_result_digest"
         ]
         != base["gate_result_digest"]
@@ -228,9 +247,13 @@ def test_reported_through_respond_and_accepted_by_the_strict_contract(
         promo.tokens,
         lambda result: [
             CandidateEvidence(
-                result.best_config, "Promote", {"answer_promo": {"n": 400, "k": 2}}
+                result.best_config,
+                "Promote",
+                {"answer_promo": {"n": 400, "k": 2, "u": 0, "pl": 0}},
             ),
-            CandidateEvidence({"x": 1}, "Promote", {"answer_promo": {"n": 2, "k": 9}}),
+            CandidateEvidence(
+                {"x": 1}, "Promote", {"answer_promo": {"n": 2, "k": 9, "u": 0, "pl": 0}}
+            ),
         ],
     )
 
@@ -265,7 +288,9 @@ def test_reported_through_respond_and_accepted_by_the_strict_contract(
     assert promo.backend.attempts[ref]["optimize_outcome"] == "promoted"
     expected = evaluate_candidate(
         promo.requirement,
-        CandidateEvidence(CONFIG, "Promote", {"answer_promo": {"n": 400, "k": 2}}),
+        CandidateEvidence(
+            CONFIG, "Promote", {"answer_promo": {"n": 400, "k": 2, "u": 0, "pl": 0}}
+        ),
         contract_digest=grant_digest,
         tokens=promo.tokens,
     )
@@ -283,10 +308,14 @@ def _optimize_promoted(promo: Reactive) -> tuple[Any, Any, str]:
         promo.tokens,
         lambda result: [
             CandidateEvidence(
-                result.best_config, "Promote", {"answer_promo": {"n": 400, "k": 2}}
+                result.best_config,
+                "Promote",
+                {"answer_promo": {"n": 400, "k": 2, "u": 0, "pl": 0}},
             ),
             CandidateEvidence(
-                {"x": 2}, "Promote", {"answer_promo": {"n": 400, "k": 60}}
+                {"x": 2},
+                "Promote",
+                {"answer_promo": {"n": 400, "k": 60, "u": 0, "pl": 0}},
             ),
         ],
     )
