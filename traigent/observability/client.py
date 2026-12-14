@@ -3813,7 +3813,9 @@ class ObservabilityClient:
         self, traces: list[dict[str, Any]]
     ) -> dict[str, Any] | _SuppressedBatch | None:
         if self.config.offline_mode or self._credential_egress_disabled:
-            self._log_offline_mode_once()
+            # Nothing can be sent on this branch, so no address is needed.
+            if not oo_egress.is_active(self._optimization_only_policy()):
+                self._log_offline_mode_once()
             return None
         # Resolve the project-scoped destination FIRST, once: a blank project id or
         # a path naming another project is refused before any credential or
