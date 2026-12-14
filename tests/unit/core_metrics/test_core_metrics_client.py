@@ -32,7 +32,7 @@ def test_core_metrics_client_reads_overview_and_trend() -> None:
         response_kind: str = "json",
     ):
         calls.append((method, path, payload, response_kind))
-        if path == "/core-metrics/overview":
+        if path == "/api/v1beta/projects/project_alpha/core-metrics/overview":
             return {
                 "data": {
                     "tenant_id": "tenant_acme",
@@ -74,15 +74,23 @@ def test_core_metrics_client_reads_overview_and_trend() -> None:
             }
         }
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
 
     overview = client.get_core_metrics_overview()
     trend = client.get_experiment_trend("exp/123")
 
-    assert calls[0] == ("GET", "/core-metrics/overview", None, "json")
+    assert calls[0] == (
+        "GET",
+        "/api/v1beta/projects/project_alpha/core-metrics/overview",
+        None,
+        "json",
+    )
     assert calls[1] == (
         "GET",
-        "/core-metrics/experiments/exp%2F123/trend",
+        "/api/v1beta/projects/project_alpha/core-metrics/experiments/exp%2F123/trend",
         None,
         "json",
     )
@@ -629,7 +637,10 @@ def test_core_metrics_client_exports_fine_tuning_jsonl() -> None:
         assert method == "GET"
         assert payload is None
         assert response_kind == "text"
-        assert path == "/core-exports/fine-tuning.jsonl?experiment_id=exp_1&limit=25"
+        assert path == (
+            "/api/v1beta/projects/project_alpha/core-exports/fine-tuning.jsonl"
+            "?experiment_id=exp_1&limit=25"
+        )
         return (
             '{"messages":[{"role":"user","content":"hello"}]}',
             {
@@ -638,7 +649,10 @@ def test_core_metrics_client_exports_fine_tuning_jsonl() -> None:
             },
         )
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     export = client.export_fine_tuning_jsonl(experiment_id="exp_1", limit=25)
 
     assert export.filename == "ft-export.jsonl"
@@ -810,6 +824,7 @@ def test_core_metrics_client_maps_auth_and_network_errors(
         config=CoreMetricsConfig(
             backend_origin="https://backend.example",
             api_key="sk-test",  # pragma: allowlist secret
+            project_id="project_alpha",
         )
     )
 
@@ -869,6 +884,7 @@ def test_core_metrics_client_maps_text_request_paths(
         config=CoreMetricsConfig(
             backend_origin="https://backend.example",
             api_key="sk-test",  # pragma: allowlist secret
+            project_id="project_alpha",
         )
     )
 
@@ -938,3 +954,37 @@ def test_core_metrics_project_analytics_requires_project_id() -> None:
     with pytest.raises(ClientError, match="project id is required"):
         client.get_analytics_summary()
     assert calls == []
+
+
+def test_retired_root_calls_require_project_and_use_project_path() -> None:
+    paths: list[str] = []
+
+    def request_sender(method, path, payload, response_kind="json"):
+        paths.append(path)
+        return {"data": {}}
+
+    no_project = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id=None), request_sender=request_sender
+    )
+    for call in (
+        no_project.get_core_metrics_overview,
+        lambda: no_project.get_experiment_trend("exp_1"),
+        no_project.export_fine_tuning_jsonl,
+    ):
+        with pytest.raises(ClientError, match="project id is required"):
+            call()
+    assert paths == []
+
+    scoped = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
+    for call in (
+        scoped.get_core_metrics_overview,
+        lambda: scoped.get_experiment_trend("exp_1"),
+    ):
+        try:
+            call()
+        except Exception:  # empty payload is not the subject of this test
+            pass
+    assert paths and all("/projects/project_alpha/" in p for p in paths)

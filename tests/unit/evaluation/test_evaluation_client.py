@@ -759,7 +759,10 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
             data["example_id"] = "example_001"
         return {"data": data}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
 
     candidate = client.preview_evaluation_dataset_example_from_trace(
         "trace_001",
@@ -776,7 +779,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
 
     assert calls[0] == (
         "POST",
-        "/api/v1beta/observability/traces/trace_001/evaluation-dataset-example-candidate",
+        "/api/v1beta/projects/project_alpha/observability/traces/trace_001/evaluation-dataset-example-candidate",
         {
             "evaluation_dataset_id": "eval_dataset_001",
             "input_text": "What is the release gate?",
@@ -785,7 +788,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
     )
     assert calls[1] == (
         "POST",
-        "/api/v1beta/evaluation-datasets/eval_dataset_001/examples/from-trace",
+        "/api/v1beta/projects/project_alpha/evaluation-datasets/eval_dataset_001/examples/from-trace",
         {
             "source_trace_id": "trace_001",
             "input_text": "What is the release gate?",
@@ -1416,3 +1419,18 @@ def test_target_filters_accept_exact_boundaries_on_create():
     calls: list = []
     _create_with_filters(at_limits, calls)
     assert calls[0][2]["target_filters"] == at_limits
+
+
+def test_from_trace_example_requires_project_id() -> None:
+    from traigent.utils.exceptions import ClientError
+
+    calls: list[str] = []
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id=None),
+        request_sender=lambda method, path, payload: calls.append(path) or {},
+    )
+    with pytest.raises(ClientError, match="project id is required"):
+        client.create_evaluation_dataset_example_from_trace(
+            "eval_dataset_001", source_trace_id="trace_001"
+        )
+    assert calls == []

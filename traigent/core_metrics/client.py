@@ -49,7 +49,9 @@ class CoreMetricsClient:
         self._request_sender_override = request_sender
 
     def get_core_metrics_overview(self) -> CoreMetricsOverviewDTO:
-        payload = self._request_json("GET", "/core-metrics/overview")
+        payload = self._request_json(
+            "GET", self._project_scoped_path("/core-metrics/overview")
+        )
         return CoreMetricsOverviewDTO.from_dict(
             self._unwrap_data(payload, "core metrics overview")
         )
@@ -185,7 +187,10 @@ class CoreMetricsClient:
 
     def get_experiment_trend(self, experiment_id: str) -> CoreExperimentTrendDTO:
         payload = self._request_json(
-            "GET", f"/core-metrics/experiments/{quote(experiment_id, safe='')}/trend"
+            "GET",
+            self._project_scoped_path(
+                f"/core-metrics/experiments/{quote(experiment_id, safe='')}/trend"
+            ),
         )
         return CoreExperimentTrendDTO.from_dict(
             self._unwrap_data(payload, "core experiment trend")
@@ -199,7 +204,7 @@ class CoreMetricsClient:
         limit: int = 1000,
     ) -> FineTuningExportDTO:
         path = self._build_query_path(
-            "/core-exports/fine-tuning.jsonl",
+            self._project_scoped_path("/core-exports/fine-tuning.jsonl"),
             experiment_id=experiment_id,
             experiment_run_id=experiment_run_id,
             limit=limit,
@@ -401,6 +406,15 @@ class CoreMetricsClient:
                 "CoreMetricsConfig.project_id or the project environment variable"
             )
         return f"/api/v1/projects/{quote(project_id, safe='')}/analytics/{suffix}"
+
+    def _project_scoped_path(self, suffix: str) -> str:
+        project_id = self.config.project_id
+        if not project_id:
+            raise ClientError(
+                "A project id is required for this request; set "
+                "CoreMetricsConfig.project_id or the project environment variable"
+            )
+        return f"/api/v1beta/projects/{quote(project_id, safe='')}{suffix}"
 
     def _build_url(self, path: str) -> str:
         if path.startswith("/api/"):

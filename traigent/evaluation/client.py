@@ -360,6 +360,12 @@ class EvaluationClient:
             payload["expected_output"] = expected_output
         if corrected_expected_output is not None:
             payload["corrected_expected_output"] = corrected_expected_output
+        project_id = self.config.project_id
+        if not project_id:
+            raise ClientError(
+                "A project id is required to create an example from a trace; set "
+                "EvaluationConfig.project_id or the project environment variable"
+            )
         response = self._request_json(
             "POST",
             "/evaluation-datasets/"
