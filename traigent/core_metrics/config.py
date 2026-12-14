@@ -15,10 +15,6 @@ from traigent.config.project import (
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 
 MAX_TIMEOUT_SECONDS = 600.0
-PROJECT_REQUIRED_MESSAGE = (
-    "A project id is required for core metrics; set "
-    "CoreMetricsConfig.project_id or the project environment variable"
-)
 
 
 @dataclass
@@ -61,9 +57,7 @@ class CoreMetricsConfig:
 
     def project_api_path(self) -> str:
         """The scoped API path for project-required routes; a project is required."""
-        return require_project_path(
-            self._base_api_path, self.project_id, PROJECT_REQUIRED_MESSAGE
-        )
+        return require_project_path(self._base_api_path, self.project_id)
 
     def normalized_project_id(self) -> str | None:
         """The CURRENT project id, stripped; ``None`` when blank."""

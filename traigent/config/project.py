@@ -18,16 +18,19 @@ def normalize_project_id(project_id: object) -> str | None:
     return project_id.strip() or None
 
 
-def require_project_path(api_path: str, project_id: object, message: str) -> str:
+def require_project_path(api_path: str, project_id: object) -> str:
     """Resolve the project-scoped path ONCE from the normalized project id.
 
-    Raises ``ClientError(message)`` when there is no project (blank included) and
+    Raises ``ClientError`` when there is no project (blank included) and
     refuses a pre-scoped path that names another project. The caller reads its
     configured project id exactly once and passes it here.
     """
     normalized = normalize_project_id(project_id)
     if normalized is None:
-        raise ClientError(message)
+        raise ClientError(
+            "A project id is required for this request; set project_id or "
+            "TRAIGENT_PROJECT_ID"
+        )
     return scope_api_path(api_path, normalized)
 
 

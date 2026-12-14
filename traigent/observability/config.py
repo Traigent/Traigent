@@ -629,12 +629,7 @@ class ObservabilityConfig:
 
     def project_api_path(self) -> str:
         """The project-scoped observability path; a project id is required."""
-        return require_project_path(
-            self._base_api_path,
-            self.project_id,
-            "A project id is required for observability requests; set "
-            "ObservabilityConfig.project_id or TRAIGENT_PROJECT_ID",
-        )
+        return require_project_path(self._base_api_path, self.project_id)
 
     def build_headers(self) -> dict[str, str]:
         headers = {
