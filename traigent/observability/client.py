@@ -3822,7 +3822,7 @@ class ObservabilityClient:
             return _BATCH_SUPPRESSED
         # ONE snapshot of destination + headers: validated and sent as-is, never
         # re-read from config after the (possibly slow) gate.
-        ingest_url = self.config.ingest_url
+        ingest_url = self.config.ingest_url  # resolved once; refused before any use
         snapshot_headers = dict(self.config.build_headers())
         allowed = oo_egress._trace_egress_decision(
             self.config.api_key,
@@ -3877,7 +3877,7 @@ class ObservabilityClient:
             ) from exc
         except error.URLError as exc:
             raise TraigentConnectionError(
-                f"Failed to connect to observability backend at {self.config.ingest_url}"
+                f"Failed to connect to observability backend at {ingest_url}"
             ) from exc
 
     def _log_ingest_warnings(self, body: str) -> None:
@@ -3921,10 +3921,13 @@ class ObservabilityClient:
         if self.config.offline_mode:
             self._log_offline_mode_once()
             raise _offline_request_error()
-        self.config.project_api_path()
+        # Resolve the scoped address ONCE from the current project id; the same
+        # value goes to an injected sender and to the HTTP transport.
+        full_path = f"{self.config.project_api_path()}{path}"
         if self._request_sender_override is not None:
             return cast(
-                dict[str, Any], self._request_sender_override(method, path, payload)
+                dict[str, Any],
+                self._request_sender_override(method, full_path, payload),
             )
         oo_egress.refuse_if_active(
             "observability_request", explicit=self._optimization_only_policy()
@@ -3934,26 +3937,32 @@ class ObservabilityClient:
                 "Observability backend request skipped: no credential resolved "
                 "(set TRAIGENT_API_KEY or run `traigent auth login`)"
             )
-        return self._request_json_sync(method, path, payload)
+        return self._request_json_sync(method, full_path, payload, route=path)
 
     def _request_json_sync(
         self,
         method: str,
         path: str,
         payload: dict[str, Any] | None = None,
+        *,
+        route: str | None = None,
     ) -> dict[str, Any]:
+        # ``path`` is the resolved absolute API path; ``route`` the route under it.
         encoded_payload = None
         if payload is not None:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self.config.project_api_path()}{path}",
+            f"{self.config.backend_origin}{path}",
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,
         )
         # Check the trace and session read routes after request preparation.
-        match method, path.partition("?")[0].split("/"):
+        match (
+            method,
+            (route if route is not None else path).partition("?")[0].split("/"),
+        ):
             case (
                 "GET",
                 ["", "traces" | "sessions"]

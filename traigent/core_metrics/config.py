@@ -6,10 +6,19 @@ from dataclasses import dataclass, field
 
 from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.config.backend_config import BackendConfig
-from traigent.config.project import read_optional_project_env, scope_api_path
+from traigent.config.project import (
+    normalize_project_id,
+    read_optional_project_env,
+    require_project_path,
+    scope_api_path,
+)
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 
 MAX_TIMEOUT_SECONDS = 600.0
+PROJECT_REQUIRED_MESSAGE = (
+    "A project id is required for core metrics; set "
+    "CoreMetricsConfig.project_id or the project environment variable"
+)
 
 
 @dataclass
@@ -47,8 +56,18 @@ class CoreMetricsConfig:
             )
 
     def current_api_path(self) -> str:
-        """The API path scoped to the CURRENT ``project_id``."""
+        """The API path scoped to the CURRENT ``project_id`` (retained routes)."""
         return str(scope_api_path(self._base_api_path, self.project_id))
+
+    def project_api_path(self) -> str:
+        """The scoped API path for project-required routes; a project is required."""
+        return require_project_path(
+            self._base_api_path, self.project_id, PROJECT_REQUIRED_MESSAGE
+        )
+
+    def normalized_project_id(self) -> str | None:
+        """The CURRENT project id, stripped; ``None`` when blank."""
+        return normalize_project_id(self.project_id)
 
     def build_headers(self) -> dict[str, str]:
         headers = {

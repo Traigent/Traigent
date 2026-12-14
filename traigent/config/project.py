@@ -11,10 +11,30 @@ from traigent.utils.exceptions import ClientError
 PROJECT_ENV_VAR = "TRAIGENT_PROJECT_ID"
 
 
+def normalize_project_id(project_id: object) -> str | None:
+    """Strip a project id; blank, whitespace-only or non-string means no project."""
+    if not isinstance(project_id, str):
+        return None
+    return project_id.strip() or None
+
+
+def require_project_path(api_path: str, project_id: object, message: str) -> str:
+    """Resolve the project-scoped path ONCE from the normalized project id.
+
+    Raises ``ClientError(message)`` when there is no project (blank included) and
+    refuses a pre-scoped path that names another project. The caller reads its
+    configured project id exactly once and passes it here.
+    """
+    normalized = normalize_project_id(project_id)
+    if normalized is None:
+        raise ClientError(message)
+    return scope_api_path(api_path, normalized)
+
+
 def scope_api_path(api_path: str, project_id: str | None) -> str:
     """Rewrite canonical API roots to project-prefixed v1beta paths."""
     normalized = "/" + api_path.strip("/")
-    normalized_project_id = project_id.strip() if project_id else ""
+    normalized_project_id = normalize_project_id(project_id) or ""
     if not normalized_project_id:
         return normalized
 

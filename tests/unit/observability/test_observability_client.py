@@ -3350,7 +3350,9 @@ def test_observability_client_no_credential_request_sender_only_keeps_control_la
     assert result.success is True
     assert result.items_sent == 0
     assert response == canned_response
-    assert request_calls == [("GET", "/sessions")]
+    assert request_calls == [
+        ("GET", "/api/v1beta/projects/proj_1/observability/sessions")
+    ]
     assert http_attempts["count"] == 0
     assert "TRAIGENT_API_KEY" in caplog.text
 
@@ -3495,6 +3497,7 @@ def test_observability_client_collaboration_helpers_follow_backend_contract():
 
     def request_sender(method: str, path: str, payload: dict | None):
         request_calls.append((method, path, payload))
+        path = path.removeprefix("/api/v1beta/projects/proj_1/observability")
         if method == "GET" and path == "/traces/trace_sdk/comments":
             return {
                 "data": {
@@ -3617,15 +3620,19 @@ def test_observability_client_collaboration_helpers_follow_backend_contract():
     assert bookmarked.current_user_feedback is not None
     assert published.is_published is True
     assert request_calls == [
-        ("GET", "/traces/trace_sdk/comments", None),
+        (
+            "GET",
+            "/api/v1beta/projects/proj_1/observability/traces/trace_sdk/comments",
+            None,
+        ),
         (
             "POST",
-            "/traces/trace_sdk/comments",
+            "/api/v1beta/projects/proj_1/observability/traces/trace_sdk/comments",
             {"content": "Ship this after QA review."},
         ),
         (
             "PUT",
-            "/traces/trace_sdk/feedback",
+            "/api/v1beta/projects/proj_1/observability/traces/trace_sdk/feedback",
             {
                 "rating": "up",
                 "comment": "Approved",
@@ -3634,12 +3641,12 @@ def test_observability_client_collaboration_helpers_follow_backend_contract():
         ),
         (
             "PATCH",
-            "/traces/trace_sdk/collaboration",
+            "/api/v1beta/projects/proj_1/observability/traces/trace_sdk/collaboration",
             {"is_bookmarked": True, "is_published": None},
         ),
         (
             "PATCH",
-            "/traces/trace_sdk/collaboration",
+            "/api/v1beta/projects/proj_1/observability/traces/trace_sdk/collaboration",
             {"is_bookmarked": None, "is_published": True},
         ),
     ]
@@ -3650,6 +3657,7 @@ def test_observability_client_query_helpers_follow_backend_contract():
 
     def request_sender(method: str, path: str, payload: dict | None):
         request_calls.append((method, path, payload))
+        path = path.removeprefix("/api/v1beta/projects/proj_1/observability")
         if method == "GET" and path.startswith("/traces?"):
             return {
                 "data": {
@@ -3811,7 +3819,7 @@ def test_observability_client_query_helpers_follow_backend_contract():
     assert sessions.items[0].id == "session_sdk_query"
     assert session.traces[0].id == "trace_sdk_query"
     assert request_calls[0][1].startswith(
-        "/traces?page=2&per_page=10&environment=production&tags=demo&start_time_from="
+        "/api/v1beta/projects/proj_1/observability/traces?page=2&per_page=10&environment=production&tags=demo&start_time_from="
     )
 
 
@@ -6610,7 +6618,9 @@ def test_observability_client_sends_multi_tag_filters_as_repeated_keys():
     }
 
     def request_sender(method, path, payload):
-        request_paths.append(path)
+        request_paths.append(
+            path.removeprefix("/api/v1beta/projects/proj_1/observability")
+        )
         return copy.deepcopy(empty_page)
 
     client = ObservabilityClient(

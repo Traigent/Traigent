@@ -49,8 +49,9 @@ class CoreMetricsClient:
         self._request_sender_override = request_sender
 
     def get_core_metrics_overview(self) -> CoreMetricsOverviewDTO:
-        self._require_project_id()
-        payload = self._request_json("GET", "/core-metrics/overview")
+        payload = self._request_json(
+            "GET", "/core-metrics/overview", project_required=True
+        )
         return CoreMetricsOverviewDTO.from_dict(
             self._unwrap_data(payload, "core metrics overview")
         )
@@ -185,9 +186,10 @@ class CoreMetricsClient:
         )
 
     def get_experiment_trend(self, experiment_id: str) -> CoreExperimentTrendDTO:
-        self._require_project_id()
         payload = self._request_json(
-            "GET", f"/core-metrics/experiments/{quote(experiment_id, safe='')}/trend"
+            "GET",
+            f"/core-metrics/experiments/{quote(experiment_id, safe='')}/trend",
+            project_required=True,
         )
         return CoreExperimentTrendDTO.from_dict(
             self._unwrap_data(payload, "core experiment trend")
@@ -271,7 +273,10 @@ class CoreMetricsClient:
         method: str,
         path: str,
         payload: dict[str, Any] | None = None,
+        *,
+        project_required: bool = False,
     ) -> dict[str, Any]:
+        path = self._resolve_path(path, project_required)
         if self._request_sender_override is not None:
             response = self._request_sender_override(method, path, payload, "json")
             if not isinstance(response, dict):
@@ -287,6 +292,7 @@ class CoreMetricsClient:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, str]]:
+        path = self._resolve_path(path, False)
         if self._request_sender_override is not None:
             response = self._request_sender_override(method, path, payload, "text")
             if (
@@ -395,15 +401,23 @@ class CoreMetricsClient:
                 f"Failed to connect to core metrics backend at {self.config.backend_origin}"
             ) from exc
 
-    def _require_project_id(self) -> None:
-        if not self.config.project_id:
-            raise ClientError(
-                "A project id is required for core metrics; set "
-                "CoreMetricsConfig.project_id or the project environment variable"
-            )
+    def _resolve_path(self, path: str, project_required: bool) -> str:
+        """Resolve the absolute API path ONCE per request.
+
+        The same value goes to an injected sender and to the HTTP transport.
+        Project-required routes read the CURRENT project id once and are
+        refused (before any request) when it is blank or the path names
+        another project; retained routes keep the unscoped root path when no
+        project is set.
+        """
+        if project_required:
+            return f"{self.config.project_api_path()}{path}"
+        if path.startswith("/api/"):
+            return path
+        return f"{self.config.current_api_path()}{path}"
 
     def _project_analytics_path(self, suffix: str) -> str:
-        project_id = self.config.project_id
+        project_id = self.config.normalized_project_id()
         if not project_id:
             raise ClientError(
                 "A project id is required for project analytics; set "
@@ -412,9 +426,8 @@ class CoreMetricsClient:
         return f"/api/v1/projects/{quote(project_id, safe='')}/analytics/{suffix}"
 
     def _build_url(self, path: str) -> str:
-        if path.startswith("/api/"):
-            return f"{self.config.backend_origin}{path}"
-        return f"{self.config.backend_origin}{self.config.current_api_path()}{path}"
+        """Join the origin with a path already resolved by ``_resolve_path``."""
+        return f"{self.config.backend_origin}{path}"
 
     @staticmethod
     def _unwrap_data(payload: dict[str, Any], label: str) -> dict[str, Any]:

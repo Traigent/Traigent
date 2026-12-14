@@ -6,10 +6,18 @@ from dataclasses import dataclass, field
 
 from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.config.backend_config import BackendConfig
-from traigent.config.project import read_optional_project_env, scope_api_path
+from traigent.config.project import (
+    read_optional_project_env,
+    require_project_path,
+    scope_api_path,
+)
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 
 MAX_TIMEOUT_SECONDS = 600.0
+PROJECT_REQUIRED_MESSAGE = (
+    "A project id is required for evaluator, score and trace "
+    "requests; set EvaluationConfig.project_id or TRAIGENT_PROJECT_ID"
+)
 
 
 @dataclass
@@ -50,12 +58,20 @@ class EvaluationConfig:
             )
 
     def current_api_path(self) -> str:
-        """The API path scoped to the CURRENT ``project_id``."""
+        """The API path scoped to the CURRENT ``project_id`` (retained routes)."""
         return str(scope_api_path(self._base_api_path, self.project_id))
 
-    def current_measures_api_path(self) -> str:
-        """The measures path scoped to the CURRENT ``project_id``."""
-        return str(scope_api_path(self._base_measures_api_path, self.project_id))
+    def project_api_path(self) -> str:
+        """The scoped API path for project-required routes; a project is required."""
+        return require_project_path(
+            self._base_api_path, self.project_id, PROJECT_REQUIRED_MESSAGE
+        )
+
+    def project_measures_api_path(self) -> str:
+        """The scoped measures path; a project is required."""
+        return require_project_path(
+            self._base_measures_api_path, self.project_id, PROJECT_REQUIRED_MESSAGE
+        )
 
     def build_headers(self) -> dict[str, str]:
         headers = {

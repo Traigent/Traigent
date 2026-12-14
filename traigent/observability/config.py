@@ -12,11 +12,14 @@ from typing import Any
 
 from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.config.backend_config import BackendConfig, EndpointNotConfiguredError
-from traigent.config.project import read_optional_project_env, scope_api_path
+from traigent.config.project import (
+    read_optional_project_env,
+    require_project_path,
+    scope_api_path,
+)
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 from traigent.identity.workload import resolve_environment
 from traigent.utils.env_config import is_backend_offline, is_truthy
-from traigent.utils.exceptions import ClientError
 from traigent.utils.numeric_checks import require_finite_number
 
 MAX_BATCH_SIZE = 10_000
@@ -626,12 +629,12 @@ class ObservabilityConfig:
 
     def project_api_path(self) -> str:
         """The project-scoped observability path; a project id is required."""
-        if not self.project_id:
-            raise ClientError(
-                "A project id is required for observability requests; set "
-                "ObservabilityConfig.project_id or TRAIGENT_PROJECT_ID"
-            )
-        return str(scope_api_path(self._base_api_path, self.project_id))
+        return require_project_path(
+            self._base_api_path,
+            self.project_id,
+            "A project id is required for observability requests; set "
+            "ObservabilityConfig.project_id or TRAIGENT_PROJECT_ID",
+        )
 
     def build_headers(self) -> dict[str, str]:
         headers = {
