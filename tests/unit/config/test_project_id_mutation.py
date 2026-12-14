@@ -9,6 +9,7 @@ from traigent.evaluation import EvaluationClient
 from traigent.evaluation.config import EvaluationConfig
 from traigent.observability.client import ObservabilityClient
 from traigent.observability.config import ObservabilityConfig
+from traigent.utils import optimization_only_egress as oo_egress
 from traigent.utils.exceptions import ClientError
 
 PRESCOPED_A = "/api/v1beta/projects/proj_a"
@@ -401,3 +402,33 @@ def test_retained_core_metrics_route_without_project_sends_root_path():
     client.config.project_id = None
     client._request_json("GET", "/core-metrics/other")
     assert calls == ["/api/v1beta/core-metrics/other"]
+
+
+# --- refusal happens before any credential or header read ---
+
+
+@pytest.mark.parametrize("case", ["blank", "whitespace", "mismatched_prescoped"])
+def test_observability_ingest_refused_before_credentials_are_read(monkeypatch, case):
+    api_path = (
+        PRESCOPED_A + "/observability" if case == "mismatched_prescoped" else None
+    )
+    client, opener = _observability(api_path) if api_path else _observability()
+    client.config.project_id = {
+        "blank": "",
+        "whitespace": "   ",
+        "mismatched_prescoped": "proj_b",
+    }[case]
+    header_reads: list[int] = []
+    real = client.config.build_headers
+
+    def recording_build_headers():
+        header_reads.append(1)
+        return real()
+
+    monkeypatch.setattr(client.config, "build_headers", recording_build_headers)
+    # Make the egress policy read the credential, as it does for scoped keys.
+    monkeypatch.setattr(oo_egress, "scope_required", lambda *_a, **_k: True)
+    with pytest.raises(ClientError):
+        client._post_batch_sync([{"id": "t1"}])
+    assert header_reads == []
+    assert opener.urls == []

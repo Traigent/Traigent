@@ -3812,17 +3812,20 @@ class ObservabilityClient:
     def _post_batch_sync(
         self, traces: list[dict[str, Any]]
     ) -> dict[str, Any] | _SuppressedBatch | None:
-        if oo_egress.is_active(self._optimization_only_policy()):
-            # optimization_only: the server refuses trace ingest; nothing is sent.
-            return None
         if self.config.offline_mode or self._credential_egress_disabled:
             self._log_offline_mode_once()
+            return None
+        # Resolve the project-scoped destination FIRST, once: a blank project id or
+        # a path naming another project is refused before any credential or
+        # header is read.
+        ingest_url = self.config.ingest_url
+        if oo_egress.is_active(self._optimization_only_policy()):
+            # optimization_only: the server refuses trace ingest; nothing is sent.
             return None
         if not may_send_telemetry():
             return _BATCH_SUPPRESSED
         # ONE snapshot of destination + headers: validated and sent as-is, never
         # re-read from config after the (possibly slow) gate.
-        ingest_url = self.config.ingest_url  # resolved once; refused before any use
         snapshot_headers = dict(self.config.build_headers())
         allowed = oo_egress._trace_egress_decision(
             self.config.api_key,
