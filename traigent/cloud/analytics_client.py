@@ -20,10 +20,10 @@ caller-supplied ``tenant_id``.
 
 Wired analytics endpoints:
 
-* ``GET /api/v1/analytics/runs/{run_id}/report``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/report``
 * ``GET /api/v1/analytics/dashboards/optimization-overview``
 * ``POST /api/v1/optimization-comparisons``
-* ``GET /api/v1/analytics/runs/{run_id}/decision-payload``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/decision-payload``
 * ``GET /api/v1/analytics/runs/{run_id}/pareto``
 * ``GET /api/v1/analytics/runs/{run_id}/correlations``
 * ``GET /api/v1/analytics/runs/{run_id}/leaderboard``
@@ -2151,6 +2151,11 @@ def _quote_segment(value: str, *, field: str) -> str:
     return quote(text, safe="")
 
 
+def _project_analytics_path(project_id: str) -> str:
+    """Project address of the run analytics reads; the project-less root addresses are retired."""
+    return f"/api/v1beta/projects/{_quote_segment(project_id, field='project_id')}/analytics"
+
+
 def _exact_agent_id_segment(agent_id: str) -> str:
     """URL-encode an agent id as one path segment, byte-for-byte as given.
 
@@ -2579,7 +2584,10 @@ class BackendAnalyticsClient:
         Returns:
             The backend report payload (returned unchanged).
         """
-        path = f"/api/v1/analytics/runs/{_quote_segment(run_id, field='run_id')}/report"
+        path = (
+            f"{_project_analytics_path(project_id)}/runs/"
+            f"{_quote_segment(run_id, field='run_id')}/report"
+        )
         return await self._get_json(
             path,
             what="run report",
@@ -2643,7 +2651,7 @@ class BackendAnalyticsClient:
     ) -> dict[str, Any]:
         """Return the backend's decision brief (decision_payload v0) for a run.
 
-        Endpoint: ``GET /api/v1/analytics/runs/{run_id}/decision-payload``.
+        Endpoint: ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/decision-payload``.
 
         The ``decision_payload`` required keys are asserted before the
         payload is returned: a partial/malformed brief must never be presented
@@ -2661,7 +2669,7 @@ class BackendAnalyticsClient:
         """
         normalized_intent = normalize_decision_intent(intent)
         path = (
-            "/api/v1/analytics/runs/"
+            f"{_project_analytics_path(project_id)}/runs/"
             f"{_quote_segment(run_id, field='run_id')}/decision-payload"
         )
         payload = await self._get_json(
