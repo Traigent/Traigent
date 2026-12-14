@@ -188,7 +188,7 @@ class TestGetRunReport:
 
         assert result == run_report_payload
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/report",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run_123/report",
             headers={"X-Project-Id": "proj_abc"},
             params=None,
         )
@@ -207,6 +207,9 @@ class TestGetRunReport:
 
         called_path = mock_http.get.call_args.args[0]
         assert "run%20id" in called_path
+        assert called_path.startswith(
+            "/api/v1beta/projects/proj%2Fwith%20slash/analytics/"
+        )
         assert mock_http.get.call_args.kwargs["headers"] == {
             "X-Project-Id": "proj/with slash"
         }
@@ -217,6 +220,9 @@ class TestGetRunReport:
         client._client = AsyncMock()
         with pytest.raises(ValueError, match="project_id"):
             await client.get_run_report("", "run_123")
+        with pytest.raises(ValueError, match="project_id"):
+            await client.get_run_decision_brief("", "run_123")
+        client._client.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_non_object_response_raises(self) -> None:
@@ -323,7 +329,10 @@ class TestGetRunDecisionBrief:
         path = mock_http.get.call_args.args[0]
         params = mock_http.get.call_args.kwargs["params"]
         headers = mock_http.get.call_args.kwargs["headers"]
-        assert path == "/api/v1/analytics/runs/run_123/decision-payload"
+        assert (
+            path
+            == "/api/v1beta/projects/proj_abc/analytics/runs/run_123/decision-payload"
+        )
         assert params == {"intent": "deploy"}
         assert headers == {"X-Project-Id": "proj_abc"}
 
