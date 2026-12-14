@@ -48,26 +48,22 @@ objectives:
   # Standard maximize objective
   - name: task_accuracy
     direction: maximize
-    weight: 1.0
 
   # Standard minimize objective
   - name: latency_ms
     direction: minimize
     unit: ms
-    weight: 0.5
 
   # This could be a banded objective in code:
   # Target band: [0.85, 0.95] - we want consistency in this range
   - name: response_consistency
     direction: maximize
-    weight: 0.8
 
   # This could be a banded objective in code:
   # Target band: [$0.0001, $0.0005] - keep cost in budget
   - name: cost_per_query
     direction: minimize
     unit: USD
-    weight: 0.3
 
 constraints:
   structural:

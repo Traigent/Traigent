@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -18,7 +18,6 @@ class TVLOptions(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     spec_path: str
-    environment: str | None = None
     validate_constraints: bool = True
     registry_resolver: RegistryResolver | None = None
     apply_evaluation_set: bool = True
@@ -34,21 +33,11 @@ class TVLOptions(BaseModel):
             return str(value)
         return str(value)
 
-    def merged_with(self, *, environment: str | None = None) -> TVLOptions:
-        """Return a copy with the provided environment overriding the current one."""
-
-        if environment and environment != self.environment:
-            return cast(
-                TVLOptions, self.model_copy(update={"environment": environment})
-            )
-        return self
-
     def to_kwargs(self) -> dict[str, Any]:
         """Return loader kwargs for convenience."""
 
         return {
             "spec_path": self.spec_path,
-            "environment": self.environment,
             "validate_constraints": self.validate_constraints,
             "registry_resolver": self.registry_resolver,
         }

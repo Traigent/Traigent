@@ -26,7 +26,6 @@ def optimize(
     safety_constraints: list[SafetyConstraint | CompoundSafetyConstraint] | None = None,
     # TVL integration
     tvl_spec: str | Path | None = None,
-    tvl_environment: str | None = None,
     tvl: TVLOptions | dict[str, Any] | None = None,
     # Grouped options (preferred)
     evaluation: EvaluationOptions | dict[str, Any] | None = None,
@@ -105,7 +104,6 @@ def my_agent(question: str) -> str:
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `tvl_spec` | `str \| Path \| None` | `None` | Path to a TVL specification file. When provided, becomes the authoritative source for configuration space, objectives, and constraints. |
-| `tvl_environment` | `str \| None` | `None` | Named environment overlay from the TVL spec (e.g., "development", "production"). |
 | `tvl` | `TVLOptions \| dict \| None` | `None` | Structured TVL options controlling how the spec is applied (`apply_evaluation_set`, `apply_configuration_space`, `apply_objectives`, `apply_constraints`, `apply_budget`, `registry_resolver`). |
 
 **Grouped Option Bundles** (Preferred for new code)
@@ -202,7 +200,6 @@ async def optimize(
     configuration_space: dict[str, Any] | None = None,
     objectives: ObjectiveSchema | Sequence[str] | None = None,
     tvl_spec: str | Path | None = None,
-    tvl_environment: str | None = None,
     tvl: TVLOptions | dict[str, Any] | None = None,
     strategy_params: Mapping[str, Any] | None = None,
     progress_bar: bool | None = None,
@@ -223,7 +220,6 @@ async def optimize(
 | `configuration_space` | `dict[str, Any] \| None` | Decorator default | Overrides the decorator-defined search space. |
 | `objectives` | `ObjectiveSchema \| Sequence[str] \| None` | Decorator default | Override objectives for this run. |
 | `tvl_spec` | `str \| Path \| None` | `None` | Load TVL spec at runtime. |
-| `tvl_environment` | `str \| None` | `None` | Environment overlay from the TVL spec. |
 | `tvl` | `TVLOptions \| dict \| None` | `None` | Structured TVL options for runtime overrides. |
 | `strategy` | — | — | Removed (#1370 item 9). Passing it raises `TypeError` naming `algorithm=<optimizer>`. |
 | `strategy_params` | `Mapping[str, Any] \| None` | `None` | Retained only for signature compatibility; a non-`None` value now raises `TypeError`. |

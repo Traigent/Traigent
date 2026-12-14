@@ -2193,7 +2193,6 @@ class OptimizedFunction[**P, R]:
     def _process_tvl_options(
         self,
         tvl_spec: str | Path | None,
-        tvl_environment: str | None,
         tvl: TVLOptions | dict[str, Any] | None,
         algorithm_kwargs: dict[str, Any],
         algorithm: str | None,
@@ -2215,12 +2214,10 @@ class OptimizedFunction[**P, R]:
             Tuple of (algorithm, max_trials, timeout, configuration_space, objectives, tvl_state)
         """
         runtime_tvl_spec_kw = algorithm_kwargs.pop("tvl_spec", None)
-        runtime_tvl_env_kw = algorithm_kwargs.pop("tvl_environment", None)
         runtime_tvl_bundle_kw = algorithm_kwargs.pop("tvl", None)
 
         tvl_options_runtime = self._resolve_runtime_tvl_options(
             tvl_spec if tvl_spec is not None else runtime_tvl_spec_kw,
-            tvl_environment if tvl_environment is not None else runtime_tvl_env_kw,
             tvl if tvl is not None else runtime_tvl_bundle_kw,
         )
 
@@ -2493,7 +2490,6 @@ class OptimizedFunction[**P, R]:
         configuration_space: dict[str, Any] | None = None,
         objectives: ObjectiveSchema | Sequence[str] | None = None,
         tvl_spec: str | Path | None = None,
-        tvl_environment: str | None = None,
         tvl: TVLOptions | dict[str, Any] | None = None,
         strategy_params: Mapping[str, Any] | None = None,
         progress_bar: bool | None = None,
@@ -2528,7 +2524,6 @@ class OptimizedFunction[**P, R]:
                                 Takes precedence over decorator configuration_space.
             objectives: Optional override objectives (list of names or ObjectiveSchema)
             tvl_spec: Optional TVL spec path to load at runtime.
-            tvl_environment: Environment overlay to apply when loading the spec.
             tvl: Structured TVL options (dict or TVLOptions) for runtime overrides.
             strategy_params: Retained only for signature compatibility; a non-``None``
                 value raises ``TypeError``.
@@ -2626,7 +2621,6 @@ class OptimizedFunction[**P, R]:
             "configuration_space": configuration_space,
             "objectives": objectives,
             "tvl_spec": tvl_spec,
-            "tvl_environment": tvl_environment,
             "tvl": tvl,
             "strategy_params": strategy_params,
             "progress_bar": progress_bar,
@@ -2676,7 +2670,6 @@ class OptimizedFunction[**P, R]:
         configuration_space: dict[str, Any] | None,
         objectives: ObjectiveSchema | Sequence[str] | None,
         tvl_spec: str | Path | None,
-        tvl_environment: str | None,
         tvl: TVLOptions | dict[str, Any] | None,
         strategy_params: Mapping[str, Any] | None,
         progress_bar: bool | None,
@@ -2716,7 +2709,6 @@ class OptimizedFunction[**P, R]:
         algorithm, max_trials, timeout, configuration_space, objectives, tvl_state = (
             self._process_tvl_options(
                 tvl_spec,
-                tvl_environment,
                 tvl,
                 algorithm_kwargs,
                 algorithm,
@@ -2835,7 +2827,6 @@ class OptimizedFunction[**P, R]:
         configuration_space: dict[str, Any] | None = None,
         objectives: ObjectiveSchema | Sequence[str] | None = None,
         tvl_spec: str | Path | None = None,
-        tvl_environment: str | None = None,
         tvl: TVLOptions | dict[str, Any] | None = None,
         strategy_params: Mapping[str, Any] | None = None,
         progress_bar: bool | None = None,
@@ -2867,7 +2858,6 @@ class OptimizedFunction[**P, R]:
             configuration_space: Override configuration space
             objectives: Optional override objectives
             tvl_spec: Optional TVL spec path
-            tvl_environment: Environment overlay for TVL spec
             tvl: Structured TVL options
             strategy_params: Retained only for signature compatibility; a non-``None``
                 value raises ``TypeError``.
@@ -2919,7 +2909,6 @@ class OptimizedFunction[**P, R]:
             configuration_space=configuration_space,
             objectives=objectives,
             tvl_spec=tvl_spec,
-            tvl_environment=tvl_environment,
             tvl=tvl,
             strategy_params=strategy_params,
             progress_bar=progress_bar,
@@ -3553,12 +3542,9 @@ class OptimizedFunction[**P, R]:
     def _resolve_runtime_tvl_options(
         self,
         spec: str | Path | None,
-        environment: str | None,
         bundle: TVLOptions | dict[str, Any] | None,
     ) -> TVLOptions | None:
         if bundle is None and spec is None:
-            if environment:
-                raise ValueError("tvl_environment requires a tvl_spec path")
             return None
 
         options: TVLOptions | None
@@ -3573,15 +3559,13 @@ class OptimizedFunction[**P, R]:
             raise ValueError("tvl options require a spec path")
 
         if options is None and spec is not None:
-            options = TVLOptions(spec_path=str(spec), environment=environment)
+            options = TVLOptions(spec_path=str(spec))
             return options
 
         if options is None:
             raise ValueError("TVL options could not be resolved")
         if spec is not None and Path(options.spec_path) != Path(spec):
             raise ValueError("Conflicting TVL specs provided at runtime")
-        if environment:
-            options = options.merged_with(environment=environment)
         return options
 
     def _apply_runtime_tvl_artifact(self, artifact) -> dict[str, Any]:

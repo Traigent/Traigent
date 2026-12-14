@@ -12,9 +12,9 @@
 # - Evaluated on task-specific support dataset (50 examples)
 #
 # Objectives Focus:
-# - Latency (weighted 2x) - Fast response for customer satisfaction
-# - Cost (weighted 2x) - Budget efficiency for high volume
-# - Accuracy (weighted 1x) - Correct resolutions
+# - Latency - Fast response for customer satisfaction
+# - Cost - Budget efficiency for high volume
+# - Accuracy - Correct resolutions
 
 # Inherit safety constraints and datasets from base spec
 extends: ./base_safety.tvl.yml
@@ -96,7 +96,6 @@ tvars:
 objectives:
   - name: latency_p50
     direction: minimize
-    weight: 2.0  # High priority for customer experience
     unit: "ms"
     description: "Median response latency"
     band:
@@ -106,7 +105,6 @@ objectives:
 
   - name: cost_per_request
     direction: minimize
-    weight: 2.0  # High priority for budget
     unit: "usd"
     description: "Cost per support request"
     band:
@@ -116,7 +114,6 @@ objectives:
 
   - name: resolution_accuracy
     direction: maximize
-    weight: 1.0  # Important but balanced with efficiency
     unit: "score"
     description: "Accuracy of issue resolution"
     band:
@@ -126,7 +123,6 @@ objectives:
 
   - name: customer_satisfaction
     direction: maximize
-    weight: 1.5
     unit: "score"
     description: "Predicted customer satisfaction score"
 

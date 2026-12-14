@@ -6,7 +6,7 @@ accuracy for knowledge base queries.
 
 Key Features:
 - Inherits 3 safety constraints from base_safety.tvl.yml
-- Accuracy-focused optimization (weighted 3x)
+- Accuracy-focused optimization
 - RAGAS faithfulness evaluation
 - Task-specific Q&A dataset (50 examples)
 

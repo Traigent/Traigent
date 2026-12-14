@@ -275,7 +275,6 @@ class AutoConfigResult:
                 {
                     "name": obj.name,
                     "direction": obj.orientation,
-                    "weight": obj.weight,
                 }
                 for obj in self.objectives
             ]
