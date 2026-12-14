@@ -2490,7 +2490,7 @@ def _apply_tvl_options_if_present(
     if promotion_gate is not None:
         logger.debug("PromotionGate created from TVL spec promotion_policy")
 
-    logger.info("TVL spec %s applied", tvl_artifact.path)
+    logger.info("TVL spec applied")
 
     return (
         configuration_space,
