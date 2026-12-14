@@ -2254,12 +2254,9 @@ def _parse_objectives(resolved: dict[str, Any]) -> ObjectiveSchema | None:
         if not isinstance(name, str):
             raise TVLValidationError("Each objective requires a 'name'")
 
-        if "weight" in entry:
-            raise TVLValidationError(
-                "TVL objective declares unsupported field 'weight'; canonical "
-                "TVL objectives have no weight"
-            )
-        weight = 1.0
+        # Not a TVL file field (rejected in load_tvl_spec); the hybrid-API wire
+        # contract still carries weights through this parser.
+        weight = float(entry.get("weight", 1.0))
         unit = entry.get("unit") if isinstance(entry.get("unit"), str) else None
 
         band_spec = entry.get("band")
@@ -2511,6 +2508,14 @@ def _reject_noncanonical_root_constructs(raw_data: dict[str, Any]) -> None:
         raise TVLValidationError(
             "TVL spec uses unsupported root section 'environments'; canonical "
             "tvl-spec 2.0.0 has no multi-environment overlays"
+        )
+    objectives = raw_data.get("objectives")
+    if isinstance(objectives, list) and any(
+        isinstance(entry, dict) and "weight" in entry for entry in objectives
+    ):
+        raise TVLValidationError(
+            "TVL objective declares unsupported field 'weight'; canonical "
+            "TVL objectives have no weight"
         )
 
 
