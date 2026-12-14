@@ -199,24 +199,6 @@ class TestSpecificExamples:
         # Should have constraints compiled
         assert len(artifact.constraints) > 0
 
-    def test_environment_overlays_example_loads(self) -> None:
-        """The environment_overlays example should load with different environments."""
-        spec_path = EXAMPLES_DIR / "environment_overlays" / "overlays.tvl.yml"
-        if not spec_path.exists():
-            pytest.skip("environment_overlays example not found")
-
-        # Load without environment
-        artifact_base = load_tvl_spec(spec_path=spec_path)
-        assert artifact_base.environment is None
-
-        # Load with 'development' environment if it exists
-        try:
-            artifact_dev = load_tvl_spec(spec_path=spec_path, environment="development")
-            assert artifact_dev.environment == "development"
-        except TVLValidationError:
-            # Environment might not be defined
-            pass
-
     def test_banded_tost_complete_example_loads(self) -> None:
         """The banded_tost_complete example should demonstrate full banded syntax."""
         spec_path = (

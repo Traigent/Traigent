@@ -12,8 +12,8 @@
 # - Evaluated on task-specific Q&A dataset (50 examples)
 #
 # Objectives Focus:
-# - PRIMARY: Accuracy (weighted 3x)
-# - SECONDARY: Latency (weighted 1x)
+# - PRIMARY: Accuracy
+# - SECONDARY: Latency
 
 # Inherit safety constraints and datasets from base spec
 extends: ./base_safety.tvl.yml
@@ -89,7 +89,6 @@ tvars:
 objectives:
   - name: accuracy
     direction: maximize
-    weight: 3.0  # Primary objective
     unit: "score"
     description: "Answer accuracy measured by RAGAS faithfulness"
     band:
@@ -99,7 +98,6 @@ objectives:
 
   - name: latency_p95
     direction: minimize
-    weight: 1.0  # Secondary objective
     unit: "ms"
     description: "95th percentile response latency"
     band:

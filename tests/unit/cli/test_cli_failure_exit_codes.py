@@ -66,7 +66,7 @@ def test_optimize_file_runs_decorated_function(
 def test_optimize_kwargs_do_not_include_cli_only_verbose() -> None:
     from traigent.cli.main import _build_optimize_kwargs
 
-    kwargs = _build_optimize_kwargs("grid", 2, 10.0, True, False, None, None, None)
+    kwargs = _build_optimize_kwargs("grid", 2, 10.0, True, False, None, None)
     assert "verbose" not in kwargs
 
 

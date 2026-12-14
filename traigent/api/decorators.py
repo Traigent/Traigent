@@ -1242,7 +1242,6 @@ _OPTIMIZE_DEFAULTS: dict[str, Any] = {
     "constraints": None,
     "safety_constraints": None,
     "tvl_spec": None,
-    "tvl_environment": None,
     "tvl": None,
     "injection_mode": InjectionMode.CONTEXT,
     "config_param": None,
@@ -1445,7 +1444,6 @@ class LegacyOptimizeArgs:
         None  # SafetyConstraint | CompoundSafetyConstraint
     )
     tvl_spec: str | None = None
-    tvl_environment: str | None = None
     tvl: TVLOptions | dict[str, Any] | None = None
     injection_mode: str | InjectionMode | None = None
     config_param: str | None = None
@@ -1538,7 +1536,6 @@ class LegacyOptimizeArgs:
             ("constraints", self.constraints),
             ("safety_constraints", self.safety_constraints),
             ("tvl_spec", self.tvl_spec),
-            ("tvl_environment", self.tvl_environment),
             ("tvl", self.tvl),
             ("injection_mode", self.injection_mode),
             ("config_param", self.config_param),
@@ -1634,25 +1631,18 @@ def _resolve_option(
 
 def _resolve_tvl_options(
     tvl_spec_value: str | Path | None,
-    tvl_environment_value: str | None,
     tvl_bundle: TVLOptions | None,
 ) -> TVLOptions | None:
     if tvl_bundle is None and tvl_spec_value is None:
-        if tvl_environment_value:
-            raise TypeError(
-                "tvl_environment requires a tvl_spec or structured tvl options"
-            )
         return None
 
     if tvl_bundle is not None:
         bundle = tvl_bundle
         if tvl_spec_value and Path(bundle.spec_path) != Path(tvl_spec_value):
             raise TypeError("Conflicting tvl_spec definitions provided.")
-        if tvl_environment_value:
-            bundle = bundle.merged_with(environment=tvl_environment_value)
         return bundle
 
-    return TVLOptions(spec_path=str(tvl_spec_value), environment=tvl_environment_value)
+    return TVLOptions(spec_path=str(tvl_spec_value))
 
 
 def _apply_tvl_artifact(
@@ -2500,8 +2490,7 @@ def _apply_tvl_options_if_present(
     if promotion_gate is not None:
         logger.debug("PromotionGate created from TVL spec promotion_policy")
 
-    env_suffix = f" (env={tvl_options.environment})" if tvl_options.environment else ""
-    logger.info("TVL spec %s applied%s", tvl_artifact.path, env_suffix)
+    logger.info("TVL spec %s applied", tvl_artifact.path)
 
     return (
         configuration_space,
@@ -3370,7 +3359,6 @@ def optimize(  # NOSONAR(S107)
     constraints: list[Constraint | BoolExpr | Callable[..., Any]] | None = None,
     safety_constraints: list[SafetyConstraint | CompoundSafetyConstraint] | None = None,
     tvl_spec: str | Path | None = None,
-    tvl_environment: str | None = None,
     tvl: TVLOptions | dict[str, Any] | None = None,
     evaluation: EvaluationOptions | dict[str, Any] | None = None,
     injection: InjectionOptions | dict[str, Any] | None = None,
@@ -3509,7 +3497,6 @@ def optimize(  # NOSONAR(S107)
             tvl_spec: Path to a TVL spec. When provided (and ``tvl`` opts allow it)
                 the spec becomes the authoritative configuration space/objective
                 source.
-            tvl_environment: Named environment overlay from the spec.
             tvl: Structured ``TVLOptions`` (or dict) controlling how the spec is
                 applied (configuration/objectives/budgets/constraints).
 
@@ -3759,7 +3746,6 @@ def optimize(  # NOSONAR(S107)
         "constraints": constraints,
         "safety_constraints": safety_constraints,
         "tvl_spec": tvl_spec,
-        "tvl_environment": tvl_environment,
         "tvl": tvl,
         "evaluation": evaluation,
         "injection": injection,
@@ -3878,7 +3864,6 @@ def optimize(  # NOSONAR(S107)
     flat_auto_override = auto_override_frameworks
     flat_effectuation = effectuation
     tvl_spec_value = combined_settings["tvl_spec"]
-    tvl_environment_value = combined_settings["tvl_environment"]
     # Multi-agent configuration
     agents_config = combined_settings["agents"]
     agent_prefixes_config = combined_settings["agent_prefixes"]
@@ -4062,9 +4047,7 @@ def optimize(  # NOSONAR(S107)
     )
     hybrid_api_kwargs = _hybrid_api_kwargs(hybrid_api_options)
 
-    tvl_options = _resolve_tvl_options(
-        tvl_spec_value, tvl_environment_value, tvl_bundle
-    )
+    tvl_options = _resolve_tvl_options(tvl_spec_value, tvl_bundle)
     (
         configuration_space,
         objectives,

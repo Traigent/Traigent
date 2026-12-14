@@ -126,7 +126,7 @@ def main():
     print(f"\n   Objectives ({len(objectives)}):")
     directions = []
     for obj in objectives:
-        print(f"   - {obj.name}: {obj.orientation} (weight={obj.weight})")
+        print(f"   - {obj.name}: {obj.orientation}")
         directions.append(obj.orientation)
 
     # Extract promotion policy

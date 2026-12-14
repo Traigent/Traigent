@@ -14,7 +14,6 @@ class TestTVLOptions:
         """TVLOptions can be created with minimal args."""
         opts = TVLOptions(spec_path="test.tvl")
         assert opts.spec_path == "test.tvl"
-        assert opts.environment is None
         assert opts.validate_constraints is True
         assert opts.registry_resolver is None
 
@@ -22,7 +21,6 @@ class TestTVLOptions:
         """TVLOptions with all options specified."""
         opts = TVLOptions(
             spec_path="specs/my_spec.tvl",
-            environment="production",
             validate_constraints=False,
             apply_evaluation_set=False,
             apply_configuration_space=False,
@@ -32,7 +30,6 @@ class TestTVLOptions:
         )
 
         assert opts.spec_path == "specs/my_spec.tvl"
-        assert opts.environment == "production"
         assert opts.validate_constraints is False
         assert opts.apply_evaluation_set is False
         assert opts.apply_configuration_space is False
@@ -62,56 +59,14 @@ class TestTVLOptions:
             TVLOptions(spec_path="test.tvl", unknown_field="value")  # type: ignore
 
 
-class TestTVLOptionsMergedWith:
-    """Tests for TVLOptions.merged_with method."""
+class TestTVLOptionsNoEnvironment:
+    """Multi-environment overlays are not canonical TVL; the option is gone."""
 
-    def test_merged_with_new_environment(self) -> None:
-        """merged_with creates a copy with new environment."""
-        original = TVLOptions(spec_path="test.tvl", environment="dev")
-        merged = original.merged_with(environment="prod")
+    def test_environment_option_rejected(self) -> None:
+        from pydantic import ValidationError
 
-        # Original unchanged
-        assert original.environment == "dev"
-        # New instance has updated environment
-        assert merged.environment == "prod"
-        # Other fields preserved
-        assert merged.spec_path == "test.tvl"
-
-    def test_merged_with_same_environment(self) -> None:
-        """merged_with returns self when environment unchanged."""
-        original = TVLOptions(spec_path="test.tvl", environment="dev")
-        merged = original.merged_with(environment="dev")
-
-        assert merged is original
-
-    def test_merged_with_none_environment(self) -> None:
-        """merged_with with None environment returns self."""
-        original = TVLOptions(spec_path="test.tvl", environment="dev")
-        merged = original.merged_with(environment=None)
-
-        assert merged is original
-
-    def test_merged_with_preserves_all_fields(self) -> None:
-        """merged_with preserves all other fields."""
-        original = TVLOptions(
-            spec_path="test.tvl",
-            environment="dev",
-            validate_constraints=False,
-            apply_evaluation_set=False,
-            apply_configuration_space=True,
-            apply_objectives=True,
-            apply_constraints=False,
-            apply_budget=False,
-        )
-        merged = original.merged_with(environment="prod")
-
-        assert merged.spec_path == original.spec_path
-        assert merged.validate_constraints == original.validate_constraints
-        assert merged.apply_evaluation_set == original.apply_evaluation_set
-        assert merged.apply_configuration_space == original.apply_configuration_space
-        assert merged.apply_objectives == original.apply_objectives
-        assert merged.apply_constraints == original.apply_constraints
-        assert merged.apply_budget == original.apply_budget
+        with pytest.raises(ValidationError):
+            TVLOptions(spec_path="test.tvl", environment="dev")  # type: ignore[call-arg]
 
 
 class TestTVLOptionsToKwargs:
@@ -123,16 +78,8 @@ class TestTVLOptionsToKwargs:
         kwargs = opts.to_kwargs()
 
         assert kwargs["spec_path"] == "test.tvl"
-        assert kwargs["environment"] is None
         assert kwargs["validate_constraints"] is True
         assert kwargs["registry_resolver"] is None
-
-    def test_to_kwargs_with_environment(self) -> None:
-        """to_kwargs includes environment when set."""
-        opts = TVLOptions(spec_path="test.tvl", environment="production")
-        kwargs = opts.to_kwargs()
-
-        assert kwargs["environment"] == "production"
 
     def test_to_kwargs_with_validate_constraints_false(self) -> None:
         """to_kwargs includes validate_constraints setting."""
@@ -153,7 +100,6 @@ class TestTVLOptionsToKwargs:
         # Only loader-relevant kwargs
         assert set(kwargs.keys()) == {
             "spec_path",
-            "environment",
             "validate_constraints",
             "registry_resolver",
         }

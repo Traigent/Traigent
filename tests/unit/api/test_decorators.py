@@ -13,11 +13,11 @@ from traigent.evaluators.base import Dataset
 from traigent.utils.exceptions import ConfigurationError
 
 
-def _write_environment_tvl_spec(tmp_path: Path) -> Path:
-    spec_path = tmp_path / "environment_overlay.tvl.yml"
+def _write_basic_tvl_spec(tmp_path: Path) -> Path:
+    spec_path = tmp_path / "basic.tvl.yml"
     spec_path.write_text(
         """tvl:
-  module: test.environment
+  module: test.basic
 tvl_version: "0.9"
 tvars:
   - name: retrieval_depth
@@ -27,14 +27,6 @@ tvars:
 objectives:
   - name: accuracy
     direction: maximize
-environments:
-  finals_week:
-    overrides:
-      tvars:
-        - name: retrieval_depth
-          type: int
-          domain:
-            range: [3, 8]
 """,
         encoding="utf-8",
     )
@@ -471,37 +463,35 @@ objectives:
         assert isinstance(tvl_wrapped, OptimizedFunction)
         assert tvl_wrapped.eval_dataset == "user.jsonl"
 
-    def test_decorator_applies_tvl_environment_overlay(self, tmp_path):
-        spec_path = _write_environment_tvl_spec(tmp_path)
+    def test_decorator_rejects_tvl_environment_kwarg(self, tmp_path):
+        spec_path = _write_basic_tvl_spec(tmp_path)
 
-        @optimize(tvl_spec=spec_path, tvl_environment="finals_week")
-        def tvl_wrapped(question: str) -> str:
-            return question
-
-        assert isinstance(tvl_wrapped, OptimizedFunction)
-        assert tvl_wrapped.configuration_space["retrieval_depth"] == (3, 8)
+        with pytest.raises(TypeError):
+            optimize(tvl_spec=spec_path, tvl_environment="finals_week")(
+                lambda question: question
+            )
 
     def test_decorator_accepts_structured_tvl_options_model(self, tmp_path):
         from traigent.tvl.options import TVLOptions
 
-        spec_path = _write_environment_tvl_spec(tmp_path)
+        spec_path = _write_basic_tvl_spec(tmp_path)
 
-        @optimize(tvl=TVLOptions(spec_path=str(spec_path), environment="finals_week"))
+        @optimize(tvl=TVLOptions(spec_path=str(spec_path)))
         def tvl_wrapped(question: str) -> str:
             return question
 
         assert isinstance(tvl_wrapped, OptimizedFunction)
-        assert tvl_wrapped.configuration_space["retrieval_depth"] == (3, 8)
+        assert tvl_wrapped.configuration_space["retrieval_depth"] == (2, 6)
 
     def test_decorator_accepts_structured_tvl_options_dict(self, tmp_path):
-        spec_path = _write_environment_tvl_spec(tmp_path)
+        spec_path = _write_basic_tvl_spec(tmp_path)
 
-        @optimize(tvl={"spec_path": str(spec_path), "environment": "finals_week"})
+        @optimize(tvl={"spec_path": str(spec_path)})
         def tvl_wrapped(question: str) -> str:
             return question
 
         assert isinstance(tvl_wrapped, OptimizedFunction)
-        assert tvl_wrapped.configuration_space["retrieval_depth"] == (3, 8)
+        assert tvl_wrapped.configuration_space["retrieval_depth"] == (2, 6)
 
     def test_decorator_wires_agent_configuration_parameters(self):
         from traigent.api.types import AgentDefinition

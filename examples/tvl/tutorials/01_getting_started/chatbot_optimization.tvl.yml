@@ -48,12 +48,10 @@ tvars:
 objectives:
   - name: response_quality
     direction: maximize
-    weight: 1.0
 
   - name: latency_ms
     direction: minimize
     unit: ms
-    weight: 0.5
 
 # Simple constraints on the search space
 constraints:

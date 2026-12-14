@@ -158,7 +158,6 @@ class TestScenario:
         mock_mode_config: Mock mode configuration
 
         tvl_spec_path: Path to TVL specification file
-        tvl_environment: TVL environment name
 
         expected: Expected result specification
 
@@ -209,7 +208,6 @@ class TestScenario:
 
     # TVL integration
     tvl_spec_path: str | None = None
-    tvl_environment: str | None = None
 
     # Expected results
     expected: ExpectedResult = field(default_factory=ExpectedResult)
