@@ -502,7 +502,7 @@ class EvaluationClient:
         if isinstance(status, str):
             status = AnnotationQueueStatus(status)
         path = self._build_query_path(
-            "/annotation-queues",
+            self._queues_path("/annotation-queues"),
             page=page,
             per_page=per_page,
             search=search,
@@ -544,7 +544,9 @@ class EvaluationClient:
     def get_annotation_queue(self, queue_id: str) -> AnnotationQueueDTO:
         payload = self._request_json(
             "GET",
-            f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}",
+            self._queues_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
+            ),
         )
         return AnnotationQueueDTO.from_dict(
             self._unwrap_data(payload, "annotation queue detail")
@@ -565,7 +567,7 @@ class EvaluationClient:
             status = AnnotationQueueStatus(status)
         payload = self._request_json(
             "POST",
-            "/annotation-queues",
+            self._queues_path("/annotation-queues"),
             {
                 "name": name,
                 "description": description,
@@ -586,7 +588,9 @@ class EvaluationClient:
             payload["status"] = payload["status"].value
         response = self._request_json(
             "PATCH",
-            f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}",
+            self._queues_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
+            ),
             payload,
         )
         return AnnotationQueueDTO.from_dict(
@@ -612,7 +616,9 @@ class EvaluationClient:
             self._unwrap_data(
                 self._request_json(
                     "POST",
-                    f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items",
+                    self._queues_path(
+                        f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items"
+                    ),
                     {
                         "targets": normalized_targets,
                         "assigned_user_id": assigned_user_id,
@@ -635,7 +641,9 @@ class EvaluationClient:
         if isinstance(status, str):
             status = AnnotationQueueItemStatus(status)
         path = self._build_query_path(
-            f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items",
+            self._queues_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items"
+            ),
             page=page,
             per_page=per_page,
             status=status.value if status else None,
@@ -685,7 +693,9 @@ class EvaluationClient:
         assigned_user_id: str | None = None,
     ) -> AnnotationQueueItemDTO | None:
         path = self._build_query_path(
-            f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/next",
+            self._queues_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/next"
+            ),
             assigned_user_id=assigned_user_id,
         )
         payload = self._request_json("GET", path)
@@ -704,7 +714,9 @@ class EvaluationClient:
             payload["status"] = payload["status"].value
         response = self._request_json(
             "PATCH",
-            f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}",
+            self._queues_path(
+                f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}"
+            ),
             payload,
         )
         return AnnotationQueueItemDTO.from_dict(
@@ -720,7 +732,9 @@ class EvaluationClient:
     ) -> AnnotationQueueItemCompleteResultDTO:
         response = self._request_json(
             "POST",
-            f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}/complete",
+            self._queues_path(
+                f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}/complete"
+            ),
             {
                 "scores": scores,
                 "note": note,
@@ -764,6 +778,27 @@ class EvaluationClient:
         if isinstance(judge_config, dict):
             judge_config = JudgeConfigDTO.from_dict(judge_config)
         return judge_config.to_benchmark_payload()
+
+    def _queues_path(self, path: str) -> str:
+        """Return an annotation-queue path after checking the project id.
+
+        Annotation queues are served only at the project address, which the
+        configured ``api_path`` already carries; a missing or malformed project
+        id raises ``ValueError`` before any request is built.
+        """
+        project_id = self.config.project_id
+        if (
+            not isinstance(project_id, str)
+            or not project_id.strip()
+            or project_id in {".", ".."}
+            or any(ch in project_id for ch in "/\\?#%")
+            or any(ch.isspace() for ch in project_id)
+        ):
+            raise ValueError(
+                "Annotation queues need a project id that is one URL path segment: "
+                "set EvaluationConfig.project_id or the project environment variable."
+            )
+        return path
 
     def _request_measure_json(
         self,
