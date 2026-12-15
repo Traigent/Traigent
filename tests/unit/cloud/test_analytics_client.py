@@ -274,10 +274,19 @@ class TestGetProjectOverview:
 
         assert result == {"project_id": "proj_abc", "runs": []}
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/dashboards/optimization-overview",
+            "/api/v1/projects/proj_abc/analytics/dashboards/optimization-overview",
             headers={"X-Project-Id": "proj_abc"},
             params=None,
         )
+
+    @pytest.mark.asyncio
+    async def test_empty_project_id_rejected_before_request(self) -> None:
+        client = _make_client()
+        mock_http = AsyncMock()
+        client._client = mock_http
+        with pytest.raises(ValueError, match="project_id"):
+            await client.get_project_overview("")
+        mock_http.get.assert_not_called()
 
 
 class TestCompareRuns:
