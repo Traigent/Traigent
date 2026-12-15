@@ -18,13 +18,13 @@ def validate_project_id(project_id: object, *, operation: str) -> str:
     refused, never trimmed. Nothing is sent before this check passes.
     """
     if not isinstance(project_id, str) or not project_id:
-        raise ValueError(
+        raise ValueError(  # no-echo-ok: operation is a caller-code literal; the id is never echoed
             f"{operation} needs a project: set TRAIGENT_PROJECT_ID or pass project_id"
         )
     if project_id != project_id.strip():
         raise ValueError("project_id must not have surrounding whitespace")
     if PROJECT_ID_PATTERN.fullmatch(project_id) is None:
-        raise ValueError(
+        raise ValueError(  # no-echo-ok: operation is a caller-code literal; the id is never echoed
             f"{operation} needs a project id of 1 to 128 letters, digits, '_' or '-', "
             "starting with a letter or digit: set TRAIGENT_PROJECT_ID or pass project_id"
         )
