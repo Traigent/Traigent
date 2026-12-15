@@ -38,14 +38,22 @@ class EvaluationConfig:
         self.project_id = (
             self.project_id.strip() or None if self.project_id is not None else None
         )
-        self.api_path = scope_api_path(self.api_path, self.project_id)
-        self.measures_api_path = scope_api_path(self.measures_api_path, self.project_id)
         if self.request_timeout <= 0:
             raise ValueError("request_timeout must be greater than 0")
         if self.request_timeout > MAX_TIMEOUT_SECONDS:
             raise ValueError(
                 f"request_timeout must be less than or equal to {MAX_TIMEOUT_SECONDS}"
             )
+
+    @property
+    def scoped_api_path(self) -> str:
+        """The API root for the CURRENT ``project_id``, computed on every call."""
+        return scope_api_path(self.api_path, self.project_id)
+
+    @property
+    def scoped_measures_api_path(self) -> str:
+        """The measures root for the CURRENT ``project_id``, computed on every call."""
+        return scope_api_path(self.measures_api_path, self.project_id)
 
     def build_headers(self) -> dict[str, str]:
         headers = {

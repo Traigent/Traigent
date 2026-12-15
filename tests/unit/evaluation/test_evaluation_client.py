@@ -1513,3 +1513,39 @@ def test_evaluation_candidate_sends_exact_project_scoped_request(monkeypatch):
             {"evaluation_dataset_id": "eval_dataset_001"},
         )
     ]
+
+
+def test_evaluation_requests_use_project_set_after_construction(monkeypatch):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    calls: list[tuple[str, str]] = []
+
+    def request_sender(method, path, payload):
+        calls.append((method, path))
+        return {"data": {}}
+
+    config = EvaluationConfig(project_id=None)
+    client = EvaluationClient(config=config, request_sender=request_sender)
+
+    with pytest.raises(ValueError, match="project"):
+        client.create_typed_measure({"label": "Quality Score"})
+    with pytest.raises(ValueError, match="project"):
+        client.preview_evaluation_dataset_example_from_trace(
+            "trace_001", evaluation_dataset_id="eval_dataset_001"
+        )
+    assert calls == []
+
+    config.project_id = "project_alpha"
+    client.create_typed_measure({"label": "Quality Score"})
+    try:
+        client.preview_evaluation_dataset_example_from_trace(
+            "trace_001", evaluation_dataset_id="eval_dataset_001"
+        )
+    except Exception:  # noqa: BLE001 - only the request is asserted here
+        pass
+    assert calls == [
+        ("POST", "/api/v1beta/projects/project_alpha/measures"),
+        (
+            "POST",
+            "/api/v1beta/projects/project_alpha/observability/traces/trace_001/evaluation-dataset-example-candidate",
+        ),
+    ]

@@ -6882,3 +6882,45 @@ def test_observability_ingest_sends_exact_project_scoped_request(monkeypatch):
         )
     ]
     client.close()
+
+
+def test_observability_ingest_uses_project_set_after_construction(monkeypatch):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+
+    class _Response:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return b'{"data":{}}'
+
+    config = ObservabilityConfig(
+        backend_origin="http://localhost:5000",
+        api_key="test-key",  # pragma: allowlist secret
+        project_id=None,
+        offline_mode=False,
+        enable_atexit_flush=False,
+    )
+    client = ObservabilityClient(config, sender=lambda traces: None)
+    seen: list[str] = []
+
+    def fake_open(http_request, **_):
+        seen.append(http_request.full_url)
+        return _Response()
+
+    monkeypatch.setattr(client, "_open_http_request", fake_open)
+    with pytest.raises(ValueError, match="project"):
+        client._post_batch_sync([{"id": "t0"}])
+    assert seen == []
+
+    config.project_id = "project_alpha"
+    client._post_batch_sync([{"id": "t1"}])
+    assert seen == [
+        "http://localhost:5000/api/v1beta/projects/project_alpha/observability/ingest"
+    ]
+    client.close()
