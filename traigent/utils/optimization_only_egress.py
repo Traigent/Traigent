@@ -3382,12 +3382,20 @@ class Route:
     pattern: re.Pattern[str]
     phase: str | None = None  # fixed-point phase for the body (None = no body allowed)
     kind: str = "projected"  # projected | director | auth | read
+    v1_only: bool = False  # served only under an ``/api/v1`` base (not ``/api/v1beta``)
 
 
 def _route(
-    method: str, tail: str, phase: str | None = None, kind: str = "projected"
+    method: str,
+    tail: str,
+    phase: str | None = None,
+    kind: str = "projected",
+    v1_only: bool = False,
 ) -> Route:
-    return Route(method, re.compile("^" + tail + r"/?$"), phase, kind)
+    return Route(method, re.compile("^" + tail + r"/?$"), phase, kind, v1_only)
+
+
+_V1_BASE_SUFFIX = re.compile(r"(?:^|/)api/v1$")
 
 
 #: Bodyless, schema-defined reads (identifier-only path parameters and query values).
@@ -3418,6 +3426,12 @@ ALLOWED_ROUTES: tuple[Route, ...] = (
         PHASE_CONFIGURATION_RUN,
     ),
     _route("PUT", r"/experiment-runs/runs/[^/]+/status", PHASE_CONFIGURATION_RUN),
+    _route(
+        "PUT",
+        r"/projects/[^/]+/experiment-runs/runs/[^/]+/status",
+        PHASE_CONFIGURATION_RUN,
+        v1_only=True,
+    ),
     _route("POST", r"/experiments/[^/]+/runs", PHASE_PARENT_RUN),
     _route("POST", r"/best-configs", PHASE_BEST_CONFIG),
     _route("POST", r"/director/sessions", None, "director"),
@@ -3626,7 +3640,14 @@ def _judge_route(method: str, url: Any, api_prefixes: Iterable[str]) -> Any:
             (
                 r
                 for r in ALLOWED_ROUTES
-                if r.method == verb and r.pattern.match(candidate)
+                if r.method == verb
+                and r.pattern.match(candidate)
+                and (
+                    not r.v1_only
+                    or _V1_BASE_SUFFIX.search(
+                        raw_path[: len(raw_path) - len(candidate)]
+                    )
+                )
             ),
             None,
         )

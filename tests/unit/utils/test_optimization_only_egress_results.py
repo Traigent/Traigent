@@ -854,3 +854,88 @@ def test_configuration_run_nan_measure_is_still_dropped_not_refused() -> None:
     )
     json.dumps(out, allow_nan=False)
     assert "accuracy" not in json.dumps(out)
+
+
+# The one non-GET experiment-run write the SDK sends (the status PUT): the real gate accepts
+# the moved v1 project address and refuses the retired v1beta project form of the same write.
+_RUN_STATUS_BODY = {"status": "COMPLETED"}
+
+
+@pytest.mark.parametrize("base", ["/api/v1", "/proxy/api/v1"])
+def test_gate_accepts_moved_v1_project_run_status_write(base: str) -> None:
+    url = f"https://api.example.test{base}/projects/proj_1/experiment-runs/runs/run_1/status"
+    oo.enforce_outgoing(
+        "PUT",
+        url,
+        {},
+        json.dumps(_RUN_STATUS_BODY).encode(),
+        explicit=True,
+        api_prefixes=[base],
+    )
+
+
+@pytest.mark.asyncio
+async def test_real_producer_project_run_status_url_passes_the_real_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_1")
+    session = await _drive_api_session(
+        lambda ops: ops.update_experiment_run_status_on_completion("run_1", "completed")
+    )
+    call = session.put.call_args_list[0]
+    assert call.args[0].endswith(
+        "/api/v1/projects/proj_1/experiment-runs/runs/run_1/status"
+    )
+    _judge_put(
+        call.args[0], call.kwargs["json"] if "json" in call.kwargs else _RUN_STATUS_BODY
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1beta/projects/proj_1/experiment-runs/runs/run_1/status",
+        "/api/v1/projects/proj_1/experiment-runs/runs/run_1/other",
+        "/api/v1/projects/proj_1/x/experiment-runs/runs/run_1/status",
+        "/api/v1/projects/proj_1/experiment-runs/runs/run_1/status/extra",
+    ],
+)
+@pytest.mark.parametrize("prefixes", [[], ["/api/v1beta"]])
+def test_gate_refuses_retired_or_wider_run_status_write(
+    path: str, prefixes: list[str]
+) -> None:
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        oo.enforce_outgoing(
+            "PUT",
+            "https://api.example.test" + path,
+            {},
+            json.dumps(_RUN_STATUS_BODY).encode(),
+            explicit=True,
+            api_prefixes=prefixes,
+        )
+
+
+@pytest.mark.parametrize(
+    ("method", "tail"),
+    [
+        ("POST", "/experiment-runs/check-completion"),
+        ("POST", "/experiment-runs/fix-naming"),
+        ("POST", "/experiment-runs/exp_1/runs"),
+        ("PUT", "/experiment-runs/runs/run_1"),
+        ("POST", "/experiment-runs/runs/run_1/results"),
+        ("POST", "/experiment-runs/runs/run_1/traces"),
+        ("PUT", "/experiment-runs/runs/run_1/configurations/c1/status"),
+    ],
+)
+@pytest.mark.parametrize("version", ["v1", "v1beta"])
+def test_gate_refuses_moved_writes_the_sdk_never_sends(
+    method: str, tail: str, version: str
+) -> None:
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        oo.enforce_outgoing(
+            method,
+            f"https://api.example.test/api/{version}/projects/proj_1{tail}",
+            {},
+            b"{}",
+            explicit=True,
+        )
