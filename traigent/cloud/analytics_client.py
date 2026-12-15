@@ -68,7 +68,7 @@ from traigent.cloud.dtos import (
 )
 from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.cloud.user_agent import get_sdk_user_agent
-from traigent.config.project import read_optional_project_env
+from traigent.config.project import read_optional_project_env, validate_project_id
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
 from traigent.utils.logging import get_logger
@@ -2151,30 +2151,14 @@ def _quote_segment(value: str, *, field: str) -> str:
     return quote(text, safe="")
 
 
-def _quote_project_id(project_id: object) -> str:
-    """URL-encode a project id as one path segment, refusing any value that could change the path.
-
-    Refused before any request is built: non-strings, blank values, values
-    containing ``/``, ``\\``, ``?``, ``#``, ``%`` or whitespace, and the dot
-    segments ``.`` and ``..``.
-    """
-    if (
-        not isinstance(project_id, str)
-        or not project_id.strip()
-        or project_id in {".", ".."}
-        or any(ch in project_id for ch in "/\\?#%")
-        or any(ch.isspace() for ch in project_id)
-    ):
-        raise ValueError(
-            "project_id must be one URL path segment: a non-empty string without "
-            "whitespace, '/', '\\', '?', '#' or '%', and not '.' or '..'."
-        )
-    return quote(project_id, safe="")
+def _project_segment(project_id: object) -> str:
+    """The shared project-id rule, then URL-encoding; refused before any request is built."""
+    return quote(validate_project_id(project_id, operation="analytics"), safe="")
 
 
 def _project_analytics_path(project_id: str) -> str:
     """Project address of the run analytics reads; the project-less root addresses are retired."""
-    return f"/api/v1beta/projects/{_quote_project_id(project_id)}/analytics"
+    return f"/api/v1beta/projects/{_project_segment(project_id)}/analytics"
 
 
 def _exact_agent_id_segment(agent_id: str) -> str:
@@ -2549,7 +2533,7 @@ class BackendAnalyticsClient:
 
     @staticmethod
     def _project_headers(project_id: str) -> dict[str, str]:
-        return {"X-Project-Id": _require_non_empty(project_id, field="project_id")}
+        return {"X-Project-Id": validate_project_id(project_id, operation="analytics")}
 
     async def _get_json(
         self,
@@ -2624,7 +2608,7 @@ class BackendAnalyticsClient:
         Returns:
             The backend overview payload (returned unchanged).
         """
-        project_segment = _quote_project_id(project_id)
+        project_segment = _project_segment(project_id)
         path = (
             f"/api/v1/projects/{project_segment}"
             "/analytics/dashboards/optimization-overview"
@@ -3369,7 +3353,7 @@ class BackendAnalyticsClient:
             The session-create response (returned unchanged after the
             required-key contract check).
         """
-        pid = _require_non_empty(project_id, field="project_id")
+        pid = validate_project_id(project_id, operation="analytics")
         if workflow_kind not in DIRECTOR_WORKFLOW_KINDS:
             allowed = ", ".join(DIRECTOR_WORKFLOW_KINDS)
             raise ValueError(f"workflow_kind must be one of: {allowed}.")
@@ -3520,11 +3504,10 @@ class BackendAnalyticsClient:
         project is ``project_id`` or the project environment variable; without one the
         call fails closed before any request is made.
         """
-        project = (project_id or read_optional_project_env() or "").strip()
-        if not project:
-            raise ValueError(
-                "project_id is required (argument or TRAIGENT_PROJECT_ID)."
-            )
+        project = validate_project_id(
+            project_id if project_id is not None else read_optional_project_env(),
+            operation="agent decision",
+        )
         return (
             f"/api/v1/projects/{quote(project, safe='')}"
             f"/agents/{_exact_agent_id_segment(agent_id)}/decisions/{suffix}"
@@ -3753,7 +3736,7 @@ def _require_non_empty(value: str, *, field: str) -> str:
 
 
 def _observability_path(project_id: str) -> str:
-    return f"/api/v1beta/projects/{_quote_segment(project_id, field='project_id')}/observability"
+    return f"/api/v1beta/projects/{_project_segment(project_id)}/observability"
 
 
 def _validate_observability_page(page: int, per_page: int) -> None:

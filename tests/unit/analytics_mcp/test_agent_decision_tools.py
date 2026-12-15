@@ -633,11 +633,11 @@ class TestAgentIdAndProjectIdInputs:
         http.get.return_value = response
         client._client = http
 
-        await client.agent_decision_latest("a/../b c?x=1", project_id="p 1")
+        await client.agent_decision_latest("a/../b c?x=1", project_id="p-1")
 
         path = http.get.call_args.args[0]
         assert path == (
-            "/api/v1/projects/p%201/agents/a%2F..%2Fb%20c%3Fx%3D1/decisions/latest"
+            "/api/v1/projects/p-1/agents/a%2F..%2Fb%20c%3Fx%3D1/decisions/latest"
         )
 
     @pytest.mark.backend_online
@@ -656,7 +656,7 @@ class TestAgentIdAndProjectIdInputs:
         http.get.return_value = response
         client._client = http
 
-        with pytest.raises(ValueError, match="project_id is required"):
+        with pytest.raises(ValueError, match="needs a project"):
             await client.agent_decision_ensure(AGENT)
         http.post.assert_not_called()
 

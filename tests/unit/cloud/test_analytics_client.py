@@ -213,21 +213,52 @@ class TestGetRunReport:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "bad_project_id", ["", "   ", "a/b", "../x", "..", "a?b", None]
+        "bad_project_id",
+        [
+            "_proj",
+            " proj ",
+            "a b",
+            "",
+            "   ",
+            "a/b",
+            "../x",
+            "..",
+            "a?b",
+            "a" * 129,
+            None,
+        ],
     )
     async def test_malformed_project_id_refused_before_any_request(
         self, bad_project_id: object
     ) -> None:
         client = _make_client()
         client._client = AsyncMock()
-        with pytest.raises(ValueError, match="project_id"):
+        with pytest.raises(ValueError, match="project"):
             await client.get_run_report(bad_project_id, "run_123")  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="project_id"):
+        with pytest.raises(ValueError, match="project"):
             await client.get_run_decision_brief(bad_project_id, "run_123")  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="project_id"):
+        with pytest.raises(ValueError, match="project"):
             await client.get_project_overview(bad_project_id)  # type: ignore[arg-type]
         client._client.get.assert_not_called()
+        client._client.post.assert_not_called()
         client._client.request.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_valid_project_id_reaches_the_project_url(self) -> None:
+        project_id = "p" * 128
+        client = _make_client()
+        mock_http, _ = _mock_get_response(client, {"ok": True})
+
+        await client.get_run_report(project_id, "run_123")
+        await client.get_project_overview(project_id)
+
+        urls = [call.args[0] for call in mock_http.get.call_args_list]
+        assert urls == [
+            f"/api/v1beta/projects/{project_id}/analytics/runs/run_123/report",
+            f"/api/v1/projects/{project_id}/analytics/dashboards/optimization-overview",
+        ]
+        for call in mock_http.get.call_args_list:
+            assert call.kwargs["headers"] == {"X-Project-Id": project_id}
 
     @pytest.mark.asyncio
     async def test_empty_project_id_rejected(self) -> None:

@@ -117,7 +117,7 @@ async def test_trace_search_uses_canonical_project_route_and_strips_content() ->
     )
 
     result = await client.search_observability_traces(
-        "project/one",
+        "project-one",
         start_time="2026-07-01T00:00:00Z",
         end_time="2026-07-02T00:00:00Z",
         per_page=10,
@@ -134,7 +134,7 @@ async def test_trace_search_uses_canonical_project_route_and_strips_content() ->
     ]
     assert "PRIVACY_CANARY" not in str(result)
     assert http.get.await_args.args[0] == (
-        "/api/v1beta/projects/project%2Fone/observability/traces"
+        "/api/v1beta/projects/project-one/observability/traces"
     )
     assert http.get.await_args.kwargs["params"]["per_page"] == "10"
 
@@ -256,7 +256,7 @@ async def test_analysis_insights_validates_and_projects_strict_contract() -> Non
     http = _install_get(client, _analysis_insights_payload())
 
     result = await client.get_observability_analysis_insights(
-        "project/one",
+        "project-one",
         start_time="2026-07-01T00:00:00Z",
         end_time="2026-07-02T00:00:00Z",
         limit=25,
@@ -266,7 +266,7 @@ async def test_analysis_insights_validates_and_projects_strict_contract() -> Non
     assert result["conformance"]["baseline_variant_id"] == "variant-1"
     assert result["recommendations"][0]["suggested_action"].startswith("Test")
     assert http.get.await_args.args[0].endswith(
-        "/projects/project%2Fone/observability/analysis/insights"
+        "/projects/project-one/observability/analysis/insights"
     )
     assert http.get.await_args.kwargs["params"]["limit"] == "25"
 
