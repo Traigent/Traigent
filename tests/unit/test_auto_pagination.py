@@ -343,7 +343,7 @@ class TestEvaluationClientIter:
 
     def test_iter_annotation_queue_items_positional_queue_id(self):
         """iter_annotation_queue_items forwards queue_id on every request."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         seen_paths: list[str] = []
 
@@ -379,12 +379,15 @@ class TestEvaluationClientIter:
                 }
             }
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="project_alpha"),
+            request_sender=sender,
+        )
         result = list(client.iter_annotation_queue_items("q1", per_page=2))
         assert len(result) == 4
         # Both paths should reference the queue ID
         for p in seen_paths:
-            assert "annotation-queues/q1/items" in p
+            assert "/projects/project_alpha/annotation-queues/q1/items" in p
 
 
 # ---------------------------------------------------------------------------

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Iterator
 from typing import Any, Literal, cast, overload
 from urllib import error, request
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from traigent.cloud.url_security import open_no_redirect
 from traigent.evaluation.config import EvaluationConfig
@@ -48,6 +49,8 @@ from traigent.utils.exceptions import (
 from traigent.utils.pagination import iter_pages
 from traigent.utils.url_segments import quote_path_segment
 from traigent.utils.wire_text import filter_wire_metadata
+
+_PROJECT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 
 class EvaluationClient:
@@ -502,14 +505,14 @@ class EvaluationClient:
         if isinstance(status, str):
             status = AnnotationQueueStatus(status)
         path = self._build_query_path(
-            "/annotation-queues",
+            self._queues_path("/annotation-queues"),
             page=page,
             per_page=per_page,
             search=search,
             target_type=target_type.value if target_type else None,
             status=status.value if status else None,
         )
-        payload = self._request_json("GET", path)
+        payload = self._request_queue_json("GET", path)
         return AnnotationQueueListResponse.from_dict(
             self._unwrap_data(payload, "annotation queue list")
         )
@@ -542,9 +545,11 @@ class EvaluationClient:
         )
 
     def get_annotation_queue(self, queue_id: str) -> AnnotationQueueDTO:
-        payload = self._request_json(
+        payload = self._request_queue_json(
             "GET",
-            f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}",
+            self._queues_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
+            ),
         )
         return AnnotationQueueDTO.from_dict(
             self._unwrap_data(payload, "annotation queue detail")
@@ -563,9 +568,9 @@ class EvaluationClient:
             target_type = EvaluationTargetType(target_type)
         if isinstance(status, str):
             status = AnnotationQueueStatus(status)
-        payload = self._request_json(
+        payload = self._request_queue_json(
             "POST",
-            "/annotation-queues",
+            self._queues_path("/annotation-queues"),
             {
                 "name": name,
                 "description": description,
@@ -584,9 +589,11 @@ class EvaluationClient:
         payload = dict(fields)
         if "status" in payload and isinstance(payload["status"], AnnotationQueueStatus):
             payload["status"] = payload["status"].value
-        response = self._request_json(
+        response = self._request_queue_json(
             "PATCH",
-            f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}",
+            self._queues_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
+            ),
             payload,
         )
         return AnnotationQueueDTO.from_dict(
@@ -610,9 +617,11 @@ class EvaluationClient:
         ]
         return AnnotationQueueItemCreateResultDTO.from_dict(
             self._unwrap_data(
-                self._request_json(
+                self._request_queue_json(
                     "POST",
-                    f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items",
+                    self._queues_path(
+                        f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items"
+                    ),
                     {
                         "targets": normalized_targets,
                         "assigned_user_id": assigned_user_id,
@@ -635,14 +644,16 @@ class EvaluationClient:
         if isinstance(status, str):
             status = AnnotationQueueItemStatus(status)
         path = self._build_query_path(
-            f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items",
+            self._queues_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items"
+            ),
             page=page,
             per_page=per_page,
             status=status.value if status else None,
             assigned_user_id=assigned_user_id,
             target_id=target_id,
         )
-        payload = self._request_json("GET", path)
+        payload = self._request_queue_json("GET", path)
         return AnnotationQueueItemListResponse.from_dict(
             self._unwrap_data(payload, "annotation queue item list")
         )
@@ -685,10 +696,12 @@ class EvaluationClient:
         assigned_user_id: str | None = None,
     ) -> AnnotationQueueItemDTO | None:
         path = self._build_query_path(
-            f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/next",
+            self._queues_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/next"
+            ),
             assigned_user_id=assigned_user_id,
         )
-        payload = self._request_json("GET", path)
+        payload = self._request_queue_json("GET", path)
         data = self._unwrap_data(payload, "annotation queue next item", allow_none=True)
         if data is None:
             return None
@@ -702,9 +715,11 @@ class EvaluationClient:
             payload["status"], AnnotationQueueItemStatus
         ):
             payload["status"] = payload["status"].value
-        response = self._request_json(
+        response = self._request_queue_json(
             "PATCH",
-            f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}",
+            self._queues_path(
+                f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}"
+            ),
             payload,
         )
         return AnnotationQueueItemDTO.from_dict(
@@ -718,9 +733,11 @@ class EvaluationClient:
         scores: list[dict[str, Any]],
         note: str | None = None,
     ) -> AnnotationQueueItemCompleteResultDTO:
-        response = self._request_json(
+        response = self._request_queue_json(
             "POST",
-            f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}/complete",
+            self._queues_path(
+                f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}/complete"
+            ),
             {
                 "scores": scores,
                 "note": note,
@@ -764,6 +781,36 @@ class EvaluationClient:
         if isinstance(judge_config, dict):
             judge_config = JudgeConfigDTO.from_dict(judge_config)
         return judge_config.to_benchmark_payload()
+
+    def _queues_path(self, path: str) -> str:
+        """Return the project address of an annotation-queue path.
+
+        The address is built from the validated ``config.project_id`` itself,
+        never from ``config.api_path``. A missing or non-identifier project id
+        raises ``ValueError`` before any request is built.
+        """
+        project_id = self.config.project_id
+        if not isinstance(project_id, str) or not _PROJECT_ID_RE.fullmatch(project_id):
+            raise ValueError(
+                "Annotation queues need a project id of 1 to 128 letters, digits, "
+                "'_' or '-', starting with a letter or digit: set "
+                "EvaluationConfig.project_id or the project environment variable."
+            )
+        return f"/api/v1beta/projects/{quote(project_id, safe='')}{path}"
+
+    def _request_queue_json(
+        self,
+        method: str,
+        full_path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Send a request to an already complete project address."""
+        if self._request_sender_override is not None:
+            return cast(
+                dict[str, Any],
+                self._request_sender_override(method, full_path, payload),
+            )
+        return self._request_json_sync(method, full_path, payload)
 
     def _request_measure_json(
         self,
