@@ -49,6 +49,7 @@ OPT_OUT = "TRAIGENT_DISABLE_TELEMETRY"
 OFFLINE = "TRAIGENT_OFFLINE_MODE"
 FLAGS = (None, OPT_OUT, OFFLINE)
 ORIGIN = "https://8.8.8.8"
+PROJECT = "proj-egress"
 HEADERS = {"X-API-Key": "test-key"}  # pragma: allowlist secret
 
 
@@ -194,6 +195,7 @@ def test_legacy_batches(monkeypatch, flag, point):
     client = ObservabilityClient(
         ObservabilityConfig(
             backend_origin=ORIGIN,
+            project_id=PROJECT,
             api_key="test-key",  # pragma: allowlist secret
             batch_size=20,
             max_buffer_age=60,
@@ -216,7 +218,9 @@ def test_legacy_batches(monkeypatch, flag, point):
         assert result.items_sent == result.successful_batches == sent
         assert result.items_suppressed == 2 - sent
         if calls:
-            assert calls[0][0].endswith("/api/v1beta/observability/ingest")
+            assert calls[0][0].endswith(
+                f"/api/v1beta/projects/{PROJECT}/observability/ingest"
+            )
             assert calls[0][1]["traces"][0]["id"] == "one"
         if flag is not None:
             monkeypatch.delenv(flag)
@@ -959,6 +963,7 @@ def test_legacy_retry(monkeypatch, flag):
     client = ObservabilityClient(
         ObservabilityConfig(
             backend_origin=ORIGIN,
+            project_id=PROJECT,
             api_key=HEADERS["X-API-Key"],
             batch_size=20,
             max_buffer_age=60,
@@ -1237,6 +1242,7 @@ def test_legacy_control_uses_cached_setting(monkeypatch, flag):
     client = ObservabilityClient(
         ObservabilityConfig(
             backend_origin=ORIGIN,
+            project_id=PROJECT,
             api_key=HEADERS["X-API-Key"],
             enable_atexit_flush=False,
         ),
@@ -1771,6 +1777,7 @@ def _legacy_client(**config):
     return ObservabilityClient(
         ObservabilityConfig(
             backend_origin=ORIGIN,
+            project_id=PROJECT,
             api_key=HEADERS["X-API-Key"],
             batch_size=20,
             max_buffer_age=60,

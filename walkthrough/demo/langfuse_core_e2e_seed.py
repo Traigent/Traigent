@@ -176,6 +176,17 @@ def prompts_api_path(args: argparse.Namespace) -> str:
     return f"/api/v1/projects/{quote(project_id, safe='')}/prompts"
 
 
+def observability_ingest_path(args: argparse.Namespace) -> str:
+    """Project-scoped ingest route; the project id travels in the path only."""
+    project_id = (getattr(args, "project_id", None) or "").strip()
+    if project_id in {"", ".", ".."}:
+        raise RuntimeError(
+            "A project id is required for observability ingest: pass --project-id "
+            "or set TRAIGENT_PROJECT_ID"
+        )
+    return f"/api/v1beta/projects/{quote(project_id, safe='')}/observability/ingest"
+
+
 def ensure_api_key() -> str:
     api_key = os.getenv("TRAIGENT_API_KEY")
     if api_key:
@@ -557,7 +568,7 @@ def add_feedback_roundtrip(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        observability_ingest_path(args),
         {
             "traces": [
                 {
@@ -697,7 +708,7 @@ def seed_observability_fixture(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        observability_ingest_path(args),
         {
             "traces": [
                 {
@@ -808,7 +819,7 @@ def seed_tool_calling_multistep_trace_fixture(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        observability_ingest_path(args),
         {
             "traces": [
                 {
