@@ -18,6 +18,7 @@ def _config(**overrides) -> ObservabilityConfig:
         api_key="test-key",  # pragma: allowlist secret
         enable_atexit_flush=False,
         offline_mode=False,
+        project_id="project_alpha",
         **overrides,
     )
 

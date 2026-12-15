@@ -3959,6 +3959,7 @@ def test_observability_client_logs_ingest_warnings(monkeypatch, caplog):
         ObservabilityConfig(
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
+            project_id="project_alpha",
             batch_size=10,
             max_buffer_age=0.1,
             max_queue_size=10,
@@ -4018,6 +4019,7 @@ def test_observability_client_closes_http_errors(
         ObservabilityConfig(
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
+            project_id="project_alpha",
             batch_size=10,
             max_buffer_age=0.1,
             max_queue_size=10,
@@ -4052,6 +4054,7 @@ def test_observability_ingest_http_error_attaches_retry_after(monkeypatch):
         ObservabilityConfig(
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
+            project_id="project_alpha",
             batch_size=10,
             max_buffer_age=0.1,
             max_queue_size=10,
@@ -6807,3 +6810,75 @@ class TestLegacyPrivacyModeEnvParity:
         assert resolve_client_content_mode("record") == ("metadata", True)
         monkeypatch.setenv("TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT", "true")
         assert resolve_client_content_mode("record") == ("record", True)
+
+
+@pytest.mark.parametrize("project_id", [None, "", "  ", "bad/id", "a b", "x?y=1"])
+def test_observability_ingest_refuses_without_valid_project(monkeypatch, project_id):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    client = ObservabilityClient(
+        ObservabilityConfig(
+            backend_origin="http://localhost:5000",
+            api_key="test-key",  # pragma: allowlist secret
+            project_id=project_id,
+            offline_mode=False,
+            enable_atexit_flush=False,
+        ),
+        sender=lambda traces: None,
+    )
+    opened: list[Any] = []
+    monkeypatch.setattr(
+        client, "_open_http_request", lambda http_request, **_: opened.append(1)
+    )
+    monkeypatch.setattr(
+        "traigent.observability.client.request.urlopen",
+        lambda *a, **k: opened.append(1),
+    )
+
+    with pytest.raises(ValueError, match="project"):
+        client._post_batch_sync([{"id": "trace_no_project"}])
+
+    assert opened == []
+    client.close()
+
+
+def test_observability_ingest_sends_exact_project_scoped_request(monkeypatch):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+
+    class _Response:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return b'{"data":{}}'
+
+    client = ObservabilityClient(
+        ObservabilityConfig(
+            backend_origin="http://localhost:5000",
+            api_key="test-key",  # pragma: allowlist secret
+            project_id="project_alpha",
+            offline_mode=False,
+            enable_atexit_flush=False,
+        ),
+        sender=lambda traces: None,
+    )
+    seen: list[tuple[str, str]] = []
+
+    def fake_open(http_request, **_):
+        seen.append((http_request.get_method(), http_request.full_url))
+        return _Response()
+
+    monkeypatch.setattr(client, "_open_http_request", fake_open)
+    client._post_batch_sync([{"id": "trace_scoped"}])
+
+    assert seen == [
+        (
+            "POST",
+            "http://localhost:5000/api/v1beta/projects/project_alpha/observability/ingest",
+        )
+    ]
+    client.close()

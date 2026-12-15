@@ -10,6 +10,7 @@ from urllib import error, request
 from urllib.parse import urlencode
 
 from traigent.cloud.url_security import open_no_redirect
+from traigent.config.project import require_project_id
 from traigent.evaluation.config import EvaluationConfig
 from traigent.evaluation.dtos import (
     AnnotationQueueDTO,
@@ -330,6 +331,10 @@ class EvaluationClient:
             payload["expected_output"] = expected_output
         if corrected_expected_output is not None:
             payload["corrected_expected_output"] = corrected_expected_output
+        # Project address only: no project (or a malformed one) refuses before any request.
+        require_project_id(
+            self.config.project_id, operation="evaluation example candidate"
+        )
         response = self._request_json(
             "POST",
             "/observability/traces/"
@@ -771,6 +776,7 @@ class EvaluationClient:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        require_project_id(self.config.project_id, operation="measures")
         full_path = f"{self.config.measures_api_path}{path}"
         if self._request_sender_override is not None:
             return cast(

@@ -368,7 +368,10 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
             "target_types": payload.get("target_types", ["observability_trace"]),
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     created_measure = client.create_typed_measure(
         {
             "label": "Quality Score",
@@ -390,8 +393,11 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
         },
     )
 
-    assert measure_calls[0][1] == "/api/v1beta/measures"
-    assert measure_calls[1][1] == "/api/v1beta/measures/measure_quality"
+    assert measure_calls[0][1] == "/api/v1beta/projects/project_alpha/measures"
+    assert (
+        measure_calls[1][1]
+        == "/api/v1beta/projects/project_alpha/measures/measure_quality"
+    )
     assert created_measure.value_type == "categorical"
     assert updated_measure.value_type == "boolean"
 
@@ -987,7 +993,10 @@ def test_create_typed_measure_returns_typed_dto():
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     result = client.create_typed_measure(
         {"label": "Accuracy", "measure_type": "accuracy"}
     )
@@ -1026,7 +1035,10 @@ def test_update_typed_measure_returns_typed_dto():
             "updated_at": "2026-01-02T00:00:00+00:00",
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     result = client.update_typed_measure(
         "measure_abc",
         {"label": "Accuracy v2", "measure_type": "accuracy"},
@@ -1434,3 +1446,70 @@ def test_from_trace_example_requires_project_id() -> None:
             "eval_dataset_001", source_trace_id="trace_001"
         )
     assert calls == []
+
+
+@pytest.mark.parametrize("project_id", [None, "", "   ", "bad/id", "a b", "x?y=1"])
+def test_evaluation_candidate_and_measures_refuse_without_valid_project(
+    monkeypatch, project_id
+):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    sender_calls: list[tuple[str, str, dict | None]] = []
+
+    def request_sender(method, path, payload):
+        sender_calls.append((method, path, payload))
+        return {"data": {}}
+
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id=project_id),
+        request_sender=request_sender,
+    )
+    with (
+        patch.object(client, "_request_json_sync") as http_client,
+        patch("traigent.evaluation.client.request.urlopen") as urlopen,
+    ):
+        with pytest.raises(ValueError, match="project"):
+            client.preview_evaluation_dataset_example_from_trace(
+                "trace_001", evaluation_dataset_id="eval_dataset_001"
+            )
+        with pytest.raises(ValueError, match="project"):
+            client.create_typed_measure({"label": "Quality Score"})
+
+    # No sender, no HTTP path, no root fallback.
+    assert sender_calls == []
+    http_client.assert_not_called()
+    urlopen.assert_not_called()
+
+
+def test_evaluation_candidate_sends_exact_project_scoped_request(monkeypatch):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def request_sender(method, path, payload):
+        calls.append((method, path, payload))
+        return {
+            "data": {
+                "evaluation_dataset_id": "eval_dataset_001",
+                "source_trace_id": "trace_001",
+                "input_text": "q",
+                "metadata": {},
+                "lineage": {},
+            }
+        }
+
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
+    try:
+        client.preview_evaluation_dataset_example_from_trace(
+            "trace_001", evaluation_dataset_id="eval_dataset_001"
+        )
+    except Exception:  # noqa: BLE001 - only the request is asserted here
+        pass
+    assert calls == [
+        (
+            "POST",
+            "/api/v1beta/projects/project_alpha/observability/traces/trace_001/evaluation-dataset-example-candidate",
+            {"evaluation_dataset_id": "eval_dataset_001"},
+        )
+    ]

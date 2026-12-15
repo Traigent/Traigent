@@ -2,12 +2,30 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from urllib.parse import quote
 
 from traigent.config.tenant import read_optional_env
 
 PROJECT_ENV_VAR = "TRAIGENT_PROJECT_ID"
+PROJECT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
+
+def require_project_id(project_id: object, *, operation: str) -> str:
+    """Return a well-formed project id, or raise ``ValueError`` before any request.
+
+    Operations that exist only at the project address use this so that a missing
+    or malformed project never falls back to an unscoped address.
+    """
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError(
+            f"{operation} needs a project: set TRAIGENT_PROJECT_ID or pass project_id"
+        )
+    candidate = project_id.strip()
+    if PROJECT_ID_PATTERN.fullmatch(candidate) is None:
+        raise ValueError(f"{operation} needs a valid project id")
+    return candidate
 
 
 def scope_api_path(api_path: str, project_id: str | None) -> str:
