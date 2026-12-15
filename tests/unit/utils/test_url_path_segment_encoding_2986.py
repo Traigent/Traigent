@@ -9,6 +9,7 @@ import pytest
 
 from traigent.admin.client import EnterpriseAdminClient
 from traigent.evaluation.client import EvaluationClient
+from traigent.evaluation.config import EvaluationConfig
 from traigent.observability.client import ObservabilityClient
 from traigent.utils.url_segments import quote_path_segment
 
@@ -42,6 +43,14 @@ def _admin(c, i):
         lambda: c.get_tenant_sso_config(i),
         lambda: c.upsert_tenant_sso_config(i, provider_type="saml"),
     ]
+
+
+def _evaluation_client(request_sender):
+    # An explicit project id keeps the project-requiring routes reaching the path code.
+    return EvaluationClient(
+        config=EvaluationConfig(project_id="project_001"),
+        request_sender=request_sender,
+    )
 
 
 def _evaluation(c, i):
@@ -85,7 +94,7 @@ def _observability(c, i):
     ("factory", "cases"),
     [
         (EnterpriseAdminClient, _admin),
-        (EvaluationClient, _evaluation),
+        (_evaluation_client, _evaluation),
         (ObservabilityClient, _observability),
     ],
     ids=["admin", "evaluation", "observability"],
@@ -111,7 +120,7 @@ def test_hostile_ids_are_encoded_as_one_segment(factory, cases, hostile):
 @pytest.mark.parametrize("dot", [".", ".."])
 def test_evaluation_trace_routes_reject_dot_segments(dot):
     seen, sender = _capture()
-    client = EvaluationClient(request_sender=sender)
+    client = _evaluation_client(sender)
     with pytest.raises(ValueError):
         client.preview_evaluation_dataset_example_from_trace(
             dot, evaluation_dataset_id="d"
