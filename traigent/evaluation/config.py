@@ -36,7 +36,9 @@ class EvaluationConfig:
             self.tenant_id.strip() or None if self.tenant_id is not None else None
         )
         self.project_id = (
-            self.project_id.strip() or None if self.project_id is not None else None
+            self.project_id
+            if isinstance(self.project_id, str) and self.project_id.strip()
+            else None
         )
         if self.request_timeout <= 0:
             raise ValueError("request_timeout must be greater than 0")

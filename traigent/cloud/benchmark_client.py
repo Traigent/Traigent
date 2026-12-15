@@ -83,7 +83,9 @@ class BenchmarkClientConfig:
             self.tenant_id.strip() or None if self.tenant_id is not None else None
         )
         self.project_id = (
-            self.project_id.strip() or None if self.project_id is not None else None
+            self.project_id
+            if isinstance(self.project_id, str) and self.project_id.strip()
+            else None
         )
 
     def generate_path(self) -> str:

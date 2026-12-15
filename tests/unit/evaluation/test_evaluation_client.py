@@ -1448,7 +1448,24 @@ def test_from_trace_example_requires_project_id() -> None:
     assert calls == []
 
 
-@pytest.mark.parametrize("project_id", [None, "", "   ", "bad/id", "a b", "x?y=1"])
+@pytest.mark.parametrize(
+    "project_id",
+    [
+        None,
+        "",
+        "   ",
+        "bad/id",
+        "a b",
+        "x?y=1",
+        " project-a ",
+        "project-a ",
+        "\tproject-a\t",
+        "a.b",
+        "a:b",
+        "a/b",
+        "a" * 129,
+    ],
+)
 def test_evaluation_candidate_and_measures_refuse_without_valid_project(
     monkeypatch, project_id
 ):
@@ -1549,3 +1566,33 @@ def test_evaluation_requests_use_project_set_after_construction(monkeypatch):
             "/api/v1beta/projects/project_alpha/observability/traces/trace_001/evaluation-dataset-example-candidate",
         ),
     ]
+
+
+def test_evaluation_blank_project_env_counts_as_unset_and_padded_env_refuses(
+    monkeypatch,
+):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "  \t ")
+    assert EvaluationConfig().project_id is None
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", " project-a ")
+    sent: list[str] = []
+    client = EvaluationClient(
+        config=EvaluationConfig(),
+        request_sender=lambda method, path, payload: sent.append(path) or {"data": {}},
+    )
+    with pytest.raises(ValueError, match="surrounding whitespace"):
+        client.create_typed_measure({"label": "Quality Score"})
+    assert sent == []
+
+
+def test_evaluation_measures_exact_scoped_path_for_shared_rule_id(monkeypatch):
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    sent: list[str] = []
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="proj_a-1"),
+        request_sender=lambda method, path, payload: sent.append(path) or {"data": {}},
+    )
+    try:
+        client.create_typed_measure({"label": "Quality Score"})
+    except Exception:  # response shape is irrelevant; only the path is asserted
+        pass
+    assert sent == ["/api/v1beta/projects/proj_a-1/measures"]

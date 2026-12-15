@@ -6812,7 +6812,24 @@ class TestLegacyPrivacyModeEnvParity:
         assert resolve_client_content_mode("record") == ("record", True)
 
 
-@pytest.mark.parametrize("project_id", [None, "", "  ", "bad/id", "a b", "x?y=1"])
+@pytest.mark.parametrize(
+    "project_id",
+    [
+        None,
+        "",
+        "   ",
+        "bad/id",
+        "a b",
+        "x?y=1",
+        " project-a ",
+        "project-a ",
+        "\tproject-a\t",
+        "a.b",
+        "a:b",
+        "a/b",
+        "a" * 129,
+    ],
+)
 def test_observability_ingest_refuses_without_valid_project(monkeypatch, project_id):
     monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
     client = ObservabilityClient(
@@ -6860,7 +6877,7 @@ def test_observability_ingest_sends_exact_project_scoped_request(monkeypatch):
         ObservabilityConfig(
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
-            project_id="project_alpha",
+            project_id="proj_a-1",
             offline_mode=False,
             enable_atexit_flush=False,
         ),
@@ -6878,9 +6895,34 @@ def test_observability_ingest_sends_exact_project_scoped_request(monkeypatch):
     assert seen == [
         (
             "POST",
-            "http://localhost:5000/api/v1beta/projects/project_alpha/observability/ingest",
+            "http://localhost:5000/api/v1beta/projects/proj_a-1/observability/ingest",
         )
     ]
+    client.close()
+
+
+def test_observability_blank_project_env_is_unset_and_padded_env_refuses(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", " \t")
+    assert (
+        ObservabilityConfig(backend_origin="http://localhost:5000").project_id is None
+    )
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project-a ")
+    client = ObservabilityClient(
+        ObservabilityConfig(
+            backend_origin="http://localhost:5000",
+            api_key="test-key",  # pragma: allowlist secret
+            offline_mode=False,
+            enable_atexit_flush=False,
+        ),
+        sender=lambda traces: None,
+    )
+    opened: list[Any] = []
+    monkeypatch.setattr(
+        client, "_open_http_request", lambda http_request, **_: opened.append(1)
+    )
+    with pytest.raises(ValueError, match="surrounding whitespace"):
+        client._post_batch_sync([{"id": "t"}])
+    assert opened == []
     client.close()
 
 

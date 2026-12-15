@@ -579,7 +579,9 @@ class ObservabilityConfig:
             self.tenant_id.strip() or None if self.tenant_id is not None else None
         )
         self.project_id = (
-            self.project_id.strip() or None if self.project_id is not None else None
+            self.project_id
+            if isinstance(self.project_id, str) and self.project_id.strip()
+            else None
         )
         _require_positive_up_to(
             "batch_size", self.batch_size, MAX_BATCH_SIZE, integer=True
