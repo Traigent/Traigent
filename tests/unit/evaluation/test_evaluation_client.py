@@ -721,7 +721,11 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
             "target_type": "observability_trace",
         },
     )
-    assert calls[1] == ("POST", "/api/v1beta/projects/project_alpha/evaluator-runs/evalrun_1/retry", {})
+    assert calls[1] == (
+        "POST",
+        "/api/v1beta/projects/project_alpha/evaluator-runs/evalrun_1/retry",
+        {},
+    )
 
 
 def test_evaluation_client_trace_to_dataset_example_helpers():
@@ -1455,7 +1459,23 @@ def test_from_trace_example_requires_project_id() -> None:
 
 
 @pytest.mark.parametrize(
-    "project_id", [None, "", "  ", "a/b", "a?b", "a#b", "a%b", "a b", ".", ".."]
+    "project_id",
+    [
+        None,
+        "",
+        "  ",
+        "a/b",
+        "a?b",
+        "a#b",
+        "a%b",
+        "a b",
+        ".",
+        "..",
+        "a\0b",
+        "a\tb",
+        "-a",
+        "a" * 129,
+    ],
 )
 def test_annotation_queue_calls_need_a_valid_project_id_before_any_request(project_id):
     calls: list[str] = []
@@ -1483,4 +1503,52 @@ def test_annotation_queue_calls_need_a_valid_project_id_before_any_request(proje
     for call in cases:
         with pytest.raises(ValueError, match="project id"):
             call()
+    assert calls == []
+
+
+def _queue_call_paths(config):
+    calls: list[str] = []
+
+    def request_sender(method, path, payload):
+        calls.append(path)
+        return {"data": {"items": [], "pagination": {}}}
+
+    client = EvaluationClient(config=config, request_sender=request_sender)
+    try:
+        client.list_annotation_queues()
+    except Exception as exc:  # noqa: BLE001 - only the recorded path matters here
+        if isinstance(exc, ValueError) and "project id" in str(exc):
+            raise
+    return calls
+
+
+def test_annotation_queue_address_uses_the_validated_project_id_not_api_path():
+    config = EvaluationConfig(project_id="alpha", api_path="/api/v1beta/projects/beta")
+    calls = _queue_call_paths(config)
+    assert calls and calls[0].startswith("/api/v1beta/projects/alpha/annotation-queues")
+
+
+def test_annotation_queue_address_follows_a_project_id_changed_after_construction():
+    config = EvaluationConfig(project_id="alpha")
+    config.project_id = "gamma"
+    calls = _queue_call_paths(config)
+    assert calls and calls[0].startswith("/api/v1beta/projects/gamma/annotation-queues")
+
+
+@pytest.mark.parametrize("project_id", ["a\0b", " alpha ", "a\tb", "a\nb", "\x7f"])
+def test_annotation_queue_refuses_bad_constructor_project_ids_before_any_request(
+    project_id,
+):
+    calls: list[str] = []
+
+    def request_sender(method, path, payload):
+        calls.append(path)
+        return {"data": None}
+
+    with pytest.raises(ValueError):
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id=project_id),
+            request_sender=request_sender,
+        )
+        client.list_annotation_queues()
     assert calls == []

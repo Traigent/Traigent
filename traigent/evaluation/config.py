@@ -35,9 +35,11 @@ class EvaluationConfig:
         self.tenant_id = (
             self.tenant_id.strip() or None if self.tenant_id is not None else None
         )
-        self.project_id = (
-            self.project_id.strip() or None if self.project_id is not None else None
-        )
+        if self.project_id is not None:
+            stripped = self.project_id.strip()
+            if stripped and stripped != self.project_id:
+                raise ValueError("project_id must not have surrounding whitespace")
+            self.project_id = stripped or None
         self.api_path = scope_api_path(self.api_path, self.project_id)
         self.measures_api_path = scope_api_path(self.measures_api_path, self.project_id)
         if self.request_timeout <= 0:
