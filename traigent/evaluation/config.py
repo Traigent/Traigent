@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.config.backend_config import BackendConfig
-from traigent.config.project import read_optional_project_env, scope_api_path
+from traigent.config.project import PROJECT_ENV_VAR, scope_api_path
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 
 MAX_TIMEOUT_SECONDS = 600.0
+
+
+def _raw_project_env() -> str | None:
+    """Return the project env value untrimmed, so padding is refused, not hidden."""
+    return os.getenv(PROJECT_ENV_VAR)
 
 
 @dataclass
@@ -21,7 +27,7 @@ class EvaluationConfig:
     tenant_id: str | None = field(
         default_factory=lambda: read_optional_env(TENANT_ENV_VAR)
     )
-    project_id: str | None = field(default_factory=read_optional_project_env)
+    project_id: str | None = field(default_factory=_raw_project_env)
     api_path: str = "/api/v1beta"
     measures_api_path: str = "/api/v1beta/measures"
     request_timeout: float = 10.0

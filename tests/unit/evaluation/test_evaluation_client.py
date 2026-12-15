@@ -1552,3 +1552,33 @@ def test_annotation_queue_refuses_bad_constructor_project_ids_before_any_request
         )
         client.list_annotation_queues()
     assert calls == []
+
+
+@pytest.mark.parametrize("env_value", [" alpha ", "alpha\t", "a b", ".."])
+def test_annotation_queue_refuses_bad_project_env_before_any_request(
+    monkeypatch, env_value
+):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", env_value)
+    calls: list[str] = []
+
+    def request_sender(method, path, payload):
+        calls.append(path)
+        return {"data": None}
+
+    with pytest.raises(ValueError):
+        client = EvaluationClient(
+            config=EvaluationConfig(), request_sender=request_sender
+        )
+        client.list_annotation_queues()
+    assert calls == []
+
+
+def test_annotation_queue_uses_a_plain_project_env(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "alpha")
+    calls = _queue_call_paths(EvaluationConfig())
+    assert calls[0].startswith("/api/v1beta/projects/alpha/annotation-queues")
+
+
+def test_blank_project_env_is_treated_as_unset(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "   ")
+    assert EvaluationConfig().project_id is None
