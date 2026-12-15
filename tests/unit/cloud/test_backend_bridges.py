@@ -9,7 +9,6 @@ from traigent._version import get_version
 from traigent.cloud.backend_bridges import (
     BackendConfigurationRunRequest,
     BackendExperimentRequest,
-    BackendExperimentRunRequest,
     SDKBackendBridge,
     SessionExperimentMapping,
     bridge,
@@ -18,7 +17,6 @@ from traigent.cloud.models import (
     AgentSpecification,
     DatasetSubsetIndices,
     OptimizationRequest,
-    SessionCreationRequest,
     TrialSuggestion,
 )
 from traigent.core.constants import DEFAULT_MODEL
@@ -72,22 +70,6 @@ def optimization_request(sample_dataset):
         user_id="test_user_123",
         billing_tier="premium",
         metadata={"experiment_type": "test"},
-    )
-
-
-@pytest.fixture
-def session_creation_request():
-    """Create session creation request for testing."""
-    return SessionCreationRequest(
-        function_name="test_function",
-        configuration_space={"param1": [1, 2, 3], "param2": ["a", "b", "c"]},
-        objectives=["accuracy"],
-        dataset_metadata={"size": 1000, "type": "qa"},
-        max_trials=25,
-        optimization_strategy={"algorithm": "random"},
-        user_id="test_user",
-        billing_tier="standard",
-        metadata={"session_type": "test"},
     )
 
 
@@ -163,19 +145,6 @@ class TestBackendDataClasses:
         assert request.name == "Test Experiment"
         assert request.metadata == {"test": "data"}
         assert "accuracy" in request.measures
-
-    def test_backend_experiment_run_request_creation(self):
-        """Test BackendExperimentRunRequest creation."""
-        request = BackendExperimentRunRequest(
-            experiment_id="exp_123",
-            run_id="run_456",
-            experiment_data={"function_name": "test_func"},
-            metadata={"run_info": "test"},
-        )
-
-        assert request.experiment_id == "exp_123"
-        assert request.run_id == "run_456"
-        assert request.experiment_data["function_name"] == "test_func"
 
     def test_backend_configuration_run_request_creation(self):
         """Test BackendConfigurationRunRequest creation."""
@@ -275,28 +244,6 @@ class TestSDKBackendBridge:
         assert "model_id" in model_params
         assert "temperature" in model_params
         assert "max_tokens" in model_params
-
-    def test_session_creation_to_backend_run(
-        self, sdk_bridge, session_creation_request
-    ):
-        """Test converting session creation to backend run."""
-        experiment_id = "exp_123"
-        backend_run = sdk_bridge.session_creation_to_backend_run(
-            session_creation_request, experiment_id
-        )
-
-        assert isinstance(backend_run, BackendExperimentRunRequest)
-        assert backend_run.experiment_id == experiment_id
-        # Since we don't generate IDs with timestamp prefixes anymore,
-        # the run_id should just be the experiment_id
-        assert backend_run.run_id == experiment_id
-
-        experiment_data = backend_run.experiment_data
-        assert experiment_data["function_name"] == "test_function"
-        assert experiment_data["max_trials"] == 25
-        assert experiment_data["user_id"] == "test_user"
-        assert experiment_data["experiment_id"] == experiment_id
-        assert backend_run.metadata == {"session_type": "test"}
 
     def test_trial_suggestion_to_config_run(self, sdk_bridge, trial_suggestion):
         """Test converting trial suggestion to configuration run."""

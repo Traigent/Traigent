@@ -217,12 +217,6 @@ ROUTE_CASES: list[tuple[str, str, Any, Any]] = [
     ),
     (
         "POST",
-        "/experiments/e1/runs",
-        {"name": "Alice's run", "metadata": {"agent_id": "a1"}},
-        oo.PHASE_PARENT_RUN,
-    ),
-    (
-        "POST",
         "/best-configs",
         {"spec": {"config_id": "cfg-1", "config": {}, "function_ref": "My Function"}},
         oo.PHASE_BEST_CONFIG,

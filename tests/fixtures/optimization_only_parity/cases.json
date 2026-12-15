@@ -816,7 +816,6 @@
    "description": "free",
    "experiment_data": {
     "agent_id": "a",
-    "id": "exp1",
     "measures": [
      "m1"
     ],
@@ -838,8 +837,7 @@
     ],
     "note": "t"
    },
-   "name": "free",
-   "run_id": "run_1"
+   "name": "free"
   },
   "phase": "parent_run"
  },
