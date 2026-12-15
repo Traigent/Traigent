@@ -2151,9 +2151,30 @@ def _quote_segment(value: str, *, field: str) -> str:
     return quote(text, safe="")
 
 
+def _quote_project_id(project_id: object) -> str:
+    """URL-encode a project id as one path segment, refusing any value that could change the path.
+
+    Refused before any request is built: non-strings, blank values, values
+    containing ``/``, ``\\``, ``?``, ``#``, ``%`` or whitespace, and the dot
+    segments ``.`` and ``..``.
+    """
+    if (
+        not isinstance(project_id, str)
+        or not project_id.strip()
+        or project_id in {".", ".."}
+        or any(ch in project_id for ch in "/\\?#%")
+        or any(ch.isspace() for ch in project_id)
+    ):
+        raise ValueError(
+            "project_id must be one URL path segment: a non-empty string without "
+            "whitespace, '/', '\\', '?', '#' or '%', and not '.' or '..'."
+        )
+    return quote(project_id, safe="")
+
+
 def _project_analytics_path(project_id: str) -> str:
     """Project address of the run analytics reads; the project-less root addresses are retired."""
-    return f"/api/v1beta/projects/{_quote_segment(project_id, field='project_id')}/analytics"
+    return f"/api/v1beta/projects/{_quote_project_id(project_id)}/analytics"
 
 
 def _exact_agent_id_segment(agent_id: str) -> str:
@@ -2603,7 +2624,7 @@ class BackendAnalyticsClient:
         Returns:
             The backend overview payload (returned unchanged).
         """
-        project_segment = _quote_segment(project_id, field="project_id")
+        project_segment = _quote_project_id(project_id)
         path = (
             f"/api/v1/projects/{project_segment}"
             "/analytics/dashboards/optimization-overview"
@@ -3732,10 +3753,7 @@ def _require_non_empty(value: str, *, field: str) -> str:
 
 
 def _observability_path(project_id: str) -> str:
-    return (
-        "/api/v1beta/projects/"
-        f"{_quote_segment(project_id, field='project_id')}/observability"
-    )
+    return f"/api/v1beta/projects/{_quote_segment(project_id, field='project_id')}/observability"
 
 
 def _validate_observability_page(page: int, per_page: int) -> None:

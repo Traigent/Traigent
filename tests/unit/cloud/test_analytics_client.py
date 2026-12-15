@@ -194,7 +194,7 @@ class TestGetRunReport:
         )
 
     @pytest.mark.asyncio
-    async def test_url_encodes_identifiers(self) -> None:
+    async def test_url_encodes_run_id_and_keeps_exact_project_path(self) -> None:
         client = _make_client()
         mock_response = MagicMock()
         mock_response.json.return_value = _success_envelope({"ok": True})
@@ -203,16 +203,31 @@ class TestGetRunReport:
         mock_http.get.return_value = mock_response
         client._client = mock_http
 
-        await client.get_run_report("proj/with slash", "run id")
+        await client.get_run_report("proj_123", "run:1")
 
-        called_path = mock_http.get.call_args.args[0]
-        assert "run%20id" in called_path
-        assert called_path.startswith(
-            "/api/v1beta/projects/proj%2Fwith%20slash/analytics/"
+        mock_http.get.assert_called_once_with(
+            "/api/v1beta/projects/proj_123/analytics/runs/run%3A1/report",
+            headers={"X-Project-Id": "proj_123"},
+            params=None,
         )
-        assert mock_http.get.call_args.kwargs["headers"] == {
-            "X-Project-Id": "proj/with slash"
-        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "bad_project_id", ["", "   ", "a/b", "../x", "..", "a?b", None]
+    )
+    async def test_malformed_project_id_refused_before_any_request(
+        self, bad_project_id: object
+    ) -> None:
+        client = _make_client()
+        client._client = AsyncMock()
+        with pytest.raises(ValueError, match="project_id"):
+            await client.get_run_report(bad_project_id, "run_123")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="project_id"):
+            await client.get_run_decision_brief(bad_project_id, "run_123")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="project_id"):
+            await client.get_project_overview(bad_project_id)  # type: ignore[arg-type]
+        client._client.get.assert_not_called()
+        client._client.request.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_empty_project_id_rejected(self) -> None:
