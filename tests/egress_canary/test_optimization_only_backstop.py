@@ -216,6 +216,12 @@ ROUTE_CASES: list[tuple[str, str, Any, Any]] = [
         oo.PHASE_CONFIGURATION_RUN,
     ),
     (
+        "PUT",
+        "/projects/p1/experiment-runs/runs/r1/status",
+        {"status": "COMPLETED", "error_message": "free text"},
+        oo.PHASE_CONFIGURATION_RUN,
+    ),
+    (
         "POST",
         "/experiments/e1/runs",
         {"name": "Alice's run", "metadata": {"agent_id": "a1"}},

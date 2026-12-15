@@ -3395,7 +3395,7 @@ def _route(
     return Route(method, re.compile("^" + tail + r"/?$"), phase, kind, v1_only)
 
 
-_V1_BASE_SUFFIX = re.compile(r"(?:^|/)api/v1$")
+_V1_BASE_SUFFIX = re.compile(r"(?:^|/)api/v1(?:/projects/[^/]+)?$")
 
 
 #: Bodyless, schema-defined reads (identifier-only path parameters and query values).
@@ -3425,7 +3425,12 @@ ALLOWED_ROUTES: tuple[Route, ...] = (
         r"/configuration-runs/[^/]+/(?:status|measures|summary-stats)",
         PHASE_CONFIGURATION_RUN,
     ),
-    _route("PUT", r"/experiment-runs/runs/[^/]+/status", PHASE_CONFIGURATION_RUN),
+    _route(
+        "PUT",
+        r"/experiment-runs/runs/[^/]+/status",
+        PHASE_CONFIGURATION_RUN,
+        v1_only=True,
+    ),
     _route(
         "PUT",
         r"/projects/[^/]+/experiment-runs/runs/[^/]+/status",

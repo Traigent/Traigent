@@ -916,12 +916,39 @@ def test_gate_refuses_retired_or_wider_run_status_write(
 
 
 @pytest.mark.parametrize(
+    ("base", "accepted"),
+    [
+        ("/api/v1beta/projects/proj_1", False),
+        ("/proxy/api/v1beta/projects/proj_1", False),
+        ("/api/v1beta", False),
+        ("/api/v1/projects/proj_1", True),
+        ("/api/v1", True),
+        ("/proxy/api/v1", True),
+    ],
+)
+@pytest.mark.parametrize("scoped", [False, True])
+def test_gate_status_write_passes_only_under_a_v1_base(
+    base: str, accepted: bool, scoped: bool
+) -> None:
+    if scoped and base.endswith("/projects/proj_1"):
+        pytest.skip("a base that already holds the project is never re-scoped")
+    mid = "/projects/proj_1" if scoped else ""
+    url = f"https://api.example.test{base}{mid}/experiment-runs/runs/run_1/status"
+    args = ("PUT", url, {}, json.dumps(_RUN_STATUS_BODY).encode())
+    kwargs = {"explicit": True, "api_prefixes": [base]}
+    if accepted:
+        oo.enforce_outgoing(*args, **kwargs)
+    else:
+        with pytest.raises(oo.OptimizationOnlyRefusal):
+            oo.enforce_outgoing(*args, **kwargs)
+
+
+@pytest.mark.parametrize(
     ("method", "tail"),
     [
         ("POST", "/experiment-runs/check-completion"),
         ("POST", "/experiment-runs/fix-naming"),
         ("POST", "/experiment-runs/exp_1/runs"),
-        ("PUT", "/experiment-runs/runs/run_1"),
         ("POST", "/experiment-runs/runs/run_1/results"),
         ("POST", "/experiment-runs/runs/run_1/traces"),
         ("PUT", "/experiment-runs/runs/run_1/configurations/c1/status"),
