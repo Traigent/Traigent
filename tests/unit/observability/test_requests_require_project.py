@@ -6,7 +6,8 @@ transport, and the retired root address is never contacted.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -134,10 +135,7 @@ def test_malformed_project_refuses_every_method(project_id):
 
 
 def test_ingest_url_is_the_project_address_and_refuses_without_one():
-    assert (
-        _config("project_alpha").ingest_url
-        == f"http://localhost:5000{BASE}/ingest"
-    )
+    assert _config("project_alpha").ingest_url == f"http://localhost:5000{BASE}/ingest"
     seen: list[Any] = []
     client = _transport_client(None, seen)
     client.close()
