@@ -3101,6 +3101,7 @@ def test_observability_client_disables_egress_when_no_credential_resolves(
     caplog.set_level(logging.WARNING, logger="traigent.observability.client")
     client = ObservabilityClient(
         ObservabilityConfig(
+            project_id="project_alpha",
             backend_origin="http://localhost:5000",
             api_key=None,
             jwt_token=None,
@@ -3270,6 +3271,7 @@ def test_observability_client_no_credential_sender_only_keeps_ingest_lane(
     caplog.set_level(logging.WARNING, logger="traigent.observability.client")
     client = ObservabilityClient(
         ObservabilityConfig(
+            project_id="project_alpha",
             backend_origin="http://localhost:5000",
             api_key=None,
             jwt_token=None,
@@ -3322,6 +3324,7 @@ def test_observability_client_no_credential_request_sender_only_keeps_control_la
     caplog.set_level(logging.WARNING, logger="traigent.observability.client")
     client = ObservabilityClient(
         ObservabilityConfig(
+            project_id="project_alpha",
             backend_origin="http://localhost:5000",
             api_key=None,
             jwt_token=None,
@@ -3578,6 +3581,7 @@ def test_observability_client_collaboration_helpers_follow_backend_contract():
 
     client = ObservabilityClient(
         ObservabilityConfig(
+            project_id="project_alpha",
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=10,
@@ -3779,6 +3783,7 @@ def test_observability_client_query_helpers_follow_backend_contract():
 
     client = ObservabilityClient(
         ObservabilityConfig(
+            project_id="project_alpha",
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=10,
@@ -3869,6 +3874,7 @@ def test_observability_client_withholds_non_serializable_feedback_correction_out
 
     client = ObservabilityClient(
         ObservabilityConfig(
+            project_id="project_alpha",
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=10,
@@ -3898,6 +3904,7 @@ def test_observability_client_surfaces_collaboration_error_paths():
 
     missing_trace_client = ObservabilityClient(
         ObservabilityConfig(
+            project_id="project_alpha",
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=10,
@@ -3923,6 +3930,7 @@ def test_observability_client_surfaces_collaboration_error_paths():
 
     forbidden_client = ObservabilityClient(
         ObservabilityConfig(
+            project_id="project_alpha",
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=10,
@@ -4318,6 +4326,7 @@ class TestM3CommentsAndFeedback:
                 max_buffer_age=0.1,
                 max_queue_size=10,
                 content_mode=content_mode,
+                project_id="project_alpha",
             ),
             sender=lambda traces: None,
             request_sender=request_sender,
@@ -4611,6 +4620,7 @@ class TestA1TraceScopedContentMode:
 
         client = ObservabilityClient(
             ObservabilityConfig(
+                project_id="project_alpha",
                 backend_origin="http://localhost:5000",
                 api_key="test-key",  # pragma: allowlist secret
                 batch_size=10,
@@ -5394,6 +5404,7 @@ class TestM8FailClosed:
 
         client = ObservabilityClient(
             ObservabilityConfig(
+                project_id="project_alpha",
                 backend_origin="http://localhost:5000",
                 api_key="test-key",  # pragma: allowlist secret
                 batch_size=10,
@@ -5952,6 +5963,7 @@ class TestB2FailureBoundaryCoversIntakeAndSerialization:
 
         client = ObservabilityClient(
             ObservabilityConfig(
+                project_id="project_alpha",
                 backend_origin="http://localhost:5000",
                 api_key="test-key",  # pragma: allowlist secret
                 batch_size=10,
@@ -6614,6 +6626,7 @@ def test_observability_client_sends_multi_tag_filters_as_repeated_keys():
 
     client = ObservabilityClient(
         ObservabilityConfig(
+            project_id="project_alpha",
             backend_origin="http://localhost:5000",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=10,

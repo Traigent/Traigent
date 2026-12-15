@@ -3924,6 +3924,9 @@ class ObservabilityClient:
         if self.config.offline_mode:
             self._log_offline_mode_once()
             raise _offline_request_error()
+        # Every observability route lives at the project address: refuse before
+        # any request (custom senders included) when no valid project is set.
+        require_project_id(self.config.project_id, operation="observability request")
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any], self._request_sender_override(method, path, payload)
