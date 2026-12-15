@@ -21,7 +21,7 @@ caller-supplied ``tenant_id``.
 Wired analytics endpoints:
 
 * ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/report``
-* ``GET /api/v1/analytics/dashboards/optimization-overview``
+* ``GET /api/v1/projects/{project_id}/analytics/dashboards/optimization-overview``
 * ``POST /api/v1/optimization-comparisons``
 * ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/decision-payload``
 * ``GET /api/v1/analytics/runs/{run_id}/pareto``
@@ -2603,7 +2603,11 @@ class BackendAnalyticsClient:
         Returns:
             The backend overview payload (returned unchanged).
         """
-        path = "/api/v1/analytics/dashboards/optimization-overview"
+        project_segment = _quote_segment(project_id, field="project_id")
+        path = (
+            f"/api/v1/projects/{project_segment}"
+            "/analytics/dashboards/optimization-overview"
+        )
         return await self._get_json(
             path,
             what="project overview",
