@@ -1,8 +1,8 @@
 """BenchmarkClient generation is project-scoped (Traigent/Traigent#1066).
 
-With TRAIGENT_PROJECT_ID set, generation must hit the project-scoped backend
-route (POST /api/v1beta/projects/{id}/benchmarks/generate) rather than the bare,
-unscoped /api/v1/datasets/generate alias. With no project, behavior is unchanged.
+The backend serves one generate route, POST /api/v1/datasets/generate; there is no
+project-scoped benchmark generate route at any prefix. A configured project is
+therefore sent as the X-Project-Id header. With no project, no header is sent.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import pytest
 import traigent.cloud.benchmark_client as bc_module
 from traigent.cloud.benchmark_client import BenchmarkClient, BenchmarkClientConfig
 from traigent.utils.error_handler import OfflineModeError
+from traigent.utils.exceptions import ClientError
 
 # SDK #2033: opt into the connected/backend code paths (see pyproject markers).
 pytestmark = pytest.mark.backend_online
@@ -30,23 +31,21 @@ def _config(project_id):
 
 # --- generate_path ---------------------------------------------------------
 
-
-def test_generate_path_is_project_scoped_when_project_set():
-    assert (
-        _config("proj-123").generate_path()
-        == "/api/v1beta/projects/proj-123/benchmarks/generate"
-    )
+# The only generate route the backend serves for this client.
+SERVED_PATH = "/api/v1/datasets/generate"
 
 
-def test_generate_path_unchanged_when_no_project():
-    assert _config(None).generate_path() == "/api/v1/datasets/generate"
+@pytest.mark.parametrize("project_id", ["proj-123", "a/b c", None])
+def test_generate_path_is_the_served_route(project_id):
+    assert _config(project_id).generate_path() == SERVED_PATH
 
 
-def test_generate_path_url_encodes_project_id():
-    assert (
-        _config("a/b c").generate_path()
-        == "/api/v1beta/projects/a%2Fb%20c/benchmarks/generate"
-    )
+@pytest.mark.parametrize(
+    "project_id, expected", [("proj-123", "proj-123"), ("  p1 ", "p1"), (None, None)]
+)
+def test_configured_project_is_sent_as_header(monkeypatch, project_id, expected):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "from-env-must-not-win")
+    assert _config(project_id).build_headers().get("X-Project-Id") == expected
 
 
 # --- end-to-end URL (capture the outbound Request) -------------------------
@@ -68,6 +67,7 @@ def _capture_urlopen(monkeypatch):
 
     def fake_urlopen(http_req, timeout=None):
         captured["url"] = http_req.full_url
+        captured["project"] = http_req.get_header("X-project-id")
         cm = MagicMock()
         cm.__enter__.return_value = MagicMock(read=lambda: body)
         cm.__exit__.return_value = False
@@ -77,22 +77,13 @@ def _capture_urlopen(monkeypatch):
     return captured, patcher
 
 
-def test_generate_sync_targets_project_scoped_route(monkeypatch):
+@pytest.mark.parametrize("project_id", ["proj-123", None])
+def test_generate_sync_targets_served_route(monkeypatch, project_id):
     captured, patcher = _capture_urlopen(monkeypatch)
-    client = BenchmarkClient(_config("proj-123"))
+    client = BenchmarkClient(_config(project_id))
     with patcher:
         client.generate_sync(description="qa", count=5, use_case="question-answering")
-    assert (
-        captured["url"] == f"{ORIGIN}/api/v1beta/projects/proj-123/benchmarks/generate"
-    )
-
-
-def test_generate_sync_unscoped_route_when_no_project(monkeypatch):
-    captured, patcher = _capture_urlopen(monkeypatch)
-    client = BenchmarkClient(_config(None))
-    with patcher:
-        client.generate_sync(description="qa", count=5, use_case="question-answering")
-    assert captured["url"] == f"{ORIGIN}/api/v1/datasets/generate"
+    assert captured == {"url": f"{ORIGIN}{SERVED_PATH}", "project": project_id}
 
 
 def test_no_egress_blocks_benchmark_generation(monkeypatch):
@@ -106,3 +97,13 @@ def test_no_egress_blocks_benchmark_generation(monkeypatch):
             )
 
     urlopen.assert_not_called()
+
+
+@pytest.mark.parametrize("project_id", ["SECRET\nX-Evil: 1", "SECRET\u2192"])
+def test_project_id_unfit_for_a_header_is_not_echoed(monkeypatch, project_id):
+    monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    client = BenchmarkClient(_config(project_id))
+    with pytest.raises(ClientError) as caught:
+        client.generate_sync(description="qa", count=5, use_case="question-answering")
+    assert "X-Project-Id" in str(caught.value)
+    assert "SECRET" not in str(caught.value)

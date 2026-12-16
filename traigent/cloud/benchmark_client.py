@@ -11,7 +11,6 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 from urllib import error, request
-from urllib.parse import quote
 
 from traigent.cloud._detached_raise import raise_detached
 from traigent.cloud._safe_text import safe_foreign_text
@@ -21,7 +20,7 @@ from traigent.cloud.url_security import (
 )
 from traigent.cloud.user_agent import get_sdk_user_agent
 from traigent.config.backend_config import BackendConfig
-from traigent.config.project import read_optional_project_env
+from traigent.config.project import PROJECT_HEADER, read_optional_project_env
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 from traigent.core.session_types import safe_http_error_summary
 from traigent.evaluators.base import Dataset, EvaluationExample
@@ -33,7 +32,8 @@ from traigent.utils.exceptions import (
 from traigent.utils.optimization_only_egress import OptimizationOnlyRefusal
 
 _INVALID_HEADER_TEXT = (
-    f"A configured request header value (X-API-Key or {TENANT_HEADER_NAME}) "
+    f"A configured request header value (X-API-Key, {TENANT_HEADER_NAME} "
+    f"or {PROJECT_HEADER}) "
     "contains characters not allowed in an HTTP header"
 )
 
@@ -89,16 +89,10 @@ class BenchmarkClientConfig:
     def generate_path(self) -> str:
         """Origin-relative path for benchmark generation.
 
-        When a project is active, generation is attributed to it via the
-        project-scoped route. The ``/datasets/generate`` alias is NOT
-        project-scoped on the backend; the project-scoped generate route lives
-        under ``benchmarks`` (``POST /api/v1beta/projects/{id}/benchmarks/generate``),
-        registered via ``_register_project_scoped(benchmark_bp, "benchmarks")``.
-        With no project set, the unscoped alias is used unchanged.
+        The backend serves one generate route, ``POST /api/v1/datasets/generate``,
+        and has no project-scoped one; the active project travels in the
+        ``X-Project-Id`` header (see :meth:`build_headers`).
         """
-        if self.project_id:
-            project_segment = quote(self.project_id, safe="")
-            return f"/api/v1beta/projects/{project_segment}/benchmarks/generate"
         return "/api/v1/datasets/generate"
 
     def build_headers(self) -> dict[str, str]:
@@ -110,6 +104,8 @@ class BenchmarkClientConfig:
             headers["X-API-Key"] = self.api_key
         if self.tenant_id:
             headers[TENANT_HEADER_NAME] = self.tenant_id
+        if self.project_id:
+            headers[PROJECT_HEADER] = self.project_id
         return headers
 
 
