@@ -15,10 +15,11 @@ from tests.unit.certification.fakes import PROJECT_REF, FakeG1Backend
 from traigent.certification import client_keys as ck
 from traigent.certification.transport import G1RequestError
 
-# Pre-existing directories are set up with this mode. It is not world-readable,
-# and it differs from the owner-only 0o700 the product applies to directories it
-# creates, so a product chmod would still change it and fail these tests.
-PREEXISTING_DIR_MODE = 0o750
+# Pre-existing directories are set up with this mode. It grants group and others
+# no read or write (traverse only), and it differs from the owner-only 0o700 the
+# product applies to directories it creates, so a product chmod would still
+# change it and fail these tests.
+PREEXISTING_DIR_MODE = 0o710
 
 
 def test_generate_stores_0600_and_refuses_overwrite(tmp_path: Path) -> None:
