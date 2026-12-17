@@ -16,17 +16,44 @@ from traigent.certification import client_keys as ck
 from traigent.certification.transport import G1RequestError
 
 
-def _record_chmod(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
-    """Record every path os.chmod is called on (Path.chmod routes through it)."""
+def _record_chmod(monkeypatch: pytest.MonkeyPatch) -> set[tuple[int, int]]:
+    """Record (st_dev, st_ino) of every directory os.chmod/fchmod/lchmod touches.
+
+    Path.chmod routes through os.chmod. Regular files (the key file) are ignored.
+    """
+    touched: set[tuple[int, int]] = set()
+
+    def note(st: os.stat_result) -> None:
+        if stat.S_ISDIR(st.st_mode):
+            touched.add((st.st_dev, st.st_ino))
+
     real_chmod = os.chmod
-    calls: list[Path] = []
+    real_fchmod = os.fchmod
+    real_lchmod = getattr(os, "lchmod", None)
 
     def recording_chmod(path: object, *args: object, **kwargs: object) -> None:
-        calls.append(Path(os.fspath(path)))  # type: ignore[arg-type]
+        note(os.stat(path))  # type: ignore[arg-type]
         real_chmod(path, *args, **kwargs)  # type: ignore[arg-type]
 
+    def recording_fchmod(fd: int, *args: object, **kwargs: object) -> None:
+        note(os.fstat(fd))
+        real_fchmod(fd, *args, **kwargs)  # type: ignore[arg-type]
+
     monkeypatch.setattr(os, "chmod", recording_chmod)
-    return calls
+    monkeypatch.setattr(os, "fchmod", recording_fchmod)
+    if real_lchmod is not None:
+
+        def recording_lchmod(path: object, *args: object, **kwargs: object) -> None:
+            note(os.lstat(path))  # type: ignore[arg-type]
+            real_lchmod(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lchmod", recording_lchmod, raising=False)
+    return touched
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino)
 
 
 def test_generate_stores_0600_and_refuses_overwrite(tmp_path: Path) -> None:
@@ -52,7 +79,7 @@ def test_existing_parent_directory_is_never_chmodded(
     key = ck.generate_client_key(path)
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     ck._write(path, key._document(), replace=True)  # the re-write pin() performs
-    assert parent not in chmod_calls
+    assert _identity(parent) not in chmod_calls
 
 
 def test_load_refuses_loose_permissions_and_garbage(tmp_path: Path) -> None:
@@ -168,4 +195,4 @@ def test_directory_created_concurrently_is_not_chmodded(
     chmod_calls = _record_chmod(monkeypatch)
     ck.generate_client_key(parent / "k.json")
     assert parent.is_dir()
-    assert parent not in chmod_calls
+    assert _identity(parent) not in chmod_calls
