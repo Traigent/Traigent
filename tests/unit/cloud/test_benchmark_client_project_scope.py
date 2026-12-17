@@ -1,7 +1,7 @@
 """BenchmarkClient generation is project-scoped (Traigent/Traigent#1066).
 
-The backend serves one generate route, POST /api/v1/datasets/generate; there is no
-project-scoped benchmark generate route at any prefix. A configured project is
+The backend's generate routes are not project-scoped; this client posts to
+POST /api/v1/datasets/generate. A configured project is
 therefore sent as the X-Project-Id header. With no project, no header is sent.
 """
 
@@ -99,7 +99,18 @@ def test_no_egress_blocks_benchmark_generation(monkeypatch):
     urlopen.assert_not_called()
 
 
-@pytest.mark.parametrize("project_id", ["SECRET\nX-Evil: 1", "SECRET\u2192"])
+@pytest.mark.parametrize(
+    "project_id",
+    [
+        "SECRET\nX-Evil: 1",
+        "SECRET\u2192",
+        # http.client lets these through: folded CR/LF, NUL, DEL.
+        "SECRET\n\tX-Evil: 1",
+        "SECRET\r\n X-Evil: 1",
+        "SECRET\x00x",
+        "SECRET\x7fx",
+    ],
+)
 def test_project_id_unfit_for_a_header_is_not_echoed(monkeypatch, project_id):
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
     client = BenchmarkClient(_config(project_id))

@@ -20,7 +20,11 @@ from traigent.cloud.url_security import (
 )
 from traigent.cloud.user_agent import get_sdk_user_agent
 from traigent.config.backend_config import BackendConfig
-from traigent.config.project import PROJECT_HEADER, read_optional_project_env
+from traigent.config.project import (
+    PROJECT_HEADER,
+    project_header_for,
+    read_optional_project_env,
+)
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 from traigent.core.session_types import safe_http_error_summary
 from traigent.evaluators.base import Dataset, EvaluationExample
@@ -89,8 +93,8 @@ class BenchmarkClientConfig:
     def generate_path(self) -> str:
         """Origin-relative path for benchmark generation.
 
-        The backend serves one generate route, ``POST /api/v1/datasets/generate``,
-        and has no project-scoped one; the active project travels in the
+        The backend's generate routes are not project-scoped; this client uses
+        ``POST /api/v1/datasets/generate`` and the active project travels in the
         ``X-Project-Id`` header (see :meth:`build_headers`).
         """
         return "/api/v1/datasets/generate"
@@ -105,7 +109,13 @@ class BenchmarkClientConfig:
         if self.tenant_id:
             headers[TENANT_HEADER_NAME] = self.tenant_id
         if self.project_id:
-            headers[PROJECT_HEADER] = self.project_id
+            # The one X-Project-Id rule: control characters are refused before any
+            # request (http.client lets a folded CR/LF, NUL or DEL through).
+            headers.update(
+                project_header_for(
+                    self.project_id, lambda: ClientError(_INVALID_HEADER_TEXT)
+                )
+            )
         return headers
 
 
