@@ -32,7 +32,13 @@ def _record_chmod(monkeypatch: pytest.MonkeyPatch) -> set[tuple[int, int]]:
     real_lchmod = getattr(os, "lchmod", None)
 
     def recording_chmod(path: object, *args: object, **kwargs: object) -> None:
-        note(os.stat(path))  # type: ignore[arg-type]
+        note(
+            os.stat(  # type: ignore[arg-type]
+                path,
+                dir_fd=kwargs.get("dir_fd"),  # type: ignore[arg-type]
+                follow_symlinks=kwargs.get("follow_symlinks", True),  # type: ignore[arg-type]
+            )
+        )
         real_chmod(path, *args, **kwargs)  # type: ignore[arg-type]
 
     def recording_fchmod(fd: int, *args: object, **kwargs: object) -> None:
@@ -44,7 +50,9 @@ def _record_chmod(monkeypatch: pytest.MonkeyPatch) -> set[tuple[int, int]]:
     if real_lchmod is not None:
 
         def recording_lchmod(path: object, *args: object, **kwargs: object) -> None:
-            note(os.lstat(path))  # type: ignore[arg-type]
+            note(
+                os.lstat(path, dir_fd=kwargs.get("dir_fd"))  # type: ignore[arg-type]
+            )
             real_lchmod(path, *args, **kwargs)
 
         monkeypatch.setattr(os, "lchmod", recording_lchmod, raising=False)
