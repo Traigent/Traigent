@@ -41,3 +41,10 @@ def test_retired_agent_readiness_routes_are_refused(url: str) -> None:
 def test_agent_next_step_is_not_writable() -> None:
     with pytest.raises(oo.OptimizationOnlyRefusal):
         oo.enforce_outgoing("POST", NEXT_STEP, {}, "{}", explicit=True)
+
+
+def test_example_scores_query_is_a_write_shaped_read_and_is_refused() -> None:
+    """The scores read carries its example ids in a body, so it is not a bodyless read."""
+    url = API + "/analytics/example-scoring/run-1/scores/query"
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        oo.enforce_outgoing("POST", url, {}, '{"example_ids":["ex-1"]}', explicit=True)
