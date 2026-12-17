@@ -109,6 +109,11 @@ def test_no_egress_blocks_benchmark_generation(monkeypatch):
         "SECRET\r\n X-Evil: 1",
         "SECRET\x00x",
         "SECRET\x7fx",
+        # A trailing control character is refused, not trimmed and sent.
+        "SECRET\n",
+        "SECRET\r",
+        "SECRET\t",
+        "\n",
     ],
 )
 def test_project_id_unfit_for_a_header_is_not_echoed(monkeypatch, project_id):

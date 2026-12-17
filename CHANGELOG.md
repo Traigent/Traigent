@@ -14,7 +14,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- `BenchmarkClient` with a project set posted to `/api/v1beta/projects/{id}/benchmarks/generate`, which the backend does not serve. It now posts to `/api/v1/datasets/generate` and sends the project as `X-Project-Id`.
+- `BenchmarkClient` with a project set posted to `/api/v1beta/projects/{id}/benchmarks/generate`, which the backend does not serve. It now posts to `/api/v1/datasets/generate` and sends the project as `X-Project-Id`. An explicit `BenchmarkClientConfig.project_id` that holds a control character (a trailing CR, LF or TAB included) or is not a string now raises `ClientError` before any request instead of being trimmed and sent; an empty or all-space value still means no project.
 
 ## [0.35.0] - 2026-12-08
 

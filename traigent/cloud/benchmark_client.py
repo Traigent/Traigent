@@ -86,9 +86,11 @@ class BenchmarkClientConfig:
         self.tenant_id = (
             self.tenant_id.strip() or None if self.tenant_id is not None else None
         )
-        self.project_id = (
-            self.project_id.strip() or None if self.project_id is not None else None
-        )
+        # Only an empty or all-space value means "no project". Anything else, a
+        # trailing CR/LF/TAB included, reaches project_header_for untrimmed, which
+        # checks the raw value and trims it (the one X-Project-Id rule).
+        if isinstance(self.project_id, str) and not self.project_id.strip(" "):
+            self.project_id = None
 
     def generate_path(self) -> str:
         """Origin-relative path for benchmark generation.
@@ -108,7 +110,7 @@ class BenchmarkClientConfig:
             headers["X-API-Key"] = self.api_key
         if self.tenant_id:
             headers[TENANT_HEADER_NAME] = self.tenant_id
-        if self.project_id:
+        if self.project_id is not None:
             # The one X-Project-Id rule: control characters are refused before any
             # request (http.client lets a folded CR/LF, NUL or DEL through).
             headers.update(
