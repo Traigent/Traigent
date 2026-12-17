@@ -15,8 +15,18 @@ from tests.unit.certification.fakes import PROJECT_REF, FakeG1Backend
 from traigent.certification import client_keys as ck
 from traigent.certification.transport import G1RequestError
 
-# Pre-existing dirs: owner rwx plus sticky bit, no group/other bits (CodeQL py/overly-permissive-file); S_IMODE differs from the product's 0o700.
-PREEXISTING_DIR_MODE = 0o1700
+
+def _record_chmod(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Record every path os.chmod is called on (Path.chmod routes through it)."""
+    real_chmod = os.chmod
+    calls: list[Path] = []
+
+    def recording_chmod(path: object, *args: object, **kwargs: object) -> None:
+        calls.append(Path(os.fspath(path)))  # type: ignore[arg-type]
+        real_chmod(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "chmod", recording_chmod)
+    return calls
 
 
 def test_generate_stores_0600_and_refuses_overwrite(tmp_path: Path) -> None:
@@ -31,17 +41,18 @@ def test_generate_stores_0600_and_refuses_overwrite(tmp_path: Path) -> None:
     assert ck.load_client_key(path).public_key_der_b64 == key.public_key_der_b64
 
 
-def test_existing_parent_directory_keeps_its_mode(tmp_path: Path) -> None:
+def test_existing_parent_directory_is_never_chmodded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """#2983: keygen --out ./key.json must not chmod the pre-existing cwd."""
     parent = tmp_path / "proj"
-    parent.mkdir()
-    os.chmod(parent, PREEXISTING_DIR_MODE)
+    parent.mkdir(mode=0o700)
+    chmod_calls = _record_chmod(monkeypatch)  # recording starts after the fixture
     path = parent / "key.json"
     key = ck.generate_client_key(path)
-    assert stat.S_IMODE(os.stat(parent).st_mode) == PREEXISTING_DIR_MODE
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     ck._write(path, key._document(), replace=True)  # the re-write pin() performs
-    assert stat.S_IMODE(os.stat(parent).st_mode) == PREEXISTING_DIR_MODE
+    assert parent not in chmod_calls
 
 
 def test_load_refuses_loose_permissions_and_garbage(tmp_path: Path) -> None:
@@ -149,13 +160,12 @@ def test_directory_created_concurrently_is_not_chmodded(
 
     def racing_mkdir(self: Path, *args: object, **kwargs: object) -> None:
         if self == parent:
-            real_mkdir(
-                self, mode=PREEXISTING_DIR_MODE
-            )  # the other process wins the race
-            os.chmod(self, PREEXISTING_DIR_MODE)
+            real_mkdir(self, mode=0o700)  # the other process wins the race
             raise FileExistsError(str(self))
         real_mkdir(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "mkdir", racing_mkdir)
+    chmod_calls = _record_chmod(monkeypatch)
     ck.generate_client_key(parent / "k.json")
-    assert stat.S_IMODE(os.stat(parent).st_mode) == PREEXISTING_DIR_MODE
+    assert parent.is_dir()
+    assert parent not in chmod_calls
