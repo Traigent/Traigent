@@ -15,10 +15,53 @@ from tests.unit.certification.fakes import PROJECT_REF, FakeG1Backend
 from traigent.certification import client_keys as ck
 from traigent.certification.transport import G1RequestError
 
-# Pre-existing directories are set up with this mode. It is not world-readable,
-# and it differs from the owner-only 0o700 the product applies to directories it
-# creates, so a product chmod would still change it and fail these tests.
-PREEXISTING_DIR_MODE = 0o750
+
+def _record_chmod(monkeypatch: pytest.MonkeyPatch) -> set[tuple[int, int]]:
+    """Record (st_dev, st_ino) of every directory os.chmod/fchmod/lchmod touches.
+
+    Path.chmod routes through os.chmod. Regular files (the key file) are ignored.
+    """
+    touched: set[tuple[int, int]] = set()
+
+    def note(st: os.stat_result) -> None:
+        if stat.S_ISDIR(st.st_mode):
+            touched.add((st.st_dev, st.st_ino))
+
+    real_chmod = os.chmod
+    real_fchmod = os.fchmod
+    real_lchmod = getattr(os, "lchmod", None)
+
+    def recording_chmod(path: object, *args: object, **kwargs: object) -> None:
+        note(
+            os.stat(  # type: ignore[arg-type]
+                path,
+                dir_fd=kwargs.get("dir_fd"),  # type: ignore[arg-type]
+                follow_symlinks=kwargs.get("follow_symlinks", True),  # type: ignore[arg-type]
+            )
+        )
+        real_chmod(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    def recording_fchmod(fd: int, *args: object, **kwargs: object) -> None:
+        note(os.fstat(fd))
+        real_fchmod(fd, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "chmod", recording_chmod)
+    monkeypatch.setattr(os, "fchmod", recording_fchmod)
+    if real_lchmod is not None:
+
+        def recording_lchmod(path: object, *args: object, **kwargs: object) -> None:
+            note(
+                os.lstat(path, dir_fd=kwargs.get("dir_fd"))  # type: ignore[arg-type]
+            )
+            real_lchmod(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lchmod", recording_lchmod, raising=False)
+    return touched
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino)
 
 
 def test_generate_stores_0600_and_refuses_overwrite(tmp_path: Path) -> None:
@@ -33,17 +76,18 @@ def test_generate_stores_0600_and_refuses_overwrite(tmp_path: Path) -> None:
     assert ck.load_client_key(path).public_key_der_b64 == key.public_key_der_b64
 
 
-def test_existing_parent_directory_keeps_its_mode(tmp_path: Path) -> None:
+def test_existing_parent_directory_is_never_chmodded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """#2983: keygen --out ./key.json must not chmod the pre-existing cwd."""
     parent = tmp_path / "proj"
-    parent.mkdir()
-    os.chmod(parent, PREEXISTING_DIR_MODE)
+    parent.mkdir(mode=0o700)
+    chmod_calls = _record_chmod(monkeypatch)  # recording starts after the fixture
     path = parent / "key.json"
     key = ck.generate_client_key(path)
-    assert stat.S_IMODE(os.stat(parent).st_mode) == PREEXISTING_DIR_MODE
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     ck._write(path, key._document(), replace=True)  # the re-write pin() performs
-    assert stat.S_IMODE(os.stat(parent).st_mode) == PREEXISTING_DIR_MODE
+    assert _identity(parent) not in chmod_calls
 
 
 def test_load_refuses_loose_permissions_and_garbage(tmp_path: Path) -> None:
@@ -151,13 +195,12 @@ def test_directory_created_concurrently_is_not_chmodded(
 
     def racing_mkdir(self: Path, *args: object, **kwargs: object) -> None:
         if self == parent:
-            real_mkdir(
-                self, mode=PREEXISTING_DIR_MODE
-            )  # the other process wins the race
-            os.chmod(self, PREEXISTING_DIR_MODE)
+            real_mkdir(self, mode=0o700)  # the other process wins the race
             raise FileExistsError(str(self))
         real_mkdir(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "mkdir", racing_mkdir)
+    chmod_calls = _record_chmod(monkeypatch)
     ck.generate_client_key(parent / "k.json")
-    assert stat.S_IMODE(os.stat(parent).st_mode) == PREEXISTING_DIR_MODE
+    assert parent.is_dir()
+    assert _identity(parent) not in chmod_calls
