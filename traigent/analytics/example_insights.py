@@ -142,15 +142,17 @@ class ExampleInsightsClient:
         path: str,
         error_label: str,
         poll_interval: float,
-        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Poll a GET endpoint until it returns 200 or timeout is reached.
+        """Poll an endpoint until it returns 200 or timeout is reached.
 
         Args:
             path: API path to poll
             error_label: Human-readable label for timeout error messages
             poll_interval: Seconds between attempts
-            params: Optional query parameters
+            json_body: When given, the endpoint is read with POST and this JSON body
+                (used where the request carries customer-chosen text that must stay out
+                of the URL); otherwise it is read with GET
 
         Returns:
             Parsed JSON response
@@ -165,7 +167,10 @@ class ExampleInsightsClient:
 
         while True:
             try:
-                response = await client.get(path, params=params or {})
+                if json_body is None:
+                    response = await client.get(path)
+                else:
+                    response = await client.post(path, json=json_body)
                 response.raise_for_status()
                 return cast(dict[str, Any], response.json())
             except httpx.HTTPStatusError as e:
@@ -248,15 +253,16 @@ class ExampleInsightsClient:
             httpx.HTTPError: If request fails
             TimeoutError: If scores not ready within timeout
         """
-        params: dict[str, Any] = {}
+        # Example ids are chosen by the customer: they travel in the POST body, never the URL.
+        body: dict[str, Any] = {}
         if example_ids:
-            params["example_ids"] = example_ids
+            body["example_ids"] = list(example_ids)
 
         payload = await self._poll_endpoint(
-            f"/analytics/example-scoring/{quote_path_segment(experiment_run_id, field='experiment_run_id')}/scores",
+            f"/analytics/example-scoring/{quote_path_segment(experiment_run_id, field='experiment_run_id')}/scores/query",
             "Scores",
             poll_interval,
-            params=params,
+            json_body=body,
         )
         data = payload.get("data")
         if isinstance(data, dict) and isinstance(data.get("scores"), dict):
