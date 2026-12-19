@@ -3925,7 +3925,7 @@ class ObservabilityClient:
             ) from exc
         except error.URLError as exc:
             raise TraigentConnectionError(
-                f"Failed to connect to observability backend at {ingest_url}"
+                "Failed to connect to observability backend"
             ) from exc
 
     def _log_ingest_warnings(self, body: str) -> None:

@@ -435,7 +435,7 @@ async def test_unknown_mode_sends_status_only_and_full_mode_sends_both(
     skipped = [
         r
         for r in caplog.records
-        if r.levelname == "WARNING" and gated_field in r.getMessage()
+        if r.levelname == "WARNING" and "mode is not known" in r.getMessage()
     ]
     if explicit is None:
         assert fields == [{"status"}]

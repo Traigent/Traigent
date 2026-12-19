@@ -1850,10 +1850,9 @@ def suppress_configuration_run_write(
             _unknown_warned.add(scope)
         if first:
             logger.warning(
-                "Skipped configuration-run update (%s): the workspace optimization-only "
+                "Skipped configuration-run update: the workspace optimization-only "
                 "mode is not known; set optimization_only=False explicitly to send it "
-                "(logged once per credential)",
-                ", ".join(sorted(payload)) if isinstance(payload, dict) else "payload",
+                "(logged once per credential)"
             )
     return True
 

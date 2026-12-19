@@ -1729,9 +1729,8 @@ class ApiOperations:
             measures_data, explicit=oo_egress.policy_of(self.client)
         ):
             logger.debug(
-                "Configuration run measures not sent for %s: optimization-only "
-                "mode accepts status writes only",
-                config_run_id,
+                "Configuration run measures not sent: optimization-only "
+                "mode accepts status writes only"
             )
             return False
 
