@@ -39,7 +39,9 @@ def load_dispositions() -> list[dict[str, str]]:
 BASELINE, REGISTER = load_manifest()
 
 #: Reviewed continuations of the same operation, from old route to new route.
-ROUTE_MOVES: dict[str, str] = {}
+ROUTE_MOVES: dict[str, str] = {
+    "PUT /api/v1/configuration-runs/{id}/measures": "PUT /api/v1/projects/{project}/configuration-runs/{id}/measurement",
+}
 
 
 def effective_baseline(
@@ -225,6 +227,9 @@ ROUTE_INVENTORY_IDS: dict[str, frozenset[str]] = {
     "POST /api/v1/optimize": frozenset({"S12"}),
     "PUT /api/v1/configuration-runs/{id}/status": frozenset({"C1"}),
     "PUT /api/v1/configuration-runs/{id}/measures": frozenset({"C2"}),
+    "PUT /api/v1/projects/{project}/configuration-runs/{id}/measurement": frozenset(
+        {"C2"}
+    ),
     "POST /api/v1/hybrid/sessions": frozenset({"H1"}),
     "POST /api/v1/hybrid/optimizer/{id}/batch": frozenset({"H8"}),
     "POST /api/v1/best-configs": frozenset({"B1"}),

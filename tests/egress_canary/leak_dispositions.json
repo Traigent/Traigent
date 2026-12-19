@@ -79,7 +79,16 @@
    "field_path": "$.error_message",
    "kind": "exception_message",
    "reason": "Removed: error text crosses only as a closed error code (commit b5f1a95fe); the key remains, the free text does not.",
-   "reference": "traigent/cloud/api_operations.py:1479"
+   "reference": "traigent/cloud/api_operations.py:1485"
+  },
+  {
+   "route": "PUT /api/v1/configuration-runs/{id}/measures",
+   "location": "body.key",
+   "field_path": "$.measures[0].cnryMetric_Gx9B_4aWz7Pl3",
+   "kind": "metric_name",
+   "moved_to": "PUT /api/v1/projects/{project}/configuration-runs/{id}/measurement",
+   "reason": "Route move only: the measures write is served at the project path; the identity is carried forward as a registered leak and no data is added.",
+   "reference": "INV:C2"
   }
  ]
 }
