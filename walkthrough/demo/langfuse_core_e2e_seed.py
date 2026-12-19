@@ -120,7 +120,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--project-id",
         default=os.getenv("TRAIGENT_PROJECT_ID"),
-        help="Project that owns the prompt fixtures (default: TRAIGENT_PROJECT_ID).",
+        help="Project that owns every fixture and request (required; default: TRAIGENT_PROJECT_ID).",
     )
     parser.add_argument(
         "--baseline-runs",
@@ -163,6 +163,25 @@ def phase_env(args: argparse.Namespace) -> dict[str, str]:
     if project_id:
         env["TRAIGENT_PROJECT_ID"] = project_id
     return env
+
+
+def project_segment(args: argparse.Namespace) -> str:
+    """The validated, quoted project id; refuses before any request without one."""
+    project_id = (getattr(args, "project_id", None) or "").strip()
+    if project_id in {"", ".", ".."}:
+        raise RuntimeError(
+            "A project id is required: pass --project-id or set TRAIGENT_PROJECT_ID"
+        )
+    return quote(project_id, safe="")
+
+
+def project_api_path(args: argparse.Namespace, family: str, tail: str) -> str:
+    """Project-scoped address ``/api/<family>/projects/<project>/<tail>``."""
+    return f"/api/{family}/projects/{project_segment(args)}{tail}"
+
+
+def _seg(value: str) -> str:
+    return quote(value, safe="")
 
 
 def prompts_api_path(args: argparse.Namespace) -> str:
@@ -464,29 +483,31 @@ def build_frontend_urls(
 
 
 def build_backend_urls(
+    args: argparse.Namespace,
     backend_url: str,
     experiment_id: str | None,
     experiment_run_id: str | None,
     dataset_id: str | None,
 ) -> dict[str, str]:
+    root = backend_url.rstrip("/")
     urls = {
         "base": backend_url,
     }
     if experiment_id:
         urls["experiment"] = (
-            f"{backend_url.rstrip('/')}/api/v1/experiments/{experiment_id}"
+            f"{root}{project_api_path(args, 'v1beta', f'/experiments/{experiment_id}')}"
         )
         urls["experiment_runs"] = (
-            f"{backend_url.rstrip('/')}/api/v1/experiment-runs/{experiment_id}/runs?per_page=25"
+            f"{root}{project_api_path(args, 'v1', f'/experiment-runs/{experiment_id}/runs?per_page=25')}"
         )
     if experiment_run_id:
         urls["experiment_run_results"] = (
-            f"{backend_url.rstrip('/')}/api/v1/experiment-runs/runs/{experiment_run_id}/results"
+            f"{root}{project_api_path(args, 'v1', f'/experiment-runs/runs/{experiment_run_id}/results')}"
         )
     if dataset_id:
-        urls["dataset"] = f"{backend_url.rstrip('/')}/api/v1/datasets/{dataset_id}"
+        urls["dataset"] = f"{root}/api/v1/datasets/{dataset_id}"
         urls["dataset_examples"] = (
-            f"{backend_url.rstrip('/')}/api/v1/datasets/{dataset_id}/examples"
+            f"{root}{project_api_path(args, 'v1', f'/datasets/{dataset_id}/examples')}"
         )
     return urls
 
@@ -513,7 +534,7 @@ def add_dataset_version_lineage(
     api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/examples",
+        project_api_path(args, "v1", f"/datasets/{dataset_id}/examples"),
         {
             "input_text": f"What changed in {run_id}?",
             "expected_output": f"{run_id} version two",
@@ -557,7 +578,7 @@ def add_feedback_roundtrip(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        project_api_path(args, "v1beta", "/observability/ingest"),
         {
             "traces": [
                 {
@@ -577,7 +598,7 @@ def add_feedback_roundtrip(
     scores_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/scores",
+        project_api_path(args, "v1beta", "/scores"),
         {
             "trace_id": trace_id,
             "name": "helpfulness",
@@ -590,7 +611,7 @@ def add_feedback_roundtrip(
     listed_scores = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/scores?trace_id={trace_id}",
+        project_api_path(args, "v1beta", f"/scores?trace_id={trace_id}"),
     )
 
     write_json(output_dir / "observability-ingest.json", ingest_payload)
@@ -630,7 +651,7 @@ def add_trace_curation(
     examples_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/examples",
+        project_api_path(args, "v1", f"/datasets/{dataset_id}/examples"),
     )
 
     write_json(output_dir / "curated-example.json", curated_payload)
@@ -697,7 +718,7 @@ def seed_observability_fixture(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        project_api_path(args, "v1beta", "/observability/ingest"),
         {
             "traces": [
                 {
@@ -763,12 +784,16 @@ def seed_observability_fixture(
     trace_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/traces/{quote(trace_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/traces/{quote(trace_id, safe='')}"
+        ),
     )
     session_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/sessions/{quote(session_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/sessions/{quote(session_id, safe='')}"
+        ),
     )
     user_payload = api_get_json(
         args.backend_url,
@@ -808,7 +833,7 @@ def seed_tool_calling_multistep_trace_fixture(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        project_api_path(args, "v1beta", "/observability/ingest"),
         {
             "traces": [
                 {
@@ -968,17 +993,25 @@ def seed_tool_calling_multistep_trace_fixture(
     trace_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/traces/{quote(trace_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/traces/{quote(trace_id, safe='')}"
+        ),
     )
     observations_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/traces/{quote(trace_id, safe='')}/observations",
+        project_api_path(
+            args,
+            "v1beta",
+            f"/observability/traces/{quote(trace_id, safe='')}/observations",
+        ),
     )
     session_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/sessions/{quote(session_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/sessions/{quote(session_id, safe='')}"
+        ),
     )
     user_payload = api_get_json(
         args.backend_url,
@@ -1165,7 +1198,7 @@ def seed_access_control_fixture(
     dataset_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1/datasets",
+        project_api_path(args, "v1", "/datasets"),
         {
             "name": dataset_name,
             "label": dataset_name,
@@ -1185,7 +1218,7 @@ def seed_access_control_fixture(
     dataset_example_payload = api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/examples",
+        project_api_path(args, "v1", f"/datasets/{dataset_id}/examples"),
         {
             "input_text": f"What is protected in run {args.run_id}?",
             "expected_output": "Owned datasets and experiments stay private.",
@@ -1200,7 +1233,7 @@ def seed_access_control_fixture(
     experiment_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1/experiments",
+        project_api_path(args, "v1beta", "/experiments"),
         {
             "name": experiment_name,
             "description": "Experiment owned by the primary user for access control isolation.",
@@ -1233,6 +1266,7 @@ def main() -> int:
     args = parse_args()
     if args.scenario in PROMPT_SCENARIOS:
         prompts_api_path(args)  # fail before any phase runs
+    project_segment(args)  # fail before any request when no project is given
     args.backend_url = _validate_backend_url(args.backend_url)
     output_path = _resolve_allowed_path(args.output)
     artifacts_dir = (
@@ -1261,7 +1295,7 @@ def main() -> int:
             args.frontend_url, experiment_id, None, dataset_id
         )
         backend_urls = build_backend_urls(
-            args.backend_url, experiment_id, None, dataset_id
+            args, args.backend_url, experiment_id, None, dataset_id
         )
 
         manifest = {
@@ -1337,19 +1371,23 @@ def main() -> int:
         experiment_payload = api_get_json(
             args.backend_url,
             api_key,
-            f"/api/v1/experiments/{experiment_id}",
+            project_api_path(args, "v1beta", f"/experiments/{experiment_id}"),
         )
         write_json(output_path.parent / "backend-experiment.json", experiment_payload)
     if experiment_id and experiment_run_id:
         run_results_payload = api_get_json(
             args.backend_url,
             api_key,
-            f"/api/v1/experiment-runs/runs/{experiment_run_id}/results",
+            project_api_path(
+                args, "v1", f"/experiment-runs/runs/{experiment_run_id}/results"
+            ),
         )
         runs_payload = api_get_json(
             args.backend_url,
             api_key,
-            f"/api/v1/experiment-runs/{experiment_id}/runs?per_page=25",
+            project_api_path(
+                args, "v1", f"/experiment-runs/{experiment_id}/runs?per_page=25"
+            ),
         )
         write_json(output_path.parent / "backend-run-results.json", run_results_payload)
         write_json(output_path.parent / "backend-runs.json", runs_payload)
@@ -1540,7 +1578,11 @@ def main() -> int:
             observations_payload = api_get_json(
                 args.backend_url,
                 api_key,
-                f"/api/v1beta/observability/traces/{quote(trace_for_prompt, safe='')}/observations",
+                project_api_path(
+                    args,
+                    "v1beta",
+                    f"/observability/traces/{quote(trace_for_prompt, safe='')}/observations",
+                ),
             )
             write_json(
                 output_path.parent / "trace-to-prompt-observations.json",
@@ -1562,7 +1604,7 @@ def main() -> int:
         args.frontend_url, experiment_id, experiment_run_id, dataset_id
     )
     backend_urls = build_backend_urls(
-        args.backend_url, experiment_id, experiment_run_id, dataset_id
+        args, args.backend_url, experiment_id, experiment_run_id, dataset_id
     )
 
     if observability_fixture:
@@ -1581,8 +1623,8 @@ def main() -> int:
         )
         backend_urls.update(
             {
-                "trace": f"{args.backend_url.rstrip('/')}/api/v1beta/observability/traces/{quote(trace_id, safe='')}",
-                "session": f"{args.backend_url.rstrip('/')}/api/v1beta/observability/sessions/{quote(session_id, safe='')}",
+                "trace": f"{args.backend_url.rstrip('/')}{project_api_path(args, 'v1beta', '/observability/traces/' + _seg(trace_id))}",
+                "session": f"{args.backend_url.rstrip('/')}{project_api_path(args, 'v1beta', '/observability/sessions/' + _seg(session_id))}",
                 "user": f"{args.backend_url.rstrip('/')}/api/v1beta/observability/users/{quote(user_id, safe='')}",
             }
         )
@@ -1620,7 +1662,7 @@ def main() -> int:
                 f"{args.frontend_url.rstrip('/')}/observability/traces/{quote(compare_trace_ids[-1], safe='')}"
             )
             backend_urls["prompt_trace"] = (
-                f"{args.backend_url.rstrip('/')}/api/v1beta/observability/traces/{quote(compare_trace_ids[-1], safe='')}"
+                f"{args.backend_url.rstrip('/')}{project_api_path(args, 'v1beta', '/observability/traces/' + _seg(compare_trace_ids[-1]))}"
             )
 
     user_ids = {"guided-demo-user"}
