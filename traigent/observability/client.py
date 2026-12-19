@@ -3921,6 +3921,8 @@ class ObservabilityClient:
         if self.config.offline_mode:
             self._log_offline_mode_once()
             raise _offline_request_error()
+        # No project, no request: refuse before a custom sender or the network.
+        self.config.project_api_path  # noqa: B018 - raises ValueError without a project
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any], self._request_sender_override(method, path, payload)
@@ -3946,7 +3948,7 @@ class ObservabilityClient:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self.config.api_path}{path}",
+            f"{self.config.backend_origin}{self.config.project_api_path}{path}",
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,

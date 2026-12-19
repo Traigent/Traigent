@@ -655,3 +655,9 @@ class TestProjectClientIter:
         resp = client.list_projects()
         assert hasattr(resp, "pagination")
         assert resp.pagination.has_next is True
+
+
+@pytest.fixture(autouse=True)
+def _configured_project_scope(monkeypatch):
+    """Project-scoped calls need a project; tests of the missing case unset it."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project_alpha")

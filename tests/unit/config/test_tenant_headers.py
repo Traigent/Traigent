@@ -45,16 +45,18 @@ def test_client_configs_propagate_tenant_id_header(monkeypatch) -> None:
     assert admin_headers[TENANT_HEADER_NAME] == "tenant_env"
     assert ObservabilityConfig(
         backend_origin="https://backend.example"
-    ).api_path.endswith("/projects/project_env/observability")
+    ).project_api_path.endswith("/projects/project_env/observability")
     assert PromptManagementConfig(
         backend_origin="https://backend.example"
     ).api_path.endswith("/projects/project_env/prompts")
-    assert EvaluationConfig(backend_origin="https://backend.example").api_path.endswith(
-        "/projects/project_env"
+    assert (
+        EvaluationConfig(backend_origin="https://backend.example").project_id
+        == "project_env"
     )
-    assert CoreMetricsConfig(
-        backend_origin="https://backend.example"
-    ).api_path.endswith("/projects/project_env")
+    assert (
+        CoreMetricsConfig(backend_origin="https://backend.example").project_id
+        == "project_env"
+    )
 
 
 def test_client_configs_allow_explicit_tenant_override() -> None:
@@ -106,7 +108,6 @@ def test_client_configs_normalize_explicit_blank_overrides() -> None:
     assert config.tenant_id is None
     assert config.project_id is None
     assert TENANT_HEADER_NAME not in config.build_headers()
-    assert config.api_path == "/api/v1beta"
 
 
 def test_project_scope_helpers_normalize_paths_and_blank_env(monkeypatch) -> None:
@@ -121,22 +122,6 @@ def test_project_scope_helpers_normalize_paths_and_blank_env(monkeypatch) -> Non
     ) == ("/api/v1beta/projects/project_alpha/prompts")
     assert scope_api_path("/api/v1/measures", "project_alpha") == (
         "/api/v1beta/projects/project_alpha/measures"
-    )
-    assert (
-        scope_api_path("/api/v1/analytics/runs/run_123/report", "project_alpha")
-        == "/api/v1/analytics/runs/run_123/report"
-    )
-    assert (
-        scope_api_path(
-            "/api/v1/analytics/dashboards/optimization-overview", "project_alpha"
-        )
-        == "/api/v1/analytics/dashboards/optimization-overview"
-    )
-    assert (
-        scope_api_path(
-            "/api/v1/analytics/runs/run_123/example-insights", "project_alpha"
-        )
-        == "/api/v1/analytics/runs/run_123/example-insights"
     )
     assert (
         scope_api_path("/api/v1/optimization-comparisons", "project_alpha")

@@ -157,3 +157,9 @@ def test_exit_called_twice_prints_once(monkeypatch, capsys):
     client._atexit_close()
     client._atexit_close()
     assert capsys.readouterr().err.count("\n") == 1
+
+
+@pytest.fixture(autouse=True)
+def _configured_project_scope(monkeypatch):
+    """Project-scoped calls need a project; tests of the missing case unset it."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project_alpha")

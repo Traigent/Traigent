@@ -6807,3 +6807,9 @@ class TestLegacyPrivacyModeEnvParity:
         assert resolve_client_content_mode("record") == ("metadata", True)
         monkeypatch.setenv("TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT", "true")
         assert resolve_client_content_mode("record") == ("record", True)
+
+
+@pytest.fixture(autouse=True)
+def _configured_project_scope(monkeypatch):
+    """Project-scoped calls need a project; tests of the missing case unset it."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project_alpha")

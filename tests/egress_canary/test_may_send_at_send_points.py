@@ -216,7 +216,9 @@ def test_legacy_batches(monkeypatch, flag, point):
         assert result.items_sent == result.successful_batches == sent
         assert result.items_suppressed == 2 - sent
         if calls:
-            assert calls[0][0].endswith("/api/v1beta/observability/ingest")
+            assert calls[0][0].endswith(
+                "/api/v1beta/projects/project_alpha/observability/ingest"
+            )
             assert calls[0][1]["traces"][0]["id"] == "one"
         if flag is not None:
             monkeypatch.delenv(flag)
@@ -2768,3 +2770,9 @@ _EXISTING_HANDOFFS = {
     "utils/optimization_only_egress.py": "declared_for/get",
     "wrapper/service.py": "_touch_or_create_session/get",
 }
+
+
+@pytest.fixture(autouse=True)
+def _configured_project_scope(monkeypatch):
+    """Project-scoped calls need a project; tests of the missing case unset it."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project_alpha")

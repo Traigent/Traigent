@@ -634,3 +634,9 @@ def test_backstop_covers_a_lazy_credential_the_site_guard_cannot_see() -> None:
         with pytest.raises(oo.OptimizationOnlyRefusal):
             asyncio.run(go())
     assert cap.requests == []
+
+
+@pytest.fixture(autouse=True)
+def _configured_project_scope(monkeypatch):
+    """Project-scoped calls need a project; tests of the missing case unset it."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project_alpha")

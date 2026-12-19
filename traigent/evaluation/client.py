@@ -505,7 +505,7 @@ class EvaluationClient:
         if isinstance(status, str):
             status = AnnotationQueueStatus(status)
         path = self._build_query_path(
-            self._queues_path("/annotation-queues"),
+            self._project_path("/annotation-queues"),
             page=page,
             per_page=per_page,
             search=search,
@@ -547,7 +547,7 @@ class EvaluationClient:
     def get_annotation_queue(self, queue_id: str) -> AnnotationQueueDTO:
         payload = self._request_queue_json(
             "GET",
-            self._queues_path(
+            self._project_path(
                 f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
             ),
         )
@@ -570,7 +570,7 @@ class EvaluationClient:
             status = AnnotationQueueStatus(status)
         payload = self._request_queue_json(
             "POST",
-            self._queues_path("/annotation-queues"),
+            self._project_path("/annotation-queues"),
             {
                 "name": name,
                 "description": description,
@@ -591,7 +591,7 @@ class EvaluationClient:
             payload["status"] = payload["status"].value
         response = self._request_queue_json(
             "PATCH",
-            self._queues_path(
+            self._project_path(
                 f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
             ),
             payload,
@@ -619,7 +619,7 @@ class EvaluationClient:
             self._unwrap_data(
                 self._request_queue_json(
                     "POST",
-                    self._queues_path(
+                    self._project_path(
                         f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items"
                     ),
                     {
@@ -644,7 +644,7 @@ class EvaluationClient:
         if isinstance(status, str):
             status = AnnotationQueueItemStatus(status)
         path = self._build_query_path(
-            self._queues_path(
+            self._project_path(
                 f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items"
             ),
             page=page,
@@ -696,7 +696,7 @@ class EvaluationClient:
         assigned_user_id: str | None = None,
     ) -> AnnotationQueueItemDTO | None:
         path = self._build_query_path(
-            self._queues_path(
+            self._project_path(
                 f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/next"
             ),
             assigned_user_id=assigned_user_id,
@@ -717,7 +717,7 @@ class EvaluationClient:
             payload["status"] = payload["status"].value
         response = self._request_queue_json(
             "PATCH",
-            self._queues_path(
+            self._project_path(
                 f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}"
             ),
             payload,
@@ -735,7 +735,7 @@ class EvaluationClient:
     ) -> AnnotationQueueItemCompleteResultDTO:
         response = self._request_queue_json(
             "POST",
-            self._queues_path(
+            self._project_path(
                 f"/annotation-queues/items/{quote_path_segment(item_id, field='item_id')}/complete"
             ),
             {
@@ -782,17 +782,18 @@ class EvaluationClient:
             judge_config = JudgeConfigDTO.from_dict(judge_config)
         return judge_config.to_benchmark_payload()
 
-    def _queues_path(self, path: str) -> str:
-        """Return the project address of an annotation-queue path.
+    def _project_path(self, path: str) -> str:
+        """Return the project address of an evaluation-API path.
 
-        The address is built from the validated ``config.project_id`` itself,
-        never from ``config.api_path``. A missing or non-identifier project id
-        raises ``ValueError`` before any request is built.
+        Every evaluator, score and annotation-queue request goes through this
+        builder. The address is built from the validated ``config.project_id``
+        itself. A missing or non-identifier project id raises ``ValueError``
+        before any request is built, so nothing is sent.
         """
         project_id = self.config.project_id
         if not isinstance(project_id, str) or not _PROJECT_ID_RE.fullmatch(project_id):
             raise ValueError(
-                "Annotation queues need a project id of 1 to 128 letters, digits, "
+                "This request needs a project id of 1 to 128 letters, digits, "
                 "'_' or '-', starting with a letter or digit: set "
                 "EvaluationConfig.project_id or the project environment variable."
             )
@@ -832,7 +833,7 @@ class EvaluationClient:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        full_path = f"{self.config.api_path}{path}"
+        full_path = self._project_path(path)
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any],

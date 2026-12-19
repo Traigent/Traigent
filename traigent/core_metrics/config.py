@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.config.backend_config import BackendConfig
-from traigent.config.project import read_optional_project_env, scope_api_path
+from traigent.config.project import read_optional_project_env
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 
 MAX_TIMEOUT_SECONDS = 600.0
@@ -22,7 +22,6 @@ class CoreMetricsConfig:
         default_factory=lambda: read_optional_env(TENANT_ENV_VAR)
     )
     project_id: str | None = field(default_factory=read_optional_project_env)
-    api_path: str = "/api/v1beta"
     request_timeout: float = 10.0
     extra_headers: dict[str, str] = field(default_factory=dict)
 
@@ -37,7 +36,6 @@ class CoreMetricsConfig:
         self.project_id = (
             self.project_id.strip() or None if self.project_id is not None else None
         )
-        self.api_path = scope_api_path(self.api_path, self.project_id)
         if self.request_timeout <= 0:
             raise ValueError("request_timeout must be greater than 0")
         if self.request_timeout > MAX_TIMEOUT_SECONDS:

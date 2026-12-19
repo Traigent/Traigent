@@ -25,8 +25,6 @@ def scope_api_path(api_path: str, project_id: str | None) -> str:
     if normalized.startswith("/api/v1beta/"):
         suffix = normalized[len("/api/v1beta") :]
         return f"/api/v1beta/projects/{project_segment}{suffix}"
-    if normalized == "/api/v1/analytics" or normalized.startswith("/api/v1/analytics/"):
-        return normalized
     if normalized == "/api/v1/optimization-comparisons" or normalized.startswith(
         "/api/v1/optimization-comparisons/"
     ):
@@ -37,6 +35,20 @@ def scope_api_path(api_path: str, project_id: str | None) -> str:
         suffix = normalized[len("/api/v1") :]
         return f"/api/v1beta/projects/{project_segment}{suffix}"
     return normalized
+
+
+def require_scoped_api_path(api_path: str, project_id: str | None) -> str:
+    """Return the project-prefixed v1beta path, refusing a missing project.
+
+    Unlike :func:`scope_api_path` there is no root fallback: with no project
+    the call raises ``ValueError`` before any request can be built.
+    """
+    if not (project_id and project_id.strip()):
+        raise ValueError(
+            "A project id is required for this request: set the client's "
+            "project_id or the TRAIGENT_PROJECT_ID environment variable"
+        )
+    return scope_api_path(api_path, project_id)
 
 
 def read_optional_project_env() -> str | None:
