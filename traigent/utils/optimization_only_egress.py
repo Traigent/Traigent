@@ -1813,15 +1813,23 @@ def configuration_run_patch_allowed(payload: Any) -> bool:
 
 def full_mode_known(explicit: bool | Policy | None = None) -> bool:
     """True only when full (not optimization-only) mode is established by an authoritative
-    local signal: the explicit full-mode setting or the environment's explicit "off", with no
-    refusal latched for the credential scope. Unset is UNKNOWN and is treated as ON: a
-    bearer-token client learns nothing about the workspace mode from a successful write."""
+    local signal: the explicit full-mode setting, the environment's explicit "off", or a
+    successful key validation of this credential scope that reported ``optimization_only:
+    false``, with no refusal latched for the credential scope. Unset is UNKNOWN and is treated
+    as ON: a bearer-token client learns nothing about the workspace mode from a successful
+    write."""
     if is_active(explicit):
         return False
     base = explicit.explicit if isinstance(explicit, Policy) else explicit
-    return parse_flag(base, source="optimization_only") is False or (
+    if parse_flag(base, source="optimization_only") is False or (
         env_setting() is False
-    )
+    ):
+        return True
+    scope = explicit.scope if isinstance(explicit, Policy) else None
+    if scope is None:
+        return False
+    with _latch_lock:
+        return scope in _full_scopes
 
 
 def suppress_configuration_run_write(
@@ -1829,15 +1837,21 @@ def suppress_configuration_run_write(
 ) -> bool:
     """True when a configuration-run PATCH must NOT be sent: the mode is on, or not known to
     be off (UNKNOWN is treated as ON), and the backend would refuse this field set. Decided
-    locally, before any byte is sent. A skipped update in UNKNOWN mode logs one WARNING."""
+    locally, before any byte is sent. A skipped update in UNKNOWN mode logs one WARNING per process per credential."""
     if configuration_run_patch_allowed(payload) or full_mode_known(explicit):
         return False
     if not is_active(explicit):
-        logger.warning(
-            "Skipped configuration-run update (%s): the workspace optimization-only "
-            "mode is not known; set optimization_only=False explicitly to send it",
-            ", ".join(sorted(payload)) if isinstance(payload, dict) else "payload",
-        )
+        scope = explicit.scope if isinstance(explicit, Policy) else None
+        with _latch_lock:
+            first = scope not in _unknown_warned
+            _unknown_warned.add(scope)
+        if first:
+            logger.warning(
+                "Skipped configuration-run update (%s): the workspace optimization-only "
+                "mode is not known; set optimization_only=False explicitly to send it "
+                "(logged once per credential)",
+                ", ".join(sorted(payload)) if isinstance(payload, dict) else "payload",
+            )
     return True
 
 
@@ -2141,6 +2155,11 @@ class OptimizationOnlyRefusal(PicklableExceptionMixin, RuntimeError):
 _latch_lock = threading.Lock()
 #: Credential scopes (see :func:`credential_scope`) that received a closed refusal.
 _latched_scopes: set[str] = set()
+#: Credential scopes whose ``/keys/validate`` answered ``valid: true`` with the explicit JSON
+#: boolean ``optimization_only: false`` (written only by :func:`note_key_validation`).
+_full_scopes: set[str] = set()
+#: Credential scopes (``None`` = unattributed) already warned about an UNKNOWN mode.
+_unknown_warned: set[str | None] = set()
 
 
 def parse_flag(raw: Any, *, source: str = ENV_VAR) -> bool | None:
@@ -2250,7 +2269,7 @@ def _client_url(client: Any) -> str:
 def scope_required(explicit: bool | None) -> bool:
     """Fast path: a credential scope matters only if some scope is latched and the client
     has not opted in outright. Otherwise nothing is resolved, hashed or awaited."""
-    return bool(_latched_scopes) and explicit is not True
+    return bool(_latched_scopes or _full_scopes) and explicit is not True
 
 
 def _configured_headers(client: Any) -> Mapping[str, str] | None:
@@ -2340,6 +2359,8 @@ def reset_latch() -> None:
     """Test hook: clear every latch and the per-session objective registry."""
     with _latch_lock:
         _latched_scopes.clear()
+        _full_scopes.clear()
+        _unknown_warned.clear()
     with _objectives_lock:
         _session_objectives.clear()
     reset_trace_gate()
@@ -2398,18 +2419,25 @@ def note_response(status: int | None, body: Any, scope: str | None = None) -> bo
 
 
 def note_key_validation(body: Any, scope: str | None = None) -> bool:
-    """Latch the mode on for ``scope`` when a 2xx ``/keys/validate`` body says so.
+    """Record a 2xx ``/keys/validate`` body for ``scope``; return True when it latched the mode on.
 
-    Only the exact field ``optimization_only`` holding the JSON boolean ``true`` counts
-    (``"true"``, ``1`` and absent/false do nothing). It never un-latches and ignores any
-    explicit client setting, like the closed 403 latch. Returns True when latched.
+    Only the exact field ``optimization_only`` holding the JSON boolean ``true`` latches
+    (``"true"``, ``1`` and absent do nothing; it never un-latches and ignores any explicit
+    client setting, like the closed 403 latch). The JSON boolean ``false`` marks the scope as
+    known full mode (:func:`full_mode_known`); a latch for the scope still wins.
     """
-    if scope is None or not isinstance(body, dict):
+    if scope is None or not isinstance(body, dict) or body.get("valid") is not True:
         return False
-    if body.get("valid") is not True or body.get("optimization_only") is not True:
-        return False
-    latch_on(scope)
-    return True
+    flag = body.get("optimization_only")
+    if flag is True:
+        latch_on(scope)
+        with _latch_lock:
+            _full_scopes.discard(scope)
+        return True
+    if flag is False:
+        with _latch_lock:
+            _full_scopes.add(scope)
+    return False
 
 
 # ---- trace-egress preflight (one gate for every SDK-owned trace delivery path) -----------

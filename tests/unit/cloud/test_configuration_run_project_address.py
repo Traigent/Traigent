@@ -341,7 +341,9 @@ async def _real_gated(explicit: bool | None):
         await session.close()
 
 
-async def _run_on_the_wire(call: Any, explicit: bool | None):
+async def _run_on_the_wire(
+    call: Any, explicit: bool | None, headers: dict[str, str] | None = None
+):
     """Run ``call(api_ops, trial_ops)`` over REAL gated aiohttp sessions whose base send
     records ``(method, url, json)`` instead of opening a socket."""
     wire: list[tuple[str, str, Any]] = []
@@ -355,7 +357,10 @@ async def _run_on_the_wire(call: Any, explicit: bool | None):
         wire.append((str(method), str(url), kwargs.get("json")))
         return response
 
-    client = _client("p1", None, explicit)
+    client = _client("p1", headers, explicit)
+    client.auth_manager.configured_credential_headers = Mock(
+        return_value=dict(headers or {})
+    )
     api_ops = ApiOperations(client)
     trial_ops = TrialOperations(client)
     with (
@@ -456,3 +461,78 @@ async def test_transport_gate_refuses_a_gated_patch_body_before_send(
                     RUN_URL, json={"status": "COMPLETED", "summary_stats": {}}
                 )
     assert wire == []
+
+
+# ----------------------- key validation reporting optimization_only false = known full mode
+
+_KEY_HEADERS = {"X-API-Key": "tk_validated_credential"}
+
+
+def _validated(body: dict[str, Any] | None, *, latch_refusal: bool = False) -> None:
+    """Record a ``/keys/validate`` answer for the test credential the way auth does."""
+    scope = oo.credential_scope(API, _KEY_HEADERS)
+    if body is not None:
+        oo.note_key_validation(body, scope)
+    if latch_refusal:
+        oo.latch_on(scope)
+
+
+def _skipped_warnings(caplog: pytest.LogCaptureFixture) -> list[Any]:
+    return [
+        r
+        for r in caplog.records
+        if r.levelname == "WARNING" and "mode is not known" in r.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_validation_false_makes_the_credential_known_full_mode(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    _validated({"valid": True, "optimization_only": False})
+    with caplog.at_level("WARNING", logger=oo.__name__):
+        wire, _ = await _run_on_the_wire(_backfill_entry, None, _KEY_HEADERS)
+    assert [set(body) for _, _, body in wire] == [{"status"}, {"measures"}]
+    assert _skipped_warnings(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_validation_false_does_not_beat_a_latched_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    _validated({"valid": True, "optimization_only": False}, latch_refusal=True)
+    wire, _ = await _run_on_the_wire(_backfill_entry, None, _KEY_HEADERS)
+    assert [set(body) for _, _, body in wire] == [{"status"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "warnings"),
+    [
+        (None, 1),
+        ({"valid": True}, 1),
+        ({"valid": True, "optimization_only": "false"}, 1),
+        ({"valid": False, "optimization_only": False}, 1),
+        # a "true" answer latches the credential: status only, and no UNKNOWN warning
+        ({"valid": True, "optimization_only": True}, 0),
+    ],
+    ids=["no-validation", "field-missing", "string-false", "invalid-key", "true"],
+)
+async def test_validation_not_false_stays_status_only_with_one_warning(
+    body: dict[str, Any] | None,
+    warnings: int,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    _validated(body)
+    with caplog.at_level("WARNING", logger=oo.__name__):
+        wire1, _ = await _run_on_the_wire(_backfill_entry, None, _KEY_HEADERS)
+        wire2, _ = await _run_on_the_wire(_backfill_entry, None, _KEY_HEADERS)
+    assert [set(b) for _, _, b in wire1 + wire2] == [{"status"}, {"status"}]
+    assert len(_skipped_warnings(caplog)) == warnings
