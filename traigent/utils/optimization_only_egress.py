@@ -1811,12 +1811,76 @@ def configuration_run_patch_allowed(payload: Any) -> bool:
     )
 
 
+def full_mode_known(explicit: bool | Policy | None = None) -> bool:
+    """True only when full (not optimization-only) mode is established by an authoritative
+    local signal: the explicit full-mode setting or the environment's explicit "off", with no
+    refusal latched for the credential scope. Unset is UNKNOWN and is treated as ON: a
+    bearer-token client learns nothing about the workspace mode from a successful write."""
+    if is_active(explicit):
+        return False
+    base = explicit.explicit if isinstance(explicit, Policy) else explicit
+    return parse_flag(base, source="optimization_only") is False or (
+        env_setting() is False
+    )
+
+
 def suppress_configuration_run_write(
     payload: Any, *, explicit: bool | Policy | None = None
 ) -> bool:
-    """True when a configuration-run PATCH must NOT be sent: the mode is on and the backend
-    would refuse this field set. Decided locally, before any byte is sent."""
-    return is_active(explicit) and not configuration_run_patch_allowed(payload)
+    """True when a configuration-run PATCH must NOT be sent: the mode is on, or not known to
+    be off (UNKNOWN is treated as ON), and the backend would refuse this field set. Decided
+    locally, before any byte is sent. A skipped update in UNKNOWN mode logs one WARNING."""
+    if configuration_run_patch_allowed(payload) or full_mode_known(explicit):
+        return False
+    if not is_active(explicit):
+        logger.warning(
+            "Skipped configuration-run update (%s): the workspace optimization-only "
+            "mode is not known; set optimization_only=False explicitly to send it",
+            ", ".join(sorted(payload)) if isinstance(payload, dict) else "payload",
+        )
+    return True
+
+
+def enforce_configuration_run_patch(
+    method: str,
+    url: Any,
+    headers: Any,
+    body: Any,
+    *,
+    explicit: bool | Policy | None = None,
+    api_prefixes: Iterable[str] = (),
+) -> None:
+    """Transport gate for the configuration-run PATCH class, run on the FINAL request.
+
+    In UNKNOWN or ON mode the body must carry ``status`` and only status fields; anything else
+    raises :class:`OptimizationOnlyRefusal` before a byte is sent. Full mode and every other
+    request are left alone."""
+    if str(method).upper() != "PATCH":
+        return
+    base = explicit.explicit if isinstance(explicit, Policy) else explicit
+    scope = credential_scope(url, headers) if scope_required(None) else None
+    if full_mode_known(Policy(base, scope)):
+        return
+    path = urlsplit(str(url)).path
+    patterns = [
+        r.pattern
+        for r in ALLOWED_ROUTES
+        if r.method == "PATCH" and r.phase == PHASE_CONFIGURATION_RUN
+    ]
+    if not any(
+        p.match(tail) for tail in _api_tails(path, api_prefixes) for p in patterns
+    ):
+        return
+    if body is UNREADABLE_BODY:
+        raise OptimizationOnlyRefusal("body_unreadable")
+    parsed = body
+    if isinstance(body, (bytes, bytearray, str)):
+        try:
+            parsed = loads_strict(body) if body else None
+        except ValueError:
+            raise OptimizationOnlyRefusal("body_not_json") from None
+    if not configuration_run_patch_allowed(parsed):
+        raise OptimizationOnlyRefusal("body_not_allowed")
 
 
 def project_workflow_metadata(workflow_metadata: Any) -> Any:

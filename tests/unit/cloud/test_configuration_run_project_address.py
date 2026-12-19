@@ -7,14 +7,17 @@ the ``X-Project-Id`` header names the same project. With no project nothing is s
 
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
+import aiohttp as real_aiohttp
 import pytest
 
 from traigent.cloud.api_operations import ApiOperations
 from traigent.cloud.trial_operations import TrialOperations
+from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo
 
 API = "https://api.example.test/api/v1"
@@ -37,7 +40,7 @@ def _session() -> Mock:
 def _client(
     project_id: str | None,
     headers: dict[str, str] | None = None,
-    optimization_only: bool = False,
+    optimization_only: bool | None = False,
 ) -> Mock:
     client = Mock()
     client.optimization_only = optimization_only
@@ -322,3 +325,134 @@ async def test_missing_project_builds_no_auth_headers(
     session, _, _ = await _run(call, project_id=None)
     assert _sent(session) == [], name
     client_holder[0].auth_manager.augment_headers.assert_not_called()
+
+
+# ----------------------- transport gate: the mode is UNKNOWN (bearer client, no setting)
+
+
+@contextlib.asynccontextmanager
+async def _real_gated(explicit: bool | None):
+    session = gate_session(
+        real_aiohttp.ClientSession(), origins=[API], optimization_only=explicit
+    )
+    try:
+        yield session
+    finally:
+        await session.close()
+
+
+async def _run_on_the_wire(call: Any, explicit: bool | None):
+    """Run ``call(api_ops, trial_ops)`` over REAL gated aiohttp sessions whose base send
+    records ``(method, url, json)`` instead of opening a socket."""
+    wire: list[tuple[str, str, Any]] = []
+    response = Mock()
+    response.status = 200
+    response.text = AsyncMock(return_value="")
+    response.read = AsyncMock(return_value=b"")
+    response.wait_for_close = AsyncMock()
+
+    async def record(self: Any, method: Any, url: Any, **kwargs: Any) -> Mock:
+        wire.append((str(method), str(url), kwargs.get("json")))
+        return response
+
+    client = _client("p1", None, explicit)
+    api_ops = ApiOperations(client)
+    trial_ops = TrialOperations(client)
+    with (
+        patch("traigent.cloud.api_operations.AIOHTTP_AVAILABLE", True),
+        patch(
+            "traigent.cloud.api_operations.gate_session",
+            side_effect=lambda *a, **k: _real_gated(k.get("optimization_only")),
+        ),
+        patch("traigent.cloud.api_operations.aiohttp"),
+        patch("traigent.cloud.api_operations.is_backend_offline", return_value=False),
+        patch("traigent.cloud.client.is_backend_offline", return_value=False),
+        patch.object(ApiOperations, "_build_connector", return_value=None),
+        patch("traigent.cloud.trial_operations.AIOHTTP_AVAILABLE", True),
+        patch("traigent.cloud.trial_operations.is_backend_offline", return_value=False),
+        patch("traigent.cloud.trial_operations.aiohttp"),
+        patch.object(
+            TrialOperations,
+            "_trial_http_session",
+            side_effect=lambda *a: _real_gated(explicit),
+        ),
+        patch.object(
+            TrialOperations,
+            "_weighted_scores_response_result",
+            AsyncMock(return_value=True),
+        ),
+        patch.object(real_aiohttp.ClientSession, "_request", record),
+    ):
+        outcome = await call(api_ops, trial_ops)
+    return wire, outcome
+
+
+async def _backfill_entry(a: ApiOperations, t: TrialOperations) -> Any:
+    ok = Mock()
+    ok.json = AsyncMock(return_value={"continue_optimization": True})
+    t.client._update_config_run_status = a.update_config_run_status
+    t.client._update_config_run_measures = a.update_config_run_measures
+    return await t._handle_trial_success_response(
+        ok, "s1", "c1", "COMPLETED", {}, {"accuracy": 0.9}
+    )
+
+
+async def _weighted_entry(a: ApiOperations, t: TrialOperations) -> Any:
+    await a.update_config_run_status("c1", "completed")
+    return await t.update_trial_weighted_scores("c1", 0.5, {}, {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "gated_field"),
+    [(_backfill_entry, "measures"), (_weighted_entry, "summary_stats")],
+)
+@pytest.mark.parametrize("explicit", [None, False], ids=["unknown", "full"])
+async def test_unknown_mode_sends_status_only_and_full_mode_sends_both(
+    entry: Any,
+    gated_field: str,
+    explicit: bool | None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    with caplog.at_level("WARNING", logger=oo.__name__):
+        wire, _ = await _run_on_the_wire(entry, explicit)
+    assert {(m, u) for m, u, _ in wire} == {("PATCH", RUN_URL)}
+    fields = [set(body) for _, _, body in wire]
+    skipped = [
+        r
+        for r in caplog.records
+        if r.levelname == "WARNING" and gated_field in r.getMessage()
+    ]
+    if explicit is None:
+        assert fields == [{"status"}]
+        assert len(skipped) == 1
+    else:
+        assert fields == [{"status"}, {gated_field}]
+        assert skipped == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [None, True], ids=["unknown", "on"])
+async def test_transport_gate_refuses_a_gated_patch_body_before_send(
+    explicit: bool | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    wire: list[Any] = []
+
+    async def record(self: Any, method: Any, url: Any, **kwargs: Any) -> Mock:
+        wire.append(kwargs.get("json"))
+        return Mock(status=200)
+
+    with patch.object(real_aiohttp.ClientSession, "_request", record):
+        async with _real_gated(explicit) as session:
+            with pytest.raises(oo.OptimizationOnlyRefusal):
+                await session.patch(RUN_URL, json={"measures": {"accuracy": 0.9}})
+            with pytest.raises(oo.OptimizationOnlyRefusal):
+                await session.patch(
+                    RUN_URL, json={"status": "COMPLETED", "summary_stats": {}}
+                )
+    assert wire == []
