@@ -49,8 +49,11 @@ def test_no_project_refuses_ingest_url_and_reads_without_sending():
     assert sent == []
 
 
-def test_traces_captured_under_one_project_are_never_sent_to_another(monkeypatch):
-    """Capture under A, switch config to B, flush: nothing goes out for B."""
+BOUND = "https://backend.example/api/v1beta/projects/project_a/observability"
+
+
+def _buffered_client(monkeypatch):
+    """A client holding one real buffered trace captured under project A."""
     from traigent.observability import client as client_mod
 
     monkeypatch.setattr(client_mod, "may_send_telemetry", lambda: True)
@@ -62,14 +65,69 @@ def test_traces_captured_under_one_project_are_never_sent_to_another(monkeypatch
 
     monkeypatch.setattr(ObservabilityClient, "_open_http_request", fake_open)
     cfg = ObservabilityConfig(
-        backend_origin="https://backend.example", project_id="project_a"
+        backend_origin="https://backend.example",
+        project_id="project_a",
+        batch_size=100,
+        max_buffer_age=60.0,
     )
     client = ObservabilityClient(cfg)
-    cfg.project_id = "project_b"
-    with pytest.raises(ValueError, match="project changed"):
-        client._post_batch_sync([{"id": "t1"}])
-    assert [u for u in opened if "project_b" in u] == []
+    trace_id = client.start_trace("t", trace_id="trace_a1")
+    client.end_trace(trace_id)
+    return client, cfg, opened
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("project_id", "project_b"),
+        ("api_path", "/api/v1beta/projects/project_b/observability"),
+        ("backend_origin", "https://other.example"),
+    ],
+)
+def test_conflicting_destination_sends_nothing_and_fails_the_batch(
+    monkeypatch, field, value
+):
+    client, cfg, opened = _buffered_client(monkeypatch)
+    setattr(cfg, field, value)
+    result = client.flush()
     assert opened == []
-    with pytest.raises(ValueError, match="project changed"):
+    assert result.failed_batches >= 1
+    assert result.items_sent == 0
+    with pytest.raises(ValueError, match="destination changed|names a project"):
         client._request_json("GET", "/traces/t1")
     assert opened == []
+
+
+def test_unscoped_root_resolving_to_the_same_project_sends_to_the_bound_url(
+    monkeypatch,
+):
+    client, cfg, opened = _buffered_client(monkeypatch)
+    cfg.api_path = "/api/v1beta/observability"
+    client.flush()
+    assert opened and all(u == f"{BOUND}/ingest" for u in opened)
+
+
+def test_config_changed_after_the_check_still_sends_to_the_bound_url(monkeypatch):
+    client, cfg, opened = _buffered_client(monkeypatch)
+    original = client._current_destination
+
+    def check_then_mutate():
+        result = original()
+        cfg.project_id = "project_b"
+        cfg.api_path = "/api/v1beta/projects/project_b/observability"
+        cfg.backend_origin = "https://other.example"
+        return result
+
+    monkeypatch.setattr(client, "_current_destination", check_then_mutate)
+    client.flush()
+    assert opened and all(u == f"{BOUND}/ingest" for u in opened)
+
+
+def test_pre_scoped_path_conflicting_with_project_is_rejected_at_construction():
+    cfg = ObservabilityConfig(
+        backend_origin="https://backend.example",
+        project_id="project_a",
+        api_path="/api/v1beta/projects/project_b/observability",
+    )
+    with pytest.raises(ValueError, match="names a project"):
+        ObservabilityClient(cfg)

@@ -7,6 +7,7 @@ import copy
 import hashlib
 import io
 import json
+import re
 import sys
 import threading
 import time
@@ -18,7 +19,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, cast
 from urllib import error, request
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 from traigent.cloud.async_batch_transport import BatchFlushResult
 from traigent.identity.agent_scope import ScopeLedger, new_trace_ledger
@@ -2250,9 +2251,12 @@ class ObservabilityClient:
         if trace_state_grace_seconds < 0:
             raise ValueError("trace_state_grace_seconds must be >= 0")
         self.config = config or ObservabilityConfig()
-        # Buffered traces are sent later than they are captured: bind the client
-        # to the project it was created under and refuse to send under another.
+        # Buffered traces are sent later than they are captured: resolve the
+        # scoped destination once, here, and send only to that bound value.
         self._bound_project_id = self.config.project_id
+        self._bound_destination: tuple[str, str] | None = (
+            self._current_destination() if self.config.project_id else None
+        )
         self._sender_override = sender
         self._request_sender_override = request_sender
         self._trace_states: dict[str, _TraceState] = {}
@@ -3782,14 +3786,42 @@ class ObservabilityClient:
             return _BATCH_SUPPRESSED
         return self._post_batch_sync(traces)
 
-    def _bound_project_api_path(self) -> str:
-        """Project-scoped root; refuses when the configured project changed."""
-        if self.config.project_id != self._bound_project_id:
+    def _current_destination(self) -> tuple[str, str]:
+        """(origin, project-scoped API root) from the current config.
+
+        Raises ``ValueError`` when no project is configured, or when an
+        already-scoped ``api_path`` names a project other than ``project_id``.
+        """
+        path = self.config.project_api_path
+        project_id = self.config.project_id or ""
+        match = re.match(r"/api/v1beta/projects/([^/]+)(?:/|$)", path)
+        if match is None or unquote(match.group(1)) != project_id:
             raise ValueError(
-                "The observability project changed after this client was created; "
-                "create a new client for the other project (nothing was sent)"
+                "The observability api_path names a project other than project_id"
             )
-        return self.config.project_api_path
+        return (self.config.backend_origin, path)
+
+    def _bound_api_url(self) -> str:
+        """The destination fixed at construction; refuses if config no longer matches.
+
+        Requests and credential probes are built only from the bound origin and
+        scoped root. The live config is read only to decide whether to refuse:
+        a later change to the project, ``api_path`` or origin raises before any
+        request (a buffered batch then counts as failed).
+        """
+        live_project_id = self.config.project_id
+        current = self._current_destination()
+        if (
+            self._bound_destination is None
+            or current != self._bound_destination
+            or live_project_id != self._bound_project_id
+        ):
+            raise ValueError(
+                "The observability destination changed after this client was "
+                "created; create a new client (nothing was sent)"
+            )
+        origin, path = self._bound_destination
+        return f"{origin}{path}"
 
     def _optimization_only_policy(self) -> oo_egress.Policy:
         """Policy inputs for this client's credential (no explicit setting of its own)."""
@@ -3797,7 +3829,11 @@ class ObservabilityClient:
             return oo_egress.Policy()
         try:
             headers = self.config.build_headers()
-            origin = self.config.backend_origin
+            origin = (
+                self._bound_destination[0]
+                if self._bound_destination is not None
+                else self.config.backend_origin
+            )
         except Exception:  # noqa: BLE001 - silent-ok: unattributable, env/explicit only
             return oo_egress.Policy()
         return oo_egress.Policy(None, oo_egress.credential_scope(origin, headers))
@@ -3834,9 +3870,7 @@ class ObservabilityClient:
             return _BATCH_SUPPRESSED
         # ONE snapshot of destination + headers: validated and sent as-is, never
         # re-read from config after the (possibly slow) gate.
-        ingest_url = (
-            f"{self.config.backend_origin}{self._bound_project_api_path()}/ingest"
-        )
+        ingest_url = f"{self._bound_api_url()}/ingest"
         snapshot_headers = dict(self.config.build_headers())
         allowed = oo_egress._trace_egress_decision(
             self.config.api_key,
@@ -3936,7 +3970,7 @@ class ObservabilityClient:
             self._log_offline_mode_once()
             raise _offline_request_error()
         # No project, no request: refuse before a custom sender or the network.
-        self._bound_project_api_path()  # raises: no project, or project changed
+        self._bound_api_url()  # raises: no project, or destination changed
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any], self._request_sender_override(method, path, payload)
@@ -3962,7 +3996,7 @@ class ObservabilityClient:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self._bound_project_api_path()}{path}",
+            f"{self._bound_api_url()}{path}",
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,
