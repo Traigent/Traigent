@@ -685,16 +685,33 @@ async def test_real_config_run_status_body_is_accepted(
 
 
 @pytest.mark.asyncio
-async def test_real_config_run_measures_body_is_accepted() -> None:
-    sent = await _drive_api(
-        lambda ops: ops.update_config_run_measures(
-            "c1", {"accuracy": 0.9, "cost": 0.01, "latency": 1.5}, execution_time=0.2
+async def test_real_config_run_measures_write_is_suppressed_before_send() -> None:
+    # The backend refuses a measures PATCH in this mode, so nothing may cross the wire.
+    from traigent.cloud.api_operations import ApiOperations
+
+    session, _ = _post_mocks()
+    session_cm = AsyncMock()
+    session_cm.__aenter__ = AsyncMock(return_value=session)
+    session_cm.__aexit__ = AsyncMock(return_value=False)
+    client = Mock()
+    client.optimization_only = True
+    client.project_id = "p1"
+    client.backend_config = Mock()
+    client.backend_config.api_base_url = API
+    client.auth_manager = AsyncMock()
+    client.auth_manager.augment_headers = AsyncMock(return_value={})
+    with (
+        patch("traigent.cloud.api_operations.AIOHTTP_AVAILABLE", True),
+        patch("traigent.cloud.api_operations.gate_session", return_value=session_cm),
+        patch("traigent.cloud.api_operations.aiohttp"),
+        patch.object(ApiOperations, "_build_connector", return_value=None),
+    ):
+        outcome = await ApiOperations(client).update_config_run_measures(
+            "c1", {"accuracy": 0.9, "cost": 0.01}, execution_time=0.2
         )
-    )
-    url, body = sent[0]
-    assert url == f"{API}/projects/p1/configuration-runs/c1"
-    assert set(body) == {"measures"}
-    _judge_patch(url, body)
+    assert outcome is False
+    for method in (session.put, session.patch, session.post):
+        assert method.call_count == 0
 
 
 @pytest.mark.asyncio
@@ -708,15 +725,23 @@ async def test_real_experiment_run_status_body_is_accepted() -> None:
 
 
 @pytest.mark.asyncio
-async def test_real_weighted_score_summary_stats_body_is_accepted() -> None:
-    bodies = await _drive(
-        lambda ops: ops.update_trial_weighted_scores(
+async def test_real_weighted_score_summary_stats_write_is_suppressed() -> None:
+    session, session_ctx = _post_mocks()
+    ops = _trial_ops()
+    with (
+        patch("traigent.cloud.trial_operations.is_backend_offline", return_value=False),
+        patch("traigent.cloud.trial_operations.AIOHTTP_AVAILABLE", True),
+        patch("traigent.cloud.trial_operations.aiohttp") as aiohttp_mod,
+    ):
+        aiohttp_mod.ClientSession = Mock(return_value=session_ctx)
+        aiohttp_mod.ClientTimeout = Mock()
+        ops.client._ensure_session = AsyncMock(return_value=session)
+        outcome = await ops.update_trial_weighted_scores(
             "trial_1", 0.5, {"accuracy": [0, 1]}, {"accuracy": 1.0}
         )
-    )
-    body = bodies[0]
-    assert set(body) == {"summary_stats"}
-    _judge_patch(f"{API}/projects/p1/configuration-runs/trial_1", body)
+    assert outcome is False
+    for method in (session.put, session.patch, session.post):
+        assert method.call_count == 0
 
 
 @pytest.mark.asyncio

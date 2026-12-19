@@ -51,7 +51,10 @@ from traigent.config.backend_config import (
     EndpointNotConfiguredError,
     endpoint_missing_message,
 )
-from traigent.config.project import configuration_run_target
+from traigent.config.project import (
+    configuration_run_target,
+    require_configuration_run_project,
+)
 from traigent.config.types import _warn_deprecated_once
 from traigent.core.session_types import (
     PROJECT_CONTEXT_REQUIRED_MESSAGE,
@@ -1455,6 +1458,21 @@ class ApiOperations:
             backend_status = self.map_to_backend_status(status, endpoint="config_run")
 
             connector = self._build_connector()
+            api_base = (
+                self.client.backend_config.api_base_url
+                or BackendConfig.get_backend_api_url()
+            )
+            # Project before credentials: no project means no auth request either.
+            try:
+                require_configuration_run_project(
+                    getattr(self.client, "project_id", None)
+                )
+            except ValueError:
+                logger.warning(
+                    "Configuration run status not sent: set the client's "
+                    "project_id or TRAIGENT_PROJECT_ID (no request was made)"
+                )
+                return False
 
             # Prepare headers with API key
             headers = await self.client.auth_manager.augment_headers(
@@ -1469,23 +1487,12 @@ class ApiOperations:
                 origins=self._gate_origins(),
                 optimization_only=oo_egress.explicit_of(self.client),
             ) as session:
-                api_base = (
-                    self.client.backend_config.api_base_url
-                    or BackendConfig.get_backend_api_url()
+                url = configuration_run_target(
+                    api_base,
+                    getattr(self.client, "project_id", None),
+                    config_run_id,
+                    headers,
                 )
-                try:
-                    url = configuration_run_target(
-                        api_base,
-                        getattr(self.client, "project_id", None),
-                        config_run_id,
-                        headers,
-                    )
-                except ValueError:
-                    logger.warning(
-                        "Configuration run status not sent: set the client's "
-                        "project_id or TRAIGENT_PROJECT_ID (no request was made)"
-                    )
-                    return False
                 status_data: dict[str, Any] = {"status": backend_status}
                 sanitized_error_message = self.sanitize_error_message(error_message)
                 if sanitized_error_message:
@@ -1716,7 +1723,25 @@ class ApiOperations:
                 execution_time,
             )
 
+        # A measures write is not a field set the backend accepts in optimization-only
+        # mode: refuse it here, before any credential or network work.
+        if oo_egress.suppress_configuration_run_write(
+            measures_data, explicit=oo_egress.policy_of(self.client)
+        ):
+            logger.debug(
+                "Configuration run measures not sent for %s: optimization-only "
+                "mode accepts status writes only",
+                config_run_id,
+            )
+            return False
+
         connector = self._build_connector()
+        api_base = (
+            self.client.backend_config.api_base_url
+            or BackendConfig.get_backend_api_url()
+        )
+        # Project before credentials: no project means no auth request either.
+        require_configuration_run_project(getattr(self.client, "project_id", None))
 
         # Prepare headers with API key
         headers = await self.client.auth_manager.augment_headers(
@@ -1731,16 +1756,16 @@ class ApiOperations:
             origins=self._gate_origins(),
             optimization_only=oo_egress.explicit_of(self.client),
         ) as session:
-            api_base = (
-                self.client.backend_config.api_base_url
-                or BackendConfig.get_backend_api_url()
-            )
             url = configuration_run_target(
                 api_base,
                 getattr(self.client, "project_id", None),
                 config_run_id,
                 headers,
             )
+            if oo_egress.suppress_configuration_run_write(
+                measures_data, explicit=oo_egress.policy_of(self.client, headers, url)
+            ):
+                return False
             measures_data = oo_egress.project_for_send(
                 oo_egress.PHASE_CONFIGURATION_RUN,
                 measures_data,

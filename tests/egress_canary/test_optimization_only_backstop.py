@@ -207,7 +207,7 @@ ROUTE_CASES: list[tuple[str, str, Any, Any]] = [
         "PATCH",
         "/projects/p1/configuration-runs/c1",
         {"measures": [{"accuracy": 1.0, "patient_diabetes": 2}]},
-        oo.PHASE_CONFIGURATION_RUN,
+        None,  # the backend refuses measures here in any form: no clean twin exists
     ),
     (
         "PUT",

@@ -1796,6 +1796,29 @@ CONFIG_RUN_FIELDS = frozenset(
 )
 
 
+#: Fields the backend's optimization-only gate accepts on the configuration-run PATCH
+#: (``PAYLOAD_GATED_WRITE_OPERATIONS``): the body must carry ``status`` and nothing outside this set.
+CONFIG_RUN_PATCH_FIELDS = frozenset({"status", "error_message", "error"})
+
+
+def configuration_run_patch_allowed(payload: Any) -> bool:
+    """True when ``payload`` is a configuration-run PATCH body the backend accepts in
+    optimization-only mode: it carries ``status`` and only status fields."""
+    return (
+        isinstance(payload, dict)
+        and "status" in payload
+        and set(payload) <= CONFIG_RUN_PATCH_FIELDS
+    )
+
+
+def suppress_configuration_run_write(
+    payload: Any, *, explicit: bool | Policy | None = None
+) -> bool:
+    """True when a configuration-run PATCH must NOT be sent: the mode is on and the backend
+    would refuse this field set. Decided locally, before any byte is sent."""
+    return is_active(explicit) and not configuration_run_patch_allowed(payload)
+
+
 def project_workflow_metadata(workflow_metadata: Any) -> Any:
     """Workflow / agent display names are free text: replaced by the (validated) ids."""
     if not isinstance(workflow_metadata, dict):
@@ -3679,6 +3702,12 @@ def _judge_route_body(route: Any, tail: str, body: Any) -> Any:
     session_id = session_id_from_url(tail)
     if route.phase == PHASE_OPTIMIZER_METRICS:
         return _judge_optimizer_metrics(route, tail, parsed)
+    if (
+        route.phase == PHASE_CONFIGURATION_RUN
+        and route.method == "PATCH"
+        and not configuration_run_patch_allowed(parsed)
+    ):
+        raise OptimizationOnlyRefusal("body_not_allowed")
     if not _is_fixed_point(route.phase, parsed, session_id):
         raise OptimizationOnlyRefusal("body_not_projected")
     if route.phase == PHASE_SESSION_CREATE_AUTO and _payload_embeds_examples(parsed):

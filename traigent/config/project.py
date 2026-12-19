@@ -59,6 +59,24 @@ def read_optional_project_env() -> str | None:
 PROJECT_HEADER = "X-Project-Id"
 
 
+def require_configuration_run_project(explicit_project_id: object) -> str:
+    """The project a configuration-run write targets; raises ``ValueError`` with none.
+
+    Call it BEFORE building auth headers so a missing project triggers no
+    credential-validation request.
+    """
+    explicit = (
+        explicit_project_id.strip() if isinstance(explicit_project_id, str) else ""
+    )
+    project = explicit or read_optional_project_env() or ""
+    if not project:
+        raise ValueError(
+            "A project id is required to update a configuration run: set the "
+            "client's project_id or the TRAIGENT_PROJECT_ID environment variable"
+        )
+    return project
+
+
 def configuration_run_target(
     api_base: str,
     explicit_project_id: object,

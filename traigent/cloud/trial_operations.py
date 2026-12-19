@@ -30,7 +30,10 @@ from traigent.cloud.session_budgets import (
 )
 from traigent.cloud.validators import validate_configuration_run_submission
 from traigent.config.backend_config import BackendConfig
-from traigent.config.project import configuration_run_target
+from traigent.config.project import (
+    configuration_run_target,
+    require_configuration_run_project,
+)
 from traigent.core.session_types import (
     PROJECT_CONTEXT_REQUIRED_MESSAGE,
     SessionCreationFailureDetail,
@@ -1005,7 +1008,12 @@ class TrialOperations:
             execution_time = result_data.get("execution_time") or result_data.get(
                 "duration"
             )
-            if "measures" not in result_data:
+            if "measures" not in result_data and not (
+                oo_egress.suppress_configuration_run_write(
+                    {"measures": clean_metrics},
+                    explicit=oo_egress.policy_of(self.client),
+                )
+            ):
                 measures_updated = await self.client._update_config_run_measures(
                     trial_id, clean_metrics, execution_time
                 )
@@ -1726,22 +1734,31 @@ class TrialOperations:
                 },
             }
 
+            api_base = (
+                self.client.backend_config.api_base_url
+                or BackendConfig.get_backend_api_url()
+            )
+            # Project before credentials: no project means no auth request either.
+            require_configuration_run_project(getattr(self.client, "project_id", None))
+
             # Prepare headers with API key
             headers = await self.client.auth_manager.augment_headers(
                 _JSON_CONTENT_TYPE_HEADER
             )
 
             async with self._trial_http_session() as session:
-                api_base = (
-                    self.client.backend_config.api_base_url
-                    or BackendConfig.get_backend_api_url()
-                )
                 url = configuration_run_target(
                     api_base,
                     getattr(self.client, "project_id", None),
                     trial_id,
                     headers,
                 )
+                # summary_stats is not a field set the backend accepts in optimization-only mode.
+                if oo_egress.suppress_configuration_run_write(
+                    {"summary_stats": summary_stats_data},
+                    explicit=oo_egress.policy_of(self.client, headers, url),
+                ):
+                    return False
 
                 # Prepare request data
                 request_data = oo_egress.project_for_send(

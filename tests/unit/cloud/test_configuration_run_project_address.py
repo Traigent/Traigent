@@ -34,9 +34,13 @@ def _session() -> Mock:
     return session
 
 
-def _client(project_id: str | None, headers: dict[str, str] | None = None) -> Mock:
+def _client(
+    project_id: str | None,
+    headers: dict[str, str] | None = None,
+    optimization_only: bool = False,
+) -> Mock:
     client = Mock()
-    client.optimization_only = False
+    client.optimization_only = optimization_only
     client.project_id = project_id
     client.backend_config = Mock()
     client.backend_config.api_base_url = API
@@ -46,10 +50,16 @@ def _client(project_id: str | None, headers: dict[str, str] | None = None) -> Mo
     return client
 
 
-async def _run(call: Any, *, project_id: str | None = "p1", headers: Any = None):
+async def _run(
+    call: Any,
+    *,
+    project_id: str | None = "p1",
+    headers: Any = None,
+    optimization_only: bool = False,
+):
     """Run ``call(api_ops, trial_ops)`` against a capturing session."""
     session = _session()
-    client = _client(project_id, headers)
+    client = _client(project_id, headers, optimization_only)
     session_cm = AsyncMock()
     session_cm.__aenter__ = AsyncMock(return_value=session)
     session_cm.__aexit__ = AsyncMock(return_value=False)
@@ -178,10 +188,31 @@ async def test_ids_stay_single_path_segments() -> None:
 
 @pytest.mark.parametrize(
     "body",
-    [{"status": "COMPLETED"}, {"measures": [{"accuracy": 0.5}]}, {"summary_stats": {}}],
+    [
+        {"status": "COMPLETED"},
+        {"status": "FAILED", "error_message": "trial_failed"},
+    ],
 )
-def test_allow_list_permits_the_project_patch(body: dict[str, Any]) -> None:
+def test_allow_list_permits_the_status_patch(body: dict[str, Any]) -> None:
     oo.enforce_outgoing("PATCH", RUN_URL, {}, json.dumps(body).encode(), explicit=True)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"measures": [{"accuracy": 0.5}]},
+        {"summary_stats": {}},
+        {"status": "COMPLETED", "measures": [{"accuracy": 0.5}]},
+        {"error_message": "boom"},
+    ],
+)
+def test_allow_list_refuses_fields_the_backend_gate_rejects(
+    body: dict[str, Any],
+) -> None:
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        oo.enforce_outgoing(
+            "PATCH", RUN_URL, {}, json.dumps(body).encode(), explicit=True
+        )
 
 
 @pytest.mark.parametrize(
@@ -217,3 +248,77 @@ async def test_missing_project_status_refusal_is_a_warning(
         r.levelname == "WARNING" and "project_id" in r.getMessage()
         for r in caplog.records
     )
+
+
+# ------------------------------------------- optimization-only: no measures on the wire
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda a, t: a.update_config_run_measures("c1", {"accuracy": 0.9}),
+        lambda a, t: t.update_trial_weighted_scores("c1", 0.5, {}, {}),
+    ],
+)
+async def test_optimization_only_sends_no_measures_or_summary_stats(call: Any) -> None:
+    session, outcome, _ = await _run(call, optimization_only=True)
+    assert _sent(session) == []
+    assert outcome in (None, False)
+
+
+@pytest.mark.asyncio
+async def test_optimization_only_status_write_still_sends() -> None:
+    session, outcome, _ = await _run(_WRITES[0][1], optimization_only=True)
+    assert outcome is True
+    ((_, url, body, _),) = _sent(session)
+    assert url == RUN_URL and body == {"status": "COMPLETED"}
+
+
+async def _backfill(optimization_only: bool):
+    async def call(a: ApiOperations, t: TrialOperations) -> bool:
+        response = Mock()
+        response.json = AsyncMock(return_value={"continue_optimization": True})
+        t.client._update_config_run_status = a.update_config_run_status
+        t.client._update_config_run_measures = a.update_config_run_measures
+        return await t._handle_trial_success_response(
+            response, "s1", "c1", "COMPLETED", {}, {"accuracy": 0.9}
+        )
+
+    return await _run(call, optimization_only=optimization_only)
+
+
+@pytest.mark.asyncio
+async def test_backfill_sends_status_only_in_optimization_only_mode() -> None:
+    session, outcome, _ = await _backfill(True)
+    assert outcome is True
+    bodies = [body for _, _, body, _ in _sent(session)]
+    assert bodies == [{"status": "COMPLETED"}]
+
+
+@pytest.mark.asyncio
+async def test_backfill_still_sends_measures_in_full_mode() -> None:
+    session, outcome, _ = await _backfill(False)
+    assert outcome is True
+    bodies = [body for _, _, body, _ in _sent(session)]
+    assert [set(b) for b in bodies] == [{"status"}, {"measures"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "call", "fields"), _WRITES)
+async def test_missing_project_builds_no_auth_headers(
+    name: str, call: Any, fields: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    client_holder: list[Mock] = []
+    real_client = _client
+
+    def spy(*args: Any, **kwargs: Any) -> Mock:
+        c = real_client(*args, **kwargs)
+        client_holder.append(c)
+        return c
+
+    monkeypatch.setattr(f"{__name__}._client", spy)
+    session, _, _ = await _run(call, project_id=None)
+    assert _sent(session) == [], name
+    client_holder[0].auth_manager.augment_headers.assert_not_called()
