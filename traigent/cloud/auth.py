@@ -108,11 +108,14 @@ _VALIDATE_FAILED_REASON_CATEGORIES = frozenset(
     }
 )
 
+_NON_JSON_SUCCESS_BODY_TEXT = "backend returned non-JSON success body"
+_VALIDATION_TIMEOUT_TEXT = "backend validation timed out"
+
 # Exact texts returned by the backend key validators for non-HTTP failures.
 _VALIDATE_FAILED_EXACT_CATEGORIES = {
     "backend reported key invalid": "key_reported_invalid",
-    "backend returned non-JSON success body": "non_json_body",
-    "backend validation timed out": "timeout",
+    _NON_JSON_SUCCESS_BODY_TEXT: "non_json_body",
+    _VALIDATION_TIMEOUT_TEXT: "timeout",
     REDIRECT_REFUSED_TEXT: "redirect_refused",
     "backend URL not configured": "backend_url_unavailable",
     "requests library not available for backend validation": "requests_missing",
@@ -127,6 +130,30 @@ _VALIDATE_FAILED_PREFIX_CATEGORIES = (
 )
 
 
+def _http_status_category(status: int) -> str:
+    """Map a real integer HTTP status to a closed category token."""
+    if status == 401:
+        return "unauthorized"
+    if status == 403:
+        return "forbidden"
+    if status == 429:
+        return "rate_limited"
+    if status >= 500:
+        return "server_error"
+    return "http_error"
+
+
+def _plain_reason_category(text: str) -> str:
+    """Map a plain reason text by exact match, then fixed prefix, else other."""
+    category = _VALIDATE_FAILED_EXACT_CATEGORIES.get(text)
+    if category is not None:
+        return category
+    for prefix, prefix_category in _VALIDATE_FAILED_PREFIX_CATEGORIES:
+        if text.startswith(prefix):
+            return prefix_category
+    return "other"
+
+
 def _validate_failed_reason_category(reason: str) -> str:
     """Map a failed key validation to a closed category token.
 
@@ -138,25 +165,10 @@ def _validate_failed_reason_category(reason: str) -> str:
         detail = reason.session_creation_failure
         status = detail.status_code if detail is not None else None
         if isinstance(status, int) and not isinstance(status, bool):
-            if status == 401:
-                return "unauthorized"
-            if status == 403:
-                return "forbidden"
-            if status == 429:
-                return "rate_limited"
-            if status >= 500:
-                return "server_error"
-            return "http_error"
+            return _http_status_category(status)
         category = _VALIDATE_FAILED_EXACT_CATEGORIES.get(str.__str__(reason))
         return category if category is not None else "other"
-    text = str.__str__(reason)
-    category = _VALIDATE_FAILED_EXACT_CATEGORIES.get(text)
-    if category is not None:
-        return category
-    for prefix, prefix_category in _VALIDATE_FAILED_PREFIX_CATEGORIES:
-        if text.startswith(prefix):
-            return prefix_category
-    return "other"
+    return _plain_reason_category(str.__str__(reason))
 
 
 def _redact_validation_text(
@@ -1962,7 +1974,7 @@ class AuthManager:
                     json=validation_payload,
                 )
         except TimeoutError:
-            return "backend validation timed out"
+            return _VALIDATION_TIMEOUT_TEXT
         except CredentialRedirectRefused:
             return REDIRECT_REFUSED_TEXT
         except Exception as exc:  # pragma: no cover - exercised via unit tests
@@ -1986,7 +1998,7 @@ class AuthManager:
             try:
                 data = await response.json(content_type=None)
             except Exception:
-                return "backend returned non-JSON success body"
+                return _NON_JSON_SUCCESS_BODY_TEXT
             return AuthManager._key_validation_success(
                 self, url, headers, data, response
             )
@@ -2198,7 +2210,7 @@ class AuthManager:
         except CredentialRedirectRefused:
             return REDIRECT_REFUSED_TEXT
         except requests.Timeout:
-            return "backend validation timed out"
+            return _VALIDATION_TIMEOUT_TEXT
         except requests.RequestException as exc:
             logger.debug(
                 _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
@@ -2216,7 +2228,7 @@ class AuthManager:
             try:
                 data = response.json()
             except Exception:
-                return "backend returned non-JSON success body"
+                return _NON_JSON_SUCCESS_BODY_TEXT
             if _latch_key_validation(url, headers, data):
                 self._server_optimization_only = True
             self._note_explicitly_unrestricted(data)
