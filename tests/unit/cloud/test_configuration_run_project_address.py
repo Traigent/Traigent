@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import aiohttp as real_aiohttp
 import pytest
@@ -347,14 +347,20 @@ async def _run_on_the_wire(
     """Run ``call(api_ops, trial_ops)`` over REAL gated aiohttp sessions whose base send
     records ``(method, url, json)`` instead of opening a socket."""
     wire: list[tuple[str, str, Any]] = []
-    response = Mock()
+    response = MagicMock()
     response.status = 200
+    response.__aenter__ = AsyncMock(return_value=response)
+    response.__aexit__ = AsyncMock(return_value=False)
     response.text = AsyncMock(return_value="")
     response.read = AsyncMock(return_value=b"")
     response.wait_for_close = AsyncMock()
 
     async def record(self: Any, method: Any, url: Any, **kwargs: Any) -> Mock:
-        wire.append((str(method), str(url), kwargs.get("json")))
+        body = kwargs.get("json")
+        if body is None and kwargs.get("data") is not None:
+            # The gate re-encodes a restricted body as ``data=``; read the bytes it sends.
+            body = json.loads(kwargs["data"]._value)
+        wire.append((str(method), str(url), body))
         return response
 
     client = _client("p1", headers, explicit)
@@ -536,3 +542,28 @@ async def test_validation_not_false_stays_status_only_with_one_warning(
         wire2, _ = await _run_on_the_wire(_backfill_entry, None, _KEY_HEADERS)
     assert [set(b) for _, _, b in wire1 + wire2] == [{"status"}, {"status"}]
     assert len(_skipped_warnings(caplog)) == warnings
+
+
+@pytest.mark.asyncio
+async def test_refusal_latched_between_the_mode_checks_still_wins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal latched after the first latch check but before the known-full lookup
+    must beat the known-full result (the decision is taken under one lock)."""
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    _validated({"valid": True, "optimization_only": False})
+    scope = oo.credential_scope(API, _KEY_HEADERS)
+    real_is_active = oo.is_active
+
+    def latch_after_first_check(*args: Any, **kwargs: Any) -> bool:
+        result = real_is_active(*args, **kwargs)
+        oo.latch_on(scope)
+        return result
+
+    monkeypatch.setattr(oo, "is_active", latch_after_first_check)
+    policy = oo.Policy(None, scope)
+    assert oo.full_mode_known(policy) is False
+    assert oo.suppress_configuration_run_write(
+        {"measures": {"a": 1}}, explicit=policy
+    ) is True

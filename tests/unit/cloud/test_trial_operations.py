@@ -1237,6 +1237,8 @@ class TestMeasuresUpdateFailureVisibility:
         mock_client = Mock()
         mock_client._update_config_run_status = AsyncMock(return_value=True)
         mock_client._update_config_run_measures = AsyncMock(return_value=False)
+        # Explicit full mode: UNKNOWN mode skips the measures backfill.
+        mock_client.optimization_only = False
 
         ops = TrialOperations(mock_client)
 

@@ -1821,15 +1821,18 @@ def full_mode_known(explicit: bool | Policy | None = None) -> bool:
     if is_active(explicit):
         return False
     base = explicit.explicit if isinstance(explicit, Policy) else explicit
-    if parse_flag(base, source="optimization_only") is False or (
-        env_setting() is False
-    ):
-        return True
+    explicit_off = (
+        parse_flag(base, source="optimization_only") is False or env_setting() is False
+    )
     scope = explicit.scope if isinstance(explicit, Policy) else None
     if scope is None:
-        return False
+        return explicit_off
+    # One lock for the latch and the known-full set, so a refusal latched concurrently
+    # always wins over a known-full result.
     with _latch_lock:
-        return scope in _full_scopes
+        if scope in _latched_scopes:
+            return False
+        return explicit_off or scope in _full_scopes
 
 
 def suppress_configuration_run_write(
@@ -2346,6 +2349,7 @@ def latch_on(scope: str | None) -> None:
         return
     with _latch_lock:
         _latched_scopes.add(scope)
+        _full_scopes.discard(scope)
 
 
 def is_latched(scope: str | None = None) -> bool:
