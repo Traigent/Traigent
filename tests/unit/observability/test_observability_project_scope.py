@@ -47,3 +47,29 @@ def test_no_project_refuses_ingest_url_and_reads_without_sending():
         with pytest.raises(ValueError, match="project id"):
             call()
     assert sent == []
+
+
+def test_traces_captured_under_one_project_are_never_sent_to_another(monkeypatch):
+    """Capture under A, switch config to B, flush: nothing goes out for B."""
+    from traigent.observability import client as client_mod
+
+    monkeypatch.setattr(client_mod, "may_send_telemetry", lambda: True)
+    opened: list[str] = []
+
+    def fake_open(self, http_request, **kwargs):
+        opened.append(http_request.full_url)
+        raise RuntimeError("stop after capture")
+
+    monkeypatch.setattr(ObservabilityClient, "_open_http_request", fake_open)
+    cfg = ObservabilityConfig(
+        backend_origin="https://backend.example", project_id="project_a"
+    )
+    client = ObservabilityClient(cfg)
+    cfg.project_id = "project_b"
+    with pytest.raises(ValueError, match="project changed"):
+        client._post_batch_sync([{"id": "t1"}])
+    assert [u for u in opened if "project_b" in u] == []
+    assert opened == []
+    with pytest.raises(ValueError, match="project changed"):
+        client._request_json("GET", "/traces/t1")
+    assert opened == []

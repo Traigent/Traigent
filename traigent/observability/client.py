@@ -2250,6 +2250,9 @@ class ObservabilityClient:
         if trace_state_grace_seconds < 0:
             raise ValueError("trace_state_grace_seconds must be >= 0")
         self.config = config or ObservabilityConfig()
+        # Buffered traces are sent later than they are captured: bind the client
+        # to the project it was created under and refuse to send under another.
+        self._bound_project_id = self.config.project_id
         self._sender_override = sender
         self._request_sender_override = request_sender
         self._trace_states: dict[str, _TraceState] = {}
@@ -3779,6 +3782,15 @@ class ObservabilityClient:
             return _BATCH_SUPPRESSED
         return self._post_batch_sync(traces)
 
+    def _bound_project_api_path(self) -> str:
+        """Project-scoped root; refuses when the configured project changed."""
+        if self.config.project_id != self._bound_project_id:
+            raise ValueError(
+                "The observability project changed after this client was created; "
+                "create a new client for the other project (nothing was sent)"
+            )
+        return self.config.project_api_path
+
     def _optimization_only_policy(self) -> oo_egress.Policy:
         """Policy inputs for this client's credential (no explicit setting of its own)."""
         if not oo_egress.scope_required(None):
@@ -3822,7 +3834,9 @@ class ObservabilityClient:
             return _BATCH_SUPPRESSED
         # ONE snapshot of destination + headers: validated and sent as-is, never
         # re-read from config after the (possibly slow) gate.
-        ingest_url = self.config.ingest_url
+        ingest_url = (
+            f"{self.config.backend_origin}{self._bound_project_api_path()}/ingest"
+        )
         snapshot_headers = dict(self.config.build_headers())
         allowed = oo_egress._trace_egress_decision(
             self.config.api_key,
@@ -3877,7 +3891,7 @@ class ObservabilityClient:
             ) from exc
         except error.URLError as exc:
             raise TraigentConnectionError(
-                f"Failed to connect to observability backend at {self.config.ingest_url}"
+                f"Failed to connect to observability backend at {ingest_url}"
             ) from exc
 
     def _log_ingest_warnings(self, body: str) -> None:
@@ -3922,7 +3936,7 @@ class ObservabilityClient:
             self._log_offline_mode_once()
             raise _offline_request_error()
         # No project, no request: refuse before a custom sender or the network.
-        self.config.project_api_path  # noqa: B018 - raises ValueError without a project
+        self._bound_project_api_path()  # raises: no project, or project changed
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any], self._request_sender_override(method, path, payload)
@@ -3948,7 +3962,7 @@ class ObservabilityClient:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self.config.project_api_path}{path}",
+            f"{self.config.backend_origin}{self._bound_project_api_path()}{path}",
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,
