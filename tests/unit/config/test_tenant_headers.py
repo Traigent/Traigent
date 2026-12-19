@@ -45,13 +45,13 @@ def test_client_configs_propagate_tenant_id_header(monkeypatch) -> None:
     assert admin_headers[TENANT_HEADER_NAME] == "tenant_env"
     assert ObservabilityConfig(
         backend_origin="https://backend.example"
-    ).api_path.endswith("/projects/project_env/observability")
+    ).scoped_api_path.endswith("/projects/project_env/observability")
     assert PromptManagementConfig(
         backend_origin="https://backend.example"
     ).api_path.endswith("/projects/project_env/prompts")
-    assert EvaluationConfig(backend_origin="https://backend.example").api_path.endswith(
-        "/projects/project_env"
-    )
+    assert EvaluationConfig(
+        backend_origin="https://backend.example"
+    ).scoped_api_path.endswith("/projects/project_env")
     assert CoreMetricsConfig(
         backend_origin="https://backend.example"
     ).api_path.endswith("/projects/project_env")

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import time
 from collections.abc import Iterator
 from typing import Any, Literal, cast, overload
@@ -11,6 +10,7 @@ from urllib import error, request
 from urllib.parse import quote, urlencode
 
 from traigent.cloud.url_security import open_no_redirect
+from traigent.config.project import require_project_id
 from traigent.evaluation.config import EvaluationConfig
 from traigent.evaluation.dtos import (
     AnnotationQueueDTO,
@@ -49,8 +49,6 @@ from traigent.utils.exceptions import (
 from traigent.utils.pagination import iter_pages
 from traigent.utils.url_segments import quote_path_segment
 from traigent.utils.wire_text import filter_wire_metadata
-
-_PROJECT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 
 class EvaluationClient:
@@ -333,6 +331,10 @@ class EvaluationClient:
             payload["expected_output"] = expected_output
         if corrected_expected_output is not None:
             payload["corrected_expected_output"] = corrected_expected_output
+        # Project address only: no project (or a malformed one) refuses before any request.
+        require_project_id(
+            self.config.project_id, operation="evaluation example candidate"
+        )
         response = self._request_json(
             "POST",
             "/observability/traces/"
@@ -789,13 +791,9 @@ class EvaluationClient:
         never from ``config.api_path``. A missing or non-identifier project id
         raises ``ValueError`` before any request is built.
         """
-        project_id = self.config.project_id
-        if not isinstance(project_id, str) or not _PROJECT_ID_RE.fullmatch(project_id):
-            raise ValueError(
-                "Annotation queues need a project id of 1 to 128 letters, digits, "
-                "'_' or '-', starting with a letter or digit: set "
-                "EvaluationConfig.project_id or the project environment variable."
-            )
+        project_id = require_project_id(
+            self.config.project_id, operation="annotation queues"
+        )
         return f"/api/v1beta/projects/{quote(project_id, safe='')}{path}"
 
     def _request_queue_json(
@@ -818,7 +816,8 @@ class EvaluationClient:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        full_path = f"{self.config.measures_api_path}{path}"
+        require_project_id(self.config.project_id, operation="measures")
+        full_path = f"{self.config.scoped_measures_api_path}{path}"
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any],
@@ -832,7 +831,7 @@ class EvaluationClient:
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        full_path = f"{self.config.api_path}{path}"
+        full_path = f"{self.config.scoped_api_path}{path}"
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any],

@@ -2,22 +2,52 @@
 
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Callable
 from urllib.parse import quote
 
-from traigent.config.tenant import read_optional_env
-
 PROJECT_ENV_VAR = "TRAIGENT_PROJECT_ID"
+PROJECT_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def validate_project_id(project_id: object, *, operation: str) -> str:
+    """The ONE project-id rule: return the id unchanged or raise ``ValueError``.
+
+    An id is valid only if it fullmatches ``PROJECT_ID_PATTERN``. A padded id is
+    refused, never trimmed. Nothing is sent before this check passes.
+    """
+    if not isinstance(project_id, str) or not project_id:
+        raise ValueError(  # no-echo-ok: operation is a caller-code literal; the id is never echoed
+            f"{operation} needs a project: set TRAIGENT_PROJECT_ID or pass project_id"
+        )
+    if project_id != project_id.strip():
+        raise ValueError("project_id must not have surrounding whitespace")
+    if PROJECT_ID_PATTERN.fullmatch(project_id) is None:
+        raise ValueError(  # no-echo-ok: operation is a caller-code literal; the id is never echoed
+            f"{operation} needs a project id of 1 to 128 letters, digits, '_' or '-', "
+            "starting with a letter or digit: set TRAIGENT_PROJECT_ID or pass project_id"
+        )
+    return project_id
+
+
+def require_project_id(project_id: object, *, operation: str) -> str:
+    """Return a well-formed project id, or raise ``ValueError`` before any request.
+
+    Operations that exist only at the project address use this so that a missing
+    or malformed project never falls back to an unscoped address.
+    """
+    return validate_project_id(project_id, operation=operation)
 
 
 def scope_api_path(api_path: str, project_id: str | None) -> str:
     """Rewrite canonical API roots to project-prefixed v1beta paths."""
     normalized = "/" + api_path.strip("/")
-    normalized_project_id = project_id.strip() if project_id else ""
-    if not normalized_project_id:
+    if not project_id:
         return normalized
+    validate_project_id(project_id, operation="project path")
 
-    project_segment = quote(normalized_project_id, safe="")
+    project_segment = quote(project_id, safe="")
     if normalized.startswith("/api/v1beta/projects/"):
         return normalized
     if normalized == "/api/v1beta":
@@ -40,8 +70,14 @@ def scope_api_path(api_path: str, project_id: str | None) -> str:
 
 
 def read_optional_project_env() -> str | None:
-    """Return the active project env value or ``None`` when blank."""
-    return read_optional_env(PROJECT_ENV_VAR)
+    """Return the project env value untrimmed, or ``None`` when unset or blank.
+
+    A padded value is returned as set so that validation refuses it.
+    """
+    value = os.getenv(PROJECT_ENV_VAR)
+    if value is None or not value.strip():
+        return None
+    return value
 
 
 PROJECT_HEADER = "X-Project-Id"
