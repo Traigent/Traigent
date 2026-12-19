@@ -568,3 +568,48 @@ async def test_refusal_latched_between_the_mode_checks_still_wins(
         oo.suppress_configuration_run_write({"measures": {"a": 1}}, explicit=policy)
         is True
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "gated_field"),
+    [(_backfill_entry, "measures"), (_weighted_entry, "summary_stats")],
+)
+async def test_validation_false_for_one_key_does_not_make_another_key_full_mode(
+    entry: Any,
+    gated_field: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    _validated({"valid": True, "optimization_only": False})
+    other = {"X-API-Key": "tk_other"}
+    assert oo.credential_scope(API, other) != oo.credential_scope(API, _KEY_HEADERS)
+    with caplog.at_level("WARNING", logger=oo.__name__):
+        wire, _ = await _run_on_the_wire(entry, None, other)
+    assert [set(body) for _, _, body in wire] == [{"status"}]
+    assert len(_skipped_warnings(caplog)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "gated_field"),
+    [(_backfill_entry, "measures"), (_weighted_entry, "summary_stats")],
+)
+async def test_validation_false_on_another_origin_leaves_the_key_unknown_here(
+    entry: Any,
+    gated_field: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    elsewhere = "https://elsewhere.example.test/api/v1"
+    scope_elsewhere = oo.credential_scope(elsewhere, _KEY_HEADERS)
+    assert scope_elsewhere != oo.credential_scope(API, _KEY_HEADERS)
+    oo.note_key_validation({"valid": True, "optimization_only": False}, scope_elsewhere)
+    with caplog.at_level("WARNING", logger=oo.__name__):
+        wire, _ = await _run_on_the_wire(entry, None, _KEY_HEADERS)
+    assert [set(body) for _, _, body in wire] == [{"status"}]
+    assert len(_skipped_warnings(caplog)) == 1
