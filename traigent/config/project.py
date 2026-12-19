@@ -59,21 +59,39 @@ def read_optional_project_env() -> str | None:
 PROJECT_HEADER = "X-Project-Id"
 
 
+def _configuration_run_project(explicit_project_id: object) -> str:
+    """Resolve the project of a configuration-run write; never repairs an explicit id.
+
+    An explicit string id is used exactly as given or rejected: an empty id or one
+    with leading or trailing whitespace raises ``ValueError``, because the id is
+    placed in a URL path. Only an absent id falls back to ``TRAIGENT_PROJECT_ID``.
+    """
+    if isinstance(explicit_project_id, str):
+        if (
+            not explicit_project_id
+            or explicit_project_id != explicit_project_id.strip()
+        ):
+            raise ValueError(
+                "The project id must be non-empty and have no leading or "
+                "trailing whitespace"
+            )
+        return explicit_project_id
+    project = read_optional_project_env() or ""
+    if not project:
+        raise ValueError(
+            "A project id is required to update a configuration run: set the "
+            "client's project_id or the TRAIGENT_PROJECT_ID environment variable"
+        )
+    return project
+
+
 def require_configuration_run_project(explicit_project_id: object) -> str:
     """The project a configuration-run write targets; raises ``ValueError`` with none.
 
     Call it BEFORE building auth headers so a missing project triggers no
     credential-validation request.
     """
-    explicit = (
-        explicit_project_id.strip() if isinstance(explicit_project_id, str) else ""
-    )
-    project = explicit or read_optional_project_env() or ""
-    if not project:
-        raise ValueError(
-            "A project id is required to update a configuration run: set the "
-            "client's project_id or the TRAIGENT_PROJECT_ID environment variable"
-        )
+    project = _configuration_run_project(explicit_project_id)
     return project
 
 
@@ -92,15 +110,7 @@ def configuration_run_target(
     """
     from traigent.utils.url_segments import quote_path_segment
 
-    explicit = (
-        explicit_project_id.strip() if isinstance(explicit_project_id, str) else ""
-    )
-    project = explicit or read_optional_project_env() or ""
-    if not project:
-        raise ValueError(
-            "A project id is required to update a configuration run: set the "
-            "client's project_id or the TRAIGENT_PROJECT_ID environment variable"
-        )
+    project = _configuration_run_project(explicit_project_id)
     url = (
         f"{api_base.rstrip('/')}/projects/{quote_path_segment(project, field='project_id')}"
         f"/configuration-runs/{quote_path_segment(config_run_id, field='config_run_id')}"

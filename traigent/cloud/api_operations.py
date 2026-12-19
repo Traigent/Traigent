@@ -1472,7 +1472,7 @@ class ApiOperations:
                     "Configuration run status not sent: set the client's "
                     "project_id or TRAIGENT_PROJECT_ID (no request was made)"
                 )
-                return False
+                raise
 
             # Prepare headers with API key
             headers = await self.client.auth_manager.augment_headers(
