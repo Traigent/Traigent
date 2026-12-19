@@ -462,6 +462,8 @@ def _allow_backend_egress_in_test(
     monkeypatch.setenv("TRAIGENT_API_KEY", FAKE_TRAIGENT_API_KEY)
     monkeypatch.setenv("TRAIGENT_BACKEND_URL", "https://backend.example.test")
     monkeypatch.setenv("TRAIGENT_RESULTS_FOLDER", str(local_storage_path))
+    # Configuration-run writes need a project; without one the submission fails.
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj-canary")
     monkeypatch.delenv("TRAIGENT_OFFLINE", raising=False)
     monkeypatch.delenv("TRAIGENT_OFFLINE_MODE", raising=False)
 

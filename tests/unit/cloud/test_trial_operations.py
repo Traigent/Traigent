@@ -1407,6 +1407,67 @@ def _mk_submission_client(*, armed_sessions: set[str] | None = None):
     return mock_client
 
 
+class TestMissingProjectOnConfigRunStatus:
+    @pytest.mark.asyncio
+    async def test_missing_project_fails_the_submission_and_sends_no_config_run_request(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from traigent.cloud.api_operations import ApiOperations
+
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        api_client = Mock()
+        api_client.project_id = None
+        api_client.auth_manager = AsyncMock()
+        api_client.auth_manager.augment_headers = AsyncMock(return_value={})
+        api_ops = ApiOperations(api_client)
+
+        mock_client = _mk_submission_client()
+        mock_client._update_config_run_status = api_ops.update_config_run_status
+        ops = TrialOperations(mock_client)
+        mock_response = Mock()
+        mock_response.status = 201
+        mock_response.json = AsyncMock(return_value={"continue_optimization": True})
+        mock_session_ctx, mock_session = _aiohttp_post_returning(mock_response)
+
+        with (
+            patch(
+                "traigent.cloud.trial_operations.is_backend_offline",
+                return_value=False,
+            ),
+            patch("traigent.cloud.trial_operations.AIOHTTP_AVAILABLE", True),
+            patch("traigent.cloud.api_operations.AIOHTTP_AVAILABLE", True),
+            patch(
+                "traigent.cloud.api_operations.is_backend_offline",
+                return_value=False,
+            ),
+            patch(
+                "traigent.cloud.trial_operations.validate_configuration_run_submission",
+            ),
+            patch("traigent.cloud.trial_operations.aiohttp") as mock_aiohttp,
+            patch("traigent.cloud.api_operations.aiohttp") as api_aiohttp,
+            caplog.at_level("ERROR", logger="traigent.cloud.trial_operations"),
+        ):
+            ops.client._ensure_session = AsyncMock(
+                return_value=mock_session_ctx.__aenter__.return_value
+            )
+            mock_aiohttp.ClientTimeout = Mock()
+            result = await ops.submit_trial_result_via_session(
+                session_id="session_123",
+                trial_id="trial_001",
+                config={"temperature": 0.2},
+                metrics={"accuracy": 0.95},
+                status="completed",
+            )
+
+        assert result is False
+        api_client.auth_manager.augment_headers.assert_not_called()
+        api_aiohttp.ClientSession.assert_not_called()
+        assert any(
+            r.levelname == "ERROR" and r.exc_info and r.exc_info[0] is ValueError
+            for r in caplog.records
+        )
+
+
 class TestBudgetedSessionResultCostGuarantee:
     @pytest.mark.asyncio
     async def test_budgeted_completed_submission_flags_unmeasured_cost(self) -> None:

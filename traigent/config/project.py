@@ -60,22 +60,18 @@ PROJECT_HEADER = "X-Project-Id"
 
 
 def _configuration_run_project(explicit_project_id: object) -> str:
-    """Resolve the project of a configuration-run write; never repairs an explicit id.
+    """Resolve the project of a configuration-run write.
 
-    An explicit string id is used exactly as given or rejected: an empty id or one
-    with leading or trailing whitespace raises ``ValueError``, because the id is
-    placed in a URL path. Only an absent id falls back to ``TRAIGENT_PROJECT_ID``.
+    An explicit string id is trimmed exactly as :func:`apply_project_header` trims
+    it, so one id behaves the same on every SDK path. An empty or whitespace-only
+    explicit id raises ``ValueError`` and never falls back to the environment.
+    Only an absent id falls back to ``TRAIGENT_PROJECT_ID``.
     """
     if isinstance(explicit_project_id, str):
-        if (
-            not explicit_project_id
-            or explicit_project_id != explicit_project_id.strip()
-        ):
-            raise ValueError(
-                "The project id must be non-empty and have no leading or "
-                "trailing whitespace"
-            )
-        return explicit_project_id
+        trimmed = explicit_project_id.strip()
+        if not trimmed:
+            raise ValueError("The project id must be non-empty")
+        return trimmed
     project = read_optional_project_env() or ""
     if not project:
         raise ValueError(

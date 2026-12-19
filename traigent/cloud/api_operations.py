@@ -1453,6 +1453,9 @@ class ApiOperations:
         if not AIOHTTP_AVAILABLE:
             return False
 
+        # Project before credentials: no project means no auth request either.
+        require_configuration_run_project(getattr(self.client, "project_id", None))
+
         try:
             # Normalize to the configuration-run wire vocab (preserves PRUNED).
             backend_status = self.map_to_backend_status(status, endpoint="config_run")
@@ -1462,18 +1465,6 @@ class ApiOperations:
                 self.client.backend_config.api_base_url
                 or BackendConfig.get_backend_api_url()
             )
-            # Project before credentials: no project means no auth request either.
-            try:
-                require_configuration_run_project(
-                    getattr(self.client, "project_id", None)
-                )
-            except ValueError:
-                logger.warning(
-                    "Configuration run status not sent: set the client's "
-                    "project_id or TRAIGENT_PROJECT_ID (no request was made)"
-                )
-                raise
-
             # Prepare headers with API key
             headers = await self.client.auth_manager.augment_headers(
                 {"Content-Type": _JSON_CONTENT_TYPE}

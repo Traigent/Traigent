@@ -146,14 +146,52 @@ async def test_failed_status_keeps_error_message_in_the_status_field_set() -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("name", "call", "fields"), _WRITES)
+@pytest.mark.parametrize("env", [None, "from-env"])
 async def test_missing_project_sends_nothing(
+    name: str,
+    call: Any,
+    fields: set[str],
+    env: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A blank explicit id never falls back to the environment's project.
+    blanks: tuple[str | None, ...] = ("", "   ", "\t")
+    if env is None:
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        blanks = (None, *blanks)
+    else:
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", env)
+    clients: list[Mock] = []
+    real_client = _client
+
+    def capturing(*args: Any, **kwargs: Any) -> Mock:
+        client = real_client(*args, **kwargs)
+        clients.append(client)
+        return client
+
+    monkeypatch.setitem(globals(), "_client", capturing)
+    for blank in blanks:
+        clients.clear()
+        session, outcome, error = await _run(call, project_id=blank)
+        assert _sent(session) == [], name
+        # Status and measures raise to the caller; the weighted-scores write
+        # reports the refusal as False. Neither sends or authenticates.
+        assert isinstance(error, ValueError) or outcome is False, name
+        (client,) = clients
+        client.auth_manager.augment_headers.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "call", "fields"), _WRITES)
+async def test_padded_project_is_trimmed_in_path_and_header(
     name: str, call: Any, fields: set[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
-    for blank in (None, "", "   "):
-        session, outcome, _ = await _run(call, project_id=blank)
-        assert _sent(session) == [], name
-        assert outcome in (None, False)
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "from-env")
+    session, outcome, error = await _run(call, project_id=" p1 ")
+    assert error is None and outcome is True, name
+    ((verb, url, _, headers),) = _sent(session)
+    assert url == RUN_URL
+    assert headers["X-Project-Id"] == "p1"
 
 
 @pytest.mark.asyncio
@@ -236,21 +274,6 @@ def test_allow_list_refuses_the_old_root_path_and_other_verbs(
         oo.enforce_outgoing(
             method, url, {}, json.dumps({"status": "COMPLETED"}).encode(), explicit=True
         )
-
-
-@pytest.mark.asyncio
-async def test_missing_project_status_refusal_is_a_warning(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
-    with caplog.at_level("WARNING", logger="traigent.cloud.api_operations"):
-        session, outcome, _ = await _run(_WRITES[0][1], project_id=None)
-    assert _sent(session) == []
-    assert outcome is False
-    assert any(
-        r.levelname == "WARNING" and "project_id" in r.getMessage()
-        for r in caplog.records
-    )
 
 
 # ------------------------------------------- optimization-only: no measures on the wire

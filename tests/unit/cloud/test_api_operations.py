@@ -2603,6 +2603,7 @@ class TestStrictModeMissingEndpointFailsClosed:
         mock_client = Mock()
         # Explicit full mode: UNKNOWN mode skips measures writes before the endpoint check.
         mock_client.optimization_only = False
+        mock_client.project_id = "p1"
         mock_client.auth_manager = Mock()
         mock_client.auth_manager.augment_headers = AsyncMock(
             return_value={"Content-Type": _JSON_CONTENT_TYPE}
