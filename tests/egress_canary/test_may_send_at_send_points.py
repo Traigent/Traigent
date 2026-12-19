@@ -848,6 +848,7 @@ async def test_trial_operation_handoffs(monkeypatch, flag, operation):
     client = SimpleNamespace(
         no_egress=False,
         project_id="proj-canary",
+        optimization_only=False,
         backend_config=SimpleNamespace(api_base_url=ORIGIN),
         auth_manager=SimpleNamespace(augment_headers=auth_headers),
         _map_to_backend_status=lambda *args, **kwargs: "RUNNING",
@@ -1472,6 +1473,7 @@ async def test_api_operation_handoffs(monkeypatch, flag, operation):
     client = SimpleNamespace(
         no_egress=False,
         project_id="proj-canary",
+        optimization_only=False,
         backend_config=SimpleNamespace(api_base_url=ORIGIN),
         auth_manager=SimpleNamespace(augment_headers=AsyncMock(return_value=HEADERS)),
     )

@@ -68,6 +68,7 @@ def _buffered_client(monkeypatch):
         backend_origin="https://backend.example",
         project_id="project_a",
         batch_size=100,
+        api_key="synthetic-test-credential",  # pragma: allowlist secret
         max_buffer_age=60.0,
     )
     client = ObservabilityClient(cfg)

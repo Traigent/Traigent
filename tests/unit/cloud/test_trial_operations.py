@@ -953,6 +953,8 @@ class TestWeightedScoreUpdates:
         mock_client.backend_config.api_base_url = "https://api.example.com"
         mock_client.auth_manager = AsyncMock()
         mock_client.auth_manager.augment_headers = AsyncMock(return_value={})
+        # Explicit full mode: UNKNOWN sends status only.
+        mock_client.optimization_only = False
 
         ops = TrialOperations(mock_client)
 

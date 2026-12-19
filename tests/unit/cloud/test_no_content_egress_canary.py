@@ -479,6 +479,7 @@ def _backend_client_for_guard_test(*, no_egress: bool = False) -> Any:
         ),
         no_egress=no_egress,
         project_id="proj-canary",
+        optimization_only=False,
     )
 
 

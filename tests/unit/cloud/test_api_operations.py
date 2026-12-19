@@ -1755,6 +1755,8 @@ class TestUpdateConfigRunMeasuresSuccess:
     def setup_method(self):
         """Set up test fixtures."""
         mock_client = Mock()
+        # Explicit full mode: UNKNOWN mode sends status writes only.
+        mock_client.optimization_only = False
         mock_client.auth_manager = Mock()
         mock_client.auth_manager.augment_headers = AsyncMock(
             return_value={"Content-Type": _JSON_CONTENT_TYPE}

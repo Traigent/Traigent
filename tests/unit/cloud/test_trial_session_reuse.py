@@ -50,6 +50,7 @@ class _LocalTrialClient(BackendIntegratedClient):
         )
         self.no_egress = False
         self.project_id = "p1"
+        self.optimization_only = False  # explicit full mode
         self._url_invalid = False
         self.timeout = 30
         self.auth_manager = _LocalHeaders()
