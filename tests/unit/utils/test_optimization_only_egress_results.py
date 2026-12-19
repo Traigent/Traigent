@@ -77,6 +77,7 @@ def _post_mocks() -> tuple[Mock, Mock]:
     session = AsyncMock()
     session.post = Mock(return_value=post_ctx)
     session.put = Mock(return_value=post_ctx)
+    session.patch = Mock(return_value=post_ctx)
     session_ctx = AsyncMock()
     session_ctx.__aenter__ = AsyncMock(return_value=session)
     session_ctx.__aexit__ = AsyncMock(return_value=False)
@@ -86,6 +87,7 @@ def _post_mocks() -> tuple[Mock, Mock]:
 def _trial_ops() -> TrialOperations:
     client = Mock()
     client.optimization_only = True
+    client.project_id = "p1"
     client.backend_config = Mock()
     client.backend_config.backend_base_url = "https://api.example.test"
     client.backend_config.api_base_url = API
@@ -115,7 +117,7 @@ async def _drive(call: Any) -> list[Any]:
     assert outcome is not False, "the real producer's send was refused"
     return [
         c.kwargs["json"]
-        for method in (session.post, session.put)
+        for method in (session.post, session.put, session.patch)
         for c in method.call_args_list
     ]
 
@@ -574,7 +576,7 @@ def test_parent_run_experiment_data_keys_never_pass_nested_content(
 # ------------------------------------------------------------ configuration-run phase
 
 _CONFIG_RUN_KEYS = sorted(oo.CONFIG_RUN_FIELDS)
-_CONFIG_RUN_URL = f"{API}/configuration-runs/c1/status"
+_CONFIG_RUN_URL = f"{API}/projects/p1/configuration-runs/c1"
 
 
 def _config_run_refused_or_clean(body: Any) -> None:
@@ -583,7 +585,7 @@ def _config_run_refused_or_clean(body: Any) -> None:
             oo.PHASE_CONFIGURATION_RUN, body, explicit=True, declared=()
         )
         raw = json.dumps(projected).encode()
-        oo.enforce_outgoing("PUT", _CONFIG_RUN_URL, {}, raw, explicit=True)
+        oo.enforce_outgoing("PATCH", _CONFIG_RUN_URL, {}, raw, explicit=True)
     except (oo.MetadataContractViolation, oo.OptimizationOnlyRefusal):
         return
     assert SECRET not in raw.decode()
@@ -636,6 +638,7 @@ async def _drive_api(call: Any) -> list[tuple[str, Any]]:
     session_cm.__aexit__ = AsyncMock(return_value=False)
     client = Mock()
     client.optimization_only = True
+    client.project_id = "p1"
     client.backend_config = Mock()
     client.backend_config.api_base_url = API
     client.auth_manager = AsyncMock()
@@ -650,10 +653,14 @@ async def _drive_api(call: Any) -> list[tuple[str, Any]]:
         outcome = await call(ops)
     assert outcome is not False, "the real producer's send was refused"
     sent = []
-    for method in (session.put, session.post):
+    for method in (session.put, session.patch, session.post):
         sent += [(c.args[0], c.kwargs["json"]) for c in method.call_args_list]
     assert sent, "producer sent nothing"
     return sent
+
+
+def _judge_patch(url: str, body: Any) -> None:
+    oo.enforce_outgoing("PATCH", url, {}, json.dumps(body).encode(), explicit=True)
 
 
 def _judge_put(url: str, body: Any) -> None:
@@ -672,9 +679,9 @@ async def test_real_config_run_status_body_is_accepted(
         lambda ops: ops.update_config_run_status("c1", status, error)
     )
     url, body = sent[0]
-    assert url.endswith("/configuration-runs/c1/status")
+    assert url == f"{API}/projects/p1/configuration-runs/c1"
     assert "Alice" not in json.dumps(body)
-    _judge_put(url, body)
+    _judge_patch(url, body)
 
 
 @pytest.mark.asyncio
@@ -685,9 +692,9 @@ async def test_real_config_run_measures_body_is_accepted() -> None:
         )
     )
     url, body = sent[0]
-    assert url.endswith("/configuration-runs/c1/measures")
+    assert url == f"{API}/projects/p1/configuration-runs/c1"
     assert set(body) == {"measures"}
-    _judge_put(url, body)
+    _judge_patch(url, body)
 
 
 @pytest.mark.asyncio
@@ -709,7 +716,7 @@ async def test_real_weighted_score_summary_stats_body_is_accepted() -> None:
     )
     body = bodies[0]
     assert set(body) == {"summary_stats"}
-    _judge_put(f"{API}/configuration-runs/trial_1/summary-stats", body)
+    _judge_patch(f"{API}/projects/p1/configuration-runs/trial_1", body)
 
 
 @pytest.mark.asyncio

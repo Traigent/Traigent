@@ -59,6 +59,40 @@ def read_optional_project_env() -> str | None:
 PROJECT_HEADER = "X-Project-Id"
 
 
+def configuration_run_target(
+    api_base: str,
+    explicit_project_id: object,
+    config_run_id: object,
+    headers: dict[str, str],
+) -> str:
+    """Project address of one configuration run; binds ``X-Project-Id`` to the same project.
+
+    The project is the client's own (``explicit_project_id``) or ``TRAIGENT_PROJECT_ID``.
+    With neither this raises ``ValueError`` before any request is built, and the
+    caller's ``headers`` are left untouched. On success ``headers`` carries
+    exactly one ``X-Project-Id`` equal to the project in the returned URL.
+    """
+    from traigent.utils.url_segments import quote_path_segment
+
+    explicit = (
+        explicit_project_id.strip() if isinstance(explicit_project_id, str) else ""
+    )
+    project = explicit or read_optional_project_env() or ""
+    if not project:
+        raise ValueError(
+            "A project id is required to update a configuration run: set the "
+            "client's project_id or the TRAIGENT_PROJECT_ID environment variable"
+        )
+    url = (
+        f"{api_base.rstrip('/')}/projects/{quote_path_segment(project, field='project_id')}"
+        f"/configuration-runs/{quote_path_segment(config_run_id, field='config_run_id')}"
+    )
+    for name in [n for n in headers if n.lower() == PROJECT_HEADER.lower()]:
+        del headers[name]
+    headers[PROJECT_HEADER] = project
+    return url
+
+
 def apply_project_header(
     headers: dict[str, str], project_id: str | None = None
 ) -> None:

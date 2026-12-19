@@ -51,6 +51,7 @@ from traigent.config.backend_config import (
     EndpointNotConfiguredError,
     endpoint_missing_message,
 )
+from traigent.config.project import configuration_run_target
 from traigent.config.types import _warn_deprecated_once
 from traigent.core.session_types import (
     PROJECT_CONTEXT_REQUIRED_MESSAGE,
@@ -1472,7 +1473,19 @@ class ApiOperations:
                     self.client.backend_config.api_base_url
                     or BackendConfig.get_backend_api_url()
                 )
-                url = f"{api_base}/configuration-runs/{config_run_id}/status"
+                try:
+                    url = configuration_run_target(
+                        api_base,
+                        getattr(self.client, "project_id", None),
+                        config_run_id,
+                        headers,
+                    )
+                except ValueError:
+                    logger.warning(
+                        "Configuration run status not sent: set the client's "
+                        "project_id or TRAIGENT_PROJECT_ID (no request was made)"
+                    )
+                    return False
                 status_data: dict[str, Any] = {"status": backend_status}
                 sanitized_error_message = self.sanitize_error_message(error_message)
                 if sanitized_error_message:
@@ -1485,7 +1498,7 @@ class ApiOperations:
 
                 if is_backend_offline():
                     raise CloudEgressBlockedError("update configuration run status")
-                async with session.put(
+                async with session.patch(
                     url,
                     json=status_data,
                     headers=headers,
@@ -1722,7 +1735,12 @@ class ApiOperations:
                 self.client.backend_config.api_base_url
                 or BackendConfig.get_backend_api_url()
             )
-            url = f"{api_base}/configuration-runs/{config_run_id}/measures"
+            url = configuration_run_target(
+                api_base,
+                getattr(self.client, "project_id", None),
+                config_run_id,
+                headers,
+            )
             measures_data = oo_egress.project_for_send(
                 oo_egress.PHASE_CONFIGURATION_RUN,
                 measures_data,
@@ -1731,7 +1749,7 @@ class ApiOperations:
 
             if is_backend_offline():
                 raise CloudEgressBlockedError("update configuration run measures")
-            async with session.put(
+            async with session.patch(
                 url,
                 json=measures_data,
                 headers=headers,

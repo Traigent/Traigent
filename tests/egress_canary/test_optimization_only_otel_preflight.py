@@ -191,7 +191,11 @@ def test_legacy_observability_client_sends_nothing() -> None:
     with capture_egress() as cap:
         cap.backend.validate_response = dict(RESTRICTED)
         client = ObservabilityClient(
-            ObservabilityConfig(backend_origin=BACKEND_URL, api_key=FAKE_API_KEY)
+            ObservabilityConfig(
+                backend_origin=BACKEND_URL,
+                api_key=FAKE_API_KEY,
+                project_id="proj-canary",
+            )
         )
         assert client._post_batch_sync([{"trace_id": "t"}]) is None
     _assert_no_trace_egress(cap)
@@ -507,7 +511,9 @@ def _legacy_client(**cfg: Any) -> Any:
     from traigent.observability.client import ObservabilityClient
     from traigent.observability.config import ObservabilityConfig
 
-    return ObservabilityClient(ObservabilityConfig(backend_origin=BACKEND_URL, **cfg))
+    return ObservabilityClient(
+        ObservabilityConfig(backend_origin=BACKEND_URL, project_id="proj-canary", **cfg)
+    )
 
 
 def test_api_key_in_extra_headers_is_validated_and_exports() -> None:

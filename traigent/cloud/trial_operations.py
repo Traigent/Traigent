@@ -30,6 +30,7 @@ from traigent.cloud.session_budgets import (
 )
 from traigent.cloud.validators import validate_configuration_run_submission
 from traigent.config.backend_config import BackendConfig
+from traigent.config.project import configuration_run_target
 from traigent.core.session_types import (
     PROJECT_CONTEXT_REQUIRED_MESSAGE,
     SessionCreationFailureDetail,
@@ -1735,7 +1736,12 @@ class TrialOperations:
                     self.client.backend_config.api_base_url
                     or BackendConfig.get_backend_api_url()
                 )
-                url = f"{api_base}/configuration-runs/{trial_id}/summary-stats"
+                url = configuration_run_target(
+                    api_base,
+                    getattr(self.client, "project_id", None),
+                    trial_id,
+                    headers,
+                )
 
                 # Prepare request data
                 request_data = oo_egress.project_for_send(
@@ -1747,7 +1753,7 @@ class TrialOperations:
                 try:
                     if is_backend_offline():
                         return None
-                    async with session.put(
+                    async with session.patch(
                         url,
                         json=request_data,
                         headers=headers,

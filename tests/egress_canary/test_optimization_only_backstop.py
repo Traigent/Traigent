@@ -198,14 +198,14 @@ ROUTE_CASES: list[tuple[str, str, Any, Any]] = [
         oo.PHASE_INTERMEDIATE_REPORT,
     ),
     (
-        "PUT",
-        "/configuration-runs/c1/status",
+        "PATCH",
+        "/projects/p1/configuration-runs/c1",
         {"status": "failed", "error_message": "Alice has diabetes"},
         oo.PHASE_CONFIGURATION_RUN,
     ),
     (
-        "PUT",
-        "/configuration-runs/c1/measures",
+        "PATCH",
+        "/projects/p1/configuration-runs/c1",
         {"measures": [{"accuracy": 1.0, "patient_diabetes": 2}]},
         oo.PHASE_CONFIGURATION_RUN,
     ),
