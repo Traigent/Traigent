@@ -663,6 +663,42 @@ def _judge_put(url: str, body: Any) -> None:
     oo.enforce_outgoing("PUT", url, {}, json.dumps(body).encode(), explicit=True)
 
 
+_ROUTE_BODY = {"status": "running"}
+_ROUTE_HOST = "https://api.example.test"
+
+
+def test_config_run_route_allows_the_project_scoped_tails() -> None:
+    for tail in ("status", "measurement", "summary-stats"):
+        _judge_put(f"{API}/projects/p/configuration-runs/c1/{tail}", _ROUTE_BODY)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # old unscoped paths, with and without the /api/v1 prefix
+        "/api/v1/configuration-runs/c1/status",
+        "/api/v1/configuration-runs/c1/measures",
+        "/api/v1/configuration-runs/c1/summary-stats",
+        "/configuration-runs/c1/status",
+        "/configuration-runs/c1/measures",
+        "/configuration-runs/c1/summary-stats",
+        # old tail under the project path
+        "/api/v1/projects/p/configuration-runs/c1/measures",
+        # neighbouring project-scoped paths
+        "/api/v1/projects/p/configuration-runs/c1",
+        "/api/v1/projects/p/configuration-runs/c1/delete",
+        "/api/v1/projects/p/configuration-runs/c1/measurement/extra",
+        "/api/v1/projects/p/configuration-runs/c1/status/extra",
+        "/api/v1/projects/p/x/configuration-runs/c1/status",
+        "/api/v1/projects//configuration-runs/c1/status",
+        "/api/v1/projects/p/experiment-runs/c1/summary-stats",
+    ],
+)
+def test_config_run_route_refuses_other_paths(path: str) -> None:
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        _judge_put(f"{_ROUTE_HOST}{path}", _ROUTE_BODY)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "error"),

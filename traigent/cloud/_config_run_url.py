@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote
 
-from traigent.config.project import read_optional_project_env
+from traigent.config.project import PROJECT_HEADER, apply_project_header
 
 
 def build_config_run_url(
@@ -17,11 +17,9 @@ def build_config_run_url(
     environment variable). Without one there is no URL (``None``), so the write
     fails closed instead of falling back to an unscoped path.
     """
-    configured = getattr(client, "project_id", None)
-    project = (
-        configured if isinstance(configured, str) else read_optional_project_env()
-    ) or ""
-    project = project.strip()
+    headers: dict[str, str] = {}
+    apply_project_header(headers, getattr(client, "project_id", None))
+    project = headers.get(PROJECT_HEADER, "").strip()
     if not project or not str(config_run_ref).strip():
         return None
     return (

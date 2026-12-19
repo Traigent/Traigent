@@ -1032,6 +1032,19 @@ class TestWeightedScoreUpdates:
         assert result is False
         session.put.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_blank_project_id_falls_back_to_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An empty client project id resolves like the header resolver does."""
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", "env_proj")
+        ops, session = self._ops_with_session("")
+        assert await ops.update_trial_weighted_scores("trial_1", 0.5) is True
+        assert session.put.call_args.args[0] == (
+            "https://api.example.com/projects/env_proj"
+            "/configuration-runs/trial_1/summary-stats"
+        )
+
     @staticmethod
     def _ops_with_session(project_id: str | None) -> tuple[Any, Mock]:
         mock_client = Mock()
