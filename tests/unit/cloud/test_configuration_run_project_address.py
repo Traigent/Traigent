@@ -564,6 +564,7 @@ async def test_refusal_latched_between_the_mode_checks_still_wins(
     monkeypatch.setattr(oo, "is_active", latch_after_first_check)
     policy = oo.Policy(None, scope)
     assert oo.full_mode_known(policy) is False
-    assert oo.suppress_configuration_run_write(
-        {"measures": {"a": 1}}, explicit=policy
-    ) is True
+    assert (
+        oo.suppress_configuration_run_write({"measures": {"a": 1}}, explicit=policy)
+        is True
+    )
