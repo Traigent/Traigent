@@ -112,6 +112,7 @@ def normalize_path(path: str) -> str:
         "intermediate-report",
         "status",
         "measures",
+        "measurement",
         "batch",
         "next",
         "turn",
@@ -130,7 +131,13 @@ def normalize_path(path: str) -> str:
     }
     out: list[str] = []
     prev = ""
-    for seg in path.split("/"):
+    for index, seg in enumerate(path.split("/")):
+        if prev == "projects" and path.split("/")[index + 1 : index + 2] == [
+            "configuration-runs"
+        ]:
+            out.append("{project}")
+            prev = seg
+            continue
         if seg and prev in _ID_PARENTS and seg not in fixed_verbs and prev != "":
             out.append("{id}")
         else:
@@ -506,7 +513,7 @@ class FakeBackend:
                         },
                     }
             if method == "PUT" and re.search(
-                r"/(status|measures)$|/experiment-runs/runs/", p
+                r"/(status|measurement)$|/experiment-runs/runs/", p
             ):
                 return 200, {"success": True}
             if method == "POST" and p.endswith("/best-configs"):

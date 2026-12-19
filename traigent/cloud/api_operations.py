@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import urlparse
 
 from traigent.cloud import content_less as content_less_session
+from traigent.cloud._config_run_url import build_config_run_url
 from traigent.cloud._detached_raise import raise_detached
 from traigent.cloud.auth import AuthenticationError
 from traigent.cloud.client import (
@@ -1453,6 +1454,17 @@ class ApiOperations:
             # Normalize to the configuration-run wire vocab (preserves PRUNED).
             backend_status = self.map_to_backend_status(status, endpoint="config_run")
 
+            # Resolve the project first: without one nothing is sent, and no
+            # auth preparation (which may call the backend) runs either.
+            api_base = (
+                self.client.backend_config.api_base_url
+                or BackendConfig.get_backend_api_url()
+            )
+            url = build_config_run_url(self.client, api_base, config_run_id, "status")
+            if url is None:
+                logger.debug("No project configured; skipping config run status update")
+                return False
+
             connector = self._build_connector()
 
             # Prepare headers with API key
@@ -1468,11 +1480,6 @@ class ApiOperations:
                 origins=self._gate_origins(),
                 optimization_only=oo_egress.explicit_of(self.client),
             ) as session:
-                api_base = (
-                    self.client.backend_config.api_base_url
-                    or BackendConfig.get_backend_api_url()
-                )
-                url = f"{api_base}/configuration-runs/{config_run_id}/status"
                 status_data: dict[str, Any] = {"status": backend_status}
                 sanitized_error_message = self.sanitize_error_message(error_message)
                 if sanitized_error_message:
@@ -1703,6 +1710,17 @@ class ApiOperations:
                 execution_time,
             )
 
+        # Resolve the project first: without one nothing is sent, and no auth
+        # preparation (which may call the backend) runs either.
+        api_base = (
+            self.client.backend_config.api_base_url
+            or BackendConfig.get_backend_api_url()
+        )
+        url = build_config_run_url(self.client, api_base, config_run_id, "measurement")
+        if url is None:
+            logger.debug("No project configured; skipping config run measures update")
+            return False
+
         connector = self._build_connector()
 
         # Prepare headers with API key
@@ -1718,11 +1736,6 @@ class ApiOperations:
             origins=self._gate_origins(),
             optimization_only=oo_egress.explicit_of(self.client),
         ) as session:
-            api_base = (
-                self.client.backend_config.api_base_url
-                or BackendConfig.get_backend_api_url()
-            )
-            url = f"{api_base}/configuration-runs/{config_run_id}/measures"
             measures_data = oo_egress.project_for_send(
                 oo_egress.PHASE_CONFIGURATION_RUN,
                 measures_data,

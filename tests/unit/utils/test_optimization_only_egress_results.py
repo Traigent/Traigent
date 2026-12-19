@@ -86,6 +86,7 @@ def _post_mocks() -> tuple[Mock, Mock]:
 def _trial_ops() -> TrialOperations:
     client = Mock()
     client.optimization_only = True
+    client.project_id = "proj_1"
     client.backend_config = Mock()
     client.backend_config.backend_base_url = "https://api.example.test"
     client.backend_config.api_base_url = API
@@ -267,6 +268,7 @@ def test_optimizer_metric_submission_bodies_are_accepted() -> None:
     client.endpoint = "https://api.example.test/api/v1/hybrid/optimizer"
     client.token = "tok"  # pragma: allowlist secret
     client.optimization_only = True
+    client.project_id = "proj_1"
     body = client._wire_submission(
         {
             "trial_id": "trial_1",
@@ -574,7 +576,7 @@ def test_parent_run_experiment_data_keys_never_pass_nested_content(
 # ------------------------------------------------------------ configuration-run phase
 
 _CONFIG_RUN_KEYS = sorted(oo.CONFIG_RUN_FIELDS)
-_CONFIG_RUN_URL = f"{API}/configuration-runs/c1/status"
+_CONFIG_RUN_URL = f"{API}/projects/proj_1/configuration-runs/c1/status"
 
 
 def _config_run_refused_or_clean(body: Any) -> None:
@@ -636,6 +638,7 @@ async def _drive_api(call: Any) -> list[tuple[str, Any]]:
     session_cm.__aexit__ = AsyncMock(return_value=False)
     client = Mock()
     client.optimization_only = True
+    client.project_id = "proj_1"
     client.backend_config = Mock()
     client.backend_config.api_base_url = API
     client.auth_manager = AsyncMock()
@@ -660,6 +663,42 @@ def _judge_put(url: str, body: Any) -> None:
     oo.enforce_outgoing("PUT", url, {}, json.dumps(body).encode(), explicit=True)
 
 
+_ROUTE_BODY = {"status": "running"}
+_ROUTE_HOST = "https://api.example.test"
+
+
+def test_config_run_route_allows_the_project_scoped_tails() -> None:
+    for tail in ("status", "measurement", "summary-stats"):
+        _judge_put(f"{API}/projects/p/configuration-runs/c1/{tail}", _ROUTE_BODY)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # old unscoped paths, with and without the /api/v1 prefix
+        "/api/v1/configuration-runs/c1/status",
+        "/api/v1/configuration-runs/c1/measures",
+        "/api/v1/configuration-runs/c1/summary-stats",
+        "/configuration-runs/c1/status",
+        "/configuration-runs/c1/measures",
+        "/configuration-runs/c1/summary-stats",
+        # old tail under the project path
+        "/api/v1/projects/p/configuration-runs/c1/measures",
+        # neighbouring project-scoped paths
+        "/api/v1/projects/p/configuration-runs/c1",
+        "/api/v1/projects/p/configuration-runs/c1/delete",
+        "/api/v1/projects/p/configuration-runs/c1/measurement/extra",
+        "/api/v1/projects/p/configuration-runs/c1/status/extra",
+        "/api/v1/projects/p/x/configuration-runs/c1/status",
+        "/api/v1/projects//configuration-runs/c1/status",
+        "/api/v1/projects/p/experiment-runs/c1/summary-stats",
+    ],
+)
+def test_config_run_route_refuses_other_paths(path: str) -> None:
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        _judge_put(f"{_ROUTE_HOST}{path}", _ROUTE_BODY)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "error"),
@@ -672,7 +711,7 @@ async def test_real_config_run_status_body_is_accepted(
         lambda ops: ops.update_config_run_status("c1", status, error)
     )
     url, body = sent[0]
-    assert url.endswith("/configuration-runs/c1/status")
+    assert url == f"{API}/projects/proj_1/configuration-runs/c1/status"
     assert "Alice" not in json.dumps(body)
     _judge_put(url, body)
 
@@ -685,7 +724,7 @@ async def test_real_config_run_measures_body_is_accepted() -> None:
         )
     )
     url, body = sent[0]
-    assert url.endswith("/configuration-runs/c1/measures")
+    assert url == f"{API}/projects/proj_1/configuration-runs/c1/measurement"
     assert set(body) == {"measures"}
     _judge_put(url, body)
 
@@ -709,7 +748,7 @@ async def test_real_weighted_score_summary_stats_body_is_accepted() -> None:
     )
     body = bodies[0]
     assert set(body) == {"summary_stats"}
-    _judge_put(f"{API}/configuration-runs/trial_1/summary-stats", body)
+    _judge_put(f"{API}/projects/proj_1/configuration-runs/trial_1/summary-stats", body)
 
 
 @pytest.mark.asyncio

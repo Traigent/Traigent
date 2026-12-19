@@ -33,7 +33,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", _SESS + r"/intermediate-report$", oo.PHASE_INTERMEDIATE_REPORT),
     (
         "PUT",
-        r"/configuration-runs/[^/]+/(status|measures|summary-stats)$",
+        r"/projects/[^/]+/configuration-runs/[^/]+/(status|measurement|summary-stats)$",
         oo.PHASE_CONFIGURATION_RUN,
     ),
     ("PUT", r"/experiment-runs/runs/[^/]+$", oo.PHASE_CONFIGURATION_RUN),

@@ -3407,7 +3407,7 @@ ALLOWED_ROUTES: tuple[Route, ...] = (
     _route("DELETE", r"/sessions/[^/]+", None, "read"),
     _route(
         "PUT",
-        r"/configuration-runs/[^/]+/(?:status|measures|summary-stats)",
+        r"/projects/[^/]+/configuration-runs/[^/]+/(?:status|measurement|summary-stats)",
         PHASE_CONFIGURATION_RUN,
     ),
     _route("PUT", r"/experiment-runs/runs/[^/]+", PHASE_CONFIGURATION_RUN),
