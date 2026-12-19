@@ -36,8 +36,9 @@ def _client() -> Any:
     )
 
     return BackendIntegratedClient(
-        api_key="uk_" + ("a" * 43),
+        api_key="uk_" + ("a" * 43),  # pragma: allowlist secret
         backend_config=BackendClientConfig(backend_base_url=BACKEND_URL),
+        project_id="proj-canary",
     )
 
 
@@ -332,8 +333,8 @@ async def _aiohttp_failed_submissions() -> None:
         "POST", r"/sessions/[^/]+/results$", [500, "connection"], expects_retry=False
     )
     _inject(
-        "PUT",
-        r"/configuration-runs/[^/]+/status$",
+        "PATCH",
+        r"/projects/[^/]+/configuration-runs/[^/]+$",
         [408, "connection"],
         expects_retry=False,
     )

@@ -32,8 +32,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", _SESS + r"/finalize$", oo.PHASE_FINALIZE),
     ("POST", _SESS + r"/intermediate-report$", oo.PHASE_INTERMEDIATE_REPORT),
     (
-        "PUT",
-        r"/configuration-runs/[^/]+/(status|measures|summary-stats)$",
+        "PATCH",
+        r"/projects/[^/]+/configuration-runs/[^/]+$",
         oo.PHASE_CONFIGURATION_RUN,
     ),
     ("PUT", r"/experiment-runs/runs/[^/]+$", oo.PHASE_CONFIGURATION_RUN),
@@ -161,6 +161,7 @@ def _client():
     return BackendIntegratedClient(
         api_key=FAKE_API_KEY,
         backend_config=BackendClientConfig(backend_base_url=BACKEND_URL),
+        project_id="proj-canary",
     )
 
 

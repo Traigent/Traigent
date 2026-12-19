@@ -32,7 +32,7 @@ CANARY_SOURCE = "CANARY_SOURCE_i9j0"
 #: used by the row-id egress test below.
 CANARY_ROW_ID = "SENTINEL-ROWID"
 CANARIES = (CANARY_INPUT, CANARY_OUTPUT, CANARY_PROMPT, CANARY_META, CANARY_SOURCE)
-FAKE_TRAIGENT_API_KEY = "uk_" + ("a" * 43)
+FAKE_TRAIGENT_API_KEY = "uk_" + ("a" * 43)  # pragma: allowlist secret
 FP_WIRE_PATTERN = r"fp1:[0-9a-f]{64}"
 
 
@@ -117,10 +117,10 @@ class _OutboundCapture:
             return "submit-metrics"
         if method == "POST" and path.endswith("/finalize"):
             return "finalize"
-        if method == "PUT" and path.endswith("/status"):
+        if method == "PATCH" and "/configuration-runs/" in path:
+            if isinstance(body, dict) and "measures" in body:
+                return "config-run-measures"
             return "config-run-status"
-        if method == "PUT" and path.endswith("/measures"):
-            return "config-run-measures"
         if method == "PUT" and "/experiment-runs/runs/" in path:
             return "experiment-run-completion-status"
 
@@ -297,13 +297,13 @@ class _FakeRequestsResponse:
 def _install_transport_capture(
     monkeypatch: pytest.MonkeyPatch, capture: _OutboundCapture
 ) -> None:
-    from traigent.cloud._aiohttp_compat import aiohttp
     import traigent.cloud.api_operations as api_operations
     import traigent.cloud.auth as auth
     import traigent.cloud.backend_client as backend_client
     import traigent.cloud.client as cloud_client
     import traigent.cloud.session_operations as session_operations
     import traigent.cloud.trial_operations as trial_operations
+    from traigent.cloud._aiohttp_compat import aiohttp
 
     class CapturingClientSession:
         __module__ = "aiohttp.client"
@@ -327,6 +327,10 @@ def _install_transport_capture(
 
         def put(self, url: Any, *args: Any, **kwargs: Any) -> _FakeAiohttpResponse:
             status, payload = capture.response_for("PUT", url, kwargs)
+            return _FakeAiohttpResponse(status, payload)
+
+        def patch(self, url: Any, *args: Any, **kwargs: Any) -> _FakeAiohttpResponse:
+            status, payload = capture.response_for("PATCH", url, kwargs)
             return _FakeAiohttpResponse(status, payload)
 
         def get(self, url: Any, *args: Any, **kwargs: Any) -> _FakeAiohttpResponse:
@@ -474,6 +478,8 @@ def _backend_client_for_guard_test(*, no_egress: bool = False) -> Any:
             backend_base_url="https://backend.example.test"
         ),
         no_egress=no_egress,
+        project_id="proj-canary",
+        optimization_only=False,
     )
 
 

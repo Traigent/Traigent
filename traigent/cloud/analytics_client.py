@@ -20,15 +20,15 @@ caller-supplied ``tenant_id``.
 
 Wired analytics endpoints:
 
-* ``GET /api/v1/analytics/runs/{run_id}/report``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/report``
 * ``GET /api/v1/analytics/dashboards/optimization-overview``
 * ``POST /api/v1/optimization-comparisons``
-* ``GET /api/v1/analytics/runs/{run_id}/decision-payload``
-* ``GET /api/v1/analytics/runs/{run_id}/pareto``
-* ``GET /api/v1/analytics/runs/{run_id}/correlations``
-* ``GET /api/v1/analytics/runs/{run_id}/leaderboard``
-* ``GET /api/v1/analytics/runs/{run_id}/parameter-insights``
-* ``GET /api/v1/analytics/runs/{run_id}/example-insights``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/decision-payload``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/pareto``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/correlations``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/leaderboard``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/parameter-insights``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/example-insights``
 * ``GET /api/v1/experiment-groups``
 * ``GET /api/v1/experiment-groups/{group_id}``
 * ``GET /api/v1/experiment-groups/{group_id}/configuration-runs``
@@ -2525,6 +2525,23 @@ class BackendAnalyticsClient:
     def _project_headers(project_id: str) -> dict[str, str]:
         return {"X-Project-Id": _require_non_empty(project_id, field="project_id")}
 
+    @classmethod
+    def _project_run_request(
+        cls, project_id: str, run_id: str, tail: str
+    ) -> tuple[str, dict[str, str]]:
+        """Return ``(path, headers)`` for one project-scoped run analytics read.
+
+        The explicit ``project_id`` is the only scope: the URL project and the
+        ``X-Project-Id`` header are built from the same validated value, and a
+        blank project or run id raises before any request exists.
+        """
+        headers = cls._project_headers(project_id)
+        path = (
+            f"{_analytics_project_path(headers['X-Project-Id'])}/runs/"
+            f"{_quote_segment(run_id, field='run_id')}/{tail}"
+        )
+        return path, headers
+
     async def _get_json(
         self,
         path: str,
@@ -2579,12 +2596,8 @@ class BackendAnalyticsClient:
         Returns:
             The backend report payload (returned unchanged).
         """
-        path = f"/api/v1/analytics/runs/{_quote_segment(run_id, field='run_id')}/report"
-        return await self._get_json(
-            path,
-            what="run report",
-            headers=self._project_headers(project_id),
-        )
+        path, headers = self._project_run_request(project_id, run_id, "report")
+        return await self._get_json(path, what="run report", headers=headers)
 
     async def get_project_overview(self, project_id: str) -> dict[str, Any]:
         """Return the backend's cross-run overview for a project.
@@ -2643,7 +2656,7 @@ class BackendAnalyticsClient:
     ) -> dict[str, Any]:
         """Return the backend's decision brief (decision_payload v0) for a run.
 
-        Endpoint: ``GET /api/v1/analytics/runs/{run_id}/decision-payload``.
+        Endpoint: ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/decision-payload``.
 
         The ``decision_payload`` required keys are asserted before the
         payload is returned: a partial/malformed brief must never be presented
@@ -2660,14 +2673,13 @@ class BackendAnalyticsClient:
             The decision_payload v0 dict (returned unchanged on success).
         """
         normalized_intent = normalize_decision_intent(intent)
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/decision-payload"
+        path, headers = self._project_run_request(
+            project_id, run_id, "decision-payload"
         )
         payload = await self._get_json(
             path,
             what=DECISION_BRIEF,
-            headers=self._project_headers(project_id),
+            headers=headers,
             params={"intent": normalized_intent},
         )
         _require_keys(payload, _DECISION_PAYLOAD_REQUIRED_KEYS, what=DECISION_BRIEF)
@@ -2685,11 +2697,11 @@ class BackendAnalyticsClient:
         request_count: int = 1,
     ) -> dict[str, Any]:
         """Return the backend's run_pareto v0 payload for one run."""
-        path = f"/api/v1/analytics/runs/{_quote_segment(run_id, field='run_id')}/pareto"
+        path, headers = self._project_run_request(project_id, run_id, "pareto")
         payload = await self._get_json(
             path,
             what="single-run Pareto",
-            headers=self._project_headers(project_id),
+            headers=headers,
             params={
                 "x_measure": str(x_measure),
                 "y_measure": str(y_measure),
@@ -2708,14 +2720,11 @@ class BackendAnalyticsClient:
         min_sample: int = 3,
     ) -> dict[str, Any]:
         """Return the backend's run_correlations v0 payload for one run."""
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/correlations"
-        )
+        path, headers = self._project_run_request(project_id, run_id, "correlations")
         payload = await self._get_json(
             path,
             what="correlation matrix",
-            headers=self._project_headers(project_id),
+            headers=headers,
             params={"method": str(method), "min_sample": str(min_sample)},
         )
         _require_keys(
@@ -2735,14 +2744,11 @@ class BackendAnalyticsClient:
         limit: int = 50,
     ) -> dict[str, Any]:
         """Return the backend's run_leaderboard v0 payload for one run."""
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/leaderboard"
-        )
+        path, headers = self._project_run_request(project_id, run_id, "leaderboard")
         payload = await self._get_json(
             path,
             what="run leaderboard",
-            headers=self._project_headers(project_id),
+            headers=headers,
             params=_without_none(
                 {
                     "objective": str(objective),
@@ -2768,14 +2774,13 @@ class BackendAnalyticsClient:
         top_k: int = 10,
     ) -> dict[str, Any]:
         """Return the backend's run_parameter_insights v0 payload for one run."""
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/parameter-insights"
+        path, headers = self._project_run_request(
+            project_id, run_id, "parameter-insights"
         )
         payload = await self._get_json(
             path,
             what="parameter insights",
-            headers=self._project_headers(project_id),
+            headers=headers,
             params={
                 "target_measure": str(target_measure),
                 "min_trials": str(min_trials),
@@ -2812,14 +2817,13 @@ class BackendAnalyticsClient:
         construction, unlike the other thin pass-through readers in this module,
         because it is the IP-sensitive per-example endpoint.
         """
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/example-insights"
+        path, headers = self._project_run_request(
+            project_id, run_id, "example-insights"
         )
         payload = await self._get_json(
             path,
             what="example insights",
-            headers=self._project_headers(project_id),
+            headers=headers,
         )
         _require_keys(
             payload,
@@ -3717,6 +3721,13 @@ def _require_non_empty(value: str, *, field: str) -> str:
     if not text:
         raise ValueError(f"{field} must be a non-empty string.")
     return text
+
+
+def _analytics_project_path(project_id: str) -> str:
+    return (
+        "/api/v1beta/projects/"
+        f"{_quote_segment(project_id, field='project_id')}/analytics"
+    )
 
 
 def _observability_path(project_id: str) -> str:

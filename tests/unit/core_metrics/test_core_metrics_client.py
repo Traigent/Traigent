@@ -400,7 +400,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     ],
                 }
             }
-        if path == "/analytics/export-jobs?page=1&per_page=10":
+        if (
+            path
+            == "/api/v1beta/projects/project_alpha/analytics/export-jobs?page=1&per_page=10"
+        ):
             return {
                 "data": {
                     "context": {
@@ -442,7 +445,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     },
                 }
             }
-        if path == "/analytics/export-jobs/export_job_1":
+        if (
+            path
+            == "/api/v1beta/projects/project_alpha/analytics/export-jobs/export_job_1"
+        ):
             return {
                 "data": {
                     "context": {
@@ -474,7 +480,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     },
                 }
             }
-        if path == "/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day":
+        if (
+            path
+            == "/api/v1beta/projects/project_alpha/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day"
+        ):
             return {
                 "data": {
                     "context": {
@@ -586,20 +595,25 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
     )
     assert calls[6] == (
         "GET",
-        "/analytics/export-jobs?page=1&per_page=10",
+        "/api/v1beta/projects/project_alpha/analytics/export-jobs?page=1&per_page=10",
         None,
         "json",
     )
-    assert calls[7] == ("GET", "/analytics/export-jobs/export_job_1", None, "json")
+    assert calls[7] == (
+        "GET",
+        "/api/v1beta/projects/project_alpha/analytics/export-jobs/export_job_1",
+        None,
+        "json",
+    )
     assert calls[8] == (
         "GET",
-        "/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day",
+        "/api/v1beta/projects/project_alpha/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day",
         None,
         "json",
     )
     assert calls[9] == (
         "GET",
-        "/analytics/distributions/measures/accuracy?experiment_id=exp_1&bins=5",
+        "/api/v1beta/projects/project_alpha/analytics/distributions/measures/accuracy?experiment_id=exp_1&bins=5",
         None,
         "json",
     )
@@ -672,7 +686,7 @@ def test_core_metrics_client_exports_privacy_safe_manifest() -> None:
         assert response_kind == "json"
         assert (
             path
-            == "/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
+            == "/api/v1beta/projects/project_alpha/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
         )
         return {
             "data": {
@@ -707,7 +721,10 @@ def test_core_metrics_client_exports_privacy_safe_manifest() -> None:
             }
         }
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     manifest = client.export_fine_tuning_manifest(experiment_id="exp_1", limit=25)
 
     assert manifest.export_mode == "manifest"
@@ -729,7 +746,7 @@ def test_core_metrics_client_allows_missing_export_job_id() -> None:
         assert response_kind == "json"
         assert (
             path
-            == "/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
+            == "/api/v1beta/projects/project_alpha/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
         )
         return {
             "data": {
@@ -748,7 +765,10 @@ def test_core_metrics_client_allows_missing_export_job_id() -> None:
             }
         }
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     manifest = client.export_fine_tuning_manifest(experiment_id="exp_1", limit=25)
 
     assert manifest.job_id is None
@@ -970,6 +990,11 @@ def test_retired_root_calls_require_project_and_use_project_path() -> None:
         no_project.get_core_metrics_overview,
         lambda: no_project.get_experiment_trend("exp_1"),
         no_project.export_fine_tuning_jsonl,
+        no_project.get_run_volume_trend,
+        lambda: no_project.get_measure_distribution("accuracy"),
+        no_project.export_fine_tuning_manifest,
+        no_project.list_export_jobs,
+        lambda: no_project.get_export_job("job_1"),
     ):
         with pytest.raises(ClientError, match="project id is required"):
             call()
@@ -988,3 +1013,27 @@ def test_retired_root_calls_require_project_and_use_project_path() -> None:
         except Exception:  # empty payload is not the subject of this test
             pass
     assert paths and all("/projects/project_alpha/" in p for p in paths)
+
+
+def test_explicit_project_beats_the_environment_project(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "env_project")
+    paths: list[str] = []
+
+    def request_sender(method, path, payload, response_kind="json"):
+        paths.append(path)
+        return {"data": {}}
+
+    explicit = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_b"),
+        request_sender=request_sender,
+    )
+    from_env = CoreMetricsClient(request_sender=request_sender)
+    for client in (explicit, from_env):
+        try:
+            client.get_run_volume_trend()
+        except Exception:  # empty payload is not the subject of this test
+            pass
+    assert paths == [
+        "/api/v1beta/projects/project_b/analytics/trends/run-volume?days=30",
+        "/api/v1beta/projects/env_project/analytics/trends/run-volume?days=30",
+    ]

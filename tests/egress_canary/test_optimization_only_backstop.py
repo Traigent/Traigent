@@ -198,16 +198,16 @@ ROUTE_CASES: list[tuple[str, str, Any, Any]] = [
         oo.PHASE_INTERMEDIATE_REPORT,
     ),
     (
-        "PUT",
-        "/configuration-runs/c1/status",
+        "PATCH",
+        "/projects/p1/configuration-runs/c1",
         {"status": "failed", "error_message": "Alice has diabetes"},
         oo.PHASE_CONFIGURATION_RUN,
     ),
     (
-        "PUT",
-        "/configuration-runs/c1/measures",
+        "PATCH",
+        "/projects/p1/configuration-runs/c1",
         {"measures": [{"accuracy": 1.0, "patient_diabetes": 2}]},
-        oo.PHASE_CONFIGURATION_RUN,
+        None,  # the backend refuses measures here in any form: no clean twin exists
     ),
     (
         "PUT",
@@ -634,3 +634,9 @@ def test_backstop_covers_a_lazy_credential_the_site_guard_cannot_see() -> None:
         with pytest.raises(oo.OptimizationOnlyRefusal):
             asyncio.run(go())
     assert cap.requests == []
+
+
+@pytest.fixture(autouse=True)
+def _configured_project_scope(monkeypatch):
+    """Project-scoped calls need a project; tests of the missing case unset it."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project_alpha")

@@ -77,6 +77,7 @@ def _post_mocks() -> tuple[Mock, Mock]:
     session = AsyncMock()
     session.post = Mock(return_value=post_ctx)
     session.put = Mock(return_value=post_ctx)
+    session.patch = Mock(return_value=post_ctx)
     session_ctx = AsyncMock()
     session_ctx.__aenter__ = AsyncMock(return_value=session)
     session_ctx.__aexit__ = AsyncMock(return_value=False)
@@ -86,6 +87,7 @@ def _post_mocks() -> tuple[Mock, Mock]:
 def _trial_ops() -> TrialOperations:
     client = Mock()
     client.optimization_only = True
+    client.project_id = "p1"
     client.backend_config = Mock()
     client.backend_config.backend_base_url = "https://api.example.test"
     client.backend_config.api_base_url = API
@@ -115,7 +117,7 @@ async def _drive(call: Any) -> list[Any]:
     assert outcome is not False, "the real producer's send was refused"
     return [
         c.kwargs["json"]
-        for method in (session.post, session.put)
+        for method in (session.post, session.put, session.patch)
         for c in method.call_args_list
     ]
 
@@ -574,7 +576,7 @@ def test_parent_run_experiment_data_keys_never_pass_nested_content(
 # ------------------------------------------------------------ configuration-run phase
 
 _CONFIG_RUN_KEYS = sorted(oo.CONFIG_RUN_FIELDS)
-_CONFIG_RUN_URL = f"{API}/configuration-runs/c1/status"
+_CONFIG_RUN_URL = f"{API}/projects/p1/configuration-runs/c1"
 
 
 def _config_run_refused_or_clean(body: Any) -> None:
@@ -583,7 +585,7 @@ def _config_run_refused_or_clean(body: Any) -> None:
             oo.PHASE_CONFIGURATION_RUN, body, explicit=True, declared=()
         )
         raw = json.dumps(projected).encode()
-        oo.enforce_outgoing("PUT", _CONFIG_RUN_URL, {}, raw, explicit=True)
+        oo.enforce_outgoing("PATCH", _CONFIG_RUN_URL, {}, raw, explicit=True)
     except (oo.MetadataContractViolation, oo.OptimizationOnlyRefusal):
         return
     assert SECRET not in raw.decode()
@@ -636,6 +638,7 @@ async def _drive_api(call: Any) -> list[tuple[str, Any]]:
     session_cm.__aexit__ = AsyncMock(return_value=False)
     client = Mock()
     client.optimization_only = True
+    client.project_id = "p1"
     client.backend_config = Mock()
     client.backend_config.api_base_url = API
     client.auth_manager = AsyncMock()
@@ -650,10 +653,14 @@ async def _drive_api(call: Any) -> list[tuple[str, Any]]:
         outcome = await call(ops)
     assert outcome is not False, "the real producer's send was refused"
     sent = []
-    for method in (session.put, session.post):
+    for method in (session.put, session.patch, session.post):
         sent += [(c.args[0], c.kwargs["json"]) for c in method.call_args_list]
     assert sent, "producer sent nothing"
     return sent
+
+
+def _judge_patch(url: str, body: Any) -> None:
+    oo.enforce_outgoing("PATCH", url, {}, json.dumps(body).encode(), explicit=True)
 
 
 def _judge_put(url: str, body: Any) -> None:
@@ -672,22 +679,39 @@ async def test_real_config_run_status_body_is_accepted(
         lambda ops: ops.update_config_run_status("c1", status, error)
     )
     url, body = sent[0]
-    assert url.endswith("/configuration-runs/c1/status")
+    assert url == f"{API}/projects/p1/configuration-runs/c1"
     assert "Alice" not in json.dumps(body)
-    _judge_put(url, body)
+    _judge_patch(url, body)
 
 
 @pytest.mark.asyncio
-async def test_real_config_run_measures_body_is_accepted() -> None:
-    sent = await _drive_api(
-        lambda ops: ops.update_config_run_measures(
-            "c1", {"accuracy": 0.9, "cost": 0.01, "latency": 1.5}, execution_time=0.2
+async def test_real_config_run_measures_write_is_suppressed_before_send() -> None:
+    # The backend refuses a measures PATCH in this mode, so nothing may cross the wire.
+    from traigent.cloud.api_operations import ApiOperations
+
+    session, _ = _post_mocks()
+    session_cm = AsyncMock()
+    session_cm.__aenter__ = AsyncMock(return_value=session)
+    session_cm.__aexit__ = AsyncMock(return_value=False)
+    client = Mock()
+    client.optimization_only = True
+    client.project_id = "p1"
+    client.backend_config = Mock()
+    client.backend_config.api_base_url = API
+    client.auth_manager = AsyncMock()
+    client.auth_manager.augment_headers = AsyncMock(return_value={})
+    with (
+        patch("traigent.cloud.api_operations.AIOHTTP_AVAILABLE", True),
+        patch("traigent.cloud.api_operations.gate_session", return_value=session_cm),
+        patch("traigent.cloud.api_operations.aiohttp"),
+        patch.object(ApiOperations, "_build_connector", return_value=None),
+    ):
+        outcome = await ApiOperations(client).update_config_run_measures(
+            "c1", {"accuracy": 0.9, "cost": 0.01}, execution_time=0.2
         )
-    )
-    url, body = sent[0]
-    assert url.endswith("/configuration-runs/c1/measures")
-    assert set(body) == {"measures"}
-    _judge_put(url, body)
+    assert outcome is False
+    for method in (session.put, session.patch, session.post):
+        assert method.call_count == 0
 
 
 @pytest.mark.asyncio
@@ -701,15 +725,23 @@ async def test_real_experiment_run_status_body_is_accepted() -> None:
 
 
 @pytest.mark.asyncio
-async def test_real_weighted_score_summary_stats_body_is_accepted() -> None:
-    bodies = await _drive(
-        lambda ops: ops.update_trial_weighted_scores(
+async def test_real_weighted_score_summary_stats_write_is_suppressed() -> None:
+    session, session_ctx = _post_mocks()
+    ops = _trial_ops()
+    with (
+        patch("traigent.cloud.trial_operations.is_backend_offline", return_value=False),
+        patch("traigent.cloud.trial_operations.AIOHTTP_AVAILABLE", True),
+        patch("traigent.cloud.trial_operations.aiohttp") as aiohttp_mod,
+    ):
+        aiohttp_mod.ClientSession = Mock(return_value=session_ctx)
+        aiohttp_mod.ClientTimeout = Mock()
+        ops.client._ensure_session = AsyncMock(return_value=session)
+        outcome = await ops.update_trial_weighted_scores(
             "trial_1", 0.5, {"accuracy": [0, 1]}, {"accuracy": 1.0}
         )
-    )
-    body = bodies[0]
-    assert set(body) == {"summary_stats"}
-    _judge_put(f"{API}/configuration-runs/trial_1/summary-stats", body)
+    assert outcome is False
+    for method in (session.put, session.patch, session.post):
+        assert method.call_count == 0
 
 
 @pytest.mark.asyncio

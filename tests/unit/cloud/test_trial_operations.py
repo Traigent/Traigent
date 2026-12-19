@@ -947,11 +947,14 @@ class TestWeightedScoreUpdates:
     async def test_missing_configuration_run_is_not_counted_as_update(self) -> None:
         """Backend not-found responses should not report an applied update."""
         mock_client = Mock()
+        mock_client.project_id = "proj-1"
         mock_client.backend_config = Mock()
         mock_client.backend_config.backend_base_url = "https://api.example.com"
         mock_client.backend_config.api_base_url = "https://api.example.com"
         mock_client.auth_manager = AsyncMock()
         mock_client.auth_manager.augment_headers = AsyncMock(return_value={})
+        # Explicit full mode: UNKNOWN sends status only.
+        mock_client.optimization_only = False
 
         ops = TrialOperations(mock_client)
 
@@ -964,7 +967,7 @@ class TestWeightedScoreUpdates:
         mock_put_ctx.__aexit__ = AsyncMock(return_value=False)
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(return_value=mock_put_ctx)
+        mock_session.patch = Mock(return_value=mock_put_ctx)
 
         mock_session_ctx = AsyncMock()
         mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_session)
@@ -988,7 +991,7 @@ class TestWeightedScoreUpdates:
             )
 
         assert result is False
-        mock_session.put.assert_called_once()
+        mock_session.patch.assert_called_once()
 
 
 class TestSummaryStatsLogging:
@@ -1234,6 +1237,8 @@ class TestMeasuresUpdateFailureVisibility:
         mock_client = Mock()
         mock_client._update_config_run_status = AsyncMock(return_value=True)
         mock_client._update_config_run_measures = AsyncMock(return_value=False)
+        # Explicit full mode: UNKNOWN mode skips the measures backfill.
+        mock_client.optimization_only = False
 
         ops = TrialOperations(mock_client)
 

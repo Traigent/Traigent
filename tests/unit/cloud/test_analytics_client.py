@@ -188,7 +188,7 @@ class TestGetRunReport:
 
         assert result == run_report_payload
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/report",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run_123/report",
             headers={"X-Project-Id": "proj_abc"},
             params=None,
         )
@@ -323,7 +323,10 @@ class TestGetRunDecisionBrief:
         path = mock_http.get.call_args.args[0]
         params = mock_http.get.call_args.kwargs["params"]
         headers = mock_http.get.call_args.kwargs["headers"]
-        assert path == "/api/v1/analytics/runs/run_123/decision-payload"
+        assert (
+            path
+            == "/api/v1beta/projects/proj_abc/analytics/runs/run_123/decision-payload"
+        )
         assert params == {"intent": "deploy"}
         assert headers == {"X-Project-Id": "proj_abc"}
 
@@ -666,7 +669,7 @@ class TestWave2SingleRunAnalytics:
         assert result == pareto_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run%20123/pareto",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run%20123/pareto",
             headers={"X-Project-Id": "proj_abc"},
             params={
                 "x_measure": "cost",
@@ -689,7 +692,7 @@ class TestWave2SingleRunAnalytics:
         assert result == correlations_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/correlations",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run_123/correlations",
             headers={"X-Project-Id": "proj_abc"},
             params={"method": "spearman", "min_sample": "4"},
         )
@@ -714,7 +717,7 @@ class TestWave2SingleRunAnalytics:
         assert result == leaderboard_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/leaderboard",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run_123/leaderboard",
             headers={"X-Project-Id": "proj_abc"},
             params={
                 "objective": "weighted",
@@ -745,7 +748,7 @@ class TestWave2SingleRunAnalytics:
         assert result == parameter_insights_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/parameter-insights",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run_123/parameter-insights",
             headers={"X-Project-Id": "proj_abc"},
             params={
                 "target_measure": "accuracy",
@@ -781,7 +784,7 @@ class TestWave2SingleRunAnalytics:
         assert rows[0]["example_id"] == "ex_a3f4b2c8_17"
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run%20123/example-insights",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run%20123/example-insights",
             headers={"X-Project-Id": "proj_abc"},
             params=None,
         )
@@ -1933,3 +1936,45 @@ class TestDirectorResponsesAreBareObjects:
 
         with pytest.raises(AnalyticsClientError):
             await client.director_start("proj_1")
+
+
+_RUN_READS = [
+    ("get_run_report", (), "report"),
+    ("get_run_decision_brief", (), "decision-payload"),
+    ("get_single_run_pareto", (), "pareto"),
+    ("get_correlation_matrix", (), "correlations"),
+    ("get_run_leaderboard", (), "leaderboard"),
+    ("get_parameter_insights", (), "parameter-insights"),
+    ("get_example_insights", (), "example-insights"),
+]
+
+
+class TestRunReadsAreProjectScoped:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "extra", "tail"), _RUN_READS)
+    async def test_explicit_project_is_in_url_and_header(
+        self, method: str, extra: tuple, tail: str
+    ) -> None:
+        # Another project is configured in the environment; the explicit id wins.
+        with patch.dict("os.environ", {"TRAIGENT_PROJECT_ID": "proj_env"}):
+            client = _make_client()
+            mock_http = AsyncMock()
+            mock_http.get.side_effect = RuntimeError("stop after capture")
+            client._client = mock_http
+            with pytest.raises(RuntimeError):
+                await getattr(client, method)("proj_b", "run_1", *extra)
+        path = mock_http.get.call_args.args[0]
+        assert path == f"/api/v1beta/projects/proj_b/analytics/runs/run_1/{tail}"
+        assert mock_http.get.call_args.kwargs["headers"] == {"X-Project-Id": "proj_b"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "extra", "tail"), _RUN_READS)
+    async def test_blank_project_sends_nothing(
+        self, method: str, extra: tuple, tail: str
+    ) -> None:
+        client = _make_client()
+        mock_http = AsyncMock()
+        client._client = mock_http
+        with pytest.raises(ValueError, match="project_id"):
+            await getattr(client, method)("  ", "run_1", *extra)
+        mock_http.get.assert_not_called()

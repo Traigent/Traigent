@@ -79,7 +79,16 @@
    "field_path": "$.error_message",
    "kind": "exception_message",
    "reason": "Removed: error text crosses only as a closed error code (commit b5f1a95fe); the key remains, the free text does not.",
-   "reference": "traigent/cloud/api_operations.py:1479"
+   "reference": "INV:C1"
+  },
+  {
+   "route": "PUT /api/v1/configuration-runs/{id}/measures",
+   "location": "body.key",
+   "field_path": "$.measures[0].cnryMetric_Gx9B_4aWz7Pl3",
+   "kind": "metric_name",
+   "reason": "Route moved to the project address; same operation. Carried, not approved: customer-chosen metric names in this field are a known violation tracked for removal.",
+   "reference": "INV:C2",
+   "moved_to": "PATCH /api/v1/projects/{id}/configuration-runs/{id}"
   }
  ]
 }

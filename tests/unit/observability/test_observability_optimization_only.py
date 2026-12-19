@@ -92,3 +92,9 @@ def test_custom_local_sender_keeps_working_in_mode(monkeypatch) -> None:
     client.flush()
     client.close()
     assert seen
+
+
+@pytest.fixture(autouse=True)
+def _configured_project_scope(monkeypatch):
+    """Project-scoped calls need a project; tests of the missing case unset it."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project_alpha")

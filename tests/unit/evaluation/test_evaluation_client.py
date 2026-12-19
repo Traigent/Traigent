@@ -37,7 +37,9 @@ def test_evaluation_client_lists_and_mutates_evaluators():
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if method == "GET" and path.startswith("/api/v1beta/evaluators?"):
+        if method == "GET" and path.startswith(
+            "/api/v1beta/projects/project_alpha/evaluators?"
+        ):
             return {
                 "data": {
                     "items": [
@@ -167,16 +169,20 @@ def test_evaluation_client_lists_and_mutates_evaluators():
 
     assert calls[0] == (
         "GET",
-        "/api/v1beta/evaluators?page=1&per_page=20&search=Trace&target_type=observability_trace",
+        "/api/v1beta/projects/project_alpha/evaluators?page=1&per_page=20&search=Trace&target_type=observability_trace",
         None,
     )
     assert calls[1][0] == "POST"
-    assert calls[1][1] == "/api/v1beta/evaluators"
+    assert calls[1][1] == "/api/v1beta/projects/project_alpha/evaluators"
     assert calls[1][2]["judge_config"]["parameters"]["model_id"] == "gpt-4.1-mini"
-    assert calls[2] == ("GET", "/api/v1beta/evaluators/evaluator_1", None)
+    assert calls[2] == (
+        "GET",
+        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1",
+        None,
+    )
     assert calls[3] == (
         "PATCH",
-        "/api/v1beta/evaluators/evaluator_1",
+        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1",
         {"description": "Updated judge", "sampling_rate": 0.5, "is_active": False},
     )
     assert listed.items[0].target_type == EvaluationTargetType.OBSERVABILITY_TRACE
@@ -191,7 +197,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if path == "/api/v1beta/evaluators/evaluator_1/execute":
+        if path == "/api/v1beta/projects/project_alpha/evaluators/evaluator_1/execute":
             return {
                 "data": {
                     "id": "evalrun_1",
@@ -213,7 +219,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
                     "updated_at": "2026-03-10T12:00:00+00:00",
                 }
             }
-        if path == "/api/v1beta/evaluator-runs/evalrun_1":
+        if path == "/api/v1beta/projects/project_alpha/evaluator-runs/evalrun_1":
             status = next(run_statuses)
             return {
                 "data": {
@@ -241,7 +247,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
                     "updated_at": "2026-03-10T12:01:00+00:00",
                 }
             }
-        if path.startswith("/api/v1beta/scores?"):
+        if path.startswith("/api/v1beta/projects/project_alpha/scores?"):
             return {
                 "data": {
                     "items": [
@@ -350,7 +356,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
     assert listed_scores.items[0].categories == ["pass", "needs_review", "fail"]
     assert calls[0] == (
         "POST",
-        "/api/v1beta/evaluators/evaluator_1/execute",
+        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1/execute",
         {"target_type": "observability_trace", "target_id": "trace_1"},
     )
 
@@ -390,8 +396,11 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
         },
     )
 
-    assert measure_calls[0][1] == "/api/v1beta/measures"
-    assert measure_calls[1][1] == "/api/v1beta/measures/measure_quality"
+    assert measure_calls[0][1] == "/api/v1beta/projects/project_alpha/measures"
+    assert (
+        measure_calls[1][1]
+        == "/api/v1beta/projects/project_alpha/measures/measure_quality"
+    )
     assert created_measure.value_type == "categorical"
     assert updated_measure.value_type == "boolean"
 
@@ -1522,8 +1531,10 @@ def _queue_call_paths(config):
     return calls
 
 
-def test_annotation_queue_address_uses_the_validated_project_id_not_api_path():
-    config = EvaluationConfig(project_id="alpha", api_path="/api/v1beta/projects/beta")
+def test_annotation_queue_address_uses_the_validated_project_id_not_measures_path():
+    config = EvaluationConfig(
+        project_id="alpha", measures_api_path="/api/v1beta/projects/beta/measures"
+    )
     calls = _queue_call_paths(config)
     assert calls and calls[0].startswith("/api/v1beta/projects/alpha/annotation-queues")
 
@@ -1582,3 +1593,9 @@ def test_annotation_queue_uses_a_plain_project_env(monkeypatch):
 def test_blank_project_env_is_treated_as_unset(monkeypatch):
     monkeypatch.setenv("TRAIGENT_PROJECT_ID", "   ")
     assert EvaluationConfig().project_id is None
+
+
+@pytest.fixture(autouse=True)
+def _configured_project_scope(monkeypatch):
+    """Project-scoped calls need a project; tests of the missing case unset it."""
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "project_alpha")
