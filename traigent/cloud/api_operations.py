@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import urlparse
 
 from traigent.cloud import content_less as content_less_session
+from traigent.cloud._config_run_url import build_config_run_url
 from traigent.cloud._detached_raise import raise_detached
 from traigent.cloud.auth import AuthenticationError
 from traigent.cloud.client import (
@@ -1472,7 +1473,14 @@ class ApiOperations:
                     self.client.backend_config.api_base_url
                     or BackendConfig.get_backend_api_url()
                 )
-                url = f"{api_base}/configuration-runs/{config_run_id}/status"
+                url = build_config_run_url(
+                    self.client, api_base, config_run_id, "status"
+                )
+                if url is None:
+                    logger.debug(
+                        "No project configured; skipping config run status update"
+                    )
+                    return False
                 status_data: dict[str, Any] = {"status": backend_status}
                 sanitized_error_message = self.sanitize_error_message(error_message)
                 if sanitized_error_message:
@@ -1722,7 +1730,14 @@ class ApiOperations:
                 self.client.backend_config.api_base_url
                 or BackendConfig.get_backend_api_url()
             )
-            url = f"{api_base}/configuration-runs/{config_run_id}/measures"
+            url = build_config_run_url(
+                self.client, api_base, config_run_id, "measurement"
+            )
+            if url is None:
+                logger.debug(
+                    "No project configured; skipping config run measures update"
+                )
+                return False
             measures_data = oo_egress.project_for_send(
                 oo_egress.PHASE_CONFIGURATION_RUN,
                 measures_data,

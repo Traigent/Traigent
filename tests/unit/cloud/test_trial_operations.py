@@ -4,6 +4,7 @@ import json
 import logging
 from datetime import datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -947,6 +948,7 @@ class TestWeightedScoreUpdates:
     async def test_missing_configuration_run_is_not_counted_as_update(self) -> None:
         """Backend not-found responses should not report an applied update."""
         mock_client = Mock()
+        mock_client.project_id = "proj_1"
         mock_client.backend_config = Mock()
         mock_client.backend_config.backend_base_url = "https://api.example.com"
         mock_client.backend_config.api_base_url = "https://api.example.com"
@@ -989,6 +991,71 @@ class TestWeightedScoreUpdates:
 
         assert result is False
         mock_session.put.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("project_id", "expected_url"),
+        [
+            (
+                "proj_1",
+                "https://api.example.com/projects/proj_1"
+                "/configuration-runs/trial_1/summary-stats",
+            ),
+            (
+                "my proj/x",
+                "https://api.example.com/projects/my%20proj%2Fx"
+                "/configuration-runs/trial_1/summary-stats",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_weighted_score_url_is_project_scoped(
+        self, project_id: str, expected_url: str
+    ) -> None:
+        """The summary-stats write goes to the project path, id quoted."""
+        ops, session = self._ops_with_session(project_id)
+        result = await ops.update_trial_weighted_scores(
+            trial_id="trial_1", weighted_score=0.5
+        )
+        assert result is True
+        assert session.put.call_args.args[0] == expected_url
+
+    @pytest.mark.asyncio
+    async def test_weighted_score_without_project_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No project id: nothing is sent, no unscoped URL is tried."""
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        ops, session = self._ops_with_session(None)
+        result = await ops.update_trial_weighted_scores(
+            trial_id="trial_1", weighted_score=0.5
+        )
+        assert result is False
+        session.put.assert_not_called()
+
+    @staticmethod
+    def _ops_with_session(project_id: str | None) -> tuple[Any, Mock]:
+        mock_client = Mock()
+        mock_client.project_id = project_id
+        mock_client.backend_config = Mock()
+        mock_client.backend_config.backend_base_url = "https://api.example.com"
+        mock_client.backend_config.api_base_url = "https://api.example.com"
+        mock_client.auth_manager = AsyncMock()
+        mock_client.auth_manager.augment_headers = AsyncMock(return_value={})
+        ops = TrialOperations(mock_client)
+
+        response = Mock()
+        response.status = 200
+        response.text = AsyncMock(return_value="{}")
+        put_ctx = AsyncMock()
+        put_ctx.__aenter__ = AsyncMock(return_value=response)
+        put_ctx.__aexit__ = AsyncMock(return_value=False)
+        session = AsyncMock()
+        session.put = Mock(return_value=put_ctx)
+        session_ctx = AsyncMock()
+        session_ctx.__aenter__ = AsyncMock(return_value=session)
+        session_ctx.__aexit__ = AsyncMock(return_value=False)
+        ops._trial_http_session = Mock(return_value=session_ctx)  # type: ignore[method-assign]
+        return ops, session
 
 
 class TestSummaryStatsLogging:

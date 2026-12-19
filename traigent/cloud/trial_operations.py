@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from traigent._version import get_version
+from traigent.cloud._config_run_url import build_config_run_url
 from traigent.cloud.client import (
     CloudEgressBlockedError,
     raise_if_cloud_egress_disabled,
@@ -1735,7 +1736,16 @@ class TrialOperations:
                     self.client.backend_config.api_base_url
                     or BackendConfig.get_backend_api_url()
                 )
-                url = f"{api_base}/configuration-runs/{trial_id}/summary-stats"
+                url = build_config_run_url(
+                    self.client, api_base, trial_id, "summary-stats"
+                )
+                if url is None:
+                    logger.warning(
+                        "No project configured; skipping weighted score update "
+                        "for trial %s",
+                        trial_id,
+                    )
+                    return False
 
                 # Prepare request data
                 request_data = oo_egress.project_for_send(

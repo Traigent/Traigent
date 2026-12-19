@@ -199,13 +199,13 @@ ROUTE_CASES: list[tuple[str, str, Any, Any]] = [
     ),
     (
         "PUT",
-        "/configuration-runs/c1/status",
+        "/projects/p1/configuration-runs/c1/status",
         {"status": "failed", "error_message": "Alice has diabetes"},
         oo.PHASE_CONFIGURATION_RUN,
     ),
     (
         "PUT",
-        "/configuration-runs/c1/measures",
+        "/projects/p1/configuration-runs/c1/measurement",
         {"measures": [{"accuracy": 1.0, "patient_diabetes": 2}]},
         oo.PHASE_CONFIGURATION_RUN,
     ),

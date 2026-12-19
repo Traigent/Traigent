@@ -1078,7 +1078,7 @@
    "kind": "prompt_template"
   },
   {
-   "route": "PUT /api/v1/configuration-runs/{id}/measures",
+   "route": "PUT /api/v1/projects/{project}/configuration-runs/{id}/measurement",
    "location": "body.key",
    "field_path": "$.measures[0].cnryMetric_Gx9B_4aWz7Pl3",
    "kind": "metric_name"
