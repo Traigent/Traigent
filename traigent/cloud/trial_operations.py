@@ -1734,11 +1734,7 @@ class TrialOperations:
             )
             url = build_config_run_url(self.client, api_base, trial_id, "summary-stats")
             if url is None:
-                logger.warning(
-                    "No project configured; skipping weighted score update "
-                    "for trial %s",
-                    trial_id,
-                )
+                logger.warning("No project configured; skipping weighted score update")
                 return False
 
             # Prepare headers with API key
