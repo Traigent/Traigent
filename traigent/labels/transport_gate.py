@@ -484,6 +484,21 @@ def _enforce_for_session(
     """The wrapper hook: judge one request. External sessions are refused if their target is
     a known Traigent origin; otherwise skipped. Returns replacement body bytes or ``None``."""
     explicit = getattr(session, "_traigent_oo_explicit", None)
+    if str(method).upper() == "PATCH" and not getattr(
+        session, "_traigent_oo_external", False
+    ):
+        # Configuration-run PATCH boundary: enforced in UNKNOWN as well as ON mode.
+        oo_egress.enforce_configuration_run_patch(
+            method,
+            url,
+            headers_fn(),
+            body_fn(),
+            explicit=explicit,
+            api_prefixes={
+                *getattr(session, "_traigent_oo_prefixes", ()),
+                *_configured_api_prefixes(),
+            },
+        )
     if not oo_egress.outgoing_may_be_active(explicit):
         return None
     if getattr(session, "_traigent_oo_external", False):

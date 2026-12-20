@@ -1978,58 +1978,6 @@ class TestCreateConfigurationRun:
             mock_call_tool.assert_called_once()
 
 
-class TestUpdateConfigurationRunResults:
-    """Test update_configuration_run_results method."""
-
-    def setup_method(self):
-        """Set up test fixtures."""
-        from traigent.cloud.production_mcp_client import MCPServerConfig
-
-        server_config = MCPServerConfig(
-            server_path="python", server_args=["-m", "test"]
-        )
-        with patch(
-            "traigent.cloud.production_mcp_client.RetryConfig"
-        ) as mock_retry_config:
-            with patch(
-                "traigent.cloud.production_mcp_client.RetryHandler"
-            ) as mock_retry_handler:
-                mock_retry_config.return_value = Mock()
-                mock_retry_handler.return_value = Mock()
-                self.client = ProductionMCPClient(server_config)
-
-    @pytest.mark.asyncio
-    async def test_update_configuration_run_results_valid(self):
-        """Test update_configuration_run_results with valid inputs."""
-        from traigent.cloud.production_mcp_client import MCPResponse
-
-        with patch.object(
-            self.client, "call_tool", new_callable=AsyncMock
-        ) as mock_call_tool:
-            mock_call_tool.return_value = MCPResponse(success=True, data={})
-
-            result = await self.client.update_configuration_run_results(
-                "config_123", {"accuracy": 0.95}, "COMPLETED"
-            )
-            assert result.success is True
-            mock_call_tool.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_update_configuration_run_results_with_error(self):
-        """Test update_configuration_run_results with error message."""
-        from traigent.cloud.production_mcp_client import MCPResponse
-
-        with patch.object(
-            self.client, "call_tool", new_callable=AsyncMock
-        ) as mock_call_tool:
-            mock_call_tool.return_value = MCPResponse(success=True, data={})
-
-            result = await self.client.update_configuration_run_results(
-                "config_123", {"accuracy": 0.0}, "FAILED", error_message="Test error"
-            )
-            assert result.success is True
-
-
 class TestCreateAgent:
     """Test create_agent method."""
 

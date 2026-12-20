@@ -117,10 +117,10 @@ class _OutboundCapture:
             return "submit-metrics"
         if method == "POST" and path.endswith("/finalize"):
             return "finalize"
-        if method == "PUT" and path.endswith("/status"):
+        if method == "PATCH" and "/configuration-runs/" in path:
+            if isinstance(body, dict) and "measures" in body:
+                return "config-run-measures"
             return "config-run-status"
-        if method == "PUT" and path.endswith("/measurement"):
-            return "config-run-measures"
         if method == "PUT" and "/experiment-runs/runs/" in path:
             return "experiment-run-completion-status"
 
@@ -329,6 +329,10 @@ def _install_transport_capture(
             status, payload = capture.response_for("PUT", url, kwargs)
             return _FakeAiohttpResponse(status, payload)
 
+        def patch(self, url: Any, *args: Any, **kwargs: Any) -> _FakeAiohttpResponse:
+            status, payload = capture.response_for("PATCH", url, kwargs)
+            return _FakeAiohttpResponse(status, payload)
+
         def get(self, url: Any, *args: Any, **kwargs: Any) -> _FakeAiohttpResponse:
             status, payload = capture.response_for("GET", url, kwargs)
             return _FakeAiohttpResponse(status, payload)
@@ -458,6 +462,8 @@ def _allow_backend_egress_in_test(
     monkeypatch.setenv("TRAIGENT_API_KEY", FAKE_TRAIGENT_API_KEY)
     monkeypatch.setenv("TRAIGENT_BACKEND_URL", "https://backend.example.test")
     monkeypatch.setenv("TRAIGENT_RESULTS_FOLDER", str(local_storage_path))
+    # Configuration-run writes need a project; without one the submission fails.
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj-canary")
     monkeypatch.delenv("TRAIGENT_OFFLINE", raising=False)
     monkeypatch.delenv("TRAIGENT_OFFLINE_MODE", raising=False)
 
@@ -475,6 +481,7 @@ def _backend_client_for_guard_test(*, no_egress: bool = False) -> Any:
         ),
         no_egress=no_egress,
         project_id="proj-canary",
+        optimization_only=False,
     )
 
 

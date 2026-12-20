@@ -249,7 +249,7 @@ class _Response:
 class _Session(_Response):
     def __init__(self, post):
         super().__init__(200)
-        self.post = self.get = self.put = self.delete = post
+        self.post = self.get = self.put = self.patch = self.delete = post
 
 
 @pytest.mark.parametrize("flag", FLAGS)
@@ -845,7 +845,8 @@ async def test_trial_operation_handoffs(monkeypatch, flag, operation):
     auth_headers = AsyncMock(side_effect=headers)
     client = SimpleNamespace(
         no_egress=False,
-        project_id="proj_1",
+        project_id="proj-canary",
+        optimization_only=False,
         backend_config=SimpleNamespace(api_base_url=ORIGIN),
         auth_manager=SimpleNamespace(augment_headers=auth_headers),
         _map_to_backend_status=lambda *args, **kwargs: "RUNNING",
@@ -1469,7 +1470,8 @@ async def test_api_operation_handoffs(monkeypatch, flag, operation):
     send = Mock(return_value=_Response(200, {"prune": True, "prune_reason": "x"}))
     client = SimpleNamespace(
         no_egress=False,
-        project_id="proj_1",
+        project_id="proj-canary",
+        optimization_only=False,
         backend_config=SimpleNamespace(api_base_url=ORIGIN),
         auth_manager=SimpleNamespace(augment_headers=AsyncMock(return_value=HEADERS)),
     )
@@ -2630,9 +2632,9 @@ _EXISTING_HANDOFFS = {
     "cloud/_credential_post.py": "post_no_redirect_async/post post_no_redirect_sync/post",
     "cloud/analytics_client.py": "_get_json/get _post_json/post compare_runs/post",
     "cloud/api_operations.py": (
-        "_post_session_creation/post _send_config_run_measures/put "
+        "_post_session_creation/post _send_config_run_measures/patch "
         "create_traigent_session_via_api/get report_intermediate_progress/post "
-        "update_config_run_status/put update_experiment_run_status_on_completion/put"
+        "update_config_run_status/patch update_experiment_run_status_on_completion/put"
     ),
     "cloud/backend_bridges.py": (
         "get_all_trial_mappings/get get_session_mapping/get "
@@ -2689,7 +2691,7 @@ _EXISTING_HANDOFFS = {
     "cloud/trial_operations.py": (
         "register_trial_start/post request_trial_slot/post resolve_privacy_enabled/get "
         "resolve_privacy_enabled/get submit_summary_stats/post "
-        "submit_trial_result_via_session/post update_trial_weighted_scores/put"
+        "submit_trial_result_via_session/post update_trial_weighted_scores/patch"
     ),
     "cloud/trial_tracker.py": (
         "cleanup_old_trials/get get_active_trials/get get_completed_trials/get "

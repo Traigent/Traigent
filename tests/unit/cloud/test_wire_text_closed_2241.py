@@ -9,6 +9,7 @@ import pytest
 
 from traigent.api.types import AgentConfiguration, AgentDefinition, AgentMeta
 from traigent.cloud.trial_operations import TrialOperations
+from traigent.core.metadata_helpers import _add_summary_stats
 from traigent.utils.wire_text import (
     WIRE_ERROR_CODES,
     error_code_for_wire,
@@ -16,7 +17,6 @@ from traigent.utils.wire_text import (
     filter_summary_stats_metadata,
     filter_surrogate_evaluator,
 )
-from traigent.core.metadata_helpers import _add_summary_stats
 
 CANARY = "CANARY_WIRE_TEXT_2241_q7"
 
@@ -267,32 +267,6 @@ async def test_submitted_summary_stats_copies_are_both_filtered(monkeypatch) -> 
     assert CANARY not in json.dumps(captured)
     assert "note" not in captured["summary_stats"]["metadata"]
     assert "note" not in captured["metadata"]["summary_stats"]["metadata"]
-
-
-@pytest.mark.backend_online
-@pytest.mark.asyncio
-async def test_mcp_configuration_run_update_sends_closed_code() -> None:
-    """Finding 5: update_configuration_run_results must not send raw text."""
-    from unittest.mock import AsyncMock
-
-    from traigent.cloud.production_mcp_client import (
-        MCPServerConfig,
-        ProductionMCPClient,
-    )
-
-    client = ProductionMCPClient(
-        MCPServerConfig(server_path="python"), enable_fallback=False
-    )
-    client.call_tool = AsyncMock(return_value=MagicMock())
-    await client.update_configuration_run_results(
-        "cfg-run-1",
-        {"accuracy": 0.0},
-        "FAILED",
-        error_message=f"ValueError: prompt was {CANARY}",
-    )
-    args = client.call_tool.await_args.args[1]
-    assert args["error_message"] in WIRE_ERROR_CODES
-    assert CANARY not in json.dumps(args)
 
 
 @pytest.mark.parametrize(

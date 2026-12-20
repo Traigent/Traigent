@@ -82,7 +82,7 @@ from traigent.utils.exceptions import ValidationError as ValidationException
 from traigent.utils.logging import get_logger
 from traigent.utils.retry import NetworkError, RetryConfig, RetryHandler, RetryStrategy
 from traigent.utils.validation import CoreValidators, validate_or_raise
-from traigent.utils.wire_text import error_code_for_wire, filter_wire_metadata
+from traigent.utils.wire_text import filter_wire_metadata
 
 from .backend_bridges import bridge
 from .models import AgentSpecification, OptimizationRequest
@@ -780,39 +780,6 @@ class ProductionMCPClient:
         }
 
         return await self.call_tool("create_configuration_run", arguments)
-
-    async def update_configuration_run_results(
-        self,
-        config_run_id: str,
-        metrics: dict[str, float],
-        status: str,
-        error_message: str | None = None,
-    ) -> MCPResponse:
-        """Update configuration run results via MCP backend.
-
-        Args:
-            config_run_id: Backend configuration run ID
-            metrics: Trial metrics
-            status: Trial status
-            error_message: Optional error message
-
-        Returns:
-            MCP response confirming update
-        """
-        self._validate_identifier(config_run_id, "config_run_id")
-        self._validate_mapping(metrics, "metrics")
-        self._validate_identifier(status, "status")
-
-        arguments = {
-            "config_run_id": config_run_id,
-            "status": status,
-            "results": metrics,
-            # Closed code only (#2241): the raw text may quote a prompt or a reply.
-            "error_message": error_code_for_wire(error_message),
-            "completed_at": time.time(),
-        }
-
-        return await self.call_tool("update_configuration_run", arguments)
 
     async def create_agent(self, agent_spec: AgentSpecification) -> MCPResponse:
         """Create agent via MCP backend.
