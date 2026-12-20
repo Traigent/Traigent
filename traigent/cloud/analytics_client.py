@@ -2643,7 +2643,7 @@ class BackendAnalyticsClient:
     ) -> dict[str, Any]:
         """Return the backend's decision brief (decision_payload v0) for a run.
 
-        Endpoint: ``GET /api/v1/analytics/runs/{run_id}/decision-payload``.
+        Endpoint: ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/decision-payload``.
 
         The ``decision_payload`` required keys are asserted before the
         payload is returned: a partial/malformed brief must never be presented
@@ -2661,7 +2661,8 @@ class BackendAnalyticsClient:
         """
         normalized_intent = normalize_decision_intent(intent)
         path = (
-            "/api/v1/analytics/runs/"
+            "/api/v1beta/projects/"
+            f"{_quote_segment(project_id, field='project_id')}/analytics/runs/"
             f"{_quote_segment(run_id, field='run_id')}/decision-payload"
         )
         payload = await self._get_json(

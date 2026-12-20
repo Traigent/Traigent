@@ -323,9 +323,46 @@ class TestGetRunDecisionBrief:
         path = mock_http.get.call_args.args[0]
         params = mock_http.get.call_args.kwargs["params"]
         headers = mock_http.get.call_args.kwargs["headers"]
-        assert path == "/api/v1/analytics/runs/run_123/decision-payload"
+        assert (
+            path
+            == "/api/v1beta/projects/proj_abc/analytics/runs/run_123/decision-payload"
+        )
         assert params == {"intent": "deploy"}
         assert headers == {"X-Project-Id": "proj_abc"}
+
+    @pytest.mark.asyncio
+    async def test_project_segment_comes_only_from_the_project_argument(
+        self, decision_payload: dict[str, object], monkeypatch
+    ) -> None:
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_env")
+        client = _make_client()
+        mock_response = MagicMock()
+        mock_response.json.return_value = _success_envelope(decision_payload)
+        mock_response.raise_for_status = MagicMock()
+        mock_http = AsyncMock()
+        mock_http.get.return_value = mock_response
+        client._client = mock_http
+
+        await client.get_run_decision_brief("proj/abc", "run_123")
+
+        call = mock_http.get.call_args
+        assert call.args[0] == (
+            "/api/v1beta/projects/proj%2Fabc/analytics/runs/run_123/decision-payload"
+        )
+        assert call.kwargs["headers"] == {"X-Project-Id": "proj/abc"}
+        assert call.kwargs["params"] == {"intent": "iterate"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_blank_project_raises_and_sends_nothing(self, blank: str) -> None:
+        client = _make_client()
+        mock_http = AsyncMock()
+        client._client = mock_http
+
+        with pytest.raises(ValueError, match="project_id"):
+            await client.get_run_decision_brief(blank, "run_123")
+
+        mock_http.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_defaults_intent_to_iterate(
