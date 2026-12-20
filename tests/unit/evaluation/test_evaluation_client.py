@@ -390,8 +390,8 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
         },
     )
 
-    assert measure_calls[0][1] == "/api/v1beta/measures"
-    assert measure_calls[1][1] == "/api/v1beta/measures/measure_quality"
+    assert measure_calls[0][1] == "/api/v1/measures"
+    assert measure_calls[1][1] == "/api/v1/measures/measure_quality"
     assert created_measure.value_type == "categorical"
     assert updated_measure.value_type == "boolean"
 
@@ -1582,3 +1582,27 @@ def test_annotation_queue_uses_a_plain_project_env(monkeypatch):
 def test_blank_project_env_is_treated_as_unset(monkeypatch):
     monkeypatch.setenv("TRAIGENT_PROJECT_ID", "   ")
     assert EvaluationConfig().project_id is None
+
+
+def test_typed_measure_calls_use_the_v1_project_address(monkeypatch) -> None:
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def request_sender(method: str, path: str, payload: dict | None):
+        calls.append((method, path, payload))
+        return {"id": "measure_quality", "label": "Q", "value_type": "numeric"}
+
+    client = EvaluationClient(
+        EvaluationConfig(
+            backend_origin="http://localhost:5000", project_id="project_alpha"
+        ),
+        request_sender=request_sender,
+    )
+    body = {"label": "Q", "measure_type": "quality", "value_type": "numeric"}
+    client.create_typed_measure(body)
+    client.update_typed_measure("measure_quality", body)
+
+    assert calls == [
+        ("POST", "/api/v1/projects/project_alpha/measures", body),
+        ("PUT", "/api/v1/projects/project_alpha/measures/measure_quality", body),
+    ]

@@ -8,6 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- `EvaluationClient.create_typed_measure` and `update_typed_measure` now call `/api/v1/projects/{project_id}/measures[/{measure_id}]` (previously `/api/v1beta/projects/{project_id}/measures`). Without a project the address is `/api/v1/measures`.
 - `BackendAnalyticsClient.get_run_decision_brief` now calls `/api/v1beta/projects/{project_id}/analytics/runs/{run_id}/decision-payload` instead of the unscoped `/api/v1/analytics/runs/{run_id}/decision-payload`. The `X-Project-Id` header, query and credentials are unchanged.
 - `CoreMetricsClient` run-volume trend, measure distribution, fine-tuning manifest and export-job calls now use `/api/v1/projects/{project_id}/analytics/...` instead of the `/api/v1beta` addresses. Query parameters and headers are unchanged; a project is still required.
 - Observability trace/session/ingest calls, the legacy analytics calls of `CoreMetricsClient` and `EvaluationClient.preview_evaluation_dataset_example_from_trace` now require a project: set `project_id` on the client configuration or `TRAIGENT_PROJECT_ID`. Without one they raise `ProjectRequiredError` before anything is sent (including the observability ingest body) instead of falling back to the unscoped address.
