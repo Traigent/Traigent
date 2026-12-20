@@ -8,6 +8,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- `CoreMetricsClient` run-volume trend, measure distribution, fine-tuning manifest and export-job calls now use `/api/v1/projects/{project_id}/analytics/...` instead of the `/api/v1beta` addresses. Query parameters and headers are unchanged; a project is still required.
+
 - TVL loading now rejects the two SDK-only constructs canonical tvl-spec 2.0.0 (`tvl-validate`) rejects. A root `environments` map and an objective-level `weight` raise `TVLValidationError` naming the key. The overlay feature is removed: `load_tvl_spec(environment=)`, `TVLSpecArtifact.environment`, `TVLOptions.environment` and `TVLOptions.merged_with`, the `tvl_environment` argument of `@traigent.optimize` and `OptimizedFunction.optimize`, and the `--tvl-environment` CLI option. The singular canonical `environment` snapshot section still loads. Objective weights remain available through `ObjectiveDefinition`/`ObjectiveSchema` in Python; the TVL files in `examples/` lost their `weight:` keys, the `environment_overlays` example is deleted, and the config generator no longer writes `weight` into generated TVL.
 
 - `CoreMetricsClient` analytics summary, pricing catalog and the four dashboard calls now use `/api/v1/projects/{project_id}/analytics/...` (previously `/api/v1beta/analytics/...` or `/api/v1beta/projects/{project_id}/analytics/...`). They need a project id (`CoreMetricsConfig.project_id` or the project environment variable) and raise `ClientError` without one.

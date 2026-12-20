@@ -400,7 +400,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     ],
                 }
             }
-        if path == "/analytics/export-jobs?page=1&per_page=10":
+        if (
+            path
+            == "/api/v1/projects/project_alpha/analytics/export-jobs?page=1&per_page=10"
+        ):
             return {
                 "data": {
                     "context": {
@@ -442,7 +445,7 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     },
                 }
             }
-        if path == "/analytics/export-jobs/export_job_1":
+        if path == "/api/v1/projects/project_alpha/analytics/export-jobs/export_job_1":
             return {
                 "data": {
                     "context": {
@@ -474,7 +477,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     },
                 }
             }
-        if path == "/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day":
+        if (
+            path
+            == "/api/v1/projects/project_alpha/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day"
+        ):
             return {
                 "data": {
                     "context": {
@@ -586,20 +592,25 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
     )
     assert calls[6] == (
         "GET",
-        "/analytics/export-jobs?page=1&per_page=10",
+        "/api/v1/projects/project_alpha/analytics/export-jobs?page=1&per_page=10",
         None,
         "json",
     )
-    assert calls[7] == ("GET", "/analytics/export-jobs/export_job_1", None, "json")
+    assert calls[7] == (
+        "GET",
+        "/api/v1/projects/project_alpha/analytics/export-jobs/export_job_1",
+        None,
+        "json",
+    )
     assert calls[8] == (
         "GET",
-        "/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day",
+        "/api/v1/projects/project_alpha/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day",
         None,
         "json",
     )
     assert calls[9] == (
         "GET",
-        "/analytics/distributions/measures/accuracy?experiment_id=exp_1&bins=5",
+        "/api/v1/projects/project_alpha/analytics/distributions/measures/accuracy?experiment_id=exp_1&bins=5",
         None,
         "json",
     )
@@ -672,7 +683,7 @@ def test_core_metrics_client_exports_privacy_safe_manifest() -> None:
         assert response_kind == "json"
         assert (
             path
-            == "/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
+            == "/api/v1/projects/project_alpha/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
         )
         return {
             "data": {
@@ -707,7 +718,10 @@ def test_core_metrics_client_exports_privacy_safe_manifest() -> None:
             }
         }
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     manifest = client.export_fine_tuning_manifest(experiment_id="exp_1", limit=25)
 
     assert manifest.export_mode == "manifest"
@@ -729,7 +743,7 @@ def test_core_metrics_client_allows_missing_export_job_id() -> None:
         assert response_kind == "json"
         assert (
             path
-            == "/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
+            == "/api/v1/projects/project_alpha/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
         )
         return {
             "data": {
@@ -748,7 +762,10 @@ def test_core_metrics_client_allows_missing_export_job_id() -> None:
             }
         }
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     manifest = client.export_fine_tuning_manifest(experiment_id="exp_1", limit=25)
 
     assert manifest.job_id is None

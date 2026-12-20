@@ -156,7 +156,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/trends/run-volume",
+                self._project_analytics_path("trends/run-volume"),
                 experiment_id=experiment_id,
                 days=days,
                 bucket=bucket,
@@ -176,7 +176,9 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                f"/analytics/distributions/measures/{quote(measure_key, safe='')}",
+                self._project_analytics_path(
+                    f"distributions/measures/{quote(measure_key, safe='')}"
+                ),
                 experiment_id=experiment_id,
                 bins=bins,
             ),
@@ -231,7 +233,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/exports/fine-tuning.manifest",
+                self._project_analytics_path("exports/fine-tuning.manifest"),
                 experiment_id=experiment_id,
                 experiment_run_id=experiment_run_id,
                 limit=limit,
@@ -251,7 +253,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/export-jobs",
+                self._project_analytics_path("export-jobs"),
                 page=page,
                 per_page=per_page,
             ),
@@ -263,7 +265,7 @@ class CoreMetricsClient:
     def get_export_job(self, job_id: str) -> ProjectExportJobResponseDTO:
         payload = self._request_json(
             "GET",
-            f"/analytics/export-jobs/{quote(job_id, safe='')}",
+            self._project_analytics_path(f"export-jobs/{quote(job_id, safe='')}"),
         )
         return ProjectExportJobResponseDTO.from_dict(
             self._unwrap_data(payload, "export job")
