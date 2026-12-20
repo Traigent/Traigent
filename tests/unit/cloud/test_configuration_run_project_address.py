@@ -671,3 +671,89 @@ async def test_validation_false_on_another_origin_leaves_the_key_unknown_here(
         wire, _ = await _run_on_the_wire(entry, None, _KEY_HEADERS)
     assert [set(body) for _, _, body in wire] == [{"status"}]
     assert len(_skipped_warnings(caplog)) == 1
+
+
+# ----------------------- a known-full mark from key validation expires (fake clock, no sleeps)
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _fake_clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    clock = _Clock()
+    monkeypatch.setattr(oo, "_now", clock)
+    return clock
+
+
+async def _only_write(field: str, headers: dict[str, str] | None):
+    """Send just the ``field`` write (``status``, ``measures`` or ``summary_stats``)."""
+    calls = {
+        "status": lambda a, t: a.update_config_run_status("c1", "completed"),
+        "measures": lambda a, t: a.update_config_run_measures("c1", {"accuracy": 0.9}),
+        "summary_stats": lambda a, t: t.update_trial_weighted_scores("c1", 0.5, {}, {}),
+    }
+    wire, _ = await _run_on_the_wire(calls[field], None, headers)
+    return [body for _, _, body in wire]
+
+
+@pytest.mark.asyncio
+async def test_known_full_is_trusted_inside_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    clock = _fake_clock(monkeypatch)
+    _validated({"valid": True, "optimization_only": False})
+    clock.now += 59
+    assert [set(b) for b in await _only_write("measures", _KEY_HEADERS)] == [
+        {"measures"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_known_full_expires_to_unknown_and_sends_status_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    clock = _fake_clock(monkeypatch)
+    _validated({"valid": True, "optimization_only": False})
+    clock.now += 61
+    assert await _only_write("measures", _KEY_HEADERS) == []
+    assert await _only_write("summary_stats", _KEY_HEADERS) == []
+    status = await _only_write("status", _KEY_HEADERS)
+    assert status == [{"status": "COMPLETED"}]
+
+
+@pytest.mark.asyncio
+async def test_a_new_validation_after_expiry_restores_full_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    clock = _fake_clock(monkeypatch)
+    _validated({"valid": True, "optimization_only": False})
+    clock.now += 61
+    assert await _only_write("measures", _KEY_HEADERS) == []
+    _validated({"valid": True, "optimization_only": False})
+    assert [set(b) for b in await _only_write("measures", _KEY_HEADERS)] == [
+        {"measures"}
+    ]
+
+
+def test_explicit_full_setting_is_not_expired_by_the_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(oo.ENV_VAR, raising=False)
+    oo.reset_latch()
+    clock = _fake_clock(monkeypatch)
+    scope = oo.credential_scope(API, _KEY_HEADERS)
+    clock.now += 10_000
+    assert oo.full_mode_known(oo.Policy(False, scope)) is True
+    monkeypatch.setenv(oo.ENV_VAR, "off")
+    assert oo.full_mode_known(oo.Policy(None, scope)) is True

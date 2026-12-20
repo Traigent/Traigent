@@ -1816,7 +1816,9 @@ def full_mode_known(explicit: bool | Policy | None = None) -> bool:
     """True only when full (not optimization-only) mode is established by an authoritative
     local signal: the explicit full-mode setting, the environment's explicit "off", or a
     successful key validation of this credential scope that reported ``optimization_only:
-    false``, with no refusal latched for the credential scope. Unset is UNKNOWN and is treated
+    false`` at most ``KNOWN_FULL_TTL_SECONDS`` ago, with no refusal latched for the credential
+    scope. After that bound the mode is UNKNOWN again until a new validation. Explicit
+    settings are not time-limited. Unset is UNKNOWN and is treated
     as ON: a bearer-token client learns nothing about the workspace mode from a successful
     write."""
     if is_active(explicit):
@@ -1833,7 +1835,15 @@ def full_mode_known(explicit: bool | Policy | None = None) -> bool:
     with _latch_lock:
         if scope in _latched_scopes:
             return False
-        return explicit_off or scope in _full_scopes
+        if explicit_off:
+            return True
+        marked = _full_scopes.get(scope)
+        if marked is None:
+            return False
+        if _now() - marked <= KNOWN_FULL_TTL_SECONDS:
+            return True
+        _full_scopes.pop(scope, None)
+        return False
 
 
 def suppress_configuration_run_write(
@@ -1841,7 +1851,9 @@ def suppress_configuration_run_write(
 ) -> bool:
     """True when a configuration-run PATCH must NOT be sent: the mode is on, or not known to
     be off (UNKNOWN is treated as ON), and the backend would refuse this field set. Decided
-    locally, before any byte is sent. A skipped update in UNKNOWN mode logs one WARNING per process per credential."""
+    locally, before any byte is sent. A skipped update in UNKNOWN mode logs one WARNING per
+    process while no credential scope has been resolved (before any mode is learned none is),
+    and once per credential scope after that."""
     if configuration_run_patch_allowed(payload) or full_mode_known(explicit):
         return False
     if not is_active(explicit):
@@ -1853,7 +1865,7 @@ def suppress_configuration_run_write(
             logger.warning(
                 "Skipped configuration-run update: the workspace optimization-only "
                 "mode is not known; set optimization_only=False explicitly to send it "
-                "(logged once per credential)"
+                "(logged once per process until a credential scope is resolved, then once per credential)"
             )
     return True
 
@@ -2160,7 +2172,19 @@ _latch_lock = threading.Lock()
 _latched_scopes: set[str] = set()
 #: Credential scopes whose ``/keys/validate`` answered ``valid: true`` with the explicit JSON
 #: boolean ``optimization_only: false`` (written only by :func:`note_key_validation`).
-_full_scopes: set[str] = set()
+_full_scopes: dict[str, float] = {}
+#: How long a known-full mark from a key validation is trusted. The workspace mode can change
+#: without the key changing, so after this bound the scope is UNKNOWN again until a new
+#: successful validation reports ``optimization_only: false``. Explicit settings are not
+#: cached server answers and are never time-limited.
+KNOWN_FULL_TTL_SECONDS = 60.0
+
+
+def _now() -> float:
+    """Monotonic clock for the known-full bound (one place for tests to patch)."""
+    return time.monotonic()
+
+
 #: Credential scopes (``None`` = unattributed) already warned about an UNKNOWN mode.
 _unknown_warned: set[str | None] = set()
 
@@ -2349,7 +2373,7 @@ def latch_on(scope: str | None) -> None:
         return
     with _latch_lock:
         _latched_scopes.add(scope)
-        _full_scopes.discard(scope)
+        _full_scopes.pop(scope, None)
 
 
 def is_latched(scope: str | None = None) -> bool:
@@ -2428,7 +2452,7 @@ def note_key_validation(body: Any, scope: str | None = None) -> bool:
     Only the exact field ``optimization_only`` holding the JSON boolean ``true`` latches
     (``"true"``, ``1`` and absent do nothing; it never un-latches and ignores any explicit
     client setting, like the closed 403 latch). The JSON boolean ``false`` marks the scope as
-    known full mode (:func:`full_mode_known`); a latch for the scope still wins.
+    known full mode for ``KNOWN_FULL_TTL_SECONDS`` (:func:`full_mode_known`); a latch for the scope still wins.
     """
     if scope is None or not isinstance(body, dict) or body.get("valid") is not True:
         return False
@@ -2436,11 +2460,11 @@ def note_key_validation(body: Any, scope: str | None = None) -> bool:
     if flag is True:
         latch_on(scope)
         with _latch_lock:
-            _full_scopes.discard(scope)
+            _full_scopes.pop(scope, None)
         return True
     if flag is False:
         with _latch_lock:
-            _full_scopes.add(scope)
+            _full_scopes[scope] = _now()
     return False
 
 
