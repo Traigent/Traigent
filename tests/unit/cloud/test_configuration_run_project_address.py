@@ -190,6 +190,33 @@ async def test_missing_project_sends_nothing(
         client.auth_manager.augment_headers.assert_not_called()
 
 
+def _write_with_ref(name: str, ref: str) -> Any:
+    """The same write as ``_WRITES[name]``, addressed by ``ref``."""
+    if name == "status":
+        return lambda a, t: a.update_config_run_status(ref, "completed")
+    if name == "measures":
+        return lambda a, t: a.update_config_run_measures(ref, {"accuracy": 0.9})
+    return lambda a, t: t.update_trial_weighted_scores(ref, 0.5, {}, {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [w[0] for w in _WRITES])
+async def test_padded_run_reference_is_trimmed_in_path(name: str) -> None:
+    session, outcome, error = await _run(_write_with_ref(name, " c1 "))
+    assert error is None and outcome is True, name
+    ((_, url, _, _),) = _sent(session)
+    assert url.endswith("/configuration-runs/c1"), name
+    assert "%20" not in url, name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [w[0] for w in _WRITES])
+async def test_blank_run_reference_is_refused(name: str) -> None:
+    session, outcome, error = await _run(_write_with_ref(name, "   "))
+    assert _sent(session) == [], name
+    assert error is None and outcome is False, name
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("name", "call", "fields"), _WRITES)
 async def test_padded_project_is_trimmed_in_path_and_header(

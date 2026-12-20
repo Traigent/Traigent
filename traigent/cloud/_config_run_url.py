@@ -26,8 +26,9 @@ def build_config_run_url(
 ) -> ConfigRunTarget | None:
     """Return the target ``<api_base>/projects/{project}/configuration-runs/{ref}``.
 
-    The project is the client's own ``project_id``, trimmed, or the project
-    environment variable when the client has none. An empty or blank explicit id
+    The project and the run reference are both trimmed. The project is the
+    client's own ``project_id``, or the project environment variable when the
+    client has none. An empty or blank explicit id
     never falls back to the environment: it is rejected. Without a project, or
     with a blank run reference, there is no target (``None``), so the write sends
     nothing instead of falling back to an unscoped path.
@@ -39,10 +40,11 @@ def build_config_run_url(
         project = (read_optional_project_env() or "").strip()
     else:
         project = ""
-    if not project or not str(config_run_ref).strip():
+    run_ref = str(config_run_ref).strip()
+    if not project or not run_ref:
         return None
     url = (
         f"{api_base.rstrip('/')}/projects/{quote(project, safe='')}"
-        f"/configuration-runs/{quote(str(config_run_ref), safe='')}"
+        f"/configuration-runs/{quote(run_ref, safe='')}"
     )
     return ConfigRunTarget(url, project)
