@@ -11,6 +11,7 @@ from urllib import error, request
 from urllib.parse import quote, urlencode
 
 from traigent.cloud.url_security import open_no_redirect
+from traigent.config.project import require_project_id
 from traigent.evaluation.config import EvaluationConfig
 from traigent.evaluation.dtos import (
     AnnotationQueueDTO,
@@ -333,6 +334,9 @@ class EvaluationClient:
             payload["expected_output"] = expected_output
         if corrected_expected_output is not None:
             payload["corrected_expected_output"] = corrected_expected_output
+        require_project_id(
+            self.config.project_id, purpose="Previewing an example from a trace"
+        )
         response = self._request_json(
             "POST",
             "/observability/traces/"

@@ -21,6 +21,7 @@ from urllib import error, request
 from urllib.parse import urlencode
 
 from traigent.cloud.async_batch_transport import BatchFlushResult
+from traigent.config.project import require_project_id
 from traigent.identity.agent_scope import ScopeLedger, new_trace_ledger
 from traigent.identity.workload import resolve_environment
 from traigent.observability.config import (
@@ -3820,6 +3821,8 @@ class ObservabilityClient:
             return None
         if not may_send_telemetry():
             return _BATCH_SUPPRESSED
+        # No project, no request: the ingest body is never built or sent.
+        self._require_project()
         # ONE snapshot of destination + headers: validated and sent as-is, never
         # re-read from config after the (possibly slow) gate.
         ingest_url = self.config.ingest_url
@@ -3909,6 +3912,10 @@ class ObservabilityClient:
             return None
         return data
 
+    def _require_project(self) -> None:
+        """Raise before any request when no project is configured."""
+        require_project_id(self.config.project_id, purpose="Observability request")
+
     def _request_json(
         self,
         method: str,
@@ -3921,6 +3928,7 @@ class ObservabilityClient:
         if self.config.offline_mode:
             self._log_offline_mode_once()
             raise _offline_request_error()
+        self._require_project()
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any], self._request_sender_override(method, path, payload)

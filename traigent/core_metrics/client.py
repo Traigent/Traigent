@@ -29,6 +29,7 @@ from traigent.utils.env_config import raise_if_backend_offline
 from traigent.utils.exceptions import (
     AuthenticationError,
     ClientError,
+    ProjectRequiredError,
     TraigentConnectionError,
 )
 
@@ -403,7 +404,7 @@ class CoreMetricsClient:
     def _project_analytics_path(self, suffix: str) -> str:
         project_id = self.config.project_id
         if not project_id:
-            raise ClientError(
+            raise ProjectRequiredError(
                 "A project id is required for project analytics; set "
                 "CoreMetricsConfig.project_id or the project environment variable"
             )
@@ -412,7 +413,7 @@ class CoreMetricsClient:
     def _project_scoped_path(self, suffix: str) -> str:
         project_id = self.config.project_id
         if not project_id:
-            raise ClientError(
+            raise ProjectRequiredError(
                 "A project id is required for this request; set "
                 "CoreMetricsConfig.project_id or the project environment variable"
             )

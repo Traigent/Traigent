@@ -1,0 +1,134 @@
+"""The observability client sends nothing without a project."""
+
+from __future__ import annotations
+
+import io
+import json
+from unittest import mock
+
+import pytest
+
+from traigent.observability.client import ObservabilityClient
+from traigent.observability.config import ObservabilityConfig
+from traigent.utils.exceptions import ClientError, ProjectRequiredError
+
+ORIGIN = "https://obs.example.com"
+
+
+class _Resp:
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return json.dumps({"data": {}}).encode()
+
+
+def _client(**config) -> ObservabilityClient:
+    cfg = ObservabilityConfig(
+        backend_origin=ORIGIN,
+        api_key="test-key",  # pragma: allowlist secret
+        enable_atexit_flush=False,
+        offline_mode=False,
+        **config,
+    )
+    client = ObservabilityClient(cfg)
+    client._http_opener = mock.MagicMock()
+    client._http_opener.open.return_value = _Resp()
+    return client
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_ENV", "development")
+    monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+    monkeypatch.delenv("TRAIGENT_DISABLE_TELEMETRY", raising=False)
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+
+
+@pytest.mark.parametrize("blank", [None, "", "   "])
+def test_request_without_project_raises_and_sends_nothing(blank):
+    client = _client(project_id=blank)
+    with pytest.raises(ProjectRequiredError):
+        client._request_json("GET", "/traces")
+    assert client._http_opener.open.call_count == 0
+
+
+def test_request_without_project_never_reaches_a_request_sender():
+    sender = mock.MagicMock()
+    cfg = ObservabilityConfig(backend_origin=ORIGIN, api_key="k", project_id=None)
+    client = ObservabilityClient(cfg, request_sender=sender)
+    with pytest.raises(ProjectRequiredError):
+        client._request_json("GET", "/traces")
+    sender.assert_not_called()
+
+
+def test_project_required_error_is_a_client_error_and_not_retried():
+    err = ProjectRequiredError("x")
+    assert isinstance(err, ClientError)
+    from traigent.utils.retry import CLOUD_API_RETRY_CONFIG, RetryHandler
+
+    assert RetryHandler(CLOUD_API_RETRY_CONFIG)._should_retry(err, 1) is False
+
+
+def test_ingest_without_project_sends_no_body():
+    client = _client(project_id=None)
+    with pytest.raises(ProjectRequiredError):
+        client._post_batch_sync([{"trace_id": "t1"}])
+    assert client._http_opener.open.call_count == 0
+
+
+def test_flush_without_project_reports_failure_and_sends_nothing(monkeypatch):
+    client = _client(project_id=None)
+    trace_id = client.start_trace("t", trace_id="trace_np_1")
+    client.end_trace(trace_id)
+    result = client.flush()
+    assert client._http_opener.open.call_count == 0
+    assert result.success is False
+
+
+def test_request_with_project_uses_exact_project_address():
+    client = _client(project_id="proj_a")
+    client._request_json("GET", "/traces?page=2")
+    http_request = client._http_opener.open.call_args.args[0]
+    assert (
+        http_request.full_url
+        == f"{ORIGIN}/api/v1beta/projects/proj_a/observability/traces?page=2"
+    )
+    assert http_request.get_method() == "GET"
+    assert http_request.get_header("X-api-key") == "test-key"
+
+
+def test_explicit_project_wins_over_environment(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_env")
+    assert _client(project_id="proj_cfg").config.project_id == "proj_cfg"
+    assert _client().config.project_id == "proj_env"
+
+
+def test_explicit_blank_does_not_fall_back_to_environment(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_env")
+    client = _client(project_id="")
+    with pytest.raises(ProjectRequiredError):
+        client._request_json("GET", "/traces")
+    assert client._http_opener.open.call_count == 0
+
+
+def test_project_header_or_query_does_not_change_the_segment():
+    client = _client(project_id="proj_a", extra_headers={"X-Project-Id": "proj_other"})
+    client._request_json("GET", "/traces?project_id=proj_other")
+    http_request = client._http_opener.open.call_args.args[0]
+    assert "/projects/proj_a/observability/traces" in http_request.full_url
+    assert "/proj_other/" not in http_request.full_url.split("?")[0]
+
+
+def test_request_parity_only_path_differs_between_calls():
+    client = _client(project_id="proj_a")
+    client._request_json("PUT", "/traces/t1/feedback", {"rating": "up"})
+    http_request = client._http_opener.open.call_args.args[0]
+    assert http_request.get_method() == "PUT"
+    assert json.loads(io.BytesIO(http_request.data).read()) == {"rating": "up"}
+    assert http_request.full_url.startswith(ORIGIN)

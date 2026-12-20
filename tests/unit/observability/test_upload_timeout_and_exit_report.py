@@ -15,6 +15,7 @@ from traigent.utils import optimization_only_egress
 def _config(**overrides) -> ObservabilityConfig:
     return ObservabilityConfig(
         backend_origin="http://localhost:5000",
+        project_id="proj_test",
         api_key="test-key",  # pragma: allowlist secret
         enable_atexit_flush=False,
         offline_mode=False,

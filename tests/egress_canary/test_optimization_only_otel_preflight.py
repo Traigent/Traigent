@@ -42,6 +42,7 @@ RESTRICTED = {"valid": True, "optimization_only": True}
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_test")
     monkeypatch.delenv(oo.ENV_VAR, raising=False)
     monkeypatch.delenv("TRAIGENT_DISABLE_TELEMETRY", raising=False)
     oo.reset_latch()

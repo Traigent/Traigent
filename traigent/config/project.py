@@ -6,6 +6,7 @@ from collections.abc import Callable
 from urllib.parse import quote
 
 from traigent.config.tenant import read_optional_env
+from traigent.utils.exceptions import ProjectRequiredError
 
 PROJECT_ENV_VAR = "TRAIGENT_PROJECT_ID"
 
@@ -37,6 +38,23 @@ def scope_api_path(api_path: str, project_id: str | None) -> str:
         suffix = normalized[len("/api/v1") :]
         return f"/api/v1beta/projects/{project_segment}{suffix}"
     return normalized
+
+
+def require_project_id(project_id: str | None, *, purpose: str) -> str:
+    """Return the trimmed ``project_id`` or raise :class:`ProjectRequiredError`.
+
+    The value comes from the client's own configuration only (an explicit
+    ``project_id`` or ``TRAIGENT_PROJECT_ID``), never from a header or a query.
+    A missing or blank value raises before any request is built, so nothing is
+    sent and there is no fallback to an unscoped address.
+    """
+    resolved = project_id.strip() if isinstance(project_id, str) else ""
+    if not resolved:
+        raise ProjectRequiredError(
+            f"{purpose} needs a project: set project_id on the client "
+            f"configuration or the {PROJECT_ENV_VAR} environment variable"
+        )
+    return resolved
 
 
 def read_optional_project_env() -> str | None:

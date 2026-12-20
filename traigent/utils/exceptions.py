@@ -389,6 +389,14 @@ class NonRetryableError(TraigentError):
     """
 
 
+class ProjectRequiredError(ClientError, NonRetryableError):
+    """A call that is scoped to a project was made without one.
+
+    Raised before any request is built, so nothing is sent. It is never
+    retried. Set ``project_id`` on the client config or ``TRAIGENT_PROJECT_ID``.
+    """
+
+
 class RateLimitError(RetryableError):
     """Rate limit exceeded error."""
 

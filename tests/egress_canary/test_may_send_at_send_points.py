@@ -67,6 +67,7 @@ HEADERS = {"X-API-Key": "test-key"}  # pragma: allowlist secret
 def no_unexpected_egress(monkeypatch):
     # Enforce the precondition named above, before any patch is installed.
     require_litellm_local_cost_map()
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_test")
     escaped = []
 
     def unexpected(*args, **kwargs):
@@ -216,7 +217,9 @@ def test_legacy_batches(monkeypatch, flag, point):
         assert result.items_sent == result.successful_batches == sent
         assert result.items_suppressed == 2 - sent
         if calls:
-            assert calls[0][0].endswith("/api/v1beta/observability/ingest")
+            assert calls[0][0].endswith(
+                "/api/v1beta/projects/proj_test/observability/ingest"
+            )
             assert calls[0][1]["traces"][0]["id"] == "one"
         if flag is not None:
             monkeypatch.delenv(flag)
