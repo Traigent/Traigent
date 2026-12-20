@@ -1796,6 +1796,110 @@ CONFIG_RUN_FIELDS = frozenset(
 )
 
 
+def configuration_run_patch_allowed(payload: Any) -> bool:
+    """True when ``payload`` is a configuration-run PATCH body the backend admits in
+    optimization-only mode: exactly ``{"status": <member of the closed status enum>}``.
+    Any other key (measures, summary_stats, error_message, error, ...) or an out-of-enum
+    status is refused by the backend with a closed 403."""
+    # Lazy: the cloud package imports this module.
+    from traigent.cloud.api_operations import CONFIGURATION_RUN_WIRE_STATUSES
+
+    return (
+        isinstance(payload, dict)
+        and set(payload) == {"status"}
+        and isinstance(payload["status"], str)
+        and payload["status"] in CONFIGURATION_RUN_WIRE_STATUSES
+    )
+
+
+def full_mode_known(explicit: bool | Policy | None = None) -> bool:
+    """True only when full (not optimization-only) mode is established by an authoritative
+    local signal: the explicit full-mode setting, the environment's explicit "off", or a
+    successful key validation of this credential scope that reported ``optimization_only:
+    false``, with no refusal latched for the credential scope. Unset is UNKNOWN and is treated
+    as ON: a bearer-token client learns nothing about the workspace mode from a successful
+    write."""
+    if is_active(explicit):
+        return False
+    base = explicit.explicit if isinstance(explicit, Policy) else explicit
+    explicit_off = (
+        parse_flag(base, source="optimization_only") is False or env_setting() is False
+    )
+    scope = explicit.scope if isinstance(explicit, Policy) else None
+    if scope is None:
+        return explicit_off
+    # One lock for the latch and the known-full set, so a refusal latched concurrently
+    # always wins over a known-full result.
+    with _latch_lock:
+        if scope in _latched_scopes:
+            return False
+        return explicit_off or scope in _full_scopes
+
+
+def suppress_configuration_run_write(
+    payload: Any, *, explicit: bool | Policy | None = None
+) -> bool:
+    """True when a configuration-run PATCH must NOT be sent: the mode is on, or not known to
+    be off (UNKNOWN is treated as ON), and the backend would refuse this field set. Decided
+    locally, before any byte is sent. A skipped update in UNKNOWN mode logs one WARNING per process per credential."""
+    if configuration_run_patch_allowed(payload) or full_mode_known(explicit):
+        return False
+    if not is_active(explicit):
+        scope = explicit.scope if isinstance(explicit, Policy) else None
+        with _latch_lock:
+            first = scope not in _unknown_warned
+            _unknown_warned.add(scope)
+        if first:
+            logger.warning(
+                "Skipped configuration-run update: the workspace optimization-only "
+                "mode is not known; set optimization_only=False explicitly to send it "
+                "(logged once per credential)"
+            )
+    return True
+
+
+def enforce_configuration_run_patch(
+    method: str,
+    url: Any,
+    headers: Any,
+    body: Any,
+    *,
+    explicit: bool | Policy | None = None,
+    api_prefixes: Iterable[str] = (),
+) -> None:
+    """Transport gate for the configuration-run PATCH class, run on the FINAL request.
+
+    In UNKNOWN or ON mode the body must be exactly ``{"status": <closed enum member>}``; anything else
+    raises :class:`OptimizationOnlyRefusal` before a byte is sent. Full mode and every other
+    request are left alone."""
+    if str(method).upper() != "PATCH":
+        return
+    base = explicit.explicit if isinstance(explicit, Policy) else explicit
+    scope = credential_scope(url, headers) if scope_required(None) else None
+    if full_mode_known(Policy(base, scope)):
+        return
+    path = urlsplit(str(url)).path
+    patterns = [
+        r.pattern
+        for r in ALLOWED_ROUTES
+        if r.method == "PATCH" and r.phase == PHASE_CONFIGURATION_RUN
+    ]
+    if not any(
+        p.match(tail) for tail in _api_tails(path, api_prefixes) for p in patterns
+    ):
+        return
+    if body is UNREADABLE_BODY:
+        raise OptimizationOnlyRefusal("body_unreadable")
+    parsed = body
+    if isinstance(body, (bytes, bytearray, str)):
+        try:
+            parsed = loads_strict(body) if body else None
+        except ValueError:
+            raise OptimizationOnlyRefusal("body_not_json") from None
+    if not configuration_run_patch_allowed(parsed):
+        raise OptimizationOnlyRefusal("body_not_allowed")
+
+
 def project_workflow_metadata(workflow_metadata: Any) -> Any:
     """Workflow / agent display names are free text: replaced by the (validated) ids."""
     if not isinstance(workflow_metadata, dict):
@@ -2054,6 +2158,11 @@ class OptimizationOnlyRefusal(PicklableExceptionMixin, RuntimeError):
 _latch_lock = threading.Lock()
 #: Credential scopes (see :func:`credential_scope`) that received a closed refusal.
 _latched_scopes: set[str] = set()
+#: Credential scopes whose ``/keys/validate`` answered ``valid: true`` with the explicit JSON
+#: boolean ``optimization_only: false`` (written only by :func:`note_key_validation`).
+_full_scopes: set[str] = set()
+#: Credential scopes (``None`` = unattributed) already warned about an UNKNOWN mode.
+_unknown_warned: set[str | None] = set()
 
 
 def parse_flag(raw: Any, *, source: str = ENV_VAR) -> bool | None:
@@ -2163,7 +2272,7 @@ def _client_url(client: Any) -> str:
 def scope_required(explicit: bool | None) -> bool:
     """Fast path: a credential scope matters only if some scope is latched and the client
     has not opted in outright. Otherwise nothing is resolved, hashed or awaited."""
-    return bool(_latched_scopes) and explicit is not True
+    return bool(_latched_scopes or _full_scopes) and explicit is not True
 
 
 def _configured_headers(client: Any) -> Mapping[str, str] | None:
@@ -2240,6 +2349,7 @@ def latch_on(scope: str | None) -> None:
         return
     with _latch_lock:
         _latched_scopes.add(scope)
+        _full_scopes.discard(scope)
 
 
 def is_latched(scope: str | None = None) -> bool:
@@ -2253,6 +2363,8 @@ def reset_latch() -> None:
     """Test hook: clear every latch and the per-session objective registry."""
     with _latch_lock:
         _latched_scopes.clear()
+        _full_scopes.clear()
+        _unknown_warned.clear()
     with _objectives_lock:
         _session_objectives.clear()
     reset_trace_gate()
@@ -2311,18 +2423,25 @@ def note_response(status: int | None, body: Any, scope: str | None = None) -> bo
 
 
 def note_key_validation(body: Any, scope: str | None = None) -> bool:
-    """Latch the mode on for ``scope`` when a 2xx ``/keys/validate`` body says so.
+    """Record a 2xx ``/keys/validate`` body for ``scope``; return True when it latched the mode on.
 
-    Only the exact field ``optimization_only`` holding the JSON boolean ``true`` counts
-    (``"true"``, ``1`` and absent/false do nothing). It never un-latches and ignores any
-    explicit client setting, like the closed 403 latch. Returns True when latched.
+    Only the exact field ``optimization_only`` holding the JSON boolean ``true`` latches
+    (``"true"``, ``1`` and absent do nothing; it never un-latches and ignores any explicit
+    client setting, like the closed 403 latch). The JSON boolean ``false`` marks the scope as
+    known full mode (:func:`full_mode_known`); a latch for the scope still wins.
     """
-    if scope is None or not isinstance(body, dict):
+    if scope is None or not isinstance(body, dict) or body.get("valid") is not True:
         return False
-    if body.get("valid") is not True or body.get("optimization_only") is not True:
-        return False
-    latch_on(scope)
-    return True
+    flag = body.get("optimization_only")
+    if flag is True:
+        latch_on(scope)
+        with _latch_lock:
+            _full_scopes.discard(scope)
+        return True
+    if flag is False:
+        with _latch_lock:
+            _full_scopes.add(scope)
+    return False
 
 
 # ---- trace-egress preflight (one gate for every SDK-owned trace delivery path) -----------
@@ -3406,8 +3525,8 @@ ALLOWED_ROUTES: tuple[Route, ...] = (
     _route("POST", r"/sessions/[^/]+/intermediate-report", PHASE_INTERMEDIATE_REPORT),
     _route("DELETE", r"/sessions/[^/]+", None, "read"),
     _route(
-        "PUT",
-        r"/projects/[^/]+/configuration-runs/[^/]+/(?:status|measurement|summary-stats)",
+        "PATCH",
+        r"/projects/[^/]+/configuration-runs/[^/]+",
         PHASE_CONFIGURATION_RUN,
     ),
     _route("PUT", r"/experiment-runs/runs/[^/]+", PHASE_CONFIGURATION_RUN),
@@ -3679,6 +3798,12 @@ def _judge_route_body(route: Any, tail: str, body: Any) -> Any:
     session_id = session_id_from_url(tail)
     if route.phase == PHASE_OPTIMIZER_METRICS:
         return _judge_optimizer_metrics(route, tail, parsed)
+    if (
+        route.phase == PHASE_CONFIGURATION_RUN
+        and route.method == "PATCH"
+        and not configuration_run_patch_allowed(parsed)
+    ):
+        raise OptimizationOnlyRefusal("body_not_allowed")
     if not _is_fixed_point(route.phase, parsed, session_id):
         raise OptimizationOnlyRefusal("body_not_projected")
     if route.phase == PHASE_SESSION_CREATE_AUTO and _payload_embeds_examples(parsed):

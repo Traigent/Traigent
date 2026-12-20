@@ -41,6 +41,7 @@ BASELINE, REGISTER = load_manifest()
 #: Reviewed continuations of the same operation, from old route to new route.
 ROUTE_MOVES: dict[str, str] = {
     "PUT /api/v1/configuration-runs/{id}/measures": "PUT /api/v1/projects/{project}/configuration-runs/{id}/measurement",
+    "PUT /api/v1/projects/{project}/configuration-runs/{id}/measurement": "PATCH /api/v1/projects/{project}/configuration-runs/{id}",
 }
 
 
@@ -230,6 +231,7 @@ ROUTE_INVENTORY_IDS: dict[str, frozenset[str]] = {
     "PUT /api/v1/projects/{project}/configuration-runs/{id}/measurement": frozenset(
         {"C2"}
     ),
+    "PATCH /api/v1/projects/{project}/configuration-runs/{id}": frozenset({"C2"}),
     "POST /api/v1/hybrid/sessions": frozenset({"H1"}),
     "POST /api/v1/hybrid/optimizer/{id}/batch": frozenset({"H8"}),
     "POST /api/v1/best-configs": frozenset({"B1"}),

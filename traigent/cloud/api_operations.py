@@ -1432,7 +1432,7 @@ class ApiOperations:
                 (issue #1302).
             error_message: Optional failure reason to persist alongside a
                 terminal status (e.g. ``failed``/``pruned``). Before this,
-                this status-only PUT never sent a failure reason at all, so
+                this status-only write never sent a failure reason at all, so
                 run failures reported through it were lost client-side
                 before the wire (Traigent#1885, companion to
                 TraigentBackend#2002). Sent as ``error_message`` — the
@@ -1460,10 +1460,11 @@ class ApiOperations:
                 self.client.backend_config.api_base_url
                 or BackendConfig.get_backend_api_url()
             )
-            url = build_config_run_url(self.client, api_base, config_run_id, "status")
-            if url is None:
+            target = build_config_run_url(self.client, api_base, config_run_id)
+            if target is None:
                 logger.debug("No project configured; skipping config run status update")
                 return False
+            url = target.url
 
             connector = self._build_connector()
 
@@ -1471,6 +1472,7 @@ class ApiOperations:
             headers = await self.client.auth_manager.augment_headers(
                 {"Content-Type": _JSON_CONTENT_TYPE}
             )
+            target.bind(headers)
 
             async with gate_session(
                 cast(Any, aiohttp).ClientSession(
@@ -1482,7 +1484,11 @@ class ApiOperations:
             ) as session:
                 status_data: dict[str, Any] = {"status": backend_status}
                 sanitized_error_message = self.sanitize_error_message(error_message)
-                if sanitized_error_message:
+                # Optimization-only mode (or an unknown mode, treated as on) admits a
+                # status-only body: no error text is sent there.
+                if sanitized_error_message and oo_egress.full_mode_known(
+                    oo_egress.policy_of(self.client, headers, url)
+                ):
                     status_data["error_message"] = sanitized_error_message
                 status_data = oo_egress.project_for_send(
                     oo_egress.PHASE_CONFIGURATION_RUN,
@@ -1492,7 +1498,7 @@ class ApiOperations:
 
                 if is_backend_offline():
                     raise CloudEgressBlockedError("update configuration run status")
-                async with session.put(
+                async with session.patch(
                     url,
                     json=status_data,
                     headers=headers,
@@ -1710,16 +1716,28 @@ class ApiOperations:
                 execution_time,
             )
 
+        # A measures write is not a field set the backend accepts in optimization-only
+        # mode: refuse it here, before any credential or network work.
+        if oo_egress.suppress_configuration_run_write(
+            measures_data, explicit=oo_egress.policy_of(self.client)
+        ):
+            logger.debug(
+                "Configuration run measures not sent: optimization-only "
+                "mode accepts status writes only"
+            )
+            return False
+
         # Resolve the project first: without one nothing is sent, and no auth
         # preparation (which may call the backend) runs either.
         api_base = (
             self.client.backend_config.api_base_url
             or BackendConfig.get_backend_api_url()
         )
-        url = build_config_run_url(self.client, api_base, config_run_id, "measurement")
-        if url is None:
+        target = build_config_run_url(self.client, api_base, config_run_id)
+        if target is None:
             logger.debug("No project configured; skipping config run measures update")
             return False
+        url = target.url
 
         connector = self._build_connector()
 
@@ -1727,6 +1745,7 @@ class ApiOperations:
         headers = await self.client.auth_manager.augment_headers(
             {"Content-Type": _JSON_CONTENT_TYPE}
         )
+        target.bind(headers)
 
         async with gate_session(
             cast(Any, aiohttp).ClientSession(
@@ -1736,6 +1755,10 @@ class ApiOperations:
             origins=self._gate_origins(),
             optimization_only=oo_egress.explicit_of(self.client),
         ) as session:
+            if oo_egress.suppress_configuration_run_write(
+                measures_data, explicit=oo_egress.policy_of(self.client, headers, url)
+            ):
+                return False
             measures_data = oo_egress.project_for_send(
                 oo_egress.PHASE_CONFIGURATION_RUN,
                 measures_data,
@@ -1744,7 +1767,7 @@ class ApiOperations:
 
             if is_backend_offline():
                 raise CloudEgressBlockedError("update configuration run measures")
-            async with session.put(
+            async with session.patch(
                 url,
                 json=measures_data,
                 headers=headers,

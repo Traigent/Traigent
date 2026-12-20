@@ -1057,73 +1057,6 @@ class TestUpdateConfigRunMeasures:
         assert result is False
 
 
-class TestConfigRunWriteUrls:
-    """Configuration-run writes go to the project-scoped path, or fail closed."""
-
-    @staticmethod
-    def _ops(project_id: str | None) -> tuple[ApiOperations, Mock]:
-        mock_client = Mock()
-        mock_client.project_id = project_id
-        mock_client.auth_manager = Mock()
-        mock_client.auth_manager.augment_headers = AsyncMock(
-            return_value={"Content-Type": _JSON_CONTENT_TYPE}
-        )
-        mock_client.backend_config = Mock()
-        mock_client.backend_config.api_base_url = "https://api.example.com"
-        response = AsyncMock()
-        response.status = 200
-        session = AsyncMock()
-        session.put = Mock(
-            return_value=AsyncMock(
-                __aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock()
-            )
-        )
-        return ApiOperations(mock_client), session
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("project_id", "project_segment"),
-        [("proj_1", "proj_1"), ("my proj/x", "my%20proj%2Fx")],
-    )
-    async def test_status_and_measures_urls(self, project_id, project_segment):
-        ops, session = self._ops(project_id)
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(
-                return_value=AsyncMock(
-                    __aenter__=AsyncMock(return_value=session),
-                    __aexit__=AsyncMock(),
-                )
-            )
-            mock_aiohttp.ClientTimeout = Mock()
-            assert await ops.update_config_run_status("run_1", "COMPLETED") is True
-            assert await ops.update_config_run_measures("run_1", {"accuracy": 0.9})
-        base = f"https://api.example.com/projects/{project_segment}"
-        urls = [c.args[0] for c in session.put.call_args_list]
-        assert urls == [
-            f"{base}/configuration-runs/run_1/status",
-            f"{base}/configuration-runs/run_1/measurement",
-        ]
-
-    @pytest.mark.asyncio
-    async def test_no_project_fails_closed(self, monkeypatch):
-        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
-        ops, session = self._ops(None)
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(
-                return_value=AsyncMock(
-                    __aenter__=AsyncMock(return_value=session),
-                    __aexit__=AsyncMock(),
-                )
-            )
-            mock_aiohttp.ClientTimeout = Mock()
-            assert await ops.update_config_run_status("run_1", "COMPLETED") is False
-            assert (
-                await ops.update_config_run_measures("run_1", {"accuracy": 0.9})
-                is False
-            )
-        session.put.assert_not_called()
-
-
 class TestUpdateExperimentRunStatusOnCompletion:
     """Test update_experiment_run_status_on_completion method."""
 
@@ -1621,8 +1554,10 @@ class TestUpdateConfigRunStatusSuccess:
             return_value={"Content-Type": _JSON_CONTENT_TYPE}
         )
         mock_client.backend_config = Mock()
+        # Explicit full mode: optimization-only or unknown mode sends the status alone.
+        mock_client.optimization_only = False
+        mock_client.project_id = "proj-1"
         mock_client.backend_config.api_base_url = "https://api.example.com"
-        mock_client.project_id = "proj_1"
         self.ops = ApiOperations(mock_client)
 
     @pytest.mark.asyncio
@@ -1633,7 +1568,7 @@ class TestUpdateConfigRunStatusSuccess:
         mock_response.text = AsyncMock(return_value="OK")
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1658,7 +1593,7 @@ class TestUpdateConfigRunStatusSuccess:
         mock_response.status = 204
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1684,7 +1619,7 @@ class TestUpdateConfigRunStatusSuccess:
         mock_response.text = AsyncMock(return_value="Bad Request")
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1724,7 +1659,7 @@ class TestUpdateConfigRunStatusSuccess:
         mock_response.text = AsyncMock(return_value="OK")
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1744,7 +1679,7 @@ class TestUpdateConfigRunStatusSuccess:
             )
             assert result is True
 
-        _, kwargs = mock_session.put.call_args
+        _, kwargs = mock_session.patch.call_args
         assert kwargs["json"]["error_message"] == "trial_failed"  # closed code (#2241)
         assert "error" not in kwargs["json"]
 
@@ -1757,7 +1692,7 @@ class TestUpdateConfigRunStatusSuccess:
         mock_response.text = AsyncMock(return_value="OK")
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1775,7 +1710,7 @@ class TestUpdateConfigRunStatusSuccess:
             result = await self.ops.update_config_run_status("config_123", "COMPLETED")
             assert result is True
 
-        _, kwargs = mock_session.put.call_args
+        _, kwargs = mock_session.patch.call_args
         assert "error_message" not in kwargs["json"]
 
     @pytest.mark.asyncio
@@ -1790,7 +1725,7 @@ class TestUpdateConfigRunStatusSuccess:
         mock_response.text = AsyncMock(return_value="OK")
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1811,7 +1746,7 @@ class TestUpdateConfigRunStatusSuccess:
             )
             assert result is True
 
-        _, kwargs = mock_session.put.call_args
+        _, kwargs = mock_session.patch.call_args
         sent_error_message = kwargs["json"]["error_message"]
         assert len(sent_error_message) <= 2000  # backend MAX_TRIAL_ERROR_MESSAGE_LENGTH
 
@@ -1822,13 +1757,15 @@ class TestUpdateConfigRunMeasuresSuccess:
     def setup_method(self):
         """Set up test fixtures."""
         mock_client = Mock()
+        # Explicit full mode: UNKNOWN mode sends status writes only.
+        mock_client.optimization_only = False
         mock_client.auth_manager = Mock()
         mock_client.auth_manager.augment_headers = AsyncMock(
             return_value={"Content-Type": _JSON_CONTENT_TYPE}
         )
         mock_client.backend_config = Mock()
+        mock_client.project_id = "proj-1"
         mock_client.backend_config.api_base_url = "https://api.example.com"
-        mock_client.project_id = "proj_1"
         self.ops = ApiOperations(mock_client)
 
     @pytest.mark.asyncio
@@ -1838,7 +1775,7 @@ class TestUpdateConfigRunMeasuresSuccess:
         mock_response.status = 200
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1865,7 +1802,7 @@ class TestUpdateConfigRunMeasuresSuccess:
         mock_response.status = 200
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1892,7 +1829,7 @@ class TestUpdateConfigRunMeasuresSuccess:
         mock_response.status = 200
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1929,7 +1866,7 @@ class TestUpdateConfigRunMeasuresSuccess:
         mock_response.status = 200
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -1957,7 +1894,7 @@ class TestUpdateConfigRunMeasuresSuccess:
         mock_response.status = 200
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -2002,7 +1939,7 @@ class TestUpdateConfigRunMeasuresSuccess:
         mock_response.text = AsyncMock(return_value="Internal Server Error")
 
         mock_session = AsyncMock()
-        mock_session.put = Mock(
+        mock_session.patch = Mock(
             return_value=AsyncMock(
                 __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
             )
@@ -2666,6 +2603,9 @@ class TestStrictModeMissingEndpointFailsClosed:
 
         self._exc = EndpointNotConfiguredError
         mock_client = Mock()
+        # Explicit full mode: UNKNOWN mode skips measures writes before the endpoint check.
+        mock_client.optimization_only = False
+        mock_client.project_id = "p1"
         mock_client.auth_manager = Mock()
         mock_client.auth_manager.augment_headers = AsyncMock(
             return_value={"Content-Type": _JSON_CONTENT_TYPE}

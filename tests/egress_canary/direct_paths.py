@@ -333,8 +333,8 @@ async def _aiohttp_failed_submissions() -> None:
         "POST", r"/sessions/[^/]+/results$", [500, "connection"], expects_retry=False
     )
     _inject(
-        "PUT",
-        r"/projects/[^/]+/configuration-runs/[^/]+/status$",
+        "PATCH",
+        r"/projects/[^/]+/configuration-runs/[^/]+$",
         [408, "connection"],
         expects_retry=False,
     )

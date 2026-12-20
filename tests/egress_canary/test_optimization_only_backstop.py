@@ -198,16 +198,16 @@ ROUTE_CASES: list[tuple[str, str, Any, Any]] = [
         oo.PHASE_INTERMEDIATE_REPORT,
     ),
     (
-        "PUT",
-        "/projects/p1/configuration-runs/c1/status",
+        "PATCH",
+        "/projects/p1/configuration-runs/c1",
         {"status": "failed", "error_message": "Alice has diabetes"},
-        oo.PHASE_CONFIGURATION_RUN,
+        None,  # the backend admits exactly {"status": <enum>} here: no clean twin with a reason
     ),
     (
-        "PUT",
-        "/projects/p1/configuration-runs/c1/measurement",
+        "PATCH",
+        "/projects/p1/configuration-runs/c1",
         {"measures": [{"accuracy": 1.0, "patient_diabetes": 2}]},
-        oo.PHASE_CONFIGURATION_RUN,
+        None,  # the backend refuses measures here in any form: no clean twin exists
     ),
     (
         "PUT",

@@ -996,7 +996,7 @@ class TrialOperations:
         # caller supplied one (see the sanitize_error_message() call above
         # this function is invoked from) — forward it so a failed/pruned
         # config run's failure reason actually reaches the backend instead
-        # of being dropped on this status-only PUT (Traigent#1885,
+        # of being dropped on this status-only write (Traigent#1885,
         # companion to TraigentBackend#2002).
         config_run_updated = await self.client._update_config_run_status(
             trial_id, backend_status, error_message=result_data.get("error_message")
@@ -1005,7 +1005,12 @@ class TrialOperations:
             execution_time = result_data.get("execution_time") or result_data.get(
                 "duration"
             )
-            if "measures" not in result_data:
+            if "measures" not in result_data and not (
+                oo_egress.suppress_configuration_run_write(
+                    {"measures": clean_metrics},
+                    explicit=oo_egress.policy_of(self.client),
+                )
+            ):
                 measures_updated = await self.client._update_config_run_measures(
                     trial_id, clean_metrics, execution_time
                 )
@@ -1732,17 +1737,27 @@ class TrialOperations:
                 self.client.backend_config.api_base_url
                 or BackendConfig.get_backend_api_url()
             )
-            url = build_config_run_url(self.client, api_base, trial_id, "summary-stats")
-            if url is None:
+            target = build_config_run_url(self.client, api_base, trial_id)
+            if target is None:
                 logger.warning("No project configured; skipping weighted score update")
                 return False
+            url = target.url
 
             # Prepare headers with API key
             headers = await self.client.auth_manager.augment_headers(
                 _JSON_CONTENT_TYPE_HEADER
             )
 
+            target.bind(headers)
+
             async with self._trial_http_session() as session:
+                # summary_stats is not a field set the backend accepts in optimization-only mode.
+                if oo_egress.suppress_configuration_run_write(
+                    {"summary_stats": summary_stats_data},
+                    explicit=oo_egress.policy_of(self.client, headers, url),
+                ):
+                    return False
+
                 # Prepare request data
                 request_data = oo_egress.project_for_send(
                     oo_egress.PHASE_CONFIGURATION_RUN,
@@ -1753,7 +1768,7 @@ class TrialOperations:
                 try:
                     if is_backend_offline():
                         return None
-                    async with session.put(
+                    async with session.patch(
                         url,
                         json=request_data,
                         headers=headers,

@@ -512,8 +512,9 @@ class FakeBackend:
                             "experiment_run_id": "run-canary",
                         },
                     }
-            if method == "PUT" and re.search(
-                r"/(status|measurement)$|/experiment-runs/runs/", p
+            if (method == "PUT" and re.search(r"/experiment-runs/runs/", p)) or (
+                method == "PATCH"
+                and re.search(r"/projects/[^/]+/configuration-runs/[^/]+$", p)
             ):
                 return 200, {"success": True}
             if method == "POST" and p.endswith("/best-configs"):

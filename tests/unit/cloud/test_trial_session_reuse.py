@@ -49,7 +49,8 @@ class _LocalTrialClient(BackendIntegratedClient):
             backend_base_url=origin, api_base_url=origin
         )
         self.no_egress = False
-        self.project_id = "proj_1"
+        self.project_id = "p1"
+        self.optimization_only = False  # explicit full mode
         self._url_invalid = False
         self.timeout = 30
         self.auth_manager = _LocalHeaders()
@@ -97,9 +98,7 @@ async def trial_server():
 
     application = web.Application()
     application.router.add_post("/sessions/{session_id}/{action}", handle)
-    application.router.add_put(
-        "/projects/{project_id}/configuration-runs/{trial_id}/summary-stats", handle
-    )
+    application.router.add_patch("/projects/p1/configuration-runs/{trial_id}", handle)
     runner = web.AppRunner(application)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)

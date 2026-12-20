@@ -89,6 +89,15 @@
    "moved_to": "PUT /api/v1/projects/{project}/configuration-runs/{id}/measurement",
    "reason": "Route move only: the measures write is served at the project path; the identity is carried forward as a registered leak and no data is added.",
    "reference": "INV:C2"
+  },
+  {
+   "route": "PUT /api/v1/projects/{project}/configuration-runs/{id}/measurement",
+   "location": "body.key",
+   "field_path": "$.measures[0].cnryMetric_Gx9B_4aWz7Pl3",
+   "kind": "metric_name",
+   "moved_to": "PATCH /api/v1/projects/{project}/configuration-runs/{id}",
+   "reason": "Route move only: the three per-field PUT sub-routes are replaced by one PATCH at the project run address; same field, same kind, no data added.",
+   "reference": "INV:C2"
   }
  ]
 }
