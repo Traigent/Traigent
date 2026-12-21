@@ -1445,19 +1445,25 @@ class TrialOperations:
         except _TelemetryAuthSuppressed:  # silent-ok: telemetry opt-out or offline withheld this submission; returning None is its existing not-sent result
             return None
         except Exception as exc:
-            if is_backend_offline():
-                logger.debug(
-                    "Offline mode: trial result submission encountered %s; skipping",
-                    exc,
-                )
-                return None
-            logger.exception(
-                "Error submitting trial result for session %s trial %s (%s)",
-                session_id,
-                trial_id,
-                self._describe_backend(),
+            return self._trial_submit_failed(exc, session_id, trial_id)
+
+    def _trial_submit_failed(
+        self, exc: Exception, session_id: str, trial_id: str
+    ) -> bool | None:
+        """Log a failed submission: ``None`` when offline, else ``False``."""
+        if is_backend_offline():
+            logger.debug(
+                "Offline mode: trial result submission encountered %s; skipping",
+                exc,
             )
-            return False
+            return None
+        logger.exception(
+            "Error submitting trial result for session %s trial %s (%s)",
+            session_id,
+            trial_id,
+            self._describe_backend(),
+        )
+        return False
 
     @staticmethod
     def _project_summary_metrics(summary_stats: dict[str, Any]) -> dict[str, Any]:

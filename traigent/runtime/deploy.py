@@ -311,21 +311,26 @@ class DeployController:
             if not _retryable(exc):
                 raise DeployHold("lease") from None
 
+    @staticmethod
+    def _raise_if_finalize_fatal(exc: ReactiveError) -> None:
+        """Raise :class:`DeployHold` for a finalize error that cannot be retried."""
+        if isinstance(exc, ProjectContextRequiredError):
+            # The publish may have committed: the outcome is unresolved.
+            raise DeployHold(  # no-echo-ok: exc.code is a closed error-code enum; guidance is a module constant
+                exc.code,
+                ambiguous=True,
+                guidance=PROJECT_CONTEXT_REQUIRED_MESSAGE,
+            ) from None
+        if not _retryable(exc):
+            raise DeployHold(exc.code) from None
+
     async def _finalize(self, attempt_ref: str, key: str) -> DeployOutcome:
         """Resolve the unknown write under the head lock; only a tombstone allows failure."""
         for attempt in range(self.max_attempts):
             try:
                 result = self.client.finalize_publish(key)
             except ReactiveError as exc:
-                if isinstance(exc, ProjectContextRequiredError):
-                    # The publish may have committed: the outcome is unresolved.
-                    raise DeployHold(  # no-echo-ok: exc.code is a closed error-code enum; guidance is a module constant
-                        exc.code,
-                        ambiguous=True,
-                        guidance=PROJECT_CONTEXT_REQUIRED_MESSAGE,
-                    ) from None
-                if not _retryable(exc):
-                    raise DeployHold(exc.code) from None
+                DeployController._raise_if_finalize_fatal(exc)
                 if attempt < self.max_attempts - 1:
                     await self.sleep(self.retry_delay)
                 continue

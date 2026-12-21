@@ -1916,30 +1916,9 @@ class AuthManager:
         }
 
         if not AIOHTTP_AVAILABLE:
-            try:
-                loop = asyncio.get_running_loop()
-                send: Callable[..., str | None] = (
-                    self._validate_api_key_with_backend_sync
-                )
-                if _is_telemetry_key_validation():
-                    send = partial(_telemetry_key_validation_context().run, send)
-                # Default executor, not a ``with`` pool: pool exit would join
-                # the worker and hold a cancellation (#3142).
-                return await loop.run_in_executor(
-                    None,
-                    send,
-                    url,
-                    headers,
-                    validation_payload,
-                )
-            except ImportError:
-                return "requests library not available for backend validation"
-            except Exception as exc:  # pragma: no cover - defensive thread boundary
-                logger.debug(
-                    _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
-                    extra={"error": exc.__class__.__name__},
-                )
-                return f"transport error: {exc.__class__.__name__}"
+            return await self._validate_api_key_via_executor(
+                url, headers, validation_payload
+            )
 
         try:
             async with gate_session(
@@ -1967,6 +1946,36 @@ class AuthManager:
             return REDIRECT_REFUSED_TEXT
         except Exception as exc:  # pragma: no cover - exercised via unit tests
             # Note: log the exception type only; its text may quote a header value (the key).
+            logger.debug(
+                _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
+                extra={"error": exc.__class__.__name__},
+            )
+            return f"transport error: {exc.__class__.__name__}"
+
+    async def _validate_api_key_via_executor(
+        self,
+        url: str,
+        headers: dict[str, str],
+        validation_payload: dict[str, str],
+    ) -> str | None:
+        """Validate the key through the synchronous transport on an executor."""
+        try:
+            loop = asyncio.get_running_loop()
+            send: Callable[..., str | None] = self._validate_api_key_with_backend_sync
+            if _is_telemetry_key_validation():
+                send = partial(_telemetry_key_validation_context().run, send)
+            # Default executor, not a ``with`` pool: pool exit would join
+            # the worker and hold a cancellation (#3142).
+            return await loop.run_in_executor(
+                None,
+                send,
+                url,
+                headers,
+                validation_payload,
+            )
+        except ImportError:
+            return "requests library not available for backend validation"
+        except Exception as exc:  # pragma: no cover - defensive thread boundary
             logger.debug(
                 _VALIDATE_TRANSPORT_ERROR_EVENT,  # no-echo-ok: module constant, fixed event name
                 extra={"error": exc.__class__.__name__},

@@ -1912,19 +1912,7 @@ class BackendSessionManager:
                 content_identity, content_less, evaluator_code_digest
             )
             g1_kwargs = self._build_g1_create_kwargs()
-            if crew_declaration is not None and bool(
-                getattr(self._traigent_config, "privacy_enabled", False)
-            ):
-                # Privacy mode withholds the declaration like content-less and
-                # optimization_only: dropped before any body is built, one keyless line.
-                logger.info(NOT_SENT_MESSAGE)  # no-echo-ok: module constant fixed text
-                crew_declaration = None
-            # Only when declared: a client without the kwarg is never handed it.
-            crew_kwargs = (
-                {"crew_declaration": crew_declaration}
-                if crew_declaration is not None
-                else {}
-            )
+            crew_declaration, crew_kwargs = self._resolve_crew_kwargs(crew_declaration)
             raw_result = self._backend_client.create_session(
                 function_name=portal_name,
                 agent_key=declared_agent_key,
@@ -1953,25 +1941,14 @@ class BackendSessionManager:
             )
             result = self.normalize_session_creation_result(raw_result)
             self._refuse_disconnected_create(result)
-            if crew_declaration is not None and result.backend_connected:
-                crew_binding = result.crew_binding
-                if crew_binding is not None and crew_binding.status == "conflict":
-                    # Once per session; a fixed text that never repeats the keys.
-                    logger.warning(
-                        CONFLICT_WARNING
-                    )  # no-echo-ok: module constant fixed text
+            crew_binding = self._crew_binding_after_create(crew_declaration, result)
             session_id = self.handle_session_creation_result(
                 result,
                 governed_session=bool(promotion_policy or tvl_governance),
             )
-            if session_id is not None:
-                self._sync_session_cost_budget_arming(session_id, cost_limit)
-            if result.backend_connected:
-                head = self._bind_connected_session(
-                    result, session_id, head_environment
-                )
-                # On success, upload dataset features via the session mapping
-                self._upload_session_dataset_features(session_id, dataset)
+            head = self._bind_created_session(
+                result, session_id, cost_limit, head_environment, dataset, head
+            )
 
         dataset_name = getattr(dataset, "name", None) or "default_evaluation"
 
@@ -1994,6 +1971,54 @@ class BackendSessionManager:
             head_capture_refusal=head.head_capture_refusal,
             crew_binding=crew_binding,
         )
+
+    def _resolve_crew_kwargs(self, crew_declaration: Any) -> tuple[Any, dict[str, Any]]:
+        """Drop the crew declaration under privacy mode and build its kwargs."""
+        if crew_declaration is not None and bool(
+            getattr(self._traigent_config, "privacy_enabled", False)
+        ):
+            # Privacy mode withholds the declaration like content-less and
+            # optimization_only: dropped before any body is built, one keyless line.
+            logger.info(NOT_SENT_MESSAGE)  # no-echo-ok: module constant fixed text
+            crew_declaration = None
+        # Only when declared: a client without the kwarg is never handed it.
+        crew_kwargs = (
+            {"crew_declaration": crew_declaration}
+            if crew_declaration is not None
+            else {}
+        )
+        return crew_declaration, crew_kwargs
+
+    @staticmethod
+    def _crew_binding_after_create(crew_declaration: Any, result: Any) -> Any:
+        """Return the crew binding of a connected create, warning on conflict."""
+        crew_binding: Any = None
+        if crew_declaration is not None and result.backend_connected:
+            crew_binding = result.crew_binding
+            if crew_binding is not None and crew_binding.status == "conflict":
+                # Once per session; a fixed text that never repeats the keys.
+                logger.warning(
+                    CONFLICT_WARNING
+                )  # no-echo-ok: module constant fixed text
+        return crew_binding
+
+    def _bind_created_session(
+        self,
+        result: Any,
+        session_id: Any,
+        cost_limit: float | None,
+        head_environment: str | None,
+        dataset: Dataset,
+        head: _SessionHeadBinding,
+    ) -> _SessionHeadBinding:
+        """Arm the cost budget and bind a connected session; return its head."""
+        if session_id is not None:
+            self._sync_session_cost_budget_arming(session_id, cost_limit)
+        if result.backend_connected:
+            head = self._bind_connected_session(result, session_id, head_environment)
+            # On success, upload dataset features via the session mapping
+            self._upload_session_dataset_features(session_id, dataset)
+        return head
 
     @staticmethod
     def _log_session_create_start(

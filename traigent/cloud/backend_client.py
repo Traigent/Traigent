@@ -174,6 +174,11 @@ except ImportError:  # pragma: no cover - optional dependency for offline mode
 
 
 logger = get_logger(__name__)
+
+_OP_FETCH_AGENT_HEAD = "fetch agent head"
+_OP_PUBLISH_BEST_CONFIG = "publish best config"
+_OP_FETCH_CONTENT_IDENTITY_KEYS = "fetch content-identity keys"
+_OP_CALL_PROCESS_RECORD_SERVICE = "call the process-record service"
 _ALLOWED_EXAMPLE_FEATURE_KINDS = frozenset({"simhash_v1"})
 # Service-side per-request cap on example features (HTTP 400 above it).
 _MAX_EXAMPLE_FEATURES_PER_REQUEST = 1000
@@ -1037,6 +1042,79 @@ def _example_feature_chunks(
     return [features]
 
 
+def _example_feature_upload_headers(
+    client: Any, experiment_run_id: str
+) -> dict[str, str] | None:
+    """Build auth headers for the upload; None when the upload must not go out."""
+    # B4 ROUND 5: Fail closed. If auth header generation raises
+    # (``AuthenticationError`` from a backend-rejected key, or
+    # ``CloudServiceError`` from an unexpected failure), do NOT issue an
+    # unauthenticated POST. Short-circuit and return None -- the
+    # request must never go out without auth.
+    validation = _telemetry_key_validation.set(True)
+    try:
+        headers: dict[str, str] = client._get_sync_auth_headers(target="backend")
+        return headers
+    except _TelemetryAuthSuppressed:  # silent-ok: telemetry opt-out or offline withheld this upload; returning None is the uploader's existing not-sent result
+        return None
+    except AuthenticationError as exc:
+        logger.debug(
+            "Skipping example feature upload for run %s: auth rejected (%s)",
+            experiment_run_id,
+            exc,
+        )
+        return None
+    except CloudServiceError as exc:
+        logger.debug(
+            "Skipping example feature upload for run %s: header build failed (%s)",
+            experiment_run_id,
+            exc,
+        )
+        return None
+    finally:
+        _telemetry_key_validation.reset(validation)
+
+
+def _post_example_feature_chunks(
+    client: Any,
+    requests: Any,
+    experiment_run_id: str,
+    feature_kind: str,
+    features: list[dict[str, Any]] | dict[str, Any],
+    url: str,
+    headers: dict[str, str],
+) -> bool:
+    """POST every feature chunk; False when one fails or is not accepted."""
+    accepted = 0
+    for chunk in _example_feature_chunks(features):
+        try:
+            chunk_accepted = client._post_example_feature_chunk(
+                requests, experiment_run_id, feature_kind, chunk, url, headers
+            )
+        except (CloudEgressBlockedError, oo_egress.OptimizationOnlyRefusal):
+            raise
+        except Exception as exc:
+            logger.debug(
+                "Example feature upload failed for run %s: %s",
+                experiment_run_id,
+                exc,
+            )
+            return False
+        if not chunk_accepted:
+            logger.warning(
+                "Example feature upload for run %s stopped after %s of %s "
+                "feature rows were accepted; content analytics for the "
+                "remainder will be missing",
+                experiment_run_id,
+                accepted,
+                len(features),
+            )
+            return False
+        accepted += len(chunk)
+
+    return True
+
+
 class BackendIntegratedClient:
     """Enhanced backend client with Traigent Backend integration (Refactored).
 
@@ -1556,35 +1634,9 @@ class BackendIntegratedClient:
                     params=params,
                     timeout=aiohttp.ClientTimeout(total=self.timeout),
                 ) as response:
-                    if response.status == 304:
-                        cached_policy = self._cached_interaction_policy(cache_key)
-                        if cached_policy is not None:
-                            return cached_policy
-                        raise CloudServiceError(
-                            "Interaction policy cache miss for backend 304 response"
-                        )
-
-                    if response.status >= 400:
-                        error_text = await response.text()
-                        raise CloudServiceError(
-                            "Interaction policy request failed: "
-                            f"{safe_http_error_summary(response.status, error_text)}"
-                        )
-
-                    try:
-                        payload = await response.json()
-                    except Exception as exc:
-                        raise CloudServiceError(
-                            "Interaction policy endpoint returned non-JSON response"
-                        ) from exc
-
-                    policy = self._normalize_interaction_policy_payload(payload)
-                    self._cache_interaction_policy(
-                        cache_key=cache_key,
-                        policy=policy,
-                        etag=response.headers.get("ETag"),
+                    return await self._read_interaction_policy_response(
+                        response, cache_key
                     )
-                    return policy
         except (
             aiohttp.ClientError,
             TimeoutError,
@@ -1598,6 +1650,40 @@ class BackendIntegratedClient:
                 exc,
             )
             return self._static_interaction_policy()
+
+    async def _read_interaction_policy_response(
+        self, response: Any, cache_key: tuple[str | None, str | None]
+    ) -> dict[str, Any]:
+        """Turn an interaction-policy HTTP response into a normalized policy."""
+        if response.status == 304:
+            cached_policy = self._cached_interaction_policy(cache_key)
+            if cached_policy is not None:
+                return cached_policy
+            raise CloudServiceError(
+                "Interaction policy cache miss for backend 304 response"
+            )
+
+        if response.status >= 400:
+            error_text = await response.text()
+            raise CloudServiceError(
+                "Interaction policy request failed: "
+                f"{safe_http_error_summary(response.status, error_text)}"
+            )
+
+        try:
+            payload = await response.json()
+        except Exception as exc:
+            raise CloudServiceError(
+                "Interaction policy endpoint returned non-JSON response"
+            ) from exc
+
+        policy = self._normalize_interaction_policy_payload(payload)
+        self._cache_interaction_policy(
+            cache_key=cache_key,
+            policy=policy,
+            etag=response.headers.get("ETag"),
+        )
+        return policy
 
     def _resolve_local_storage_path(self, override: str | None) -> Path:
         """Determine the root path for local fallback storage."""
@@ -2569,7 +2655,7 @@ class BackendIntegratedClient:
         self, agent_id: str, *, environment: str | None = None
     ) -> int:
         """Read an agent's current head generation (0 if never promoted)."""
-        self._raise_if_backend_egress_disabled("fetch agent head")
+        self._raise_if_backend_egress_disabled(_OP_FETCH_AGENT_HEAD)
         oo_egress.assert_closed_ids(
             "agent_head_fetch",
             agent_id,
@@ -2627,7 +2713,7 @@ class BackendIntegratedClient:
             AGENT_HEAD_FETCH, _get_head, self.max_retries
         )
         if response is None:
-            raise CloudEgressBlockedError("fetch agent head")
+            raise CloudEgressBlockedError(_OP_FETCH_AGENT_HEAD)
         _refuse_redirect_response(response, AGENT_HEAD_FETCH)
         if response.status_code >= 400:
             raise CloudServiceError(
@@ -2746,7 +2832,7 @@ class BackendIntegratedClient:
             HeadRefusalCode,
         )
 
-        self._raise_if_backend_egress_disabled("fetch agent head")
+        self._raise_if_backend_egress_disabled(_OP_FETCH_AGENT_HEAD)
         if not content_less_session.is_well_formed_ref("agent", agent_ref):
             raise CloudBestConfigHeadRefusedError(HeadRefusalCode.HEAD_CAPTURE_INVALID)
         if environment not in content_less_session.ENVIRONMENTS:
@@ -2916,7 +3002,7 @@ class BackendIntegratedClient:
         stale, and re-sending after an ambiguous failure could misreport the head this
         very call moved as someone else's write.
         """
-        self._raise_if_backend_egress_disabled("publish best config")
+        self._raise_if_backend_egress_disabled(_OP_PUBLISH_BEST_CONFIG)
         url = self._build_best_config_url()
         if not url:
             raise CloudServiceError(BACKEND_BEST_CONFIG_URL_IS_INVALID)
@@ -2991,7 +3077,7 @@ class BackendIntegratedClient:
             raise CloudServiceError(
                 "agent_id and expected_head_generation must be provided together"
             )
-        self._raise_if_backend_egress_disabled("publish best config")
+        self._raise_if_backend_egress_disabled(_OP_PUBLISH_BEST_CONFIG)
         try:
             import requests
         except ImportError as exc:  # pragma: no cover - requests is required
@@ -3023,10 +3109,10 @@ class BackendIntegratedClient:
         def _post_best_config() -> Any:
             try:
                 body_json = freeze_json_body(payload)
-                self._raise_if_backend_egress_disabled("publish best config")
+                self._raise_if_backend_egress_disabled(_OP_PUBLISH_BEST_CONFIG)
                 preflight_requests("POST", url, json=body_json)
                 response = requests.post(  # nosec B113 - timeout is provided
-                    self._backend_url_for_send(url, "publish best config"),
+                    self._backend_url_for_send(url, _OP_PUBLISH_BEST_CONFIG),
                     json=body_json,
                     headers=headers,
                     timeout=min(self.timeout, 30.0),
@@ -3278,7 +3364,7 @@ class BackendIntegratedClient:
         errors propagate. The body is SECRET: it is never cached, logged or
         persisted here.
         """
-        self._raise_if_backend_egress_disabled("fetch content-identity keys")
+        self._raise_if_backend_egress_disabled(_OP_FETCH_CONTENT_IDENTITY_KEYS)
         try:
             import requests
         except ImportError as exc:  # pragma: no cover - requests is required
@@ -3293,10 +3379,10 @@ class BackendIntegratedClient:
         # host and accept key material from it. A (connect, read) timeout pair
         # bounds a stalled Backend; the body is a few hundred bytes, so the
         # read limit effectively bounds the whole answer.
-        self._raise_if_backend_egress_disabled("fetch content-identity keys")
+        self._raise_if_backend_egress_disabled(_OP_FETCH_CONTENT_IDENTITY_KEYS)
         preflight_requests("POST", url)
         response = requests.post(  # nosec B113 - timeout is provided
-            self._backend_url_for_send(url, "fetch content-identity keys"),
+            self._backend_url_for_send(url, _OP_FETCH_CONTENT_IDENTITY_KEYS),
             headers=headers,
             timeout=(min(self.timeout, 5.0), min(self.timeout, 10.0)),
             allow_redirects=False,
@@ -3336,7 +3422,7 @@ class BackendIntegratedClient:
         """
         from traigent.cloud.process_record_linkage import ProcessRecordRequestError
 
-        self._raise_if_backend_egress_disabled("call the process-record service")
+        self._raise_if_backend_egress_disabled(_OP_CALL_PROCESS_RECORD_SERVICE)
         import requests
 
         url = self._process_records_url(suffix)
@@ -3356,11 +3442,11 @@ class BackendIntegratedClient:
         code: str | None = None
         try:
             body = freeze_json_body(body)
-            self._raise_if_backend_egress_disabled("call the process-record service")
+            self._raise_if_backend_egress_disabled(_OP_CALL_PROCESS_RECORD_SERVICE)
             preflight_requests(method, url, json=body)
             response = requests.request(  # nosec B113 - timeout is provided
                 method,
-                self._backend_url_for_send(url, "call the process-record service"),
+                self._backend_url_for_send(url, _OP_CALL_PROCESS_RECORD_SERVICE),
                 headers=headers,
                 json=body,
                 timeout=(min(self.timeout, 5.0), self.timeout),
@@ -3435,32 +3521,9 @@ class BackendIntegratedClient:
             )
             return False
 
-        # B4 ROUND 5: Fail closed. If auth header generation raises
-        # (``AuthenticationError`` from a backend-rejected key, or
-        # ``CloudServiceError`` from an unexpected failure), do NOT issue an
-        # unauthenticated POST. Short-circuit and return False -- the
-        # request must never go out without auth.
-        validation = _telemetry_key_validation.set(True)
-        try:
-            headers = self._get_sync_auth_headers(target="backend")
-        except _TelemetryAuthSuppressed:  # silent-ok: telemetry opt-out or offline withheld this upload; returning False is the uploader's existing not-sent result
+        headers = _example_feature_upload_headers(self, experiment_run_id)
+        if headers is None:
             return False
-        except AuthenticationError as exc:
-            logger.debug(
-                "Skipping example feature upload for run %s: auth rejected (%s)",
-                experiment_run_id,
-                exc,
-            )
-            return False
-        except CloudServiceError as exc:
-            logger.debug(
-                "Skipping example feature upload for run %s: header build failed (%s)",
-                experiment_run_id,
-                exc,
-            )
-            return False
-        finally:
-            _telemetry_key_validation.reset(validation)
         if not may_send_telemetry():
             return False
         url = self._build_feature_upload_url(experiment_run_id)
@@ -3469,34 +3532,9 @@ class BackendIntegratedClient:
         oo_egress.refuse_if_active(
             "example_feature_upload", explicit=oo_egress.policy_of(self, headers, url)
         )
-        accepted = 0
-        for chunk in _example_feature_chunks(features):
-            try:
-                chunk_accepted = self._post_example_feature_chunk(
-                    requests, experiment_run_id, feature_kind, chunk, url, headers
-                )
-            except (CloudEgressBlockedError, oo_egress.OptimizationOnlyRefusal):
-                raise
-            except Exception as exc:
-                logger.debug(
-                    "Example feature upload failed for run %s: %s",
-                    experiment_run_id,
-                    exc,
-                )
-                return False
-            if not chunk_accepted:
-                logger.warning(
-                    "Example feature upload for run %s stopped after %s of %s "
-                    "feature rows were accepted; content analytics for the "
-                    "remainder will be missing",
-                    experiment_run_id,
-                    accepted,
-                    len(features),
-                )
-                return False
-            accepted += len(chunk)
-
-        return True
+        return _post_example_feature_chunks(
+            self, requests, experiment_run_id, feature_kind, features, url, headers
+        )
 
     def _post_example_feature_chunk(
         self,

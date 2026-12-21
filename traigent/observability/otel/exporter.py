@@ -238,9 +238,7 @@ class TraigentOTLPExporter(SpanExporter):
             dropped, remaining = self._preflight(count, deadline, outcome)
             if dropped:
                 return
-            timeout = (
-                self._timeout if remaining is None else min(self._timeout, remaining)
-            )
+            timeout = self._attempt_timeout(remaining)
             if not may_send_telemetry():
                 outcome.dropped_offline += count
                 return
@@ -255,13 +253,15 @@ class TraigentOTLPExporter(SpanExporter):
                 resp, spans, deadline, outcome, may_split=may_split
             ):
                 return
-            if attempt + 1 >= self._max_attempts:
-                break
-            if self._wait_before_retry(
+            if attempt + 1 < self._max_attempts and self._wait_before_retry(
                 attempt, resp, started, deadline, outcome, count
             ):
                 return
         outcome.dropped_retry_exhausted += count
+
+    def _attempt_timeout(self, remaining: float | None) -> float:
+        """Per-POST timeout, capped by the time left in the export deadline."""
+        return self._timeout if remaining is None else min(self._timeout, remaining)
 
     def _preflight(
         self, count: int, deadline: Deadline, outcome: ExportOutcome

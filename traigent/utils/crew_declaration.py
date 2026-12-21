@@ -159,6 +159,28 @@ def crew_declaration_in_body(body: Any) -> bool:
     return isinstance(metadata, dict) and DECLARATION_METADATA_KEY in metadata
 
 
+def _read_binding_ids(raw: dict[str, Any]) -> dict[str, str] | None:
+    """Read the id fields of a binding; ``None`` when one is malformed."""
+    ids: dict[str, str] = {}
+    for name, pattern in _ID_PATTERNS.items():
+        if name not in raw:
+            continue
+        value = raw[name]
+        if not isinstance(value, str) or pattern.fullmatch(value) is None:
+            return None
+        ids[name] = value
+    return ids
+
+
+def _present_fields_fit_status(status: str, present: set[str]) -> bool:
+    """True when the fields present are the ones the binding status allows."""
+    if status == STATUS_BOUND:
+        return present == _BINDING_FIELDS - {"status"}
+    if status in (STATUS_PENDING_PORTAL, STATUS_CONFLICT):
+        return present <= {"crew_id"}
+    return not present
+
+
 def parse_crew_binding(raw: Any) -> CrewBinding:
     """Read the response ``crew_binding`` against the closed binding schema.
 
@@ -170,14 +192,9 @@ def parse_crew_binding(raw: Any) -> CrewBinding:
     status = raw.get("status")
     if not isinstance(status, str) or status not in BINDING_STATUSES:
         return UNKNOWN_BINDING
-    ids: dict[str, str] = {}
-    for name, pattern in _ID_PATTERNS.items():
-        if name not in raw:
-            continue
-        value = raw[name]
-        if not isinstance(value, str) or pattern.fullmatch(value) is None:
-            return UNKNOWN_BINDING
-        ids[name] = value
+    ids = _read_binding_ids(raw)
+    if ids is None:
+        return UNKNOWN_BINDING
     revision_no = raw.get("revision_no")
     if "revision_no" in raw and (
         isinstance(revision_no, bool)
@@ -186,12 +203,6 @@ def parse_crew_binding(raw: Any) -> CrewBinding:
     ):
         return UNKNOWN_BINDING
     present = set(ids) | ({"revision_no"} if "revision_no" in raw else set())
-    if status == STATUS_BOUND:
-        if present != _BINDING_FIELDS - {"status"}:
-            return UNKNOWN_BINDING
-    elif status in (STATUS_PENDING_PORTAL, STATUS_CONFLICT):
-        if not present <= {"crew_id"}:
-            return UNKNOWN_BINDING
-    elif present:
+    if not _present_fields_fit_status(status, present):
         return UNKNOWN_BINDING
     return CrewBinding(status=status, revision_no=revision_no, **ids)
