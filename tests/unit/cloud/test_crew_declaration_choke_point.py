@@ -55,6 +55,7 @@ def _submit_metrics(meta):
 def _create_score(meta):
     from traigent.evaluation import (
         EvaluationClient,
+        EvaluationConfig,
         EvaluationTargetRefDTO,
         EvaluationTargetType,
     )
@@ -69,9 +70,9 @@ def _create_score(meta):
         target_type=EvaluationTargetType.OBSERVABILITY_TRACE, target_id="t1"
     )
     with pytest.raises(RuntimeError):
-        EvaluationClient(request_sender=sender).create_score(
-            measure_id="m", target=target, numeric_value=1.0, metadata=meta
-        )
+        EvaluationClient(
+            config=EvaluationConfig(project_id="proj_1"), request_sender=sender
+        ).create_score(measure_id="m", target=target, numeric_value=1.0, metadata=meta)
     return sent[0]
 
 

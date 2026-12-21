@@ -528,11 +528,14 @@ def test_probe_create_evaluator_with_the_mode_on_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from traigent.evaluation.client import EvaluationClient
+    from traigent.evaluation.config import EvaluationConfig
 
     monkeypatch.setenv(oo.ENV_VAR, "1")
     with capture_egress() as cap:
         with pytest.raises(oo.OptimizationOnlyRefusal):
-            EvaluationClient().create_evaluator(
+            EvaluationClient(
+                config=EvaluationConfig(project_id="proj_1")
+            ).create_evaluator(
                 name="n",
                 measure_id="accuracy",
                 target_type="observability_trace",
@@ -545,6 +548,7 @@ def test_probe_run_playground_and_create_evaluator_with_only_a_latch_send_nothin
     None
 ):
     from traigent.evaluation.client import EvaluationClient
+    from traigent.evaluation.config import EvaluationConfig
     from traigent.prompts.client import PromptManagementClient
     from traigent.prompts.config import PromptManagementConfig
 
@@ -555,7 +559,9 @@ def test_probe_run_playground_and_create_evaluator_with_only_a_latch_send_nothin
                 PromptManagementConfig(project_id="proj_1")
             ).run_playground("p", prompt_text="Alice has diabetes", dry_run=True)
         with pytest.raises(oo.OptimizationOnlyRefusal):
-            EvaluationClient().create_evaluator(
+            EvaluationClient(
+                config=EvaluationConfig(project_id="proj_1")
+            ).create_evaluator(
                 name="n",
                 measure_id="accuracy",
                 target_type="observability_trace",
