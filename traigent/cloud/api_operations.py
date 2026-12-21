@@ -1648,7 +1648,7 @@ class ApiOperations:
                 trial_id=config_run_id,
             )
         except MetricExtractionError as e:
-            logger.exception(
+            logger.exception(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 f"Invalid '{key}' metric for config run {config_run_id}: {e.message}",
                 extra={
                     "hint": f"Ensure your evaluation function returns numeric values for '{key}'. "

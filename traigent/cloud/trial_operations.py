@@ -1452,12 +1452,12 @@ class TrialOperations:
     ) -> bool | None:
         """Log a failed submission: ``None`` when offline, else ``False``."""
         if is_backend_offline():
-            logger.debug(
+            logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 "Offline mode: trial result submission encountered %s; skipping",
                 exc,
             )
             return None
-        logger.exception(
+        logger.exception(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
             "Error submitting trial result for session %s trial %s (%s)",
             session_id,
             trial_id,

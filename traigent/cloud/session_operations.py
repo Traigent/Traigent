@@ -2039,11 +2039,13 @@ class SessionOperations:
     ) -> dict[str, Any] | None:
         """Interpret the finalize response; raise on ownership or auth failure."""
         if response.status in [200, 201]:
-            logger.info(f"✅ Finalized session {session_id} via backend API")
+            logger.info(
+                f"✅ Finalized session {session_id} via backend API"
+            )  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
             try:
                 payload = await response.json()
                 if not isinstance(payload, dict):
-                    logger.debug(
+                    logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                         "Backend finalize returned non-dict body: %r",
                         type(payload).__name__,
                     )
@@ -2069,16 +2071,18 @@ class SessionOperations:
             ).is_project_context_required
         ):
             # Closed refusal: surface it, never degrade to None.
-            raise CloudServiceError(PROJECT_CONTEXT_REQUIRED_MESSAGE)
+            raise CloudServiceError(
+                PROJECT_CONTEXT_REQUIRED_MESSAGE
+            )  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
         elif response.status == 401:
             # Auth failure is never "endpoint unavailable": fail closed.
-            raise CloudServiceError(
+            raise CloudServiceError(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 f"Finalizing session '{session_id}' via backend API "
                 "failed: HTTP 401 Unauthorized. Re-authenticate and retry."
             )
         else:
             error_text = await response.text()
-            logger.debug(
+            logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 f"Backend finalization endpoint returned {safe_http_error_summary(response.status, error_text)}"
             )
             return None
@@ -2182,7 +2186,7 @@ class SessionOperations:
     async def _cascade_backend_delete(self, session_id: str) -> bool | None:
         """Delete backend session data; ``None`` means the backend refused it."""
         if is_backend_offline():
-            logger.debug(
+            logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 "Offline mode enabled — skipping backend deletion for %s",
                 session_id,
             )

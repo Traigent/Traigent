@@ -322,7 +322,9 @@ class DeployController:
                 guidance=PROJECT_CONTEXT_REQUIRED_MESSAGE,
             ) from None
         if not _retryable(exc):
-            raise DeployHold(exc.code) from None
+            raise DeployHold(
+                exc.code
+            ) from None  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
 
     async def _finalize(self, attempt_ref: str, key: str) -> DeployOutcome:
         """Resolve the unknown write under the head lock; only a tombstone allows failure."""

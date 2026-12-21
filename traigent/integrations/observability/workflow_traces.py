@@ -882,7 +882,7 @@ class WorkflowTracesClient:
         # Auth failures: instance-scoped dedup at DEBUG
         if status in (401, 403):
             if not self._auth_ingestion_error_logged:
-                logger.debug(
+                logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                     "Trace ingestion auth rejected (%s)",
                     status,
                 )

@@ -1058,14 +1058,14 @@ def _example_feature_upload_headers(
     except _TelemetryAuthSuppressed:  # silent-ok: telemetry opt-out or offline withheld this upload; returning None is the uploader's existing not-sent result
         return None
     except AuthenticationError as exc:
-        logger.debug(
+        logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
             "Skipping example feature upload for run %s: auth rejected (%s)",
             experiment_run_id,
             exc,
         )
         return None
     except CloudServiceError as exc:
-        logger.debug(
+        logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
             "Skipping example feature upload for run %s: header build failed (%s)",
             experiment_run_id,
             exc,
@@ -1094,14 +1094,14 @@ def _post_example_feature_chunks(
         except (CloudEgressBlockedError, oo_egress.OptimizationOnlyRefusal):
             raise
         except Exception as exc:
-            logger.debug(
+            logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 "Example feature upload failed for run %s: %s",
                 experiment_run_id,
                 exc,
             )
             return False
         if not chunk_accepted:
-            logger.warning(
+            logger.warning(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 "Example feature upload for run %s stopped after %s of %s "
                 "feature rows were accepted; content analytics for the "
                 "remainder will be missing",
@@ -1665,7 +1665,7 @@ class BackendIntegratedClient:
 
         if response.status >= 400:
             error_text = await response.text()
-            raise CloudServiceError(
+            raise CloudServiceError(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 "Interaction policy request failed: "
                 f"{safe_http_error_summary(response.status, error_text)}"
             )
@@ -2713,7 +2713,9 @@ class BackendIntegratedClient:
             AGENT_HEAD_FETCH, _get_head, self.max_retries
         )
         if response is None:
-            raise CloudEgressBlockedError(_OP_FETCH_AGENT_HEAD)
+            raise CloudEgressBlockedError(
+                _OP_FETCH_AGENT_HEAD
+            )  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
         _refuse_redirect_response(response, AGENT_HEAD_FETCH)
         if response.status_code >= 400:
             raise CloudServiceError(
