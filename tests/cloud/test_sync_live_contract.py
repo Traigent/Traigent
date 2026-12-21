@@ -124,7 +124,7 @@ def test_edge_analytics_sync_lands_cost_in_configuration_run():
         assert run_id, runs.text
 
         configs = requests.get(
-            _api(f"/configuration-runs/runs/{run_id}/configurations"),
+            _api(f"/projects/{_PROJECT}/experiment-runs/{run_id}/configuration-runs"),
             headers=headers,
             timeout=10,
         )
