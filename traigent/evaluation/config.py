@@ -29,7 +29,7 @@ class EvaluationConfig:
     )
     project_id: str | None = field(default_factory=_raw_project_env)
     api_path: str = "/api/v1beta"
-    measures_api_path: str = "/api/v1/measures"
+    measures_api_path: str = "/api/v1beta/measures"
     request_timeout: float = 10.0
     extra_headers: dict[str, str] = field(default_factory=dict)
 
