@@ -188,7 +188,7 @@ class TestGetRunReport:
 
         assert result == run_report_payload
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/report",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run_123/report",
             headers={"X-Project-Id": "proj_abc"},
             params=None,
         )
@@ -206,7 +206,9 @@ class TestGetRunReport:
         await client.get_run_report("proj/with slash", "run id")
 
         called_path = mock_http.get.call_args.args[0]
-        assert "run%20id" in called_path
+        assert called_path == (
+            "/api/v1beta/projects/proj%2Fwith%20slash/analytics/runs/run%20id/report"
+        )
         assert mock_http.get.call_args.kwargs["headers"] == {
             "X-Project-Id": "proj/with slash"
         }
@@ -703,7 +705,7 @@ class TestWave2SingleRunAnalytics:
         assert result == pareto_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run%20123/pareto",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run%20123/pareto",
             headers={"X-Project-Id": "proj_abc"},
             params={
                 "x_measure": "cost",
@@ -726,7 +728,7 @@ class TestWave2SingleRunAnalytics:
         assert result == correlations_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/correlations",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run_123/correlations",
             headers={"X-Project-Id": "proj_abc"},
             params={"method": "spearman", "min_sample": "4"},
         )
@@ -751,7 +753,7 @@ class TestWave2SingleRunAnalytics:
         assert result == leaderboard_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/leaderboard",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run_123/leaderboard",
             headers={"X-Project-Id": "proj_abc"},
             params={
                 "objective": "weighted",
@@ -782,7 +784,7 @@ class TestWave2SingleRunAnalytics:
         assert result == parameter_insights_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/parameter-insights",
+            "/api/v1beta/projects/proj_abc/analytics/runs/run_123/parameter-insights",
             headers={"X-Project-Id": "proj_abc"},
             params={
                 "target_measure": "accuracy",
