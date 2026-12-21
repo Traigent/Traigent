@@ -11,6 +11,7 @@ from traigent.admin.client import EnterpriseAdminClient
 from traigent.evaluation.client import EvaluationClient
 from traigent.evaluation.config import EvaluationConfig
 from traigent.observability.client import ObservabilityClient
+from traigent.observability.config import ObservabilityConfig
 from traigent.utils.url_segments import quote_path_segment
 
 pytestmark = pytest.mark.backend_online
@@ -30,6 +31,14 @@ def _capture():
         raise _Captured
 
     return seen, sender
+
+
+def _observability_client(request_sender):
+    # The observability routes need a project, so give the client one.
+    return ObservabilityClient(
+        config=ObservabilityConfig(project_id="project_001"),
+        request_sender=request_sender,
+    )
 
 
 def _admin(c, i):
@@ -95,7 +104,7 @@ def _observability(c, i):
     [
         (EnterpriseAdminClient, _admin),
         (_evaluation_client, _evaluation),
-        (ObservabilityClient, _observability),
+        (_observability_client, _observability),
     ],
     ids=["admin", "evaluation", "observability"],
 )
@@ -144,7 +153,7 @@ def test_helper_encodes_reserved_characters():
 
 def test_observability_dotdot_id_is_rejected_before_request():
     seen, sender = _capture()
-    client = ObservabilityClient(request_sender=sender)
+    client = _observability_client(sender)
     with pytest.raises(ValueError):
         client.get_trace("..")
     assert seen == []
