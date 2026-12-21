@@ -480,9 +480,25 @@ def test_fingerprint_is_the_tvl_canonical_digest() -> None:
     assert len(config_fingerprint(OLD)) == 64
 
 
+class _CliToday(datetime):
+    """The CLI's wall clock, pinned to the morning of T0.
+
+    The CLI builds its store without ``--now``, so the store's origin (instant 0)
+    is today's midnight. Unpinned, the schedules' first ticks drift into the past
+    as the calendar moves, and ``--now 2026-11-20T10:00:00Z`` lands in a later
+    schedule window.
+    """
+
+    @classmethod
+    def now(cls, tz: Any = None) -> _CliToday:
+        start = T0 + timedelta(hours=10)
+        return cls(start.year, start.month, start.day, start.hour, tzinfo=UTC)
+
+
 def _cli_fixture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Any, list[str]]:
+    monkeypatch.setattr("traigent.tuning.controller.datetime", _CliToday)
     doc = tmp_path / "module.yml"
     doc.write_text(yaml.safe_dump(module()), encoding="utf-8")
     auth = tmp_path / "authority.yml"
