@@ -50,7 +50,7 @@ def require_project_id(project_id: str | None, *, purpose: str) -> str:
     """
     resolved = project_id.strip() if isinstance(project_id, str) else ""
     if not resolved:
-        raise ProjectRequiredError(
+        raise ProjectRequiredError(  # no-echo-ok: purpose is a fixed code label and PROJECT_ENV_VAR a constant
             f"{purpose} needs a project: set project_id on the client "
             f"configuration or the {PROJECT_ENV_VAR} environment variable"
         )
