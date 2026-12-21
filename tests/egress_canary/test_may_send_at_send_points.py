@@ -67,6 +67,7 @@ HEADERS = {"X-API-Key": "test-key"}  # pragma: allowlist secret
 def no_unexpected_egress(monkeypatch):
     # Enforce the precondition named above, before any patch is installed.
     require_litellm_local_cost_map()
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_test")
     escaped = []
 
     def unexpected(*args, **kwargs):
@@ -216,7 +217,9 @@ def test_legacy_batches(monkeypatch, flag, point):
         assert result.items_sent == result.successful_batches == sent
         assert result.items_suppressed == 2 - sent
         if calls:
-            assert calls[0][0].endswith("/api/v1beta/observability/ingest")
+            assert calls[0][0].endswith(
+                "/api/v1beta/projects/proj_test/observability/ingest"
+            )
             assert calls[0][1]["traces"][0]["id"] == "one"
         if flag is not None:
             monkeypatch.delenv(flag)
@@ -2663,8 +2666,7 @@ _EXISTING_HANDOFFS = {
         "_fetch_backend_examples/get _upload_examples_to_backend/post"
     ),
     "cloud/optimizer_client.py": (
-        "_submit_batch/post _submit_single/post get_next_configuration/get "
-        "get_session_status/get"
+        "_submit_batch/post _submit_single/post get_session_status/get"
     ),
     "cloud/privacy_operations.py": (
         "get_next_privacy_trial/get submit_privacy_trial_results/get"

@@ -61,7 +61,11 @@ def test_alternate_backend_origin_is_judged_for_prompts_and_evaluators(
             )
         )
         evaluator = EvaluationClient(
-            EvaluationConfig(backend_origin="https://203.0.113.9", api_key=FAKE_API_KEY)
+            EvaluationConfig(
+                backend_origin="https://203.0.113.9",
+                api_key=FAKE_API_KEY,
+                project_id="proj_1",
+            )
         )
         with pytest.raises(oo.OptimizationOnlyRefusal):
             prompts.run_playground("p", prompt_text="Alice has diabetes", dry_run=True)

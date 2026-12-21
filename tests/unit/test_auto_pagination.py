@@ -243,7 +243,7 @@ class TestEvaluationClientIter:
 
     def test_iter_evaluators_three_pages(self):
         """iter_evaluators yields all items across 3 pages."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         pages_requested: list[int] = []
 
@@ -252,7 +252,9 @@ class TestEvaluationClientIter:
             pages_requested.append(p)
             return _eval_page_response(p, 3)
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="proj_1"), request_sender=sender
+        )
         result = list(client.iter_evaluators(per_page=2))
         assert len(result) == 6
         assert result[0].id == "ev_1"
@@ -261,12 +263,14 @@ class TestEvaluationClientIter:
 
     def test_list_evaluators_still_returns_single_page(self):
         """Existing list_evaluators is unchanged — returns a single page."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         def sender(method: str, path: str, payload: Any):
             return _eval_page_response(1, 3)
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="proj_1"), request_sender=sender
+        )
         resp = client.list_evaluators()
         # Returns a single page object, not an iterator
         assert hasattr(resp, "pagination")
@@ -275,7 +279,7 @@ class TestEvaluationClientIter:
 
     def test_iter_evaluators_empty_result(self):
         """iter_evaluators on an empty collection yields nothing."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         def sender(method: str, path: str, payload: Any):
             return {
@@ -292,13 +296,15 @@ class TestEvaluationClientIter:
                 }
             }
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="proj_1"), request_sender=sender
+        )
         result = list(client.iter_evaluators())
         assert result == []
 
     def test_iter_evaluator_runs_two_pages(self):
         """iter_evaluator_runs yields all items across 2 pages."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         def _run_item(idx: int) -> dict[str, Any]:
             return {
@@ -336,7 +342,9 @@ class TestEvaluationClientIter:
                 }
             }
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="proj_1"), request_sender=sender
+        )
         result = list(client.iter_evaluator_runs(per_page=2))
         assert len(result) == 4
         assert pages_seen == [1, 2]

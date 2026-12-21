@@ -61,6 +61,7 @@ def _clear_observability_offline_mode(monkeypatch, jwt_development_mode):
     monkeypatch.delenv("TRAIGENT_OBSERVABILITY_CONTENT", raising=False)
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
     monkeypatch.setenv("TRAIGENT_ENV", "development")
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_test")
 
 
 def _mock_public_backend_dns(monkeypatch):

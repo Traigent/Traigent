@@ -37,7 +37,9 @@ def test_evaluation_client_lists_and_mutates_evaluators():
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if method == "GET" and path.startswith("/api/v1beta/evaluators?"):
+        if method == "GET" and path.startswith(
+            "/api/v1beta/projects/project_alpha/evaluators?"
+        ):
             return {
                 "data": {
                     "items": [
@@ -138,7 +140,10 @@ def test_evaluation_client_lists_and_mutates_evaluators():
             }
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     judge_config = JudgeConfigDTO(
         instructions="Judge quality",
         model_id="gpt-4.1-mini",
@@ -167,16 +172,20 @@ def test_evaluation_client_lists_and_mutates_evaluators():
 
     assert calls[0] == (
         "GET",
-        "/api/v1beta/evaluators?page=1&per_page=20&search=Trace&target_type=observability_trace",
+        "/api/v1beta/projects/project_alpha/evaluators?page=1&per_page=20&search=Trace&target_type=observability_trace",
         None,
     )
     assert calls[1][0] == "POST"
-    assert calls[1][1] == "/api/v1beta/evaluators"
+    assert calls[1][1] == "/api/v1beta/projects/project_alpha/evaluators"
     assert calls[1][2]["judge_config"]["parameters"]["model_id"] == "gpt-4.1-mini"
-    assert calls[2] == ("GET", "/api/v1beta/evaluators/evaluator_1", None)
+    assert calls[2] == (
+        "GET",
+        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1",
+        None,
+    )
     assert calls[3] == (
         "PATCH",
-        "/api/v1beta/evaluators/evaluator_1",
+        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1",
         {"description": "Updated judge", "sampling_rate": 0.5, "is_active": False},
     )
     assert listed.items[0].target_type == EvaluationTargetType.OBSERVABILITY_TRACE
@@ -191,7 +200,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if path == "/api/v1beta/evaluators/evaluator_1/execute":
+        if path == "/api/v1beta/projects/project_alpha/evaluators/evaluator_1/execute":
             return {
                 "data": {
                     "id": "evalrun_1",
@@ -213,7 +222,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
                     "updated_at": "2026-03-10T12:00:00+00:00",
                 }
             }
-        if path == "/api/v1beta/evaluator-runs/evalrun_1":
+        if path == "/api/v1beta/projects/project_alpha/evaluator-runs/evalrun_1":
             status = next(run_statuses)
             return {
                 "data": {
@@ -241,7 +250,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
                     "updated_at": "2026-03-10T12:01:00+00:00",
                 }
             }
-        if path.startswith("/api/v1beta/scores?"):
+        if path.startswith("/api/v1beta/projects/project_alpha/scores?"):
             return {
                 "data": {
                     "items": [
@@ -297,7 +306,10 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
 
     monkeypatch.setattr("traigent.evaluation.client.time.sleep", lambda _: None)
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     target = EvaluationTargetRefDTO(
         target_type=EvaluationTargetType.OBSERVABILITY_TRACE,
         target_id="trace_1",
@@ -350,7 +362,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
     assert listed_scores.items[0].categories == ["pass", "needs_review", "fail"]
     assert calls[0] == (
         "POST",
-        "/api/v1beta/evaluators/evaluator_1/execute",
+        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1/execute",
         {"target_type": "observability_trace", "target_id": "trace_1"},
     )
 
@@ -368,7 +380,10 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
             "target_types": payload.get("target_types", ["observability_trace"]),
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     created_measure = client.create_typed_measure(
         {
             "label": "Quality Score",
@@ -390,12 +405,15 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
         },
     )
 
-    assert measure_calls[0][1] == "/api/v1beta/measures"
-    assert measure_calls[1][1] == "/api/v1beta/measures/measure_quality"
+    assert measure_calls[0][1] == "/api/v1beta/projects/project_alpha/measures"
+    assert (
+        measure_calls[1][1]
+        == "/api/v1beta/projects/project_alpha/measures/measure_quality"
+    )
     assert created_measure.value_type == "categorical"
     assert updated_measure.value_type == "boolean"
 
-    auth_client = EvaluationClient()
+    auth_client = EvaluationClient(config=EvaluationConfig(project_id="project_alpha"))
     monkeypatch.setattr(
         "traigent.evaluation.client.open_no_redirect",
         lambda *args, **kwargs: (_ for _ in ()).throw(
@@ -411,7 +429,9 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
     with pytest.raises(AuthenticationError):
         auth_client.get_evaluator("blocked")
 
-    network_client = EvaluationClient()
+    network_client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha")
+    )
     monkeypatch.setattr(
         "traigent.evaluation.client.open_no_redirect",
         lambda *args, **kwargs: (_ for _ in ()).throw(error.URLError("offline")),
@@ -1009,7 +1029,10 @@ def test_create_typed_measure_returns_typed_dto():
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     result = client.create_typed_measure(
         {"label": "Accuracy", "measure_type": "accuracy"}
     )
@@ -1048,7 +1071,10 @@ def test_update_typed_measure_returns_typed_dto():
             "updated_at": "2026-01-02T00:00:00+00:00",
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     result = client.update_typed_measure(
         "measure_abc",
         {"label": "Accuracy v2", "measure_type": "accuracy"},
@@ -1312,7 +1338,10 @@ def _create_with_filters(target_filters, calls=None):
             calls.append((method, path, payload))
         return {"data": {"id": "e1", "target_type": "observability_trace"}}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     return client.create_evaluator(
         name="Trace Judge",
         measure_id="quality_score",
@@ -1382,7 +1411,10 @@ def test_update_evaluator_validates_target_filters():
         calls.append((method, path, payload))
         return {"data": {"id": "e1", "target_type": "observability_trace"}}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     client.update_evaluator("e1", target_filters={"tags": ["a"]})
     assert calls[0][2] == {"target_filters": {"tags": ["a"]}}
     with pytest.raises(ValueError, match="target_filters"):
@@ -1397,7 +1429,10 @@ def _update_with_filters(**fields):
         calls.append((method, path, payload))
         return {"data": {"id": "e1", "target_type": "observability_trace"}}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     client.update_evaluator("e1", **fields)
     return calls
 

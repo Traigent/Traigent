@@ -200,7 +200,6 @@ class TestOptimizerClient:
     @pytest.mark.parametrize(
         "call",
         [
-            lambda c: c.get_next_configuration("s"),
             lambda c: c.get_session_status("s"),
             lambda c: c._submit_single("s", {"a": 1}),
             lambda c: c._submit_batch("s", [{"a": 1}]),

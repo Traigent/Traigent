@@ -29,6 +29,7 @@ from traigent.utils.env_config import raise_if_backend_offline
 from traigent.utils.exceptions import (
     AuthenticationError,
     ClientError,
+    ProjectRequiredError,
     TraigentConnectionError,
 )
 
@@ -156,7 +157,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/trends/run-volume",
+                self._project_analytics_path("trends/run-volume"),
                 experiment_id=experiment_id,
                 days=days,
                 bucket=bucket,
@@ -176,7 +177,9 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                f"/analytics/distributions/measures/{quote(measure_key, safe='')}",
+                self._project_analytics_path(
+                    f"distributions/measures/{quote(measure_key, safe='')}"
+                ),
                 experiment_id=experiment_id,
                 bins=bins,
             ),
@@ -231,7 +234,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/exports/fine-tuning.manifest",
+                self._project_analytics_path("exports/fine-tuning.manifest"),
                 experiment_id=experiment_id,
                 experiment_run_id=experiment_run_id,
                 limit=limit,
@@ -251,7 +254,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/export-jobs",
+                self._project_analytics_path("export-jobs"),
                 page=page,
                 per_page=per_page,
             ),
@@ -263,7 +266,7 @@ class CoreMetricsClient:
     def get_export_job(self, job_id: str) -> ProjectExportJobResponseDTO:
         payload = self._request_json(
             "GET",
-            f"/analytics/export-jobs/{quote(job_id, safe='')}",
+            self._project_analytics_path(f"export-jobs/{quote(job_id, safe='')}"),
         )
         return ProjectExportJobResponseDTO.from_dict(
             self._unwrap_data(payload, "export job")
@@ -401,7 +404,7 @@ class CoreMetricsClient:
     def _project_analytics_path(self, suffix: str) -> str:
         project_id = self.config.project_id
         if not project_id:
-            raise ClientError(
+            raise ProjectRequiredError(
                 "A project id is required for project analytics; set "
                 "CoreMetricsConfig.project_id or the project environment variable"
             )
@@ -410,7 +413,7 @@ class CoreMetricsClient:
     def _project_scoped_path(self, suffix: str) -> str:
         project_id = self.config.project_id
         if not project_id:
-            raise ClientError(
+            raise ProjectRequiredError(
                 "A project id is required for this request; set "
                 "CoreMetricsConfig.project_id or the project environment variable"
             )

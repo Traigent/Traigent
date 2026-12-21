@@ -20,14 +20,14 @@ caller-supplied ``tenant_id``.
 
 Wired analytics endpoints:
 
-* ``GET /api/v1/analytics/runs/{run_id}/report``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/report``
 * ``GET /api/v1/analytics/dashboards/optimization-overview``
 * ``POST /api/v1/optimization-comparisons``
-* ``GET /api/v1/analytics/runs/{run_id}/decision-payload``
-* ``GET /api/v1/analytics/runs/{run_id}/pareto``
-* ``GET /api/v1/analytics/runs/{run_id}/correlations``
-* ``GET /api/v1/analytics/runs/{run_id}/leaderboard``
-* ``GET /api/v1/analytics/runs/{run_id}/parameter-insights``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/decision-payload``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/pareto``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/correlations``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/leaderboard``
+* ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/parameter-insights``
 * ``GET /api/v1/analytics/runs/{run_id}/example-insights``
 * ``GET /api/v1/experiment-groups``
 * ``GET /api/v1/experiment-groups/{group_id}``
@@ -2151,6 +2151,15 @@ def _quote_segment(value: str, *, field: str) -> str:
     return quote(text, safe="")
 
 
+def _project_run_path(project_id: str, run_id: str, tail: str) -> str:
+    """Return the project address of a per-run analytics read."""
+    return (
+        "/api/v1beta/projects/"
+        f"{_quote_segment(project_id, field='project_id')}/analytics/runs/"
+        f"{_quote_segment(run_id, field='run_id')}/{tail}"
+    )
+
+
 def _exact_agent_id_segment(agent_id: str) -> str:
     """URL-encode an agent id as one path segment, byte-for-byte as given.
 
@@ -2579,7 +2588,7 @@ class BackendAnalyticsClient:
         Returns:
             The backend report payload (returned unchanged).
         """
-        path = f"/api/v1/analytics/runs/{_quote_segment(run_id, field='run_id')}/report"
+        path = _project_run_path(project_id, run_id, "report")
         return await self._get_json(
             path,
             what="run report",
@@ -2643,7 +2652,7 @@ class BackendAnalyticsClient:
     ) -> dict[str, Any]:
         """Return the backend's decision brief (decision_payload v0) for a run.
 
-        Endpoint: ``GET /api/v1/analytics/runs/{run_id}/decision-payload``.
+        Endpoint: ``GET /api/v1beta/projects/{project_id}/analytics/runs/{run_id}/decision-payload``.
 
         The ``decision_payload`` required keys are asserted before the
         payload is returned: a partial/malformed brief must never be presented
@@ -2660,10 +2669,7 @@ class BackendAnalyticsClient:
             The decision_payload v0 dict (returned unchanged on success).
         """
         normalized_intent = normalize_decision_intent(intent)
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/decision-payload"
-        )
+        path = _project_run_path(project_id, run_id, "decision-payload")
         payload = await self._get_json(
             path,
             what=DECISION_BRIEF,
@@ -2685,7 +2691,7 @@ class BackendAnalyticsClient:
         request_count: int = 1,
     ) -> dict[str, Any]:
         """Return the backend's run_pareto v0 payload for one run."""
-        path = f"/api/v1/analytics/runs/{_quote_segment(run_id, field='run_id')}/pareto"
+        path = _project_run_path(project_id, run_id, "pareto")
         payload = await self._get_json(
             path,
             what="single-run Pareto",
@@ -2708,10 +2714,7 @@ class BackendAnalyticsClient:
         min_sample: int = 3,
     ) -> dict[str, Any]:
         """Return the backend's run_correlations v0 payload for one run."""
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/correlations"
-        )
+        path = _project_run_path(project_id, run_id, "correlations")
         payload = await self._get_json(
             path,
             what="correlation matrix",
@@ -2735,10 +2738,7 @@ class BackendAnalyticsClient:
         limit: int = 50,
     ) -> dict[str, Any]:
         """Return the backend's run_leaderboard v0 payload for one run."""
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/leaderboard"
-        )
+        path = _project_run_path(project_id, run_id, "leaderboard")
         payload = await self._get_json(
             path,
             what="run leaderboard",
@@ -2768,10 +2768,7 @@ class BackendAnalyticsClient:
         top_k: int = 10,
     ) -> dict[str, Any]:
         """Return the backend's run_parameter_insights v0 payload for one run."""
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/parameter-insights"
-        )
+        path = _project_run_path(project_id, run_id, "parameter-insights")
         payload = await self._get_json(
             path,
             what="parameter insights",

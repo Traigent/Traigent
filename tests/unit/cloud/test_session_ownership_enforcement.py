@@ -139,14 +139,8 @@ async def test_optimizer_direct_client_forbidden_errors():
     response_cm = AsyncMock()
     response_cm.__aenter__.return_value = forbidden_response
 
-    # get_next_configuration
     client.session = AsyncMock()
     client.session.get = Mock(return_value=response_cm)
-
-    with pytest.raises(ValueError) as excinfo:
-        await client.get_next_configuration("session-1")
-    assert "403" in str(excinfo.value)
-    assert "owner or admin token" in str(excinfo.value)
 
     # get_session_status
     client.session.get.return_value = response_cm
