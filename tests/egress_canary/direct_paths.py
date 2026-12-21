@@ -94,7 +94,6 @@ async def _hybrid_session_and_optimizer() -> None:
     )
     await client.get_hybrid_session_status(session_id)
     async with OptimizerDirectClient(endpoint, token) as direct:
-        await direct.get_next_configuration(session_id)
         await direct.get_session_status(session_id)
         await direct.submit_metrics(
             session_id,

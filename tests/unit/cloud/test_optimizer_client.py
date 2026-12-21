@@ -133,3 +133,16 @@ async def test_periodic_flush_reraises_cancelled_error(monkeypatch) -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await client._periodic_flush()
+
+
+@pytest.mark.asyncio
+async def test_get_next_configuration_fails_closed_and_sends_nothing() -> None:
+    """The backend serves no next-configuration read, so nothing is requested."""
+    from traigent.utils.exceptions import PlatformCapabilityError
+
+    client = OptimizerDirectClient("https://optimizer.example.com", "token")
+    client.session = MagicMock()
+    with pytest.raises(PlatformCapabilityError, match="next hybrid optimizer"):
+        await client.get_next_configuration("session-1")
+    client.session.get.assert_not_called()
+    client.session.post.assert_not_called()

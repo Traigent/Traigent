@@ -17,6 +17,7 @@ from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.core.session_types import safe_http_error_summary
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.exceptions import PlatformCapabilityError
 from traigent.utils.wire_text import filter_wire_metadata
 
 _SESSION_ID_REQUIRED = "session_id must be a non-empty string"
@@ -278,38 +279,18 @@ class OptimizerDirectClient:
         }
 
     async def get_next_configuration(self, session_id: str) -> dict[str, Any]:
-        """Get next configuration to execute.
+        """Fail closed: the backend serves no next-configuration read.
 
-        Args:
-            session_id: Hybrid session ID
+        The backend serves only the metric submit addresses of the hybrid
+        optimizer, so this operation sends nothing and always raises.
 
-        Returns:
-            Next configuration or completion status
+        Raises:
+            PlatformCapabilityError: always, naming the operation.
         """
-        self._raise_if_backend_egress_disabled("get next optimizer configuration")
-        if self.session is None:
-            raise RuntimeError(_SESSION_NOT_INITIALIZED)
-        if not isinstance(session_id, str) or not session_id.strip():
-            raise ValueError(_SESSION_ID_REQUIRED)
-        session_id = session_id.strip()
-        try:
-            async with self.session.get(
-                f"{self.endpoint}/{session_id}/next"
-            ) as response:
-                if response.status == 403:
-                    error_text = await response.text()
-                    excerpt = safe_http_error_summary(response.status, error_text)
-                    raise ValueError(
-                        f"Requesting next configuration for session {session_id} returned 403 Forbidden. "
-                        "Hybrid optimizer endpoints now require an owner or admin token. "
-                        f"Backend response: {excerpt}"
-                    )
-                response.raise_for_status()
-                return cast(dict[str, Any], await response.json())
-
-        except aiohttp.ClientError as e:
-            logger.exception(f"Failed to get next configuration: {str(e)}")
-            raise
+        raise PlatformCapabilityError(
+            "Requesting the next hybrid optimizer configuration is not supported: "
+            "the backend serves no address for it, so no request was sent."
+        )
 
     async def get_session_status(self, session_id: str) -> dict[str, Any]:
         """Get metrics submission status for session.

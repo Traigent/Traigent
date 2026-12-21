@@ -2666,8 +2666,7 @@ _EXISTING_HANDOFFS = {
         "_fetch_backend_examples/get _upload_examples_to_backend/post"
     ),
     "cloud/optimizer_client.py": (
-        "_submit_batch/post _submit_single/post get_next_configuration/get "
-        "get_session_status/get"
+        "_submit_batch/post _submit_single/post get_session_status/get"
     ),
     "cloud/privacy_operations.py": (
         "get_next_privacy_trial/get submit_privacy_trial_results/get"
