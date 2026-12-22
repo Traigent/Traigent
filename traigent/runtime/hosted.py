@@ -884,17 +884,15 @@ class ReactiveClient:
             lambda: RuntimeRequirementError("invalid_request", "project_id"),
         )
 
-    def _call(
+    def _send_transport(
         self,
         method: str,
         path: str,
-        parser: Check,
-        *,
-        ok: tuple[int, ...] = (200,),
-        body: Mapping[str, Any] | None = None,
-        params: Mapping[str, Any] | None = None,
-        request_headers: Mapping[str, str] | None = None,
-    ) -> Any:
+        params: Mapping[str, Any] | None,
+        body: Mapping[str, Any] | None,
+        request_headers: Mapping[str, str] | None,
+    ) -> tuple[Any, Any, Any]:
+        """Call the transport, mapping every transport failure to a closed error."""
         try:
             # Only an opted-in transport (the default one always is) gets the headers,
             # as ``headers=``; every other transport is called with four arguments.
@@ -912,6 +910,22 @@ class ReactiveClient:
             raise
         except Exception:  # noqa: BLE001 - never surface transport text
             raise ReactiveError(E_BACKEND, "transport", ambiguous=True) from None
+        return status, parsed, headers
+
+    def _call(
+        self,
+        method: str,
+        path: str,
+        parser: Check,
+        *,
+        ok: tuple[int, ...] = (200,),
+        body: Mapping[str, Any] | None = None,
+        params: Mapping[str, Any] | None = None,
+        request_headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        status, parsed, headers = self._send_transport(
+            method, path, params, body, request_headers
+        )
         if status in ok:
             try:
                 return parser(parsed)

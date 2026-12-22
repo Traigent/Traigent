@@ -124,6 +124,8 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+_OP_CREATE_SESSION = "create session"
+
 _LEGACY_SESSION_CONTRACT_DEPRECATION = (
     "Legacy session contract payloads are deprecated. Use the typed session "
     "contract by leaving TRAIGENT_SESSION_CONTRACT unset or setting "
@@ -546,16 +548,11 @@ class ApiOperations:
                 f"mock_run_{int(time.time())}",
             )
         raise_if_cloud_egress_disabled(
-            "create session",
+            _OP_CREATE_SESSION,
             no_egress=getattr(self.client, "no_egress", False),
         )
 
-        if not AIOHTTP_AVAILABLE:
-            raise CloudServiceError(
-                "aiohttp is required for backend session creation. Install "
-                "traigent[hybrid] or set TRAIGENT_OFFLINE_MODE=true for "
-                "explicit offline local-only mode."
-            )
+        ApiOperations._require_aiohttp_for_session_creation()
 
         try:
             max_trials_value = self._resolve_max_trials(session_request)
@@ -593,13 +590,11 @@ class ApiOperations:
             if is_backend_offline():
                 raise
             self._handle_generic_session_exception(exc)
-        except SessionContractError:
+        except (SessionContractError, AuthenticationError):
             # Review round 3: contract failures must reach the caller AS
             # THEMSELVES — the generic wrap below would demote them to a
             # plain CloudServiceError and the local-fallback layer would
             # absorb them.
-            raise
-        except AuthenticationError:
             # #1278: a 401/403 on session creation must reach the caller AS
             # ITSELF. _handle_session_error raises AuthenticationError with the
             # structured 403 detail attached; the generic wrap below would
@@ -613,11 +608,7 @@ class ApiOperations:
                 raise
             # Keep a quota refusal intact (with its structured detail) so the
             # caller can tell it from a connectivity failure (#2550).
-            if getattr(
-                getattr(e, "session_creation_failure", None), "is_quota_refusal", False
-            ) or getattr(
-                getattr(e, "session_creation_failure", None), "is_closed_refusal", False
-            ):
+            if ApiOperations._is_quota_or_closed_refusal(e):
                 raise
             self._handle_generic_session_exception(e)
         except aiohttp.ClientConnectorError as e:
@@ -627,6 +618,25 @@ class ApiOperations:
         except Exception as e:
             self._handle_generic_session_exception(e)
         raise CloudServiceError("Unexpected session creation failure")
+
+    @staticmethod
+    def _require_aiohttp_for_session_creation() -> None:
+        """Raise when the aiohttp transport needed for session creation is missing."""
+        if not AIOHTTP_AVAILABLE:
+            raise CloudServiceError(
+                "aiohttp is required for backend session creation. Install "
+                "traigent[hybrid] or set TRAIGENT_OFFLINE_MODE=true for "
+                "explicit offline local-only mode."
+            )
+
+    @staticmethod
+    def _is_quota_or_closed_refusal(exc: CloudServiceError) -> bool:
+        """Return True when the failure carries a quota or closed refusal."""
+        failure = getattr(exc, "session_creation_failure", None)
+        return bool(
+            getattr(failure, "is_quota_refusal", False)
+            or getattr(failure, "is_closed_refusal", False)
+        )
 
     async def _retry_legacy_session_creation(
         self,
@@ -1067,7 +1077,7 @@ class ApiOperations:
     ) -> TraigentSessionApiResult:
         """Send the session creation request and handle responses."""
 
-        self._raise_if_backend_egress_disabled("create session")
+        self._raise_if_backend_egress_disabled(_OP_CREATE_SESSION)
         # optimization_only: rebuild the final body from the closed contract before any
         # bytes leave (no-op, same object, when the mode is off).
         declared_metrics = oo_egress.declared_from_session_payload(payload)
@@ -1111,7 +1121,7 @@ class ApiOperations:
                 {"allow_redirects": False} if crew_declaration_sent else {}
             )
 
-            self._raise_if_backend_egress_disabled("create session")
+            self._raise_if_backend_egress_disabled(_OP_CREATE_SESSION)
             async with session.post(
                 url,
                 json=payload,
@@ -1119,30 +1129,47 @@ class ApiOperations:
                 timeout=timeout,
                 **send_options,
             ) as response:
-                if crew_declaration_sent and 300 <= response.status < 400:
-                    refused = CloudServiceError(_SESSION_CREATE_REDIRECT_REFUSED)
-                    cast(Any, refused).session_create_redirect_refused = True
-                    raise refused
-                if response.status == 201:
-                    if content_less_ctx is not None:
-                        parsed = await self._parse_session_response(
-                            response, content_less_ctx=content_less_ctx
-                        )
-                    else:
-                        parsed = await self._parse_session_response(response)
-                    if not crew_declaration_sent:
-                        parsed.crew_binding = UNKNOWN_BINDING
-                    self._remember_session_objectives(parsed, declared_metrics)
-                    return parsed
+                return await self._handle_session_post_response(
+                    response,
+                    crew_declaration_sent=crew_declaration_sent,
+                    content_less_ctx=content_less_ctx,
+                    declared_metrics=declared_metrics,
+                )
 
-                if content_less_ctx is not None and response.status == 404:
-                    # A cached reference was refused (foreign / unknown): forget the scope.
-                    cache, principal, _keys, used_cache = content_less_ctx
-                    if used_cache:
-                        cache.forget(principal)
-                error_msg = await response.text()
-                self._handle_session_error(response.status, error_msg)
+        raise CloudServiceError("Unexpected session creation failure")
 
+    async def _handle_session_post_response(
+        self,
+        response: Any,
+        *,
+        crew_declaration_sent: bool,
+        content_less_ctx: tuple[Any, ...] | None,
+        declared_metrics: list[str],
+    ) -> TraigentSessionApiResult:
+        """Interpret the session creation response; raise on any non-201 status."""
+        if crew_declaration_sent and 300 <= response.status < 400:
+            refused = CloudServiceError(_SESSION_CREATE_REDIRECT_REFUSED)
+            cast(Any, refused).session_create_redirect_refused = True
+            raise refused
+        if response.status == 201:
+            if content_less_ctx is not None:
+                parsed = await self._parse_session_response(
+                    response, content_less_ctx=content_less_ctx
+                )
+            else:
+                parsed = await self._parse_session_response(response)
+            if not crew_declaration_sent:
+                parsed.crew_binding = UNKNOWN_BINDING
+            self._remember_session_objectives(parsed, declared_metrics)
+            return parsed
+
+        if content_less_ctx is not None and response.status == 404:
+            # A cached reference was refused (foreign / unknown): forget the scope.
+            cache, principal, _keys, used_cache = content_less_ctx
+            if used_cache:
+                cache.forget(principal)
+        error_msg = await response.text()
+        self._handle_session_error(response.status, error_msg)
         raise CloudServiceError("Unexpected session creation failure")
 
     @staticmethod
@@ -1543,94 +1570,30 @@ class ApiOperations:
         try:
             # Convert metrics to backend measures format per Traigent schema
             # Map Traigent metrics to standard measure IDs
-            mapped_metrics = {}
+            mapped_metrics: dict[str, float] = {}
 
             # Standard Traigent measure mappings with strict validation
-            match ApiOperations._measure_present(metrics, "accuracy"):
-                case True:
-                    try:
-                        mapped_metrics["accuracy"] = validate_numeric_metric(
-                            metrics["accuracy"],
-                            field_name="accuracy",
-                            trial_id=config_run_id,
-                        )
-                    except MetricExtractionError as e:
-                        logger.exception(
-                            f"Invalid 'accuracy' metric for config run {config_run_id}: {e.message}",
-                            extra={
-                                "hint": "Ensure your evaluation function returns numeric values for 'accuracy'. "
-                                "Check that the value is not None, NaN, or Inf.",
-                                "config_run_id": config_run_id,
-                                "field": "accuracy",
-                                "value": metrics["accuracy"],
-                            },
-                        )
-                        return False
-
-            match ApiOperations._score_measure_kind(metrics):
-                case "score":
-                    try:
-                        mapped_metrics["score"] = validate_numeric_metric(
-                            metrics["score"],
-                            field_name="score",
-                            trial_id=config_run_id,
-                        )
-                    except MetricExtractionError as e:
-                        logger.exception(
-                            f"Invalid 'score' metric for config run {config_run_id}: {e.message}",
-                            extra={
-                                "hint": "Ensure your evaluation function returns numeric values for 'score'. "
-                                "Check that the value is not None, NaN, or Inf.",
-                                "config_run_id": config_run_id,
-                                "field": "score",
-                                "value": metrics["score"],
-                            },
-                        )
-                        return False
-                case "accuracy":
-                    mapped_metrics["score"] = mapped_metrics["accuracy"]
+            if not ApiOperations._store_score_measures(
+                mapped_metrics, config_run_id, metrics
+            ):
+                return False
 
             # Include other standard measures if present
             for key in ApiOperations._standard_measure_keys(metrics):
-                try:
-                    mapped_metrics[key] = validate_numeric_metric(
-                        metrics[key],
-                        field_name=key,
-                        trial_id=config_run_id,
-                    )
-                except MetricExtractionError as e:
-                    logger.exception(
-                        f"Invalid '{key}' metric for config run {config_run_id}: {e.message}",
-                        extra={
-                            "hint": f"Ensure your evaluation function returns numeric values for '{key}'. "
-                            "Check that the value is not None, NaN, or Inf.",
-                            "config_run_id": config_run_id,
-                            "field": key,
-                            "value": metrics[key],
-                        },
-                    )
+                if not ApiOperations._store_validated_measure(
+                    mapped_metrics, config_run_id, key, metrics[key]
+                ):
                     return False
 
             # Include any other metrics as-is, ensuring they are numeric
             for key, value in ApiOperations._other_measures(metrics, mapped_metrics):
-                try:
-                    mapped_metrics[key] = validate_numeric_metric(
-                        value,
-                        field_name=key,
-                        trial_id=config_run_id,
-                    )
-                except MetricExtractionError as e:
-                    logger.exception(
-                        f"Invalid '{key}' metric for config run {config_run_id}: {e.message}",
-                        extra={
-                            "hint": f"Ensure your evaluation function returns numeric values for '{key}'. "
-                            "Check that the value is not None, NaN, or Inf. "
-                            "Custom metrics must be numeric types (int, float).",
-                            "config_run_id": config_run_id,
-                            "field": key,
-                            "value": value,
-                        },
-                    )
+                if not ApiOperations._store_validated_measure(
+                    mapped_metrics,
+                    config_run_id,
+                    key,
+                    value,
+                    hint_suffix=" Custom metrics must be numeric types (int, float).",
+                ):
                     return False
 
             return await ApiOperations._send_config_run_measures(
@@ -1645,6 +1608,58 @@ class ApiOperations:
                 raise
             logger.debug(f"Error updating config run measures: {e}")
             return False
+
+    @staticmethod
+    def _store_score_measures(
+        mapped_metrics: dict[str, float],
+        config_run_id: str,
+        metrics: dict[str, float],
+    ) -> bool:
+        """Map accuracy and score; log and return False if either is invalid."""
+        if ApiOperations._measure_present(metrics, "accuracy"):
+            if not ApiOperations._store_validated_measure(
+                mapped_metrics, config_run_id, "accuracy", metrics["accuracy"]
+            ):
+                return False
+
+        match ApiOperations._score_measure_kind(metrics):
+            case "score":
+                if not ApiOperations._store_validated_measure(
+                    mapped_metrics, config_run_id, "score", metrics["score"]
+                ):
+                    return False
+            case "accuracy":
+                mapped_metrics["score"] = mapped_metrics["accuracy"]
+        return True
+
+    @staticmethod
+    def _store_validated_measure(
+        mapped_metrics: dict[str, float],
+        config_run_id: str,
+        key: str,
+        value: Any,
+        hint_suffix: str = "",
+    ) -> bool:
+        """Validate one metric into mapped_metrics; log and return False if invalid."""
+        try:
+            mapped_metrics[key] = validate_numeric_metric(
+                value,
+                field_name=key,
+                trial_id=config_run_id,
+            )
+        except MetricExtractionError as e:
+            logger.exception(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                f"Invalid '{key}' metric for config run {config_run_id}: {e.message}",
+                extra={
+                    "hint": f"Ensure your evaluation function returns numeric values for '{key}'. "
+                    f"Check that the value is not None, NaN, or Inf.{hint_suffix}",
+                    "config_run_id": config_run_id,
+                    "field": key,
+                    "value": value,
+                },
+            )
+            return False
+        return True
 
     @staticmethod
     def _measures_unavailable(metrics: dict[str, float]) -> bool:

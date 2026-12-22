@@ -97,19 +97,19 @@
   },
   {
     "path": "traigent/cloud/backend_client.py",
-    "qualname": "BackendIntegratedClient.upload_example_features",
+    "qualname": "_example_feature_upload_headers",
     "category": "swallow_and_substitute",
-    "snippet_hash": "06e944e4f6da",
-    "lineno": 1929,
-    "snippet": "except CloudServiceError as exc: logger.debug( \"Skipping example feature upload for run %s: header build failed (%s)\", experiment_run_id, exc, ) return False"
+    "snippet_hash": "422355109805",
+    "lineno": 1060,
+    "snippet": "except AuthenticationError as exc: logger.debug( # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop \"Skipping example feature upload for run %s: auth rejected (%s)\", experiment_run_id, exc, ) return None"
   },
   {
     "path": "traigent/cloud/backend_client.py",
-    "qualname": "BackendIntegratedClient.upload_example_features",
+    "qualname": "_example_feature_upload_headers",
     "category": "swallow_and_substitute",
-    "snippet_hash": "1ea54030c8a6",
-    "lineno": 1922,
-    "snippet": "except AuthenticationError as exc: logger.debug( \"Skipping example feature upload for run %s: auth rejected (%s)\", experiment_run_id, exc, ) return False"
+    "snippet_hash": "65e55483212f",
+    "lineno": 1067,
+    "snippet": "except CloudServiceError as exc: logger.debug( # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop \"Skipping example feature upload for run %s: header build failed (%s)\", experiment_run_id, exc, ) return None"
   },
   {
     "path": "traigent/cloud/backend_client.py",
@@ -121,11 +121,11 @@
   },
   {
     "path": "traigent/cloud/backend_client.py",
-    "qualname": "BackendIntegratedClient.upload_example_features",
+    "qualname": "_post_example_feature_chunks",
     "category": "swallow_and_substitute",
-    "snippet_hash": "e7358f70111f",
-    "lineno": 1966,
-    "snippet": "except Exception as exc: logger.debug( \"Example feature upload failed for run %s: %s\", experiment_run_id, exc, ) return False"
+    "snippet_hash": "add0d9d11c4c",
+    "lineno": 1096,
+    "snippet": "except Exception as exc: logger.debug( # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop \"Example feature upload failed for run %s: %s\", experiment_run_id, exc, ) return False"
   },
   {
     "path": "traigent/cloud/backend_client.py",
@@ -345,10 +345,10 @@
   },
   {
     "path": "traigent/cloud/session_operations.py",
-    "qualname": "SessionOperations._finalize_session_via_api",
+    "qualname": "SessionOperations._read_finalize_response",
     "category": "swallow_and_substitute",
     "snippet_hash": "7a64a680829e",
-    "lineno": 1500,
+    "lineno": 2054,
     "snippet": "except Exception: # Backend returned 2xx but body wasn't JSON or # was empty \u2014 finalize succeeded but no summary # payload to preserve. return {}"
   },
   {
