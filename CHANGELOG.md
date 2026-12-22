@@ -19,6 +19,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `CoreMetricsClient` analytics summary, pricing catalog and the four dashboard calls now use `/api/v1/projects/{project_id}/analytics/...` (previously `/api/v1beta/analytics/...` or `/api/v1beta/projects/{project_id}/analytics/...`). They need a project id (`CoreMetricsConfig.project_id` or the project environment variable) and raise `ClientError` without one.
 
+### Fixed
+
+- `BenchmarkClient` with a project set posted to `/api/v1beta/projects/{id}/benchmarks/generate`, which the backend does not serve. It now posts to `/api/v1/datasets/generate` and sends the project as `X-Project-Id`. An explicit `BenchmarkClientConfig.project_id` that holds a control character (a trailing CR, LF or TAB included) or is not a string now raises `ClientError` before any request instead of being trimmed and sent; an empty or all-space value still means no project.
+
 ## [0.35.0] - 2026-12-08
 
 ### Summary of changes since 0.34.3
