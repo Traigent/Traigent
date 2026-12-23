@@ -274,7 +274,7 @@ class TestGetExampleScores:
         mock_response.raise_for_status = MagicMock()
 
         mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
+        mock_http.post.return_value = mock_response
         client._client = mock_http
 
         result = await client.get_example_scores(experiment_run_id="run_123")
@@ -282,7 +282,8 @@ class TestGetExampleScores:
         assert "example_1" in result
         assert "example_2" in result
         assert result["example_1"]["scored"] is True
-        mock_http.get.assert_called_once()
+        mock_http.post.assert_called_once()
+        mock_http.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_get_example_scores_unwraps_success_envelope(self) -> None:
@@ -306,7 +307,7 @@ class TestGetExampleScores:
         }
         mock_response.raise_for_status = MagicMock()
         mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
+        mock_http.post.return_value = mock_response
         client._client = mock_http
 
         result = await client.get_example_scores(experiment_run_id="run_123")
@@ -334,7 +335,7 @@ class TestGetExampleScores:
         mock_response.raise_for_status = MagicMock()
 
         mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
+        mock_http.post.return_value = mock_response
         client._client = mock_http
 
         result = await client.get_example_scores(
@@ -343,9 +344,12 @@ class TestGetExampleScores:
         )
 
         assert "example_1" in result
-        # Check that params were passed
-        call_kwargs = mock_http.get.call_args.kwargs
-        assert call_kwargs["params"]["example_ids"] == ["example_1"]
+        # The ids travel in the JSON body; nothing of them is in the URL or query string.
+        call = mock_http.post.call_args
+        assert call.kwargs["json"] == {"example_ids": ["example_1"]}
+        assert call.args[0].endswith("/analytics/example-scoring/run_123/scores/query")
+        assert "example_1" not in call.args[0]
+        assert "params" not in call.kwargs
 
     @pytest.mark.asyncio
     async def test_get_example_scores_polling(self) -> None:
@@ -377,7 +381,7 @@ class TestGetExampleScores:
             return mock_success_response
 
         mock_http = AsyncMock()
-        mock_http.get.side_effect = mock_get
+        mock_http.post.side_effect = mock_get
         client._client = mock_http
 
         client.timeout = 5.0
@@ -406,7 +410,7 @@ class TestGetExampleScores:
             raise error
 
         mock_http = AsyncMock()
-        mock_http.get.side_effect = mock_get
+        mock_http.post.side_effect = mock_get
         client._client = mock_http
 
         client.timeout = 0.05  # Very short timeout
@@ -433,7 +437,7 @@ class TestGetExampleScores:
             raise error
 
         mock_http = AsyncMock()
-        mock_http.get.side_effect = mock_get
+        mock_http.post.side_effect = mock_get
         client._client = mock_http
 
         with pytest.raises(httpx.HTTPStatusError):
