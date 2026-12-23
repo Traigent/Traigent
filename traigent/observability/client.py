@@ -3571,7 +3571,7 @@ class ObservabilityClient:
     ) -> TraceCollaborationState:
         payload = self._request_json(
             "PATCH",
-            f"/traces/{quote_path_segment(trace_id, field='trace_id')}/collaboration",
+            f"/traces/{quote_path_segment(trace_id, field='trace_id')}",
             {
                 "is_bookmarked": is_bookmarked,
                 "is_published": is_published,

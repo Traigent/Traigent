@@ -19,6 +19,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `CoreMetricsClient` analytics summary, pricing catalog and the four dashboard calls now use `/api/v1/projects/{project_id}/analytics/...` (previously `/api/v1beta/analytics/...` or `/api/v1beta/projects/{project_id}/analytics/...`). They need a project id (`CoreMetricsConfig.project_id` or the project environment variable) and raise `ClientError` without one.
 
+- `ObservabilityClient.update_collaboration` (and `set_bookmarked`, `set_published`) now send the bookmark and publish flags to `PATCH /traces/{trace_id}` instead of `PATCH /traces/{trace_id}/collaboration`, which the backend no longer serves. The method signatures and the returned `TraceCollaborationState` are unchanged.
+
 ## [0.35.0] - 2026-12-08
 
 ### Summary of changes since 0.34.3
