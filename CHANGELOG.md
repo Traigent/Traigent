@@ -6,8 +6,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Execution snapshots hold what is needed to rerun: declared prompts and tool definitions, the agent build digest, evaluator helper files, Python/platform/SDK versions, installed packages, the lockfile, run settings and (after the run) the trials. `result.snapshot_start_ref`, `snapshot_status` and `snapshot_reasons` say what was captured. Parts holding a well-known credential format are not stored. Same inputs, not identical outputs. See `docs/user-guide/execution-snapshot.md`.
+
 ### Breaking
 
+- `ExecutionOptions.snapshot_store` alone now takes a plain, local execution snapshot: it never contacts Traigent, declares no certificate intent, writes no client-evidence file and never blocks or fails a run. The previous strict behaviour (refusals, readiness probe, evidence file) needs `snapshot_certificate=True`, and `snapshot_g1_deadline_days` now requires it. `tes1` manifests require a random `nonce` and the new environment, run-settings and trials parts, so snapshots written by earlier versions no longer load.
 - `EvaluationClient` evaluator, evaluator-run, score and typed-measure calls now require a project: set `project_id` on the configuration or `TRAIGENT_PROJECT_ID`. Without one they raise `ProjectRequiredError` before anything is sent instead of calling the unscoped `/api/v1beta` address.
 - `BackendAnalyticsClient` run report, Pareto, correlations, leaderboard and parameter-insights reads now call `/api/v1beta/projects/{project_id}/analytics/runs/{run_id}/...` instead of `/api/v1/analytics/runs/{run_id}/...`.
 - `OptimizerDirectClient.get_next_configuration` now raises `PlatformCapabilityError`: the backend serves no address for it, so the call sends nothing.

@@ -1632,9 +1632,11 @@ class OptimizedFunction[**P, R]:
         else:
             self.require_run_id = bool(require_run_id_raw)
             kwargs["require_run_id"] = self.require_run_id
-        # Opt-in G1 client evidence store; ``None`` (the default) means no snapshot
-        # code is ever imported or run. Not a runtime override of the wrapped call.
+        # Opt-in execution snapshot store; ``None`` (the default) means no snapshot
+        # code is ever imported or run. ``snapshot_certificate`` adds G1 client
+        # evidence. Not runtime overrides of the wrapped call.
         self.snapshot_store = kwargs.pop("snapshot_store", None)
+        self.snapshot_certificate = kwargs.pop("snapshot_certificate", False)
         self.snapshot_g1_deadline_days = kwargs.pop("snapshot_g1_deadline_days", None)
         self.optimization_history_limit = kwargs.pop("optimization_history_limit", 100)
         if (
@@ -1687,6 +1689,7 @@ class OptimizedFunction[**P, R]:
             "smart_pruning",
             "require_run_id",
             "snapshot_store",
+            "snapshot_certificate",
             "snapshot_g1_deadline_days",
             # Multi-agent configuration
             "agents",
@@ -2649,12 +2652,49 @@ class OptimizedFunction[**P, R]:
             if sample_config:
                 self._provider.assert_injectable(self.func, sample_config)
 
+    def _snapshot_run_options(self, **resolved: Any) -> dict[str, Any]:
+        """The options this run uses, ``None`` where unused. Stored locally only."""
+        mode = getattr(self.injection_mode, "value", self.injection_mode)
+        options: dict[str, Any] = {
+            name: getattr(self, name, None) or None
+            for name in (
+                "agent_measures",
+                "agent_prefixes",
+                "agents",
+                "auto_override_frameworks",
+                "constraints",
+                "default_config",
+                "effectuation",
+                "framework_targets",
+                "global_measures",
+                "safety_constraints",
+                "winner_stability_reps",
+            )
+        }
+        for name in (
+            "config_param",
+            "example_timeout",
+            "max_examples",
+            "promotion_gate",
+            "smart_pruning",
+            "task_type",
+            "warm_start_from",
+        ):
+            options[name] = getattr(self, name, None)
+        options["injection_mode"] = None if mode == "context" else mode
+        options.update(resolved)
+        return options
+
     def _new_snapshot_run(self) -> Any:
         if getattr(self, "snapshot_store", None) is None:
             return None
-        from traigent.certification.snapshot_binding import SnapshotRun
+        if getattr(self, "snapshot_certificate", False):
+            from traigent.certification.snapshot_binding import SnapshotRun
 
-        return SnapshotRun(self.snapshot_store)
+            return SnapshotRun(self.snapshot_store)
+        from traigent.snapshot.run_capture import PlainSnapshotRun
+
+        return PlainSnapshotRun(self.snapshot_store)
 
     async def _optimize_run(
         self,
@@ -2804,8 +2844,9 @@ class OptimizedFunction[**P, R]:
             )
             if snapshot_run is not None:
                 # S1 from the terminal result on every completion path (local,
-                # cloud, offline). A SnapshotBindingError carries the finished
-                # result and is an OptimizationError, so it is never re-wrapped.
+                # cloud, offline). Only certificate mode raises here: its
+                # SnapshotBindingError carries the finished result and is an
+                # OptimizationError, so it is never re-wrapped.
                 snapshot_run.capture_s1(result)
         finally:
             if runtime_schema is not None:
@@ -4910,21 +4951,6 @@ Remediation:
             custom_evaluator=custom_evaluator,
         )
 
-        # S0 (opt-in ``snapshot_store``): capture and gate before any dispatch,
-        # including the cloud return below. Raises SnapshotBindingError.
-        if snapshot_run is not None:
-            snapshot_run.capture_s0(
-                dataset=dataset,
-                configuration_space=effective_config_space,
-                offline=no_egress,
-                **self._snapshot_capture_inputs(custom_evaluator),
-            )
-
-        # G1 intent for run registration: online run whose readiness probe passed.
-        g1_required = snapshot_run is not None and snapshot_run.g1_required
-        # Offline capture: mark the local session so a later sync keeps the intent.
-        g1_pending = snapshot_run is not None and snapshot_run.g1_pending
-
         # Phase 4: Resolve parallel configuration
         effective_parallel_trials, effective_batch_size, effective_thread_workers = (
             resolve_effective_parallel_config(
@@ -4934,6 +4960,48 @@ Remediation:
                 is_async_func=is_coroutine_callable(self.func),
             )
         )
+
+        # S0 (opt-in ``snapshot_store``): capture before any dispatch, including
+        # the cloud return below. Certificate mode also gates the run here and
+        # raises SnapshotBindingError; a plain snapshot never raises.
+        if snapshot_run is not None:
+            snapshot_run.capture_s0(
+                dataset=dataset,
+                configuration_space=effective_config_space,
+                offline=no_egress,
+                agent_key=self.declared_agent_name,
+                settings={
+                    "algorithm": algorithm,
+                    "max_trials": max_trials,
+                    "timeout": timeout,
+                    "objectives": self.objectives,
+                    "objective_schema": self.objective_schema,
+                    "algorithm_kwargs": algorithm_kwargs,
+                    "options": self._snapshot_run_options(
+                        budget=execution_budget,
+                        execution_mode=self.execution_mode,
+                        external_evaluator=external_evaluator or None,
+                        max_total_examples=max_total_examples_value,
+                        offline=no_egress,
+                        resume_from=resume_source,
+                        samples_include_pruned=samples_include_pruned_value,
+                        seed_configs=validated_seed_configs or None,
+                        surrogate_evaluator=surrogate_evaluator
+                        or self._surrogate_evaluator,
+                    ),
+                    "parallel": {
+                        "trial_concurrency": effective_parallel_trials,
+                        "example_concurrency": effective_batch_size,
+                        "thread_workers": effective_thread_workers,
+                    },
+                },
+                **self._snapshot_capture_inputs(custom_evaluator),
+            )
+
+        # G1 intent for run registration: online run whose readiness probe passed.
+        g1_required = snapshot_run is not None and snapshot_run.g1_required
+        # Offline capture: mark the local session so a later sync keeps the intent.
+        g1_pending = snapshot_run is not None and snapshot_run.g1_pending
 
         # Phase 5: Try cloud execution if applicable
         cloud_result = await self._try_cloud_execution(

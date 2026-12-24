@@ -493,8 +493,13 @@ def test_manifest_canonical_bytes_deterministic() -> None:
         build_execution_snapshot(**kwargs),
         build_execution_snapshot(**kwargs),
     )
-    assert first.manifest_bytes == second.manifest_bytes
-    assert first.manifest_digest == second.manifest_digest
+    # Only the per-manifest nonce differs between identical captures.
+    assert first.manifest_digest != second.manifest_digest
+    one, two = dict(first.manifest), dict(second.manifest)
+    nonces = (one.pop("nonce"), two.pop("nonce"))
+    assert nonces[0] != nonces[1] and all(len(n) == 64 for n in nonces)
+    assert one == two
+    assert dict(first.parts) == dict(second.parts)
     assert first.manifest["created_at"] == "2026-10-27T12:30:45Z"
     parsed = parse_manifest(first.manifest_bytes)
     assert canonical_manifest_bytes(parsed) == first.manifest_bytes

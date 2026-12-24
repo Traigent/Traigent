@@ -346,7 +346,11 @@ def test_snapshot_capture_path_sends_nothing_but_the_readiness_probe(
         objectives=["accuracy"],
         configuration_space={"prompt": [_CANARY_CONFIG, _CANARY_CONFIG + "-2"]},
         scoring_function=_canary_evaluator_function,
-        execution={"offline": False, "snapshot_store": store},
+        execution={
+            "offline": False,
+            "snapshot_store": store,
+            "snapshot_certificate": True,
+        },
     )
     def agent(text: str) -> str:
         return with_usage("YES", total_cost=0.0)

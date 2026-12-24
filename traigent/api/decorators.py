@@ -63,7 +63,7 @@ if TYPE_CHECKING:
 # failure. There are currently zero ``except ValidationError`` sites in this
 # module, so the shadowing is a latent trap for future code rather than a live
 # bug; the alias keeps the pydantic class reachable under an unambiguous name.
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool
 from pydantic import ValidationError as PydanticValidationError
 from pydantic import field_validator, model_validator
 
@@ -406,19 +406,22 @@ class ExecutionOptions(BaseModel):
             ``TRAIGENT_REQUIRE_RUN_ID`` for this run. An explicit ``True`` or
             ``False`` always overrides the environment variable, including
             explicit ``False`` against an environment set to ``true``.
-        snapshot_store: Opt-in G1 client evidence. A
+        snapshot_store: Opt-in execution snapshots. A
             :class:`~traigent.snapshot.SnapshotStore` in storage you own. When
-            set, the run captures the dataset, evaluator and config space into it
-            before any trial (S0, refused with
-            :class:`~traigent.utils.exceptions.SnapshotBindingError` if
-            incomplete or if the certificate service is not ready), and the
-            terminal best configuration after the run (S1). Only blinded
-            commitments are ever sent to Traigent, and only when you later bind.
+            set, the run captures its inputs into it before the first trial and
+            again after the run. Nothing is sent to Traigent, and a failed or
+            incomplete capture never blocks or fails the run: see
+            ``result.snapshot_status`` and ``result.snapshot_reasons``.
             ``None`` (default) changes nothing: no snapshot code is imported.
+        snapshot_certificate: Also produce G1 client evidence from the
+            snapshots. Requires ``snapshot_store``. The run is then refused with
+            :class:`~traigent.utils.exceptions.SnapshotBindingError` before any
+            trial if the dataset, evaluator or config space cannot be captured
+            or (online) the certificate service is not ready. Only blinded
+            commitments are ever sent to Traigent, and only when you later bind.
         snapshot_g1_deadline_days: Optional co-sign deadline for the G1
             certificate, an integer from 1 to 30 days (the Backend default is 7
-            when unset). Meaningful only with ``snapshot_store``; setting it
-            without a store is refused.
+            when unset). Requires ``snapshot_certificate=True``.
     """
 
     model_config = ConfigDict(
@@ -461,6 +464,7 @@ class ExecutionOptions(BaseModel):
     example_timeout: float | None = None
     require_run_id: bool | None = None
     snapshot_store: Any = None
+    snapshot_certificate: StrictBool = False
     snapshot_g1_deadline_days: int | None = None
 
     @field_validator("max_total_examples", mode="before")
@@ -592,9 +596,13 @@ class ExecutionOptions(BaseModel):
         return v
 
     @model_validator(mode="after")
-    def _validate_snapshot_g1_deadline_needs_store(self) -> ExecutionOptions:
-        if self.snapshot_g1_deadline_days is not None and self.snapshot_store is None:
-            raise ValueError("snapshot_g1_deadline_days requires snapshot_store")
+    def _validate_snapshot_certificate_options(self) -> ExecutionOptions:
+        if self.snapshot_certificate and self.snapshot_store is None:
+            raise ValueError("snapshot_certificate requires snapshot_store")
+        if self.snapshot_g1_deadline_days is not None and not self.snapshot_certificate:
+            raise ValueError(
+                "snapshot_g1_deadline_days requires snapshot_certificate=True"
+            )
         return self
 
     @field_validator("offline")
@@ -3196,7 +3204,7 @@ def _evaluation_bundle_extras(
     )
 
 
-def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any]:
+def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any, Any]:
     """Bundle-only execution options (no direct ``@optimize`` kwarg exists).
 
     No direct @optimize(require_run_id=...) kwarg exists (execution-bundle-only
@@ -3209,10 +3217,11 @@ def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any]:
     TRAIGENT_REQUIRE_RUN_ID" downstream.
     """
     if execution_bundle is None:
-        return None, None, None
+        return None, None, False, None
     return (
         execution_bundle.require_run_id,
         execution_bundle.snapshot_store,
+        execution_bundle.snapshot_certificate,
         execution_bundle.snapshot_g1_deadline_days,
     )
 
@@ -3248,10 +3257,14 @@ def _hybrid_api_kwargs(hybrid_api_options: Any) -> dict[str, Any]:
     }
 
 
-def _snapshot_kwargs(snapshot_store: Any, snapshot_g1_deadline_days: Any) -> dict:
+def _snapshot_kwargs(
+    snapshot_store: Any, snapshot_certificate: bool, snapshot_g1_deadline_days: Any
+) -> dict:
     if snapshot_store is None:
         return {}
     kwargs: dict[str, Any] = {"snapshot_store": snapshot_store}
+    if snapshot_certificate:
+        kwargs["snapshot_certificate"] = True
     if snapshot_g1_deadline_days is not None:
         kwargs["snapshot_g1_deadline_days"] = snapshot_g1_deadline_days
     return kwargs
@@ -4032,9 +4045,12 @@ def optimize(  # NOSONAR(S107)
     # all the way through (G1 v1.0.1 (g), F2) -- collapsing both to ``False``
     # here would make an explicit ``False`` indistinguishable from "defer to
     # TRAIGENT_REQUIRE_RUN_ID" downstream.
-    require_run_id_value, snapshot_store_value, snapshot_g1_deadline_value = (
-        _execution_bundle_extras(execution_bundle)
-    )
+    (
+        require_run_id_value,
+        snapshot_store_value,
+        snapshot_certificate_value,
+        snapshot_g1_deadline_value,
+    ) = _execution_bundle_extras(execution_bundle)
     smart_pruning_config = _normalize_smart_pruning_options(smart_pruning_value)
     external_service_evaluator = _resolve_external_service_evaluator(
         evaluator_value,
@@ -4116,7 +4132,11 @@ def optimize(  # NOSONAR(S107)
         "winner_stability_reps": winner_stability_reps_value,
         "example_timeout": example_timeout_value,
         "require_run_id": require_run_id_value,
-        **_snapshot_kwargs(snapshot_store_value, snapshot_g1_deadline_value),
+        **_snapshot_kwargs(
+            snapshot_store_value,
+            snapshot_certificate_value,
+            snapshot_g1_deadline_value,
+        ),
         "smart_pruning": smart_pruning_config,
         "custom_evaluator": custom_evaluator,
         "scoring_function": scoring_function,

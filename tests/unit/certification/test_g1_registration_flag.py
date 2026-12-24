@@ -187,7 +187,11 @@ def _agent(store: Any, *, offline: bool) -> Any:
         scoring_function=lambda prediction, expected: (
             1.0 if prediction == expected else 0.0
         ),
-        execution={"offline": offline, "snapshot_store": store},
+        execution={
+            "offline": offline,
+            "snapshot_store": store,
+            "snapshot_certificate": True,
+        },
     )
     def agent(text: str) -> Any:
         return with_usage("YES", total_cost=0.0)
@@ -245,6 +249,7 @@ def test_online_ready_run_declares_g1_and_refusal_stops_before_spend(
         execution={
             "offline": False,
             "snapshot_store": LocalDirStore(tmp_path / "store"),
+            "snapshot_certificate": True,
         },
     )
     def agent(text: str) -> Any:
@@ -344,10 +349,25 @@ def test_execution_options_validate_the_deadline() -> None:
     store = LocalDirStore(Path("."))
     assert ExecutionOptions().snapshot_g1_deadline_days is None
     for days in (1, 30):
-        opts = ExecutionOptions(snapshot_store=store, snapshot_g1_deadline_days=days)
+        opts = ExecutionOptions(
+            snapshot_store=store,
+            snapshot_certificate=True,
+            snapshot_g1_deadline_days=days,
+        )
         assert opts.snapshot_g1_deadline_days == days
     for bad in (0, 31, True, "7", 7.5):
         with pytest.raises(ValidationError):
-            ExecutionOptions(snapshot_store=store, snapshot_g1_deadline_days=bad)
-    with pytest.raises(ValidationError):
-        ExecutionOptions(snapshot_g1_deadline_days=7)
+            ExecutionOptions(
+                snapshot_store=store,
+                snapshot_certificate=True,
+                snapshot_g1_deadline_days=bad,
+            )
+    for refused in (
+        {"snapshot_g1_deadline_days": 7},
+        {"snapshot_store": store, "snapshot_g1_deadline_days": 7},
+        {"snapshot_certificate": True},
+        {"snapshot_store": store, "snapshot_certificate": "yes"},
+    ):
+        with pytest.raises(ValidationError):
+            ExecutionOptions(**refused)
+    assert ExecutionOptions(snapshot_store=store).snapshot_certificate is False

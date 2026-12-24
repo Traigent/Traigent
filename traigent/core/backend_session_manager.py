@@ -886,7 +886,7 @@ class BackendSessionManager:
         self._session_owning_context: dict[str, dict[str, str]] = {}
         self._session_cost_budget_armed: set[str] = set()
         self._cost_budget_zero_backfill_logged = False
-        # G1 intent for this run's registration (ExecutionOptions.snapshot_store,
+        # G1 intent for this run's registration (ExecutionOptions.snapshot_certificate,
         # online, readiness available). A closed boolean; see create_session.
         self._snapshot_g1_required = False
         self._snapshot_g1_pending = False

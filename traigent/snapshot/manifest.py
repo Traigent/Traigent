@@ -4,6 +4,12 @@ A snapshot is a manifest plus the bytes of every part the manifest declares as
 present. The manifest is canonical JSON (UTF-8, sorted keys, compact
 separators, no NaN, no floats), so its digest is a function of its content.
 
+Every manifest carries a fresh random ``nonce`` (32 bytes, 64 hex characters).
+The manifest digest is meant to be usable as the snapshot's ID outside your
+storage, and the nonce stops anyone who sees that ID from confirming a guess
+about the captured content. Two captures of identical inputs therefore have
+different manifest digests and identical part hashes.
+
 v1 snapshots are *unbound client declarations*: they say "these bytes were
 captured", not "this is what ran".
 """
@@ -41,10 +47,13 @@ _DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 _PART_PATH_RE = re.compile(r"[A-Za-z0-9_.:+=@-]+(/[A-Za-z0-9_.:+=@-]+)*")
 _MAX_PART_PATH = 512
 _MAX_PARTS = 4096
+_NONCE_RE = re.compile(r"[0-9a-f]{64}")
 _CREATED_AT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
-# Slots every ``tes1`` manifest declares (present or unavailable). The evaluator
-# group is the other mandatory piece: at least one ``evaluator/...`` part.
+# Slots every ``tes1`` manifest declares (present or unavailable). The two groups
+# are the other mandatory pieces: at least one ``evaluator/...`` part, and the
+# lockfile slot (``environment/lock/<filename>``, or ``environment/lock`` when
+# unavailable).
 MANDATORY_PARTS: tuple[str, ...] = (
     "dataset/examples.jsonl",
     "config/config.json",
@@ -54,6 +63,10 @@ MANDATORY_PARTS: tuple[str, ...] = (
     "agent/git.json",
     "agent/assets/prompts.json",
     "agent/assets/tool_definitions.json",
+    "environment/runtime.json",
+    "environment/packages.json",
+    "run/settings.json",
+    "trials/trials.jsonl",
 )
 _EVALUATOR_PREFIX = "evaluator/"
 _FINGERPRINT_KEYS = (
@@ -82,6 +95,9 @@ class UnavailableReason(StrEnum):
     NOT_SERIALIZABLE = "NOT_SERIALIZABLE"
     TOO_LARGE = "TOO_LARGE"
     BOUND_STATE_UNAVAILABLE = "BOUND_STATE_UNAVAILABLE"
+    DIGEST_ONLY = "DIGEST_ONLY"
+    NO_LOCKFILE = "NO_LOCKFILE"
+    SECRET_DETECTED = "SECRET_DETECTED"  # pragma: allowlist secret
 
 
 class PartMediaType(StrEnum):
@@ -89,6 +105,7 @@ class PartMediaType(StrEnum):
     JSONL = "application/x-ndjson"
     PYTHON = "text/x-python"
     PATCH = "text/x-diff"
+    TEXT = "text/plain"
 
 
 def is_valid_digest(value: object) -> bool:
@@ -187,6 +204,9 @@ def _validate_metadata(manifest: Mapping[str, Any]) -> None:
     created = manifest.get("created_at")
     if not isinstance(created, str) or _CREATED_AT_RE.fullmatch(created) is None:
         raise ValueError("bad created_at")
+    nonce = manifest.get("nonce")
+    if not isinstance(nonce, str) or _NONCE_RE.fullmatch(nonce) is None:
+        raise ValueError("bad nonce")
     if manifest.get("binding") != {"kind": "unbound"}:
         raise ValueError("bad binding")
     fingerprints = manifest.get("fingerprints")
@@ -236,6 +256,11 @@ def _validate_structure(manifest: Mapping[str, Any]) -> None:
         raise ValueError("mandatory part missing")
     if not any(path.startswith(_EVALUATOR_PREFIX) for path in required):
         raise ValueError("evaluator group missing")
+    if not any(
+        path == "environment/lock" or path.startswith("environment/lock/")
+        for path in required
+    ):
+        raise ValueError("lockfile slot missing")
 
 
 def _validate_part_entry(path: str, entry: Any) -> None:

@@ -226,7 +226,7 @@ class OptimizationError(TraigentError):
 
 
 class SnapshotBindingError(OptimizationError):
-    """A configured ``snapshot_store`` run could not produce its G1 client evidence.
+    """A ``snapshot_certificate`` run could not produce its G1 client evidence.
 
     Raised before any trial when the snapshot or the readiness check refuses
     (``result`` is ``None``), or after the run when the terminal capture refuses

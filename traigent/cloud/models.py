@@ -748,7 +748,7 @@ class SessionCreationRequest:
     # ``sha256:<64 hex>``); see ``effective_evaluator_code_identity``. Identifies,
     # never validates. Typed/v2 shape only; content-less drops it.
     evaluator_code_digest: str | None = None
-    #: G1 intent (``ExecutionOptions.snapshot_store``, online run, readiness
+    #: G1 intent (``ExecutionOptions.snapshot_certificate``, online run, readiness
     #: available). Serialized by ``session_g1_required_to_wire`` as the closed
     #: boolean ``snapshot_g1_required``; never anything else about the snapshot.
     snapshot_g1_required: bool = False
