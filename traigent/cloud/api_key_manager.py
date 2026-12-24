@@ -13,6 +13,8 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from traigent.utils.api_key_formats import API_KEY_LENGTHS
+
 if TYPE_CHECKING:
     from traigent.cloud.auth import (
         APIKey,
@@ -332,18 +334,9 @@ class APIKeyManager:
         if not key or not isinstance(key, str):
             return False
 
-        # Define valid prefixes and their expected total lengths
-        prefix_lengths = {
-            "tg_": 64,  # Standard Traigent API keys
-            "uk_": 46,  # User/utility keys from backend
-            "sk_": 46,  # Service keys from backend
-            "ak_": 46,  # Admin keys from backend
-            "tk_": 46,  # Temporary keys from backend
-        }
-
         # Find matching prefix
         matched_prefix = None
-        for prefix in prefix_lengths:
+        for prefix in API_KEY_LENGTHS:
             if key.startswith(prefix):
                 matched_prefix = prefix
                 break
@@ -351,7 +344,7 @@ class APIKeyManager:
         if matched_prefix is None:
             return False
 
-        expected_length = prefix_lengths[matched_prefix]
+        expected_length = API_KEY_LENGTHS[matched_prefix]
         if len(key) != expected_length:
             return False
 

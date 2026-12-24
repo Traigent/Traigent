@@ -204,7 +204,7 @@ class TestPrivacyCompliance:
             "evaluator_code_digest",
             # Closed G1 intent flag and optional 1-30 day co-sign deadline. The
             # dataclass always lists them; they are serialized only when the run
-            # set ExecutionOptions.snapshot_store (session_g1_required_to_wire),
+            # set ExecutionOptions.snapshot_certificate (session_g1_required_to_wire),
             # so a run without it sends nothing extra -- asserted below on the
             # value, not just the key.
             "snapshot_g1_required",
