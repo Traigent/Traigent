@@ -26,7 +26,7 @@ def _plain_scan(project_root: Path) -> dict[str, Path]:
         try:
             path = Path(filename).resolve()
             relative = path.relative_to(project_root)
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, ValueError):  # RuntimeError: a looping link
             continue
         if any(part in agent_build._EXCLUDED_PATH_PARTS for part in path.parts):
             continue

@@ -595,7 +595,8 @@ def _loaded_project_files(project_root: Path) -> dict[str, Path]:
             continue
         try:
             resolved = _resolved_file(filename, directories)
-        except (OSError, ValueError):
+        # RuntimeError: Python before 3.13 raises it for a link that loops.
+        except (OSError, RuntimeError, ValueError):
             continue
         relative = _relative_text(resolved, root)
         if relative is None or _is_excluded_text(resolved):
