@@ -410,6 +410,8 @@ def _no_repository_step(snapshot: ExecutionSnapshot) -> list[str]:
         for path in snapshot.parts
     ):
         return []
+    # One ``&&`` chain: a folder that exists, or any failed step, stops it all,
+    # so nothing is copied over files of yours. It never leaves your folder.
     commands = [
         "mkdir ../rerun",
         # It names the run restored from, for the rerun's link.
@@ -419,12 +421,12 @@ def _no_repository_step(snapshot: ExecutionSnapshot) -> list[str]:
             for folder in _COPIED_FOLDERS
             if any(path.startswith(f"{folder}/") for path in snapshot.parts)
         ),
-        "cd ../rerun",
-        "git init",
-        "git add -A",
-        'git commit -m "restored from a snapshot"',
+        "git -C ../rerun init",
+        "git -C ../rerun add -A",
+        'git -C ../rerun commit -m "restored from a snapshot"',
     ]
-    block = "\n".join(f"    {line}" for line in ("```sh", *commands, "```"))
+    chain = " &&\n".join(commands).split("\n")
+    block = "\n".join(f"    {line}" for line in ("```sh", *chain, "```"))
     return [
         "Without the original repository, make one new folder of the captured "
         "files and commit them there before you rerun: without git the SDK "
@@ -452,6 +454,7 @@ nothing from this folder. In this folder, after reviewing the code:
 
 ```python
 import traigent
+from traigent.identity.agent_build import declare_agent_assets
 from traigent.snapshot.inputs import load_inputs
 
 inputs = load_inputs(".")
@@ -461,6 +464,8 @@ print(inputs.edited)  # files changed since the restore
 
 from your_project import agent, scorer  # your own code
 
+if inputs.declared_assets:  # the prompts and tools the snapshot holds
+    declare_agent_assets(agent, **inputs.declared_assets)
 optimized = traigent.optimize(scoring_function=scorer, **inputs.decorator_kwargs())(agent)
 result = optimized.optimize_sync(**inputs.optimize_kwargs())
 ```"""

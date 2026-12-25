@@ -10,8 +10,28 @@ from unittest.mock import Mock
 import pytest
 
 from tests.unit.snapshot import helpers
-from traigent.identity.agent_build import declare_agent_assets
+from traigent.identity.agent_build import declare_agent_assets, loaded_outside_files
+from traigent.snapshot import capture
 from traigent.snapshot.backends import LocalDirStore
+
+_TESTS = Path(__file__).resolve().parents[2]
+
+
+# Package scope: set up before the module fixtures that run an optimization.
+@pytest.fixture(autouse=True, scope="package")
+def _without_the_test_harness() -> Any:
+    """The loaded test modules are not code of the agent under test."""
+
+    def scan(project_root: Path) -> dict[str, Path]:
+        return {
+            name: path
+            for name, path in loaded_outside_files(project_root).items()
+            if not path.is_relative_to(_TESTS)
+        }
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(capture, "loaded_outside_files", scan)
+        yield
 
 
 @pytest.fixture

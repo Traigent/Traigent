@@ -4158,6 +4158,8 @@ def optimize(  # NOSONAR(S107)
         "winner_stability_reps": winner_stability_reps_value,
         "example_timeout": example_timeout_value,
         "require_run_id": require_run_id_value,
+        # Only the default snapshot reads this: it stays off in privacy mode.
+        "privacy_requested": bool(legacy_execution_options.get("privacy_enabled")),
         **_snapshot_kwargs(
             snapshot_store_value,
             snapshot_certificate_value,

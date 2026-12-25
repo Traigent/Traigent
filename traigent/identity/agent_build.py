@@ -48,6 +48,7 @@ import platform
 import re
 import subprocess  # nosec B404 - fixed argv, no shell, see _git
 import sys
+import sysconfig
 import textwrap
 import threading
 import types
@@ -82,9 +83,11 @@ __all__ = [
     "collect_agent_build_base",
     "declare_agent_assets",
     "declared_asset_content",
+    "declared_helper_digests",
     "dependency_lock_file",
     "is_bytecode_cache",
     "innermost_callable",
+    "loaded_outside_files",
 ]
 
 _AGENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -248,6 +251,11 @@ def _declared_assets_of(func: Any) -> dict[str, dict[str, str]]:
         if isinstance(declared, dict):
             _merge_layer(found, declared)
     return found
+
+
+def declared_helper_digests(func: Any) -> dict[str, str]:
+    """Declared ``helper_modules``, name -> digest (only digests are held)."""
+    return dict(_declared_assets_of(func).get("helper_modules", {}))
 
 
 def _as_text(value: Any) -> Any:
@@ -603,6 +611,44 @@ def _loaded_project_files(project_root: Path) -> dict[str, Path]:
             continue
         files[relative.replace(os.sep, "/")] = Path(resolved)
     return files
+
+
+def loaded_outside_files(project_root: Path) -> dict[str, Path]:
+    """``module name -> path`` of loaded code that the project scan cannot see.
+
+    Every loaded ``.py`` module outside ``project_root`` that is not the
+    standard library, an installed package (site-/dist-packages, virtualenvs)
+    or the SDK: editable installs and extra ``sys.path`` entries. Modules with
+    no real source file (namespace, zipped, notebook cells) are not listed.
+    """
+    paths = sysconfig.get_paths()
+    stdlib = {paths[key] for key in ("stdlib", "platstdlib")}
+    stdlib |= {os.path.realpath(path) for path in stdlib}
+    # The SDK distribution's other top-level package.
+    bases = stdlib | {str(_SDK_ROOT.parent / "traigent_validation")}
+    directories: dict[str, str] = {}
+    root = str(project_root)
+    found: dict[str, Path] = {}
+    for name, module in list(sys.modules.items()):
+        filename = getattr(module, "__file__", None)
+        if not isinstance(filename, str) or not filename.endswith(".py"):
+            continue
+        try:
+            resolved = _resolved_file(filename, directories)
+            # Both names: a distribution may link a stdlib file elsewhere.
+            names = (os.path.abspath(filename), resolved)
+            if not os.path.isfile(resolved):
+                continue
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if _relative_text(resolved, root) is not None or any(
+            _is_excluded_text(path)
+            or any(_relative_text(path, base) is not None for base in bases)
+            for path in names
+        ):
+            continue
+        found[name] = Path(resolved)
+    return dict(sorted(found.items()))
 
 
 #: The scans of one capture, by project root, so that it scans each root once.

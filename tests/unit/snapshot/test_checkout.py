@@ -1348,7 +1348,7 @@ def test_a_reason_only_a_record_knows_is_a_gap_of_the_rerun(
 ) -> None:
     code = "SECRET_DETECTED"
     if source == "link":
-        _serve(backend, None, _link("end", run.end, code))
+        _serve(backend, _link("start", run.start), _link("end", run.end, code))
         target = RUN_REF
     else:
         target = "my-run"

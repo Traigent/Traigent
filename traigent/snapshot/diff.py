@@ -46,10 +46,12 @@ GROUPS = (
 _MAX_LISTED = 20
 _MOVED = "the project folder was found at a different level"
 _COMMIT_RE = re.compile(r"[0-9a-f]{40,64}")
+_STATUS_RE = re.compile(r"[A-Za-z_.]{1,40}")
 #: Configurations listed per metric.
 _MAX_CONFIGURATIONS = 100
 #: Members of a trial row that are not inputs.
 _RESULT_MEMBERS = ("trial_id", "metrics", "selected")
+_OTHER_SNAPSHOT = "the run's other snapshot could not be read"
 _EXACT_GROUPS = {
     capture.BOUND_STATE_PATH: "agent state",
     "agent/assets/prompts.json": "prompts",
@@ -73,6 +75,18 @@ _REASON_GROUPS = {
     "SETTINGS_NOT_CAPTURED": ("settings",),
     "TRIALS_NOT_CAPTURED": ("trials",),
     "INPUT_CHANGED_DURING_RUN": ("settings",),
+}
+#: Gaps only the run's records know: no part of the snapshot shows them.
+_RECORDED_GROUPS = {
+    **_REASON_GROUPS,
+    "AGENT_STATE_UNAVAILABLE": ("agent state",),
+    "PROMPTS_NOT_CAPTURED": ("prompts",),
+    "TOOLS_NOT_CAPTURED": ("tools",),
+    "DATASET_NOT_CAPTURED": ("dataset",),
+    "EVALUATOR_NOT_CAPTURED": ("evaluator",),
+    "CONFIG_SPACE_NOT_CAPTURED": ("configuration space",),
+    "NO_LOCKFILE": ("environment",),
+    "SECRET_DETECTED": ("other",),
 }
 
 
@@ -291,9 +305,24 @@ def _compare_part(path: str, left: bytes, right: bytes) -> tuple[str, list[str]]
             return "differs", _row_details(left, right)
         if path == capture.TRIALS_PATH:
             old, new = _trial_rows(left), _trial_rows(right)
+            for one, two in zip(old, new):  # noqa: B905 - lengths compared below
+                # A trial that ended differently may have run other examples.
+                if one.pop("status", None) != two.pop("status", None):
+                    one.pop("examples", None)
+                    two.pop("examples", None)
             if json.dumps(old) == json.dumps(new):
                 return "same", []
             return "differs", [f"{len(old)} and {len(new)} trial(s)"]
+        if path == capture.UNSTORED_CODE_PATH:
+            old, new = json.loads(left), json.loads(right)
+            return "differs", [
+                *_name_details(
+                    "declared helper module", old["declared"], new["declared"]
+                ),
+                *_name_details(
+                    "module outside the project", old["modules"], new["modules"]
+                ),
+            ]
         if path == capture.PACKAGES_PATH:
             details = _package_details(json.loads(left), json.loads(right))
             return "differs", details or [path]
@@ -330,9 +359,19 @@ def _only_results_are_unknown(snapshot: ExecutionSnapshot) -> bool:
 
 
 def compare_snapshots(
-    left: ExecutionSnapshot, right: ExecutionSnapshot
+    left: ExecutionSnapshot,
+    right: ExecutionSnapshot,
+    *,
+    reasons: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
+    unread_companions: bool = False,
 ) -> tuple[GroupDiff, ...]:
-    """One :class:`GroupDiff` per group either snapshot has something for."""
+    """One :class:`GroupDiff` per group either snapshot has something for.
+
+    ``reasons`` are each side's reasons from
+    :func:`~traigent.snapshot.checkout.resolved_reasons`: what the run's records
+    add to a snapshot. ``unread_companions``: a run's other snapshot could not
+    be read, so whether an input changed during that run is not known.
+    """
     original = [left.manifest["parts"], right.manifest["parts"]]
     renames, moved = _renames(original)
     entries, parts = (
@@ -372,14 +411,23 @@ def compare_snapshots(
                     f"{path}: only one side has a part"
                 )
 
-    for snapshot in (left, right):
-        for code in snapshot_reasons(snapshot.manifest, snapshot.parts):
+    def cannot_tell(group: str, why: str) -> None:
+        seen.add(group)
+        if why not in unknown.setdefault(group, []):
+            unknown[group].append(why)
+
+    for snapshot, known in zip((left, right), reasons, strict=True):
+        own = snapshot_reasons(snapshot.manifest, snapshot.parts)
+        for code in own:
             if code == "TRIALS_NOT_CAPTURED" and _only_results_are_unknown(snapshot):
                 continue
             for group in _REASON_GROUPS.get(code, ()):
-                seen.add(group)
-                if code not in unknown.setdefault(group, []):
-                    unknown[group].append(code)
+                cannot_tell(group, code)
+        for code in sorted(set(known) - set(own)):
+            for group in _RECORDED_GROUPS.get(code, ()):
+                cannot_tell(group, code)
+    if unread_companions:
+        cannot_tell("settings", _OTHER_SNAPSHOT)
 
     found = []
     for group in GROUPS:
@@ -480,6 +528,34 @@ def _score_line(
     return line
 
 
+def _statuses(data: bytes) -> dict[str, list[tuple[int, str]]]:
+    """``(position, status)`` of the trials of each configuration."""
+    found: dict[str, list[tuple[int, str]]] = {}
+    for position, line in enumerate(_lines(data), start=1):
+        row = json.loads(line)
+        key = json.dumps(row["configuration"], sort_keys=True)
+        status = str(row.get("status"))
+        if _STATUS_RE.fullmatch(status) is None:
+            status = "not recorded"
+        found.setdefault(key, []).append((position, status))
+    return found
+
+
+def _status_lines(first: bytes, second: bytes) -> list[str]:
+    """Configurations whose trials ended differently in the two runs."""
+    old, new = _statuses(first), _statuses(second)
+    found = []
+    for key in (key for key in old if key in new):
+        before, after = (sorted({s for _, s in side[key]}) for side in (old, new))
+        if before != after:
+            found.append(
+                f"status: trial(s) {_listed([n for n, _ in old[key]])} -> "
+                f"trial(s) {_listed([n for n, _ in new[key]])}: original "
+                f"{_listed(before)}, new {_listed(after)}"
+            )
+    return found[:_MAX_CONFIGURATIONS]
+
+
 def _winner(snapshot: ExecutionSnapshot) -> str | None:
     data = snapshot.parts.get(capture.CONFIG_PATH)
     return None if data is None else json.dumps(json.loads(data), sort_keys=True)
@@ -512,6 +588,7 @@ def compare_scores(
             lines.append(
                 f"configuration only in the {which}: trial(s) {_listed(alone)}"
             )
+    lines += _status_lines(data[0], data[1])
     metrics = sorted(
         {
             name
