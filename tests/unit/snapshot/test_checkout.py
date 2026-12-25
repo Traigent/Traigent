@@ -121,8 +121,10 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> Any:
         patch.setenv("TRAIGENT_RESULTS_FOLDER", str(base / "results"))
         patch.setenv("TRAIGENT_COST_APPROVED", "true")
         patch.setenv("TRAIGENT_RUN_COST_LIMIT", "100.0")
-        # The suite turns mock mode on for every test; the run must match it.
+        # The root conftest does both for each test; this fixture runs outside it.
         patch.setenv("TRAIGENT_MOCK_LLM", "true")
+        patch.setenv("TRAIGENT_RUN_APPROVED", "1")
+        patch.setenv("TRAIGENT_APPROVED_BY", "pytest")
         agent = _import(repo / "checkout_agent.py").run
         scorer = _import(repo / "checkout_scorer.py").scorer
         declare_agent_assets(agent, prompts={"system": "be brief"}, tool_definitions={})
