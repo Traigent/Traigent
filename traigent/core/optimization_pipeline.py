@@ -33,6 +33,7 @@ from traigent.core.trace_env import is_trace_enabled
 from traigent.evaluators.base import BaseEvaluator, Dataset
 from traigent.evaluators.local import LocalEvaluator
 from traigent.utils.env_config import is_mock_llm
+from traigent.utils.example_manifest import mark_derived
 from traigent.utils.logging import get_logger
 from traigent.utils.numeric_validation import validate_positive_int
 from traigent.utils.validation import validate_config_space
@@ -190,6 +191,7 @@ def prepare_optimization_dataset(
                 "capped_count": max_examples_value,
             },
         )
+        mark_derived(capped_dataset, dataset, range(max_examples_value))
         logger.info(
             f"Dataset capped from {len(dataset.examples)} to {max_examples_value} examples"
         )

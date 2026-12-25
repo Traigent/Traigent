@@ -328,6 +328,7 @@ def test_stale_experiments_runs_address_has_no_allowed_route() -> None:
 # ------------------------------------------------------------ the allowlists, pinned
 
 _RESULT_KEYS = {
+    "example_manifest",
     "trial_id",
     "metrics",
     "measures",

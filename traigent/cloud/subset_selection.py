@@ -39,6 +39,7 @@ except ImportError:
 
 
 from traigent.evaluators.base import Dataset, EvaluationExample
+from traigent.utils.example_manifest import mark_selected
 from traigent.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -579,9 +580,11 @@ class SmartSubsetSelector:
             f"(diversity: {result.diversity_score:.2f}, confidence: {result.confidence_score:.2f})"
         )
 
-        return Dataset(
+        subset = Dataset(
             examples=result.selected_examples, name=f"{dataset.name}_subset_{strategy}"
         )
+        mark_selected(subset, dataset)
+        return subset
 
     def _choose_optimal_strategy(self, dataset: Dataset, target_size: int) -> str:
         """Choose optimal strategy based on dataset characteristics."""

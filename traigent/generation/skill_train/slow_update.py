@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from traigent.evaluators.base import Dataset
 from traigent.generation.validators import looks_like_injection
+from traigent.utils.example_manifest import mark_derived
 
 from ._deterministic_indices import deterministic_sample_indices
 from .document import (
@@ -37,12 +38,14 @@ def build_slow_update_probe(train: Dataset, probe_size: int, seed: int) -> Datas
 
     count = min(probe_size, len(train.examples))
     indices = deterministic_sample_indices(len(train.examples), count, seed)
-    return Dataset(
+    probe = Dataset(
         examples=[train.examples[i] for i in indices],
         name=f"{train.name}__slow_update_probe",
         description=train.description,
         metadata=dict(train.metadata or {}),
     )
+    mark_derived(probe, train, indices)
+    return probe
 
 
 def categorize_slow_update_rollouts(

@@ -48,6 +48,10 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from traigent.utils.example_manifest import (
+    EXAMPLE_MANIFEST_KEY,
+    closed_example_manifest,
+)
 from traigent.utils.exception_pickling import PicklableExceptionMixin
 from traigent.utils.mock_transport_guard import _canonical_host
 
@@ -2901,6 +2905,14 @@ _RESULT_FREEFORM_KEYS = (
 )
 _s_wire_scalar_id = s_null(s_id)
 
+
+def _s_example_manifest(value: Any, _c: _Ctx, _d: int) -> Any:
+    closed = closed_example_manifest(value)
+    if closed is None:
+        raise _Drop
+    return closed
+
+
 #: Top-level keys of a ``POST /sessions/<id>/results`` body (trial registration, trial result,
 #: privacy-mode summary submission, content-less session import). ``None`` = dedicated handling
 #: in :func:`_project_trial_body`. Any other key refuses the whole request. Producers:
@@ -2919,6 +2931,7 @@ _RESULT_ENVELOPE: dict[str, Spec | None] = {
     "status": _s_wire_scalar_id,
     "duration": s_null(s_num(0)),
     "cost_floor_usd": s_null(s_num(0)),
+    EXAMPLE_MANIFEST_KEY: _s_example_manifest,
 }
 
 #: Top-level keys of one optimizer-direct metric submission
