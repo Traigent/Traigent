@@ -406,22 +406,28 @@ class ExecutionOptions(BaseModel):
             ``TRAIGENT_REQUIRE_RUN_ID`` for this run. An explicit ``True`` or
             ``False`` always overrides the environment variable, including
             explicit ``False`` against an environment set to ``true``.
-        snapshot_store: Opt-in execution snapshots. A
-            :class:`~traigent.snapshot.SnapshotStore` in storage you own. When
-            set, the run captures its inputs into it before the first trial and
-            again after the last one. The content stays in that storage; a run
+        snapshot_store: Where execution snapshots go. ``None`` (default) is the
+            folder ``execution-snapshots`` under the local storage path (by default
+            ``~/.traigent/execution-snapshots``), unless the ``TRAIGENT_SNAPSHOTS``
+            environment variable or a turned-off ``TRAIGENT_LOG_EXAMPLE_CONTENT``
+            turns the default off. ``False`` turns
+            snapshots off for this function. A
+            :class:`~traigent.snapshot.SnapshotStore` in storage you own is
+            always used. The run captures its inputs, including dataset rows,
+            prompts and source, in clear text before the first trial and again
+            after the last one. The content stays in that storage; a run
             connected to Traigent sends only each snapshot ID with its status
             and reason codes (and, for a rerun, the parent run reference), and
             an offline run sends nothing. A failed or incomplete capture never
             blocks or fails the run: see ``result.snapshot_status`` and
-            ``result.snapshot_reasons``.
-            ``None`` (default) changes nothing: no snapshot code is imported.
+            ``result.snapshot_reasons``. Nothing is deleted automatically.
         snapshot_uncommitted_files: ``True`` (default) stores the project files
-            a run loaded exactly as they are, committed or not, in your
-            ``snapshot_store``. ``False`` leaves out every file git does not
-            track or that differs from the commit; the snapshot is then partial.
+            a run loaded exactly as they are, committed or not, in the snapshot
+            store. ``False`` leaves out every file git does not track or that
+            differs from the commit; the snapshot is then partial.
         snapshot_certificate: Also produce G1 client evidence from the
-            snapshots. Requires ``snapshot_store``. The run is then refused with
+            snapshots. Requires an explicit ``snapshot_store``. The run is then
+            refused with
             :class:`~traigent.utils.exceptions.SnapshotBindingError` before any
             trial if the dataset, evaluator or config space cannot be captured
             or (online) the certificate service is not ready. Besides the start
@@ -584,13 +590,13 @@ class ExecutionOptions(BaseModel):
     @field_validator("snapshot_store")
     @classmethod
     def _validate_snapshot_store(cls, v: Any) -> Any:
-        if v is None:
-            return None
+        if v is None or v is False:
+            return v
         if not all(
             callable(getattr(v, name, None))
             for name in ("create_if_absent", "read", "locator")
         ):
-            raise ValueError("snapshot_store must be a SnapshotStore")
+            raise ValueError("snapshot_store must be a SnapshotStore, False or None")
         return v
 
     @field_validator("snapshot_g1_deadline_days", mode="before")
@@ -606,7 +612,9 @@ class ExecutionOptions(BaseModel):
 
     @model_validator(mode="after")
     def _validate_snapshot_certificate_options(self) -> ExecutionOptions:
-        if self.snapshot_certificate and self.snapshot_store is None:
+        if self.snapshot_certificate and (
+            self.snapshot_store is None or self.snapshot_store is False
+        ):
             raise ValueError("snapshot_certificate requires snapshot_store")
         if self.snapshot_g1_deadline_days is not None and not self.snapshot_certificate:
             raise ValueError(
@@ -3275,9 +3283,9 @@ def _snapshot_kwargs(
     snapshot_g1_deadline_days: Any,
     snapshot_uncommitted_files: bool,
 ) -> dict:
-    if snapshot_store is None:
-        return {}
-    kwargs: dict[str, Any] = {"snapshot_store": snapshot_store}
+    kwargs: dict[str, Any] = {}
+    if snapshot_store is not None:
+        kwargs["snapshot_store"] = snapshot_store
     if snapshot_certificate:
         kwargs["snapshot_certificate"] = True
     if snapshot_g1_deadline_days is not None:

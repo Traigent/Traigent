@@ -24,7 +24,10 @@ EXIT_PARTIAL = 3
 
 @click.command("checkout")
 @click.argument("target")
-@click.option("--store", required=True, help="Locator of your snapshot storage.")
+@click.option(
+    "--store",
+    help="Locator of your snapshot storage (default: the local snapshot folder).",
+)
 @click.option("--to", "to", required=True, help="A new or empty folder.")
 @click.option(
     "--phase",
@@ -46,7 +49,7 @@ EXIT_PARTIAL = 3
 )
 def checkout(
     target: str,
-    store: str,
+    store: str | None,
     to: str,
     phase: str | None,
     project_id: str | None,

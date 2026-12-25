@@ -39,6 +39,7 @@ from traigent.snapshot.restore import (
     CheckoutError,
     check_part_paths,
     check_target,
+    escape_text,
     render_readme,
     write_folder,
 )
@@ -50,6 +51,7 @@ from traigent.snapshot.store import (
     load_snapshot,
     manifest_key,
 )
+from traigent.utils.snapshot_default import default_snapshot_folder
 
 __all__ = [
     "DEFAULT_MAX_PARTS",
@@ -310,10 +312,19 @@ def _check_target_name(target: str, phase: str | None) -> bool:
     return by_id
 
 
+def _default_store() -> str:
+    try:
+        return str(default_snapshot_folder())
+    except Exception:
+        raise CheckoutError(
+            "the default snapshot folder cannot be resolved; pass --store"
+        ) from None
+
+
 def read_snapshot(
     target: str,
     *,
-    store: str,
+    store: str | None = None,
     phase: str | None = None,
     project_id: str | None = None,
     max_parts: int = DEFAULT_MAX_PARTS,
@@ -321,10 +332,29 @@ def read_snapshot(
 ) -> ResolvedSnapshot:
     """The verified snapshot that a snapshot ID or a run names.
 
+    ``store`` is a locator; ``None`` is the default snapshot folder.
+
     Raises:
         CheckoutError: it could not be read and verified.
     """
     by_id = _check_target_name(target, phase)
+    if store is None:
+        searched = _default_store()
+        try:
+            return read_snapshot(
+                target,
+                store=searched,
+                phase=phase,
+                project_id=project_id,
+                max_parts=max_parts,
+                max_total_bytes=max_total_bytes,
+            )
+        except CheckoutError as exc:
+            raise CheckoutError(  # no-echo-ok: fixed text and the user's own folder
+                f"{exc}. Searched the default snapshot folder "
+                f"{escape_text(searched, limit=4096)}; pass --store if the run was "
+                "stored elsewhere."
+            ) from None
     try:
         folder = local_store_path(store)
         if folder is not None and not os.path.isdir(folder):
@@ -355,7 +385,7 @@ def read_snapshot(
 def checkout_snapshot(
     target: str,
     *,
-    store: str,
+    store: str | None = None,
     to: str | os.PathLike[str],
     phase: str | None = None,
     project_id: str | None = None,
@@ -369,7 +399,8 @@ def checkout_snapshot(
             itself may use the network), or a
             run reference (``experiment_run_...``) or run id
             (``result.optimization_id``).
-        store: The locator of your snapshot storage.
+        store: The locator of your snapshot storage; ``None`` is the default
+            snapshot folder.
         to: A folder that does not exist yet or is empty.
         phase: Which snapshot of a run: ``"end"`` (default) or ``"start"``.
         project_id: Project of the run at Traigent; default

@@ -26,7 +26,10 @@ EXIT_CANNOT_TELL = 3
 @click.command("snapshot-diff")
 @click.argument("first")
 @click.argument("second")
-@click.option("--store", required=True, help="Locator of your snapshot storage.")
+@click.option(
+    "--store",
+    help="Locator of your snapshot storage (default: the local snapshot folder).",
+)
 @click.option(
     "--phase",
     type=click.Choice(["start", "end"]),
@@ -41,7 +44,7 @@ EXIT_CANNOT_TELL = 3
 def snapshot_diff(
     first: str,
     second: str,
-    store: str,
+    store: str | None,
     phase: str | None,
     project_id: str | None,
     all_metrics: bool,

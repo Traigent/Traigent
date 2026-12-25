@@ -6,6 +6,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Behaviour change: execution snapshots are on by default
+
+- Every run through `optimize()` now stores its execution snapshots, **with dataset rows, prompts and source in clear text**, in `<local storage path>/execution-snapshots` (by default `~/.traigent/execution-snapshots`). Before, a run was snapshotted only with `ExecutionOptions.snapshot_store`. Nothing is cleaned up automatically.
+- A run connected to Traigent therefore sends the snapshot links (snapshot ID, `complete`/`partial`, reason codes, and the parent run reference of a rerun) by default. The fields are unchanged and no content is sent.
+- Turn it off with `ExecutionOptions(snapshot_store=False)` for one function, or `TRAIGENT_SNAPSHOTS=off` (also `0`, `false`, `no`) everywhere. A store you pass is always used. `snapshot_store=True` is a validation error.
+- Turning `TRAIGENT_LOG_EXAMPLE_CONTENT` off also turns the default snapshots off (`TRAIGENT_SNAPSHOTS=on` does not override it).
+- A default folder that is itself a symbolic link is refused: the run goes on and `snapshot_status` is `unavailable`.
+- `traigent checkout` and `traigent snapshot-diff` no longer require `--store`; without it they search the default folder.
+- `LocalDirStore` creates every folder inside its root private to the user.
+
 ### Changed: execution snapshots describe the run or say what is missing
 
 - Configuration spaces, configurations, dataset rows and stored options keep their types and order; `rebuild_config_space` and `rebuild_settings` read them back.

@@ -160,6 +160,7 @@ from traigent.utils.removed_params import (
     reject_removed_mock_parameters,
     removed_mock_parameter_message,
 )
+from traigent.utils.snapshot_default import default_snapshots_enabled
 from traigent.utils.validation import (
     validate_config_space,
     validate_dataset_path,
@@ -1647,9 +1648,10 @@ class OptimizedFunction[**P, R]:
         else:
             self.require_run_id = bool(require_run_id_raw)
             kwargs["require_run_id"] = self.require_run_id
-        # Opt-in execution snapshot store; ``None`` (the default) means no snapshot
-        # code is ever imported or run. ``snapshot_certificate`` adds G1 client
-        # evidence. Not runtime overrides of the wrapped call.
+        # Execution snapshot store: ``None`` (the default) is the default local
+        # folder, ``False`` is off (no snapshot code is imported or run).
+        # ``snapshot_certificate`` adds G1 client evidence. Not runtime overrides
+        # of the wrapped call.
         self.snapshot_store = kwargs.pop("snapshot_store", None)
         self.snapshot_certificate = kwargs.pop("snapshot_certificate", False)
         self.snapshot_uncommitted_files = kwargs.pop("snapshot_uncommitted_files", True)
@@ -2704,15 +2706,27 @@ class OptimizedFunction[**P, R]:
         return options
 
     def _new_snapshot_run(self) -> Any:
-        if getattr(self, "snapshot_store", None) is None:
+        store = getattr(self, "snapshot_store", None)
+        if store is False:
             return None
         if getattr(self, "snapshot_certificate", False):
+            if store is None:  # certificate mode needs a store that was given
+                return None
             from traigent.certification.snapshot_binding import SnapshotRun
 
-            return SnapshotRun(self.snapshot_store, self.snapshot_uncommitted_files)
+            return SnapshotRun(store, self.snapshot_uncommitted_files)
+        if store is None:
+            if not default_snapshots_enabled():
+                return None
+            from traigent.snapshot.run_capture import default_snapshot_run
+
+            return default_snapshot_run(
+                getattr(self, "local_storage_path", None),
+                self.snapshot_uncommitted_files,
+            )
         from traigent.snapshot.run_capture import PlainSnapshotRun
 
-        return PlainSnapshotRun(self.snapshot_store, self.snapshot_uncommitted_files)
+        return PlainSnapshotRun(store, self.snapshot_uncommitted_files)
 
     async def _optimize_run(
         self,
@@ -3770,7 +3784,7 @@ class OptimizedFunction[**P, R]:
     def _snapshot_capture_inputs(
         self, custom_evaluator: Callable[..., Any] | None
     ) -> dict[str, Any]:
-        """Agent and evaluator inputs for the opt-in snapshot capture."""
+        """Agent and evaluator inputs for the snapshot capture."""
         from traigent.snapshot import EvaluatorInputs
 
         external: Any = None
@@ -4985,7 +4999,7 @@ Remediation:
             )
         )
 
-        # S0 (opt-in ``snapshot_store``): capture before any dispatch, including
+        # S0 (``snapshot_store``): capture before any dispatch, including
         # the cloud return below. Certificate mode also gates the run here and
         # raises SnapshotBindingError; a plain snapshot never raises.
         if snapshot_run is not None:

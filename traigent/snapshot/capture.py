@@ -9,6 +9,7 @@ and a part whose name holds one is declared under a neutral name instead.
 
 from __future__ import annotations
 
+import email
 import functools
 import inspect
 import json
@@ -27,6 +28,7 @@ from typing import Any
 
 from traigent.identity.agent_build import (
     GitOutputTooLarge,
+    ProjectScans,
     candidate_agent_version,
     collect_agent_build_base,
     declared_asset_content,
@@ -185,6 +187,8 @@ class _Parts:
 
     def __init__(self, *, committed_only: bool = False) -> None:
         self.committed_only = committed_only
+        #: The loaded-module scans of this capture, one per project root.
+        self.scans: ProjectScans = {}
         #: Part path -> the project file stored there whole.
         self.files: dict[str, Path] = {}
         self._omitted: set[tuple[str, Path]] = set()
@@ -470,7 +474,7 @@ def _capture_agent(
     gaps: list[str] = []
     _capture_callable(parts, agent, gaps)
 
-    survey = survey_agent_sources(agent)
+    survey = survey_agent_sources(agent, scans=parts.scans)
     gaps.extend(survey.gaps)
     for name, helper in survey.helper_files.items():
         member = f"agent/source/{name}"
@@ -562,7 +566,7 @@ def _capture_evaluator_sources(
     helpers: dict[str, list[Path]] = {}
     incomplete = False
     for function in functions:
-        survey = survey_agent_sources(source_object(function))
+        survey = survey_agent_sources(source_object(function), scans=parts.scans)
         for name, helper in survey.helper_files.items():
             found = helpers.setdefault(name, [])
             if helper not in found:
@@ -599,9 +603,23 @@ def _installed_packages() -> dict[str, str]:
     """Installed distribution name to version; the first on ``sys.path`` wins."""
     found: dict[str, str] = {}
     for distribution in metadata.distributions():
-        name = distribution.metadata["Name"]
+        # Name and version are headers. ``distribution.metadata`` would parse the
+        # whole file, long description included, on every read.
+        text = (
+            distribution.read_text("METADATA")
+            or distribution.read_text("PKG-INFO")
+            or distribution.read_text("")
+            or ""
+        )
+        if text:
+            headers = email.message_from_string(text.partition("\n\n")[0])
+            name, version = headers["Name"], headers["Version"]
+        else:  # a custom provider with no metadata file
+            fields = distribution.metadata
+            name = fields["Name"] if fields else None
+            version = distribution.version if name else None
         if name:
-            found.setdefault(str(name), str(distribution.version))
+            found.setdefault(str(name), str(version))
     return dict(sorted(found.items()))
 
 
@@ -865,7 +883,10 @@ def _capture_evaluator(
 
 
 def _agent_build(
-    agent: Callable[..., Any] | None, agent_id: str | None, config: Any
+    agent: Callable[..., Any] | None,
+    agent_id: str | None,
+    config: Any,
+    scans: ProjectScans,
 ) -> dict[str, Any]:
     if agent is None or agent_id is None:
         return {
@@ -873,7 +894,7 @@ def _agent_build(
             "agent_build_coverage": None,
             "agent_build_unavailable": UnavailableReason.NOT_PROVIDED.value,
         }
-    base = collect_agent_build_base(agent, agent_id=agent_id)
+    base = collect_agent_build_base(agent, agent_id=agent_id, scans=scans)
     version = candidate_agent_version(
         base, config if isinstance(config, Mapping) else None
     )
@@ -1023,7 +1044,9 @@ def build_execution_snapshot(
             "agent_fp1": compute_agent_fingerprint(agent),
             "evaluator_fp1": evaluator_fp1,
             "evaluator_code_identity": code_identity,
-            **_agent_build(agent, agent_id, config if _faithful(config) else None),
+            **_agent_build(
+                agent, agent_id, config if _faithful(config) else None, parts.scans
+            ),
         },
         "snapshot_coverage": {"agent": coverage, "agent_gaps": list(gaps)},
     }
