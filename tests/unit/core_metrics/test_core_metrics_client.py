@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from urllib import error
 
 import pytest
@@ -32,7 +33,7 @@ def test_core_metrics_client_reads_overview_and_trend() -> None:
         response_kind: str = "json",
     ):
         calls.append((method, path, payload, response_kind))
-        if path == "/core-metrics/overview":
+        if path == "/api/v1beta/projects/project_alpha/core-metrics/overview":
             return {
                 "data": {
                     "tenant_id": "tenant_acme",
@@ -74,15 +75,23 @@ def test_core_metrics_client_reads_overview_and_trend() -> None:
             }
         }
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
 
     overview = client.get_core_metrics_overview()
     trend = client.get_experiment_trend("exp/123")
 
-    assert calls[0] == ("GET", "/core-metrics/overview", None, "json")
+    assert calls[0] == (
+        "GET",
+        "/api/v1beta/projects/project_alpha/core-metrics/overview",
+        None,
+        "json",
+    )
     assert calls[1] == (
         "GET",
-        "/core-metrics/experiments/exp%2F123/trend",
+        "/api/v1beta/projects/project_alpha/core-metrics/experiments/exp%2F123/trend",
         None,
         "json",
     )
@@ -196,7 +205,7 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
             }
         if (
             path
-            == "/api/v1/projects/project_alpha/analytics/dashboards/optimization-overview?days=7&limit=3"
+            == "/api/v1/projects/project_alpha/analytics/optimization-overview?days=7&limit=3"
         ):
             return {
                 "data": {
@@ -244,7 +253,7 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
             }
         if (
             path
-            == "/api/v1/projects/project_alpha/analytics/dashboards/evaluator-quality?days=7&limit=2"
+            == "/api/v1/projects/project_alpha/analytics/evaluator-quality?days=7&limit=2"
         ):
             return {
                 "data": {
@@ -295,7 +304,7 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
             }
         if (
             path
-            == "/api/v1/projects/project_alpha/analytics/dashboards/project-usage?days=7&limit=3"
+            == "/api/v1/projects/project_alpha/analytics/project-usage?days=7&limit=3"
         ):
             return {
                 "data": {
@@ -342,7 +351,7 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
             }
         if (
             path
-            == "/api/v1/projects/project_alpha/analytics/dashboards/observability-summary?days=7&limit=3"
+            == "/api/v1/projects/project_alpha/analytics/observability-summary?days=7&limit=3"
         ):
             return {
                 "data": {
@@ -392,7 +401,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     ],
                 }
             }
-        if path == "/analytics/export-jobs?page=1&per_page=10":
+        if (
+            path
+            == "/api/v1/projects/project_alpha/analytics/export-jobs?page=1&per_page=10"
+        ):
             return {
                 "data": {
                     "context": {
@@ -434,7 +446,7 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     },
                 }
             }
-        if path == "/analytics/export-jobs/export_job_1":
+        if path == "/api/v1/projects/project_alpha/analytics/export-jobs/export_job_1":
             return {
                 "data": {
                     "context": {
@@ -466,7 +478,10 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
                     },
                 }
             }
-        if path == "/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day":
+        if (
+            path
+            == "/api/v1/projects/project_alpha/analytics/run-volume?experiment_id=exp_1&days=7&bucket=day"
+        ):
             return {
                 "data": {
                     "context": {
@@ -554,44 +569,49 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
     )
     assert calls[2] == (
         "GET",
-        "/api/v1/projects/project_alpha/analytics/dashboards/optimization-overview?days=7&limit=3",
+        "/api/v1/projects/project_alpha/analytics/optimization-overview?days=7&limit=3",
         None,
         "json",
     )
     assert calls[3] == (
         "GET",
-        "/api/v1/projects/project_alpha/analytics/dashboards/evaluator-quality?days=7&limit=2",
+        "/api/v1/projects/project_alpha/analytics/evaluator-quality?days=7&limit=2",
         None,
         "json",
     )
     assert calls[4] == (
         "GET",
-        "/api/v1/projects/project_alpha/analytics/dashboards/project-usage?days=7&limit=3",
+        "/api/v1/projects/project_alpha/analytics/project-usage?days=7&limit=3",
         None,
         "json",
     )
     assert calls[5] == (
         "GET",
-        "/api/v1/projects/project_alpha/analytics/dashboards/observability-summary?days=7&limit=3",
+        "/api/v1/projects/project_alpha/analytics/observability-summary?days=7&limit=3",
         None,
         "json",
     )
     assert calls[6] == (
         "GET",
-        "/analytics/export-jobs?page=1&per_page=10",
+        "/api/v1/projects/project_alpha/analytics/export-jobs?page=1&per_page=10",
         None,
         "json",
     )
-    assert calls[7] == ("GET", "/analytics/export-jobs/export_job_1", None, "json")
+    assert calls[7] == (
+        "GET",
+        "/api/v1/projects/project_alpha/analytics/export-jobs/export_job_1",
+        None,
+        "json",
+    )
     assert calls[8] == (
         "GET",
-        "/analytics/trends/run-volume?experiment_id=exp_1&days=7&bucket=day",
+        "/api/v1/projects/project_alpha/analytics/run-volume?experiment_id=exp_1&days=7&bucket=day",
         None,
         "json",
     )
     assert calls[9] == (
         "GET",
-        "/analytics/distributions/measures/accuracy?experiment_id=exp_1&bins=5",
+        "/api/v1/projects/project_alpha/analytics/measures/accuracy?experiment_id=exp_1&bins=5",
         None,
         "json",
     )
@@ -619,81 +639,102 @@ def test_core_metrics_client_reads_project_analytics_shapes() -> None:
     assert distribution.histogram[0].count == 1
 
 
-def test_core_metrics_client_exports_fine_tuning_jsonl() -> None:
-    def request_sender(
-        method: str,
-        path: str,
-        payload: dict | None,
-        response_kind: str = "json",
-    ):
+JOB_PATH = "/api/v1/projects/project_alpha/analytics/export-jobs"
+ARTIFACT_PATH = JOB_PATH + "/export_job_1/artifact"
+
+
+def _export_flow(expected_body: dict, artifact, kind: str = "json"):
+    """A request sender answering the create call, then the artifact read."""
+    seen: list[tuple[str, str]] = []
+
+    def sender(method, path, payload, response_kind="json"):
+        seen.append((method, path))
+        if method == "POST":
+            assert path == JOB_PATH
+            assert payload == expected_body
+            assert response_kind == "json"
+            return {"data": {"job": {"job_id": "export_job_1"}}}
         assert method == "GET"
+        assert path == ARTIFACT_PATH
         assert payload is None
         assert response_kind == "text"
-        assert path == "/core-exports/fine-tuning.jsonl?experiment_id=exp_1&limit=25"
-        return (
+        return artifact
+
+    sender.seen = seen  # type: ignore[attr-defined]
+    return sender
+
+
+def test_core_metrics_client_exports_fine_tuning_jsonl() -> None:
+    request_sender = _export_flow(
+        {"kind": "fine_tuning_jsonl", "experiment_id": "exp_1", "limit": 25},
+        (
             '{"messages":[{"role":"user","content":"hello"}]}',
             {
                 "content-disposition": "attachment; filename*=UTF-8''ft-export.jsonl",
                 "content-type": "application/x-ndjson",
             },
-        )
+        ),
+    )
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     export = client.export_fine_tuning_jsonl(experiment_id="exp_1", limit=25)
 
+    assert [m for m, _ in request_sender.seen] == ["POST", "GET"]
     assert export.filename == "ft-export.jsonl"
     assert export.content_type == "application/x-ndjson"
     assert '"messages"' in export.content
 
 
 def test_core_metrics_client_exports_privacy_safe_manifest() -> None:
-    def request_sender(
-        method: str,
-        path: str,
-        payload: dict | None,
-        response_kind: str = "json",
-    ):
-        assert method == "GET"
-        assert payload is None
-        assert response_kind == "json"
-        assert (
-            path
-            == "/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
-        )
-        return {
-            "data": {
-                "context": {
-                    "tenant_id": "tenant_acme",
-                    "project_id": "project_alpha",
-                    "generated_at": "2026-03-11T10:15:00Z",
-                    "privacy_classification": "manifest_safe",
-                },
-                "export_mode": "manifest",
-                "privacy_mode": True,
-                "include_content": False,
-                "job_id": "export_job_1",
-                "record_count": 1,
-                "records": [
-                    {
-                        "record_id": "config_1",
-                        "experiment_id": "exp_1",
-                        "experiment_run_id": "run_1",
-                        "configuration_run_id": "config_1",
-                        "input_hash": "abc123",
-                        "output_hash": "def456",
-                        "input_ref": "configuration_run:config_1:input",
-                        "output_ref": "configuration_run:config_1:output",
-                        "input_content": None,
-                        "output_content": None,
-                        "materialization": "local_only",
-                        "measure_summary": {"accuracy": 0.91},
-                        "metadata": {"privacy_mode": True},
-                    }
-                ],
-            }
+    artifact = {
+        "data": {
+            "context": {
+                "tenant_id": "tenant_acme",
+                "project_id": "project_alpha",
+                "generated_at": "2026-03-11T10:15:00Z",
+                "privacy_classification": "manifest_safe",
+            },
+            "export_mode": "manifest",
+            "privacy_mode": True,
+            "include_content": False,
+            "job_id": "export_job_1",
+            "record_count": 1,
+            "records": [
+                {
+                    "record_id": "config_1",
+                    "experiment_id": "exp_1",
+                    "experiment_run_id": "run_1",
+                    "configuration_run_id": "config_1",
+                    "input_hash": "abc123",
+                    "output_hash": "def456",
+                    "input_ref": "configuration_run:config_1:input",
+                    "output_ref": "configuration_run:config_1:output",
+                    "input_content": None,
+                    "output_content": None,
+                    "materialization": "local_only",
+                    "measure_summary": {"accuracy": 0.91},
+                    "metadata": {"privacy_mode": True},
+                }
+            ],
         }
+    }
+    request_sender = _export_flow(
+        {
+            "kind": "fine_tuning_manifest",
+            "experiment_id": "exp_1",
+            "limit": 25,
+            "include_content": False,
+        },
+        (json.dumps(artifact["data"]), {}),
+    )
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     manifest = client.export_fine_tuning_manifest(experiment_id="exp_1", limit=25)
 
     assert manifest.export_mode == "manifest"
@@ -704,37 +745,36 @@ def test_core_metrics_client_exports_privacy_safe_manifest() -> None:
 
 
 def test_core_metrics_client_allows_missing_export_job_id() -> None:
-    def request_sender(
-        method: str,
-        path: str,
-        payload: dict | None,
-        response_kind: str = "json",
-    ):
-        assert method == "GET"
-        assert payload is None
-        assert response_kind == "json"
-        assert (
-            path
-            == "/analytics/exports/fine-tuning.manifest?experiment_id=exp_1&limit=25&include_content=false"
-        )
-        return {
-            "data": {
-                "context": {
-                    "tenant_id": "tenant_acme",
-                    "project_id": "project_alpha",
-                    "generated_at": "2026-03-11T10:15:00Z",
-                    "privacy_classification": "manifest_safe",
-                },
-                "export_mode": "manifest",
-                "privacy_mode": True,
-                "include_content": False,
-                "job_id": None,
-                "record_count": 1,
-                "records": [],
-            }
+    artifact = {
+        "data": {
+            "context": {
+                "tenant_id": "tenant_acme",
+                "project_id": "project_alpha",
+                "generated_at": "2026-03-11T10:15:00Z",
+                "privacy_classification": "manifest_safe",
+            },
+            "export_mode": "manifest",
+            "privacy_mode": True,
+            "include_content": False,
+            "job_id": None,
+            "record_count": 1,
+            "records": [],
         }
+    }
+    request_sender = _export_flow(
+        {
+            "kind": "fine_tuning_manifest",
+            "experiment_id": "exp_1",
+            "limit": 25,
+            "include_content": False,
+        },
+        (json.dumps(artifact["data"]), {}),
+    )
 
-    client = CoreMetricsClient(request_sender=request_sender)
+    client = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     manifest = client.export_fine_tuning_manifest(experiment_id="exp_1", limit=25)
 
     assert manifest.job_id is None
@@ -810,6 +850,7 @@ def test_core_metrics_client_maps_auth_and_network_errors(
         config=CoreMetricsConfig(
             backend_origin="https://backend.example",
             api_key="sk-test",  # pragma: allowlist secret
+            project_id="project_alpha",
         )
     )
 
@@ -869,12 +910,16 @@ def test_core_metrics_client_maps_text_request_paths(
         config=CoreMetricsConfig(
             backend_origin="https://backend.example",
             api_key="sk-test",  # pragma: allowlist secret
+            project_id="project_alpha",
         )
     )
 
     class _Response:
         status = 200
-        headers = {"Content-Disposition": 'attachment; filename="fallback.jsonl"'}
+
+        def __init__(self, body: bytes, headers: dict[str, str]) -> None:
+            self._body = body
+            self.headers = headers
 
         def __enter__(self):
             return self
@@ -883,11 +928,17 @@ def test_core_metrics_client_maps_text_request_paths(
             return False
 
         def read(self) -> bytes:
-            return b'{"messages":[{"role":"user","content":"hello"}]}'
+            return self._body
 
-    monkeypatch.setattr(
-        client_module, "open_no_redirect", lambda *args, **kwargs: _Response()
-    )
+    def _open(http_request, *args, **kwargs):
+        if http_request.get_method() == "POST":
+            return _Response(b'{"data": {"job": {"job_id": "j1"}}}', {})
+        return _Response(
+            b'{"messages":[{"role":"user","content":"hello"}]}',
+            {"Content-Disposition": 'attachment; filename="fallback.jsonl"'},
+        )
+
+    monkeypatch.setattr(client_module, "open_no_redirect", _open)
     export = client.export_fine_tuning_jsonl(limit=10)
 
     assert export.filename == "fallback.jsonl"
@@ -895,7 +946,7 @@ def test_core_metrics_client_maps_text_request_paths(
 
     def _raise_auth(*args, **kwargs):
         raise error.HTTPError(
-            url="https://backend.example/api/v1beta/core-exports/fine-tuning.jsonl",
+            url="https://backend.example/api/v1/projects/project_alpha/analytics/export-jobs",
             code=401,
             msg="forbidden",
             hdrs=None,
@@ -938,3 +989,37 @@ def test_core_metrics_project_analytics_requires_project_id() -> None:
     with pytest.raises(ClientError, match="project id is required"):
         client.get_analytics_summary()
     assert calls == []
+
+
+def test_retired_root_calls_require_project_and_use_project_path() -> None:
+    paths: list[str] = []
+
+    def request_sender(method, path, payload, response_kind="json"):
+        paths.append(path)
+        return {"data": {}}
+
+    no_project = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id=None), request_sender=request_sender
+    )
+    for call in (
+        no_project.get_core_metrics_overview,
+        lambda: no_project.get_experiment_trend("exp_1"),
+        no_project.export_fine_tuning_jsonl,
+    ):
+        with pytest.raises(ClientError, match="project id is required"):
+            call()
+    assert paths == []
+
+    scoped = CoreMetricsClient(
+        config=CoreMetricsConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
+    for call in (
+        scoped.get_core_metrics_overview,
+        lambda: scoped.get_experiment_trend("exp_1"),
+    ):
+        try:
+            call()
+        except Exception:  # empty payload is not the subject of this test
+            pass
+    assert paths and all("/projects/project_alpha/" in p for p in paths)

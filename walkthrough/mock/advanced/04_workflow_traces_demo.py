@@ -262,7 +262,7 @@ def main() -> int:
 
     # Use experiment ID from env var or generate a placeholder UUID
     # To use a real experiment, set DEMO_EXPERIMENT_ID to an ID from your backend:
-    #   curl -H "X-API-Key: $TRAIGENT_API_KEY" https://portal.traigent.ai/api/v1/experiments
+    #   curl -H "X-API-Key: $TRAIGENT_API_KEY" "https://portal.traigent.ai/api/v1beta/projects/$TRAIGENT_PROJECT_ID/experiments"
     experiment_id = os.environ.get("DEMO_EXPERIMENT_ID", uuid.uuid4().hex)
     run_id = f"demo-run-{uuid.uuid4().hex[:8]}"
 

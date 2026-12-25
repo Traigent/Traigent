@@ -107,7 +107,6 @@ class TVLSpecArtifact:
     """
 
     path: Path
-    environment: str | None
     configuration_space: dict[str, Any]
     objective_schema: ObjectiveSchema | None
     constraints: list[Callable[[dict[str, Any], dict[str, Any] | None], bool]]
@@ -238,7 +237,6 @@ _KNOWN_TVL_SECTIONS = frozenset(
         "defaults",
         "metadata",
         "environment",  # Environment snapshot (single env)
-        "environments",  # Multi-environment definitions
         "env_snapshot",
         "evaluation_set",
         "promotion_policy",
@@ -277,7 +275,6 @@ _SECTION_TYPES: dict[str, type | tuple[type, ...]] = {
     "defaults": dict,
     "metadata": dict,
     "environment": dict,  # Environment snapshot
-    "environments": dict,  # Multi-environment definitions
     "env_snapshot": dict,
     "evaluation_set": dict,
     "promotion_policy": dict,
@@ -1203,7 +1200,6 @@ def _parse_exploration_section(
 def load_tvl_spec(
     *,
     spec_path: str | Path,
-    environment: str | None = None,
     validate_constraints: bool = True,
     validator: str = "python",
     validate_schema: bool = True,
@@ -1226,7 +1222,6 @@ def load_tvl_spec(
 
     Args:
         spec_path: Path to the TVL spec file.
-        environment: Optional environment overlay key to apply.
         validate_constraints: Whether to compile and validate structural constraints.
         validator: Constraint validator plugin name (``traigent.validators`` entry point).
         validate_schema: Whether to perform early schema validation (T-5).
@@ -1243,17 +1238,14 @@ def load_tvl_spec(
     # Resolve spec-level inheritance (extends) before any other processing
     raw_data = _resolve_spec_extends(raw_data, path)
 
+    # Canonical tvl-spec 2.0.0 has no multi-environment overlays.
+    _reject_noncanonical_root_constructs(raw_data)
+
     # T-5: Early schema validation before detailed parsing
     if validate_schema:
         _validate_tvl_schema_or_raise(raw_data, path_name=path.name)
 
-    resolved = _apply_environment(raw_data, environment)
-
-    # Validate the effective config after applying the active environment.
-    # Environment overlays can introduce invalid defaults or structures that
-    # are intentionally absent from the base spec.
-    if validate_schema:
-        _validate_tvl_schema_or_raise(resolved, path_name=path.name)
+    resolved = raw_data
 
     # Parse TVL 0.9 header (tvl section)
     tvl_header = _parse_tvl_header(resolved.get("tvl"))
@@ -1334,14 +1326,12 @@ def load_tvl_spec(
     metadata = _build_metadata(
         resolved,
         path,
-        environment,
         units,
         compiled_constraints,
     )
 
     return TVLSpecArtifact(
         path=path,
-        environment=environment,
         configuration_space=config_space,
         objective_schema=objective_schema,
         constraints=constraint_wrappers,
@@ -2264,6 +2254,8 @@ def _parse_objectives(resolved: dict[str, Any]) -> ObjectiveSchema | None:
         if not isinstance(name, str):
             raise TVLValidationError("Each objective requires a 'name'")
 
+        # Not a TVL file field (rejected in load_tvl_spec); the hybrid-API wire
+        # contract still carries weights through this parser.
         weight = float(entry.get("weight", 1.0))
         unit = entry.get("unit") if isinstance(entry.get("unit"), str) else None
 
@@ -2478,7 +2470,6 @@ def _compile_constraints(
 def _build_metadata(
     resolved: dict[str, Any],
     path: Path,
-    environment: str | None,
     units: dict[str, str],
     constraints: list[CompiledConstraint],
 ) -> dict[str, Any]:
@@ -2491,7 +2482,6 @@ def _build_metadata(
         "spec_id": spec_section.get("id"),
         "spec_version": spec_section.get("version"),
         "spec_path": str(path),
-        "environment": environment,
         "owner": metadata_section.get("owner"),
         "description": metadata_section.get("description"),
         "units": units,
@@ -2512,61 +2502,21 @@ def _build_metadata(
     return metadata
 
 
-def _apply_environment(
-    raw_data: dict[str, Any], environment: str | None
-) -> dict[str, Any]:
-    resolved = copy.deepcopy(raw_data)
-    environments = resolved.get("environments") or {}
-    if not environment:
-        resolved.pop("environments", None)
-        return resolved
-    if not isinstance(environments, dict) or environment not in environments:
+def _reject_noncanonical_root_constructs(raw_data: dict[str, Any]) -> None:
+    """Reject SDK-only root constructs that canonical tvl-spec 2.0.0 rejects."""
+    if "environments" in raw_data:
         raise TVLValidationError(
-            f"Environment '{environment}' not defined in the TVL spec"
+            "TVL spec uses unsupported root section 'environments'; canonical "
+            "tvl-spec 2.0.0 has no multi-environment overlays"
         )
-
-    overlay = _resolve_environment_overlay(environments, environment, set())
-    resolved.pop("environments", None)
-    return _deep_merge(resolved, overlay)
-
-
-def _resolve_environment_overlay(
-    environments: dict[str, Any],
-    target: str,
-    seen: set[str],
-) -> dict[str, Any]:
-    if target in seen:
-        raise TVLValidationError("Environment overlay cycle detected")
-    seen.add(target)
-    entry = environments.get(target) or {}
-    if not isinstance(entry, dict):
-        raise TVLValidationError(f"Environment '{target}' must be defined as a mapping")
-    base_overlay: dict[str, Any] = {}
-    extends = entry.get("extends")
-    if isinstance(extends, str):
-        base_overlay = _resolve_environment_overlay(environments, extends, seen)
-    direct_overrides = {
-        key: value
-        for key, value in entry.items()
-        if key not in {"extends", "overrides"}
-    }
-    overlay_content = entry.get("overrides") or {}
-    if not isinstance(overlay_content, dict):
-        overlay_content = {}
-    merged = _deep_merge(base_overlay, overlay_content)
-    if direct_overrides:
-        merged = _deep_merge(merged, direct_overrides)
-    return merged
-
-
-def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
-    result = copy.deepcopy(base)
-    for key, value in overlay.items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _deep_merge(result[key], value)
-        else:
-            result[key] = copy.deepcopy(value)
-    return result
+    objectives = raw_data.get("objectives")
+    if isinstance(objectives, list) and any(
+        isinstance(entry, dict) and "weight" in entry for entry in objectives
+    ):
+        raise TVLValidationError(
+            "TVL objective declares unsupported field 'weight'; canonical "
+            "TVL objectives have no weight"
+        )
 
 
 def _deep_merge_lists(

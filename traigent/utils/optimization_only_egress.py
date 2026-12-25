@@ -1959,12 +1959,10 @@ _RUN_METADATA = s_obj(
 
 
 #: Top-level keys of ``POST /experiments/<id>/runs`` (``name``/``description`` are free text:
-#: dropped). Any other key refuses.
+#: dropped). Any other key refuses, including ``id`` and ``run_id``: the server mints the run id.
 _PARENT_RUN_ENVELOPE: dict[str, Spec | None] = {
     "name": None,
     "description": None,
-    "id": None,
-    "run_id": None,
     "metadata": None,
     "experiment_data": None,
 }
@@ -1972,8 +1970,6 @@ _EXPERIMENT_DATA_KEYS = frozenset(
     {
         "name",
         "description",
-        "id",
-        "run_id",
         "agent_id",
         "benchmark_id",
         "measures",
@@ -1990,7 +1986,7 @@ def _project_parent_experiment_data(experiment_data: Any, ctx: _Ctx) -> Any:
     experiment_data = dict(experiment_data)
     for key in ("name", "description"):
         experiment_data.pop(key, None)
-    for key in ("id", "run_id", "agent_id", "benchmark_id"):
+    for key in ("agent_id", "benchmark_id"):
         if experiment_data.get(key) is not None:
             experiment_data[key] = _strict_id(experiment_data[key], ctx)
     if "measures" in experiment_data:
@@ -2015,9 +2011,6 @@ def project_parent_run_create(payload: dict[str, Any]) -> dict[str, Any]:
     _enforce_envelope(out, _PARENT_RUN_ENVELOPE, ctx)
     for key in ("name", "description"):
         out.pop(key, None)
-    for key in ("id", "run_id"):
-        if out.get(key) is not None:
-            out[key] = _strict_id(out[key], ctx)
     if out.get("metadata") is not None:
         out["metadata"] = _run(_RUN_METADATA, out["metadata"], ctx)
     if "experiment_data" in out and out["experiment_data"] is not None:
@@ -2345,6 +2338,9 @@ _TRACE_PREFLIGHT_FAILURE_TTL_S = 60.0
 #: At most this many validations may be outstanding at once (one per key+backend); extra
 #: distinct keys are denied immediately rather than spawning more workers.
 _MAX_TRACE_VALIDATORS = 4
+#: Most decisions kept, oldest dropped first. A dropped key has no decision, so it is
+#: validated again before anything is sent with it.
+_MAX_TRACE_DECISIONS = 256
 _TRACE_DOMAIN = "traigent.ai"
 
 #: Injectable monotonic clock (tests drive the failure TTL and deadline with it).
@@ -2353,6 +2349,21 @@ _trace_clock: Callable[[], float] = time.monotonic
 # Guards only the dicts below. It is NEVER held while waiting on the network, so no
 # caller can block another behind it and it cannot deadlock with a caller's own lock.
 _trace_gate_lock = threading.Lock()
+
+
+def _reset_trace_gate_in_forked_child() -> None:
+    # A lock held at fork time stays locked in the child, and the validator
+    # threads do not exist there: the child validates for itself. It also takes over no
+    # earlier answer, because the key's restriction may have changed since.
+    global _trace_gate_lock, _latch_lock
+    _trace_gate_lock = threading.Lock()
+    _latch_lock = threading.Lock()  # what is latched stays latched
+    _trace_validators.clear()
+    _trace_decisions.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_trace_gate_in_forked_child)
 
 #: Per-process random salt for the in-memory cache handle below. The handle only stops
 #: the raw credential being a dict key; it never leaves the process. It is derived with
@@ -2374,7 +2385,7 @@ def _cache_digest(key_text: str) -> str:
 
 
 #: (keyed digest of key, validation origin) -> (allowed, definitive, decided_at)
-_trace_decisions: dict[tuple[str, str], tuple[bool, bool, float]] = {}
+_trace_decisions: OrderedDict[tuple[str, str], tuple[bool, bool, float]] = OrderedDict()
 
 
 @dataclass
@@ -2389,6 +2400,17 @@ class _TraceValidator:
 #: (keyed digest of key, validation origin) -> the single in-flight validator for that key.
 _trace_validators: dict[tuple[str, str], _TraceValidator] = {}
 _warned_bearer_only = False
+#: Cache handles of keys whose last completed check said the key is not accepted,
+#: oldest first. Forgetting one never clears it: the gate still has to check it.
+_trace_refused: OrderedDict[tuple[str, str], None] = OrderedDict()
+_MAX_REFUSED_KEYS = 256
+#: Validator reasons (their leading category) that mean the key itself is refused.
+_KEY_REFUSED_REASONS = (
+    "invalid API key",
+    "expired API key",
+    "insufficient scope",
+    "backend reported key invalid",
+)
 
 
 def _hostname(url: Any) -> str:
@@ -2598,6 +2620,8 @@ def _await_trace_validation(entry: _TraceValidator) -> str:
             "Traigent trace export disabled: API key could not be validated "
             "(fail closed)"
         )
+        if str(entry.box.get("error") or "").startswith(_KEY_REFUSED_REASONS):
+            return "refused"
         return "failed"
     if entry.box.get("restricted"):
         return "restricted"
@@ -2734,7 +2758,45 @@ def _trace_egress_decision(
     definitive = allowed or status == "restricted" or latched
     with _trace_gate_lock:
         _trace_decisions[key] = (allowed, definitive, _trace_clock())
+        _trace_decisions.move_to_end(key)
+        while len(_trace_decisions) > _MAX_TRACE_DECISIONS:
+            _trace_decisions.popitem(last=False)
+        if status == "refused":
+            _trace_refused[key] = None
+            _trace_refused.move_to_end(key)
+            while len(_trace_refused) > _MAX_REFUSED_KEYS:
+                _trace_refused.popitem(last=False)
+        elif status != "failed":
+            _trace_refused.pop(key, None)
     return allowed
+
+
+def trace_key_verdict(
+    api_key: str | None,
+    endpoint: Any,
+    *,
+    headers: Mapping[str, Any] | None = None,
+) -> str | None:
+    """What is already known about a key the gate did not clear.
+
+    "refused": the key itself is not accepted. "restricted": optimization_only
+    holds for it. None: not known, so checking again may clear it. Reads only:
+    never sends or waits, and grants nothing.
+    """
+    if _env_denies():
+        return "restricted"
+    key_text, _ = _credential_headers(api_key, headers)
+    base = _validation_base(endpoint)
+    if not key_text or base is None:
+        return None
+    key = (_cache_digest(key_text), base)
+    with _trace_gate_lock:
+        if key in _trace_refused:
+            return "refused"
+        cached = _trace_decisions.get(key)
+    if cached is not None and cached[1] and not cached[0]:
+        return "restricted"
+    return None
 
 
 def reset_trace_gate() -> None:
@@ -2745,6 +2807,7 @@ def reset_trace_gate() -> None:
     global _warned_bearer_only
     with _trace_gate_lock:
         _trace_decisions.clear()
+        _trace_refused.clear()
     _warned_bearer_only = False
 
 
@@ -3414,11 +3477,9 @@ ALLOWED_ROUTES: tuple[Route, ...] = (
     _route("DELETE", r"/sessions/[^/]+", None, "read"),
     _route(
         "PUT",
-        r"/configuration-runs/[^/]+/(?:status|measures|summary-stats)",
+        r"/projects/[^/]+/configuration-runs/[^/]+/(?:status|measurement|summary-stats)",
         PHASE_CONFIGURATION_RUN,
     ),
-    _route("PUT", r"/experiment-runs/runs/[^/]+", PHASE_CONFIGURATION_RUN),
-    _route("POST", r"/experiments/[^/]+/runs", PHASE_PARENT_RUN),
     _route("POST", r"/best-configs", PHASE_BEST_CONFIG),
     _route("POST", r"/director/sessions", None, "director"),
     _route("POST", r"/director/sessions/[^/]+/turn", None, "director"),

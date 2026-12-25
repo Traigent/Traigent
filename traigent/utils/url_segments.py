@@ -19,3 +19,16 @@ def quote_path_segment(value: object, *, field: str = "id") -> str:
     if not text.strip() or text in {".", ".."}:
         raise ValueError(f"{field} is not a valid identifier.")
     return quote(text, safe="")
+
+
+def quote_scope_segment(value: object, *, field: str) -> str:
+    """:func:`quote_path_segment` for a project or session id.
+
+    These name the scope of a request, so a value with a ``/`` is refused, not
+    encoded.
+    """
+    if isinstance(value, str) and "/" in value:
+        raise ValueError(
+            f"{field} is not a valid identifier."
+        )  # no-echo-ok: field is a fixed label
+    return quote_path_segment(value, field=field)

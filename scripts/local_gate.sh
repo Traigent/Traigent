@@ -330,9 +330,9 @@ if ! python3 scripts/ci/spine_preflight.py; then FAIL=1; fi
 # Workers default to 4 (LOCAL_GATE_COVERAGE_WORKERS=0 forces a serial run).
 # ── TVL tuning lane (coverage input) ──────────────────────────────────────
 # tests/unit/tuning needs the pinned TVL toolchain (scripts/ci/tvl-pin.txt), which
-# conflicts with tests/unit/runtime (asserts tvl-spec 1.4.0), so it cannot live in
-# the main venv. pr-gate.yml runs it as a separate step; its coverage must reach the
-# Sonar input too, or traigent/tuning/* reads as mostly uncovered locally.
+# does not conflict with tests/unit/runtime (both use tvl-spec 2.0.0), but it is
+# kept as a separate venv so the main venv stays free of the TVL pin. pr-gate.yml
+# runs it as a separate step; its coverage must reach the Sonar input too, or traigent/tuning/* reads as mostly uncovered locally.
 # This builds (and caches) .venv-tvl from the same locked set as the main venv plus
 # the schema and TVL pins. Cache key = hash of the recipe inputs; any build failure
 # is returned as a failure (never a silent skip).

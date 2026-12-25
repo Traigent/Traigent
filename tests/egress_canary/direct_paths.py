@@ -36,8 +36,9 @@ def _client() -> Any:
     )
 
     return BackendIntegratedClient(
-        api_key="uk_" + ("a" * 43),
+        api_key="uk_" + ("a" * 43),  # pragma: allowlist secret
         backend_config=BackendClientConfig(backend_base_url=BACKEND_URL),
+        project_id="proj-canary",
     )
 
 
@@ -78,40 +79,6 @@ async def _intermediate_report() -> None:
             "objective_name": c["metric_name"],
         }
     )
-
-
-async def _hybrid_session_and_optimizer() -> None:
-    from traigent.cloud.optimizer_client import OptimizerDirectClient
-
-    c = CANARIES
-    client = _client()
-    session_id, token, endpoint = await client.create_hybrid_session(
-        problem_statement=c["agent_name"],
-        search_space={c["knob_name"]: [c["choice_value"], c["prompt_template"]]},
-        optimization_config={"objectives": [c["metric_name"]], "max_trials": 2},
-        metadata={c["metadata_key"]: c["metadata_value"], "title": c["run_title"]},
-    )
-    await client.get_hybrid_session_status(session_id)
-    async with OptimizerDirectClient(endpoint, token) as direct:
-        await direct.get_next_configuration(session_id)
-        await direct.get_session_status(session_id)
-        await direct.submit_metrics(
-            session_id,
-            "trial-canary-direct",
-            {c["metric_name"]: 0.5},
-            0.1,
-            metadata={c["metadata_key"]: c["metadata_value"]},
-        )
-        direct.set_batch_size(1)
-        await direct.submit_metrics(
-            session_id,
-            "trial-canary-direct-2",
-            {c["metric_name"]: 0.6},
-            0.1,
-            metadata={c["metadata_key"]: c["metadata_value"]},
-        )
-        await direct.flush()
-    await client.finalize_hybrid_session(session_id)
 
 
 async def _direct_serializer() -> None:
@@ -333,7 +300,7 @@ async def _aiohttp_failed_submissions() -> None:
     )
     _inject(
         "PUT",
-        r"/configuration-runs/[^/]+/status$",
+        r"/projects/[^/]+/configuration-runs/[^/]+/status$",
         [408, "connection"],
         expects_retry=False,
     )
@@ -361,42 +328,10 @@ async def _aiohttp_failed_submissions() -> None:
             pass
 
 
-async def _optimizer_batch_retry() -> None:
-    """Failed batches stay buffered and are resent on the next flush."""
-
-    from traigent.cloud.optimizer_client import OptimizerDirectClient
-
-    c = CANARIES
-    _inject(
-        "POST",
-        r"/hybrid/optimizer/[^/]+/batch$",
-        [503, "connection", 408],
-        expects_retry=True,
-    )
-    async with OptimizerDirectClient(
-        f"{BACKEND_URL}/api/v1/hybrid/optimizer", "optimizer-token"
-    ) as direct:
-        direct.set_batch_size(2)
-        for i in range(2):
-            await direct.submit_metrics(
-                "hybrid-canary-retry",
-                f"trial-canary-retry-{i}",
-                {c["metric_name"]: 0.5},
-                0.1,
-                metadata={c["metadata_key"]: c["metadata_value"]},
-            )
-        for _ in range(4):
-            try:
-                await direct.flush()
-            except Exception:  # noqa: BLE001
-                pass
-
-
 EXERCISERS: dict[str, Callable[[], Awaitable[None] | None]] = {
     "trial_result_failed": _trial_result_failed,
     "config_run_updates": _config_run_updates,
     "intermediate_report": _intermediate_report,
-    "hybrid_session_and_optimizer": _hybrid_session_and_optimizer,
     "direct_serializer": _direct_serializer,
     "best_config_sync": _best_config_sync,
     "example_set_upload": _example_set_upload,
@@ -405,7 +340,6 @@ EXERCISERS: dict[str, Callable[[], Awaitable[None] | None]] = {
     "best_config_retry": _best_config_retry,
     "aiohttp_retry_optimize": _aiohttp_retry_optimize,
     "aiohttp_failed_submissions": _aiohttp_failed_submissions,
-    "optimizer_batch_retry": _optimizer_batch_retry,
 }
 
 

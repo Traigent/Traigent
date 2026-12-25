@@ -40,7 +40,6 @@ def optimize(
 
     # TVL integration
     tvl_spec: str | Path | None = None,
-    tvl_environment: str | None = None,
     tvl: TVLOptions | dict[str, Any] | None = None,
 
     # Grouped option bundles (preferred)
@@ -334,16 +333,9 @@ When a TVL spec is loaded, the `TVLSpecArtifact` provides access to all parsed s
 ```python
 @traigent.optimize(
     tvl_spec="specs/my_optimization.tvl",
-    tvl_environment="production",
     ...
 )
 ```
-
-#### `tvl_environment`
-
-- **Type**: `str | None`
-- **Default**: `None`
-- **Description**: Named environment overlay from the TVL spec
 
 #### `tvl`
 
@@ -357,7 +349,6 @@ from traigent.tvl.options import TVLOptions
 @traigent.optimize(
     tvl=TVLOptions(
         spec_path="specs/my_optimization.tvl",
-        environment="production",
         validate_constraints=True,        # Compile and validate structural constraints
         registry_resolver=my_resolver,    # Required if spec uses registry domains
         apply_evaluation_set=True,        # Wire evaluation_set.uri to evaluation settings
@@ -373,7 +364,6 @@ from traigent.tvl.options import TVLOptions
 **TVLOptions Fields**:
 
 - `spec_path`: Path to the TVL specification file (required)
-- `environment`: Named environment overlay from the spec
 - `validate_constraints`: Whether to compile and validate structural constraints (default: `True`)
 - `registry_resolver`: Resolver for registry domains (required if spec uses `registry://` domains)
 - `apply_evaluation_set`: Wire TVL `evaluation_set.uri` to evaluation settings (default: `True`)

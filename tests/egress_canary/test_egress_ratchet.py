@@ -86,7 +86,7 @@ def test_canary_run_exercised_the_optimization_routes(scenario: ScenarioResult) 
     assert scenario.guard_violations == []
     failed = {k: v for k, v in scenario.exerciser_outcomes.items() if v is not None}
     assert not failed, f"direct-path exercisers failed (coverage shrank): {failed}"
-    assert len(scenario.exerciser_outcomes) >= 13
+    assert len(scenario.exerciser_outcomes) >= 11
     assert "sync_manager_replay" in scenario.exerciser_outcomes
     assert scenario.unhandled_routes == [], scenario.unhandled_routes
 
@@ -118,7 +118,6 @@ def test_failure_paths_ran_and_every_retry_body_was_captured(
     assert {
         "best_config_retry",
         "aiohttp_retry_optimize",
-        "optimizer_batch_retry",
     } <= retried_owners
     import re
 

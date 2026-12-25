@@ -1177,19 +1177,6 @@ class TestLocalDtoHelpers:
         assert experiment.metadata["execution_mode"] == "local"
         assert "mode" not in experiment.metadata
 
-    def test_local_experiment_run_metadata_uses_execution_mode_local(self):
-        """Local run helper emits execution_mode=local in metadata."""
-        run = cloud_dtos.create_local_experiment_run(
-            run_id="run-local",
-            experiment_id="exp-local",
-            function_name="optimize_me",
-            configuration_space={"temperature": [0.1, 0.2]},
-            objectives=["accuracy"],
-        )
-
-        assert run.metadata["execution_mode"] == "local"
-        assert "mode" not in run.metadata
-
 
 class TestStrictValidationEnvSpellings:
     """TRAIGENT_STRICT_VALIDATION fails closed: only explicit off-spellings relax it."""
@@ -1223,3 +1210,17 @@ class TestStrictValidationEnvSpellings:
         monkeypatch.setenv("TRAIGENT_STRICT_VALIDATION", value)
 
         assert exp.validate() is False
+
+
+def test_experiment_run_dtos_carry_the_public_run_ref() -> None:
+    ref = "experiment_run_" + "0123456789abcdef" * 2
+    run = ExperimentRunDTO(id="r1", experiment_id="e1", experiment_run_ref=ref)
+    assert run.to_dict()["experiment_run_ref"] == ref
+    assert (
+        "experiment_run_ref"
+        not in ExperimentRunDTO(id="r1", experiment_id="e1").to_dict()
+    )
+    summary = ExperimentListRunSummaryDTO(
+        id="r1", experiment_id="e1", status="completed", experiment_run_ref=ref
+    )
+    assert summary.to_dict()["experiment_run_ref"] == ref

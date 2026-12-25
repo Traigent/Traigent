@@ -390,7 +390,6 @@ class TestOptimization:
 
         tvl_artifact = TVLSpecArtifact(
             path=Path("demo.tvl.yml"),
-            environment=None,
             configuration_space={"temperature": [0.1, 0.5, 0.9]},
             objective_schema=create_default_objectives(["accuracy"]),
             constraints=[],

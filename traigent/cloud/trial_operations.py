@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from traigent._version import get_version
+from traigent.cloud._config_run_url import build_config_run_url
 from traigent.cloud.client import (
     CloudEgressBlockedError,
     raise_if_cloud_egress_disabled,
@@ -1444,19 +1445,25 @@ class TrialOperations:
         except _TelemetryAuthSuppressed:  # silent-ok: telemetry opt-out or offline withheld this submission; returning None is its existing not-sent result
             return None
         except Exception as exc:
-            if is_backend_offline():
-                logger.debug(
-                    "Offline mode: trial result submission encountered %s; skipping",
-                    exc,
-                )
-                return None
-            logger.exception(
-                "Error submitting trial result for session %s trial %s (%s)",
-                session_id,
-                trial_id,
-                self._describe_backend(),
+            return self._trial_submit_failed(exc, session_id, trial_id)
+
+    def _trial_submit_failed(
+        self, exc: Exception, session_id: str, trial_id: str
+    ) -> bool | None:
+        """Log a failed submission: ``None`` when offline, else ``False``."""
+        if is_backend_offline():
+            logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                "Offline mode: trial result submission encountered %s; skipping",
+                exc,
             )
-            return False
+            return None
+        logger.exception(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+            "Error submitting trial result for session %s trial %s (%s)",
+            session_id,
+            trial_id,
+            self._describe_backend(),
+        )
+        return False
 
     @staticmethod
     def _project_summary_metrics(summary_stats: dict[str, Any]) -> dict[str, Any]:
@@ -1725,18 +1732,23 @@ class TrialOperations:
                 },
             }
 
+            # Resolve the project first: without one nothing is sent, and no
+            # auth preparation (which may call the backend) runs either.
+            api_base = (
+                self.client.backend_config.api_base_url
+                or BackendConfig.get_backend_api_url()
+            )
+            url = build_config_run_url(self.client, api_base, trial_id, "summary-stats")
+            if url is None:
+                logger.warning("No project configured; skipping weighted score update")
+                return False
+
             # Prepare headers with API key
             headers = await self.client.auth_manager.augment_headers(
                 _JSON_CONTENT_TYPE_HEADER
             )
 
             async with self._trial_http_session() as session:
-                api_base = (
-                    self.client.backend_config.api_base_url
-                    or BackendConfig.get_backend_api_url()
-                )
-                url = f"{api_base}/configuration-runs/{trial_id}/summary-stats"
-
                 # Prepare request data
                 request_data = oo_egress.project_for_send(
                     oo_egress.PHASE_CONFIGURATION_RUN,

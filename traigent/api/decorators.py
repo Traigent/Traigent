@@ -63,7 +63,7 @@ if TYPE_CHECKING:
 # failure. There are currently zero ``except ValidationError`` sites in this
 # module, so the shadowing is a latent trap for future code rather than a live
 # bug; the alias keeps the pydantic class reachable under an unambiguous name.
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool
 from pydantic import ValidationError as PydanticValidationError
 from pydantic import field_validator, model_validator
 
@@ -406,19 +406,22 @@ class ExecutionOptions(BaseModel):
             ``TRAIGENT_REQUIRE_RUN_ID`` for this run. An explicit ``True`` or
             ``False`` always overrides the environment variable, including
             explicit ``False`` against an environment set to ``true``.
-        snapshot_store: Opt-in G1 client evidence. A
+        snapshot_store: Opt-in execution snapshots. A
             :class:`~traigent.snapshot.SnapshotStore` in storage you own. When
-            set, the run captures the dataset, evaluator and config space into it
-            before any trial (S0, refused with
-            :class:`~traigent.utils.exceptions.SnapshotBindingError` if
-            incomplete or if the certificate service is not ready), and the
-            terminal best configuration after the run (S1). Only blinded
-            commitments are ever sent to Traigent, and only when you later bind.
+            set, the run captures its inputs into it before the first trial and
+            again after the run. Nothing is sent to Traigent, and a failed or
+            incomplete capture never blocks or fails the run: see
+            ``result.snapshot_status`` and ``result.snapshot_reasons``.
             ``None`` (default) changes nothing: no snapshot code is imported.
+        snapshot_certificate: Also produce G1 client evidence from the
+            snapshots. Requires ``snapshot_store``. The run is then refused with
+            :class:`~traigent.utils.exceptions.SnapshotBindingError` before any
+            trial if the dataset, evaluator or config space cannot be captured
+            or (online) the certificate service is not ready. Only blinded
+            commitments are ever sent to Traigent, and only when you later bind.
         snapshot_g1_deadline_days: Optional co-sign deadline for the G1
             certificate, an integer from 1 to 30 days (the Backend default is 7
-            when unset). Meaningful only with ``snapshot_store``; setting it
-            without a store is refused.
+            when unset). Requires ``snapshot_certificate=True``.
     """
 
     model_config = ConfigDict(
@@ -461,6 +464,7 @@ class ExecutionOptions(BaseModel):
     example_timeout: float | None = None
     require_run_id: bool | None = None
     snapshot_store: Any = None
+    snapshot_certificate: StrictBool = False
     snapshot_g1_deadline_days: int | None = None
 
     @field_validator("max_total_examples", mode="before")
@@ -592,9 +596,13 @@ class ExecutionOptions(BaseModel):
         return v
 
     @model_validator(mode="after")
-    def _validate_snapshot_g1_deadline_needs_store(self) -> ExecutionOptions:
-        if self.snapshot_g1_deadline_days is not None and self.snapshot_store is None:
-            raise ValueError("snapshot_g1_deadline_days requires snapshot_store")
+    def _validate_snapshot_certificate_options(self) -> ExecutionOptions:
+        if self.snapshot_certificate and self.snapshot_store is None:
+            raise ValueError("snapshot_certificate requires snapshot_store")
+        if self.snapshot_g1_deadline_days is not None and not self.snapshot_certificate:
+            raise ValueError(
+                "snapshot_g1_deadline_days requires snapshot_certificate=True"
+            )
         return self
 
     @field_validator("offline")
@@ -1242,7 +1250,6 @@ _OPTIMIZE_DEFAULTS: dict[str, Any] = {
     "constraints": None,
     "safety_constraints": None,
     "tvl_spec": None,
-    "tvl_environment": None,
     "tvl": None,
     "injection_mode": InjectionMode.CONTEXT,
     "config_param": None,
@@ -1445,7 +1452,6 @@ class LegacyOptimizeArgs:
         None  # SafetyConstraint | CompoundSafetyConstraint
     )
     tvl_spec: str | None = None
-    tvl_environment: str | None = None
     tvl: TVLOptions | dict[str, Any] | None = None
     injection_mode: str | InjectionMode | None = None
     config_param: str | None = None
@@ -1538,7 +1544,6 @@ class LegacyOptimizeArgs:
             ("constraints", self.constraints),
             ("safety_constraints", self.safety_constraints),
             ("tvl_spec", self.tvl_spec),
-            ("tvl_environment", self.tvl_environment),
             ("tvl", self.tvl),
             ("injection_mode", self.injection_mode),
             ("config_param", self.config_param),
@@ -1634,25 +1639,18 @@ def _resolve_option(
 
 def _resolve_tvl_options(
     tvl_spec_value: str | Path | None,
-    tvl_environment_value: str | None,
     tvl_bundle: TVLOptions | None,
 ) -> TVLOptions | None:
     if tvl_bundle is None and tvl_spec_value is None:
-        if tvl_environment_value:
-            raise TypeError(
-                "tvl_environment requires a tvl_spec or structured tvl options"
-            )
         return None
 
     if tvl_bundle is not None:
         bundle = tvl_bundle
         if tvl_spec_value and Path(bundle.spec_path) != Path(tvl_spec_value):
             raise TypeError("Conflicting tvl_spec definitions provided.")
-        if tvl_environment_value:
-            bundle = bundle.merged_with(environment=tvl_environment_value)
         return bundle
 
-    return TVLOptions(spec_path=str(tvl_spec_value), environment=tvl_environment_value)
+    return TVLOptions(spec_path=str(tvl_spec_value))
 
 
 def _apply_tvl_artifact(
@@ -2500,8 +2498,7 @@ def _apply_tvl_options_if_present(
     if promotion_gate is not None:
         logger.debug("PromotionGate created from TVL spec promotion_policy")
 
-    env_suffix = f" (env={tvl_options.environment})" if tvl_options.environment else ""
-    logger.info("TVL spec %s applied%s", tvl_artifact.path, env_suffix)
+    logger.info("TVL spec applied")
 
     return (
         configuration_space,
@@ -3207,7 +3204,7 @@ def _evaluation_bundle_extras(
     )
 
 
-def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any]:
+def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any, Any]:
     """Bundle-only execution options (no direct ``@optimize`` kwarg exists).
 
     No direct @optimize(require_run_id=...) kwarg exists (execution-bundle-only
@@ -3220,10 +3217,11 @@ def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any]:
     TRAIGENT_REQUIRE_RUN_ID" downstream.
     """
     if execution_bundle is None:
-        return None, None, None
+        return None, None, False, None
     return (
         execution_bundle.require_run_id,
         execution_bundle.snapshot_store,
+        execution_bundle.snapshot_certificate,
         execution_bundle.snapshot_g1_deadline_days,
     )
 
@@ -3259,10 +3257,14 @@ def _hybrid_api_kwargs(hybrid_api_options: Any) -> dict[str, Any]:
     }
 
 
-def _snapshot_kwargs(snapshot_store: Any, snapshot_g1_deadline_days: Any) -> dict:
+def _snapshot_kwargs(
+    snapshot_store: Any, snapshot_certificate: bool, snapshot_g1_deadline_days: Any
+) -> dict:
     if snapshot_store is None:
         return {}
     kwargs: dict[str, Any] = {"snapshot_store": snapshot_store}
+    if snapshot_certificate:
+        kwargs["snapshot_certificate"] = True
     if snapshot_g1_deadline_days is not None:
         kwargs["snapshot_g1_deadline_days"] = snapshot_g1_deadline_days
     return kwargs
@@ -3370,7 +3372,6 @@ def optimize(  # NOSONAR(S107)
     constraints: list[Constraint | BoolExpr | Callable[..., Any]] | None = None,
     safety_constraints: list[SafetyConstraint | CompoundSafetyConstraint] | None = None,
     tvl_spec: str | Path | None = None,
-    tvl_environment: str | None = None,
     tvl: TVLOptions | dict[str, Any] | None = None,
     evaluation: EvaluationOptions | dict[str, Any] | None = None,
     injection: InjectionOptions | dict[str, Any] | None = None,
@@ -3509,7 +3510,6 @@ def optimize(  # NOSONAR(S107)
             tvl_spec: Path to a TVL spec. When provided (and ``tvl`` opts allow it)
                 the spec becomes the authoritative configuration space/objective
                 source.
-            tvl_environment: Named environment overlay from the spec.
             tvl: Structured ``TVLOptions`` (or dict) controlling how the spec is
                 applied (configuration/objectives/budgets/constraints).
 
@@ -3759,7 +3759,6 @@ def optimize(  # NOSONAR(S107)
         "constraints": constraints,
         "safety_constraints": safety_constraints,
         "tvl_spec": tvl_spec,
-        "tvl_environment": tvl_environment,
         "tvl": tvl,
         "evaluation": evaluation,
         "injection": injection,
@@ -3878,7 +3877,6 @@ def optimize(  # NOSONAR(S107)
     flat_auto_override = auto_override_frameworks
     flat_effectuation = effectuation
     tvl_spec_value = combined_settings["tvl_spec"]
-    tvl_environment_value = combined_settings["tvl_environment"]
     # Multi-agent configuration
     agents_config = combined_settings["agents"]
     agent_prefixes_config = combined_settings["agent_prefixes"]
@@ -4047,9 +4045,12 @@ def optimize(  # NOSONAR(S107)
     # all the way through (G1 v1.0.1 (g), F2) -- collapsing both to ``False``
     # here would make an explicit ``False`` indistinguishable from "defer to
     # TRAIGENT_REQUIRE_RUN_ID" downstream.
-    require_run_id_value, snapshot_store_value, snapshot_g1_deadline_value = (
-        _execution_bundle_extras(execution_bundle)
-    )
+    (
+        require_run_id_value,
+        snapshot_store_value,
+        snapshot_certificate_value,
+        snapshot_g1_deadline_value,
+    ) = _execution_bundle_extras(execution_bundle)
     smart_pruning_config = _normalize_smart_pruning_options(smart_pruning_value)
     external_service_evaluator = _resolve_external_service_evaluator(
         evaluator_value,
@@ -4062,9 +4063,7 @@ def optimize(  # NOSONAR(S107)
     )
     hybrid_api_kwargs = _hybrid_api_kwargs(hybrid_api_options)
 
-    tvl_options = _resolve_tvl_options(
-        tvl_spec_value, tvl_environment_value, tvl_bundle
-    )
+    tvl_options = _resolve_tvl_options(tvl_spec_value, tvl_bundle)
     (
         configuration_space,
         objectives,
@@ -4133,7 +4132,11 @@ def optimize(  # NOSONAR(S107)
         "winner_stability_reps": winner_stability_reps_value,
         "example_timeout": example_timeout_value,
         "require_run_id": require_run_id_value,
-        **_snapshot_kwargs(snapshot_store_value, snapshot_g1_deadline_value),
+        **_snapshot_kwargs(
+            snapshot_store_value,
+            snapshot_certificate_value,
+            snapshot_g1_deadline_value,
+        ),
         "smart_pruning": smart_pruning_config,
         "custom_evaluator": custom_evaluator,
         "scoring_function": scoring_function,

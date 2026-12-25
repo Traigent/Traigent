@@ -66,7 +66,7 @@ from traigent.generation.models import CoarsePriority
 # ---------------------------------------------------------------------------
 # Stand-ins for "your own LLM" and "the backend". In production you would pass
 # your real LLM (a callable fn(prompt) -> str, or any client exposing
-# .complete()) and a BackendGuidanceProvider bound to your session.
+# .complete()) and a BackendGuidanceProvider bound to your project and session.
 # ---------------------------------------------------------------------------
 def fake_user_llm(prompt: str) -> str:
     """A deterministic stand-in for the user's own LLM.
@@ -216,5 +216,6 @@ if __name__ == "__main__":
     demo_guidance_loop()
     print(
         "\nDone. In production, replace fake_user_llm with your own model and "
-        "DemoPlanProvider with BackendGuidanceProvider.from_async_post(session_id, post)."
+        "DemoPlanProvider with "
+        "BackendGuidanceProvider.from_async_post(session_id, post, project_id=project_id)."
     )

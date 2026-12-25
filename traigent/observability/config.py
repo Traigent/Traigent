@@ -12,7 +12,11 @@ from typing import Any
 
 from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.config.backend_config import BackendConfig, EndpointNotConfiguredError
-from traigent.config.project import read_optional_project_env, scope_api_path
+from traigent.config.project import (
+    read_optional_project_env,
+    require_project_id,
+    scope_api_path,
+)
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 from traigent.identity.workload import resolve_environment
 from traigent.utils.env_config import is_backend_offline, is_truthy
@@ -489,6 +493,10 @@ def _require_positive_up_to(
 class ObservabilityConfig:
     """Configuration for SDK-side observability delivery.
 
+    ``project_id`` defaults to ``TRAIGENT_PROJECT_ID``. With neither, the client
+    asks the backend which project the API key belongs to; a key that is not
+    tied to one project needs ``project_id``.
+
     ``batch_size`` is how many buffered traces trigger a background flush.
     Each ingest request still carries at most
     :data:`INGEST_MAX_TRACES_PER_REQUEST` traces and
@@ -581,7 +589,6 @@ class ObservabilityConfig:
         self.project_id = (
             self.project_id.strip() or None if self.project_id is not None else None
         )
-        self.api_path = scope_api_path(self.api_path, self.project_id)
         _require_positive_up_to(
             "batch_size", self.batch_size, MAX_BATCH_SIZE, integer=True
         )
@@ -619,8 +626,16 @@ class ObservabilityConfig:
         return min(max(self.request_timeout, scaled), MAX_TIMEOUT_SECONDS)
 
     @property
+    def project_api_path(self) -> str:
+        """Project-scoped observability root; raises ``ProjectRequiredError`` with none."""
+        project_id = require_project_id(
+            self.project_id, purpose="Observability request"
+        )
+        return scope_api_path(self.api_path, project_id)
+
+    @property
     def ingest_url(self) -> str:
-        return f"{self.backend_origin}{self.api_path}/ingest"
+        return f"{self.backend_origin}{self.project_api_path}/ingest"
 
     def build_headers(self) -> dict[str, str]:
         headers = {

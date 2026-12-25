@@ -39,6 +39,7 @@ from traigent.cloud import (
 from traigent.core import trace_export_gate
 from traigent.integrations.observability import workflow_traces
 from traigent.observability import ObservabilityClient, ObservabilityConfig
+from traigent.observability import client as client_module
 from traigent.observability.otel.exporter import TraigentOTLPExporter
 from traigent.observability.otel.transport import TransportResponse, UrllibTransport
 from traigent.utils import optimization_only_egress
@@ -67,6 +68,7 @@ HEADERS = {"X-API-Key": "test-key"}  # pragma: allowlist secret
 def no_unexpected_egress(monkeypatch):
     # Enforce the precondition named above, before any patch is installed.
     require_litellm_local_cost_map()
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_test")
     escaped = []
 
     def unexpected(*args, **kwargs):
@@ -216,7 +218,9 @@ def test_legacy_batches(monkeypatch, flag, point):
         assert result.items_sent == result.successful_batches == sent
         assert result.items_suppressed == 2 - sent
         if calls:
-            assert calls[0][0].endswith("/api/v1beta/observability/ingest")
+            assert calls[0][0].endswith(
+                "/api/v1beta/projects/proj_test/observability/ingest"
+            )
             assert calls[0][1]["traces"][0]["id"] == "one"
         if flag is not None:
             monkeypatch.delenv(flag)
@@ -502,116 +506,6 @@ def test_dataset_features(monkeypatch, flag, point):
         assert post.call_args_list[0].kwargs["json"]["features"] == [{"x": 1}]
 
 
-@pytest.mark.parametrize("flag", (None, OFFLINE))
-@pytest.mark.parametrize("finalize", (False, True))
-async def test_hybrid_session(monkeypatch, flag, finalize):
-    async def headers():
-        _flip(monkeypatch, flag)
-        return HEADERS
-
-    response = (
-        _Response(200, {"done": True})
-        if finalize
-        else _Response(
-            201,
-            {"session_id": "session", "token": "token", "optimizer_endpoint": ORIGIN},
-        )
-    )
-    post = Mock(return_value=response)
-    get_headers = AsyncMock(side_effect=headers)
-    client = SimpleNamespace(
-        no_egress=False,
-        backend_config=SimpleNamespace(api_base_url=ORIGIN, project_id=None),
-        auth_manager=SimpleNamespace(auth=SimpleNamespace(get_headers=get_headers)),
-        _active_sessions_lock=RLock(),
-        _active_sessions={},
-        _revoke_security_session=Mock(),
-        _ensure_session=AsyncMock(return_value=_Session(post)),
-    )
-    ops = session_operations.SessionOperations(client)
-    monkeypatch.setattr(ops, "_with_project", lambda value: value)
-
-    async def send():
-        if finalize:
-            return await ops.finalize_hybrid_session("session")
-        return await ops.create_hybrid_session("canary", {}, {})
-
-    if flag is None:
-        assert await send() == (
-            {"done": True} if finalize else ("session", "token", ORIGIN)
-        )
-        post.assert_called_once()
-        assert post.call_args.args[0].endswith(
-            "/hybrid/sessions/session/finalize" if finalize else "/hybrid/sessions"
-        )
-    else:
-        from traigent.cloud.client import CloudEgressBlockedError
-
-        with pytest.raises(CloudEgressBlockedError, match="offline"):
-            await send()
-        post.assert_not_called()
-    get_headers.assert_awaited_once()
-
-
-@pytest.mark.parametrize("flag", (None, OFFLINE))
-async def test_hybrid_creation_metadata_bytes_and_send_boundary(monkeypatch, flag):
-    from traigent.cloud.client import CloudEgressBlockedError
-
-    metadata = {"label": {"value": "before auth"}}
-    filter_metadata = session_operations.filter_wire_metadata
-
-    def filter_and_flip(value):
-        snapshot = filter_metadata(value)
-        _flip(monkeypatch, flag)
-        return snapshot
-
-    async def headers():
-        await asyncio.sleep(0)
-        metadata["label"]["value"] = "after auth"
-        return HEADERS
-
-    post = Mock(
-        return_value=_Response(
-            201,
-            {"session_id": "session", "token": "token", "optimizer_endpoint": ORIGIN},
-        )
-    )
-    get_headers = AsyncMock(side_effect=headers)
-    client = SimpleNamespace(
-        no_egress=False,
-        backend_config=SimpleNamespace(api_base_url=ORIGIN, project_id=None),
-        auth_manager=SimpleNamespace(auth=SimpleNamespace(get_headers=get_headers)),
-        _active_sessions_lock=RLock(),
-        _active_sessions={},
-        _ensure_session=AsyncMock(return_value=_Session(post)),
-    )
-    ops = session_operations.SessionOperations(client)
-    monkeypatch.setattr(ops, "_with_project", lambda value: value)
-    monkeypatch.setattr(session_operations, "filter_wire_metadata", filter_and_flip)
-
-    if flag is not None:
-        with pytest.raises(CloudEgressBlockedError, match="create hybrid session"):
-            await ops.create_hybrid_session("canary", {}, {}, metadata)
-        post.assert_not_called()
-        get_headers.assert_not_awaited()
-    else:
-        assert await ops.create_hybrid_session("canary", {}, {}, metadata) == (
-            "session",
-            "token",
-            ORIGIN,
-        )
-        post.assert_called_once()
-        assert post.call_args.args == (f"{ORIGIN}/hybrid/sessions",)
-        assert post.call_args.kwargs["headers"] == HEADERS
-        # Body captured on develop while auth mutates the caller's metadata.
-        assert json.dumps(post.call_args.kwargs["json"]).encode("utf-8") == (
-            b'{"problem_statement": "canary", "search_space": {}, '
-            b'"optimization_config": {}, "metadata": {"label": {"value": "before auth"}}}'
-        )
-        assert metadata["label"]["value"] == "after auth"
-        get_headers.assert_awaited_once()
-
-
 @pytest.mark.parametrize("flag", FLAGS)
 @pytest.mark.parametrize("point", ("open", "entry", "validation", "retry"))
 @pytest.mark.parametrize("plugin", (False, True), ids=("core", "plugin"))
@@ -845,6 +739,7 @@ async def test_trial_operation_handoffs(monkeypatch, flag, operation):
     auth_headers = AsyncMock(side_effect=headers)
     client = SimpleNamespace(
         no_egress=False,
+        project_id="proj_1",
         backend_config=SimpleNamespace(api_base_url=ORIGIN),
         auth_manager=SimpleNamespace(augment_headers=auth_headers),
         _map_to_backend_status=lambda *args, **kwargs: "RUNNING",
@@ -1007,9 +902,7 @@ def test_telemetry_policy_reads_flags_and_run_scope_live(monkeypatch):
 
 
 @pytest.mark.parametrize("flag", (None, OFFLINE))
-@pytest.mark.parametrize(
-    "path", ("create", "get", "finalize", "delete", "finalize_api")
-)
+@pytest.mark.parametrize("path", ("create", "delete", "finalize_api"))
 async def test_session_operation_handoffs(monkeypatch, flag, path):
     from traigent.cloud import api_operations
     from traigent.cloud.client import CloudEgressBlockedError
@@ -1066,22 +959,6 @@ async def test_session_operation_handoffs(monkeypatch, flag, path):
         else:
             with pytest.raises(CloudEgressBlockedError):
                 await send()
-    elif path == "get":
-        if flag is None:
-            assert await ops.get_hybrid_session_status("session") == {
-                "session_id": "session"
-            }
-        else:
-            with pytest.raises(CloudEgressBlockedError):
-                await ops.get_hybrid_session_status("session")
-    elif path == "finalize":
-        if flag is None:
-            assert await ops.finalize_hybrid_session("session") == {
-                "session_id": "session"
-            }
-        else:
-            with pytest.raises(CloudEgressBlockedError):
-                await ops.finalize_hybrid_session("session")
     elif path == "delete":
         assert await ops.delete_session("session")
         assert not client.session_bridge._session_mappings
@@ -1401,7 +1278,9 @@ def test_sync_backend_writes_recheck_around_preflight(
             "fetch content-identity keys",
         ),
         "process-record": (
-            lambda: client.finalize_process_record_sync("record", {}),
+            lambda: client.finalize_process_record_sync(
+                "bsn:" + "0" * 43, {"build_session_ref": "bsn:" + "0" * 43}
+            ),
             "call the process-record service",
         ),
     }
@@ -1453,9 +1332,7 @@ def test_best_config_publish_rechecks_after_retry_backoff(monkeypatch, flag):
 
 
 @pytest.mark.parametrize("flag", (None, OFFLINE))
-@pytest.mark.parametrize(
-    "operation", ("intermediate", "run-status", "measures", "experiment-status")
-)
+@pytest.mark.parametrize("operation", ("intermediate", "run-status", "measures"))
 async def test_api_operation_handoffs(monkeypatch, flag, operation):
     from traigent.cloud import api_operations
     from traigent.cloud.client import CloudEgressBlockedError
@@ -1468,6 +1345,7 @@ async def test_api_operation_handoffs(monkeypatch, flag, operation):
     send = Mock(return_value=_Response(200, {"prune": True, "prune_reason": "x"}))
     client = SimpleNamespace(
         no_egress=False,
+        project_id="proj_1",
         backend_config=SimpleNamespace(api_base_url=ORIGIN),
         auth_manager=SimpleNamespace(augment_headers=AsyncMock(return_value=HEADERS)),
     )
@@ -1482,15 +1360,11 @@ async def test_api_operation_handoffs(monkeypatch, flag, operation):
         ),
         "run-status": lambda: ops.update_config_run_status("run", "completed"),
         "measures": lambda: ops.update_config_run_measures("run", {"score": 0.5}),
-        "experiment-status": lambda: ops.update_experiment_run_status_on_completion(
-            "run", "completed"
-        ),
     }
     expected = {
         "intermediate": {"prune": True, "prune_reason": "x"},
         "run-status": True,
         "measures": True,
-        "experiment-status": None,
     }
     if flag is None:
         assert await calls[operation]() == expected[operation]
@@ -2092,10 +1966,13 @@ def test_legacy_batch_refused_by_validation(monkeypatch, flag):
             client.end_trace(trace_id)
         result = client.flush()
         send.assert_not_called()
-        # Flags unset keeps the established accounting for a refused batch.
-        assert (result.items_sent, result.items_suppressed) == (
-            (2, 0) if flag is None else (0, 2)
-        )
+        # A batch the gate did not clear is never counted as sent: with the flags
+        # unset it waits in the queue, with a flag set it is suppressed.
+        assert (
+            result.items_sent,
+            result.items_suppressed,
+            result.items_pending,
+        ) == ((0, 0, 2) if flag is None else (0, 2, 0))
     finally:
         client.close()
 
@@ -2343,7 +2220,9 @@ def test_optimization_only_is_checked_before_offline_logging(monkeypatch):
     log = Mock()
     monkeypatch.setattr(client, "_log_offline_mode_once", log)
     try:
-        assert client._post_batch_sync([{"id": "one"}]) is None
+        assert (
+            client._post_batch_sync([{"id": "one"}]) is client_module._BATCH_SUPPRESSED
+        )
         log.assert_not_called()
     finally:
         client.close()
@@ -2611,8 +2490,44 @@ def test_new_http_handoffs_require_a_canary():
     assert not unexpected, f"Add a capture test and a canary entry for: {unexpected}"
 
 
+@pytest.mark.parametrize("flag", FLAGS)
+async def test_later_score_page_rechecks_offline_mode(monkeypatch, flag):
+    from traigent.analytics.example_insights import ExampleInsightsClient
+    from traigent.utils.error_handler import OfflineModeError
+
+    client = ExampleInsightsClient(
+        backend_url=ORIGIN, api_key=HEADERS["X-API-Key"], project_id="proj_test"
+    )
+    offsets = []
+
+    async def get(path, params):
+        offsets.append(params["offset"])
+        if params["offset"] == 0:
+            _flip(monkeypatch, flag)
+        return SimpleNamespace(
+            status_code=200,
+            raise_for_status=lambda: None,
+            json=lambda: {"data": {"count": 2, "scores": {str(len(offsets)): {}}}},
+        )
+
+    client._client = SimpleNamespace(get=get)
+
+    if flag == OFFLINE:
+        with pytest.raises(OfflineModeError):
+            await client.get_example_scores("run")
+        assert offsets == [0]
+    else:
+        assert len(await client.get_example_scores("run")) == 2
+        assert offsets == [0, 1]
+
+
 # New HTTP sites go here with the name of the test that captures their handoff.
-_NEW_HANDOFF_CANARIES = {}
+_NEW_HANDOFF_CANARIES = {
+    (
+        "analytics/example_insights.py",
+        "get_example_scores/get",
+    ): "test_later_score_page_rechecks_offline_mode",
+}
 
 # Baseline by module, enclosing function and method. Repeat entries for multiple
 # handoffs with the same identifier so another call in the function is detected.
@@ -2630,7 +2545,7 @@ _EXISTING_HANDOFFS = {
     "cloud/api_operations.py": (
         "_post_session_creation/post _send_config_run_measures/put "
         "create_traigent_session_via_api/get report_intermediate_progress/post "
-        "update_config_run_status/put update_experiment_run_status_on_completion/put"
+        "update_config_run_status/put"
     ),
     "cloud/backend_bridges.py": (
         "get_all_trial_mappings/get get_session_mapping/get "
@@ -2660,19 +2575,13 @@ _EXISTING_HANDOFFS = {
         "_create_backend_example_set/post _fetch_backend_example_set/get "
         "_fetch_backend_examples/get _upload_examples_to_backend/post"
     ),
-    "cloud/optimizer_client.py": (
-        "_submit_batch/post _submit_single/post get_next_configuration/get "
-        "get_session_status/get"
-    ),
     "cloud/privacy_operations.py": (
         "get_next_privacy_trial/get submit_privacy_trial_results/get"
     ),
     "cloud/resilient_client.py": "_send_once/request",
     "cloud/session_operations.py": (
         "_delete_session_via_api/delete _finalization_warm_start/get "
-        "_finalize_session_via_api/post _recover_finalization_mapping/get "
-        "create_hybrid_session/post finalize_hybrid_session/post "
-        "get_hybrid_session_status/get"
+        "_finalize_session_via_api/post _recover_finalization_mapping/get"
     ),
     "cloud/sessions.py": (
         "_is_better_result/get cleanup_completed_sessions/get create/get delete/get "

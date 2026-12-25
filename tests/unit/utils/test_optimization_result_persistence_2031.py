@@ -89,8 +89,8 @@ def test_manifest_covers_every_optimization_result_field() -> None:
         "A field cannot be both restored and reset; the manifest contradicts "
         f"itself for: {sorted(RESULT_RESTORE & RESULT_RESET)}"
     )
-    assert len(declared) == 32, (
-        f"OptimizationResult now declares {len(declared)} fields, not 32. If you "
+    assert len(declared) == 37, (
+        f"OptimizationResult now declares {len(declared)} fields, not 37. If you "
         f"added one, updating this number is the LAST step, not the first: a "
         f"restorable field also needs a _SENTINELS entry, a bumped "
         f"RESULT_SCHEMA_VERSION, a FIELD_INTRODUCED_IN entry at that bumped "
@@ -119,6 +119,8 @@ def test_reset_set_is_exactly_the_three_documented_non_durable_fields() -> None:
 
     ``snapshot_ref`` and ``client_evidence_path`` (G1 client evidence): the
     terminal snapshot's digest and store locator, and the local evidence file path.
+    ``snapshot_start_ref``, ``snapshot_status`` and ``snapshot_reasons`` are the
+    same run-local snapshot handles.
     Machine-local handles that never reach Traigent and are meaningless (and
     sensitive) on another machine.
     """
@@ -128,6 +130,11 @@ def test_reset_set_is_exactly_the_three_documented_non_durable_fields() -> None:
             "_experiment_stats",
             "promotion_decisions",
             "snapshot_ref",
+            "snapshot_start_ref",
+            "snapshot_start_status",
+            "snapshot_start_reasons",
+            "snapshot_status",
+            "snapshot_reasons",
             "client_evidence_path",
         }
     )

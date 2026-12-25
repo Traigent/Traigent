@@ -317,17 +317,6 @@ jobs:
           TRAIGENT_API_URL="http://localtest.me:${API_PORT}" \
           uv run pytest tests/cloud/test_sync_live_contract.py -m contract --tb=short
 
-      - name: Run hybrid session live test
-        working-directory: ${{ env.SDK_DIR }}
-        env:
-          ENVIRONMENT: development
-          PYTHONPATH: .
-          TRAIGENT_HYBRID_LIVE: "1"
-        run: |
-          TRAIGENT_API_URL="http://localtest.me:${API_PORT}/api/v1" \
-          TRAIGENT_BACKEND_URL="http://localtest.me:${API_PORT}" \
-          uv run pytest tests/integration/backend/test_hybrid_session_live.py --tb=short
-
       - name: Backend logs on failure
         if: ${{ failure() }}
         working-directory: ${{ env.BACKEND_DIR }}

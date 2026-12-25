@@ -78,7 +78,7 @@ def test_reactive_fragment_compiles_to_the_v2_contract() -> None:
         "1.4",
     )
     assert local["format"] == "tvl-runtime-local/2"
-    assert contract["toolchain"]["version"] == "1.4.0"
+    assert contract["toolchain"]["version"] == "2.0.0"
     assert [i["code"] for i in issues] == ["runtime_liveness_missing"]
     rules = contract["declarations"]["responses"][0]["rules"]
     triggers = [r["trigger"] for r in rules]

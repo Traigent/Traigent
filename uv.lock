@@ -1067,11 +1067,11 @@ wheels = [
 
 [[package]]
 name = "docutils"
-version = "0.23"
+version = "0.23.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/39/a4/5180d9afc57e8fca05601dd652bdff19604c218814037fe90ffc7625a50a/docutils-0.23.tar.gz", hash = "sha256:746f5060322511280a1e50eb76846ed6bf2342984b2ac04dc42caa1a8d78799e", size = 2303823, upload-time = "2026-05-27T17:41:06.934Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/23/ea3a45c92502f5ce03735e02bbd9ce2f140817a0768f728cfa7307f7acc5/docutils-0.23.2.tar.gz", hash = "sha256:fec9e0c783ddf63dd47727924e28382f5ba2ceae089eb68f150781cd8c4a8bee", size = 2305517, upload-time = "2026-12-17T21:28:22.487Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/32/91/30151a39f7570f448ed84529390628a651d7f27c87d73c9b887f8189695e/docutils-0.23-py3-none-any.whl", hash = "sha256:25d013af9bf23bc1c7b2b093dff4208166c53a94786c9e447808335ef1185fea", size = 634701, upload-time = "2026-05-27T17:40:58.442Z" },
+    { url = "https://files.pythonhosted.org/packages/47/c2/147f3302953496a8cd6e4ae53f51b8d1633e684f3bf2f298507a7e9cf5eb/docutils-0.23.2-py3-none-any.whl", hash = "sha256:6a1fd7a2f948c0f79c004e7667a1e33a7bd201c3eacdcdede797bf5d5ac23d57", size = 635073, upload-time = "2026-12-17T21:28:13.77Z" },
 ]
 
 [[package]]
@@ -5960,7 +5960,7 @@ wheels = [
 
 [[package]]
 name = "traigent"
-version = "0.36.0"
+version = "0.37.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -6421,7 +6421,7 @@ requires-dist = [
     { name = "traigent", extras = ["integrations", "analytics", "bayesian", "visualization", "hybrid", "pydanticai"], marker = "extra == 'recommended'" },
     { name = "traigent", extras = ["security"], marker = "extra == 'cloud'" },
     { name = "traigent-schema", specifier = "==7.1.0" },
-    { name = "tvl-spec", marker = "extra == 'runtime-tvl'", specifier = "==1.4.0" },
+    { name = "tvl-spec", marker = "extra == 'runtime-tvl'", specifier = "==2.0.0" },
     { name = "types-bleach", marker = "extra == 'dev'", specifier = ">=6.0.0" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.0" },
     { name = "types-requests", marker = "extra == 'dev'", specifier = ">=2.31.0" },
@@ -6458,7 +6458,7 @@ wheels = [
 
 [[package]]
 name = "tvl-spec"
-version = "1.4.0"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jsonschema" },
@@ -6466,9 +6466,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "scipy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/56/6d/b386462a4c4d2a19ab8e5731a66425bcc065831c1e4435da892f54a999e2/tvl_spec-1.4.0.tar.gz", hash = "sha256:b1ec85e251b51b6ac2990dce0cd32c29574365fc710d332708c38bb2853a523c", size = 362966, upload-time = "2026-10-22T16:33:06.614Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e2/79/068763814f6368ce81f8f1e0aacfc8305058bc5a7862d706919e7eedcf9a/tvl_spec-2.0.0.tar.gz", hash = "sha256:36df59828fa0d74f865a4ce01dd0b617b8cfb9a6b7ea7a39da7d4880bfdc270d", size = 708440, upload-time = "2026-12-13T23:18:49.631Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/36/a3/815fc576fbb80d6a677703fff221505e64fd689cce97a0415ba1ee057568/tvl_spec-1.4.0-py3-none-any.whl", hash = "sha256:929b0cbed32f88224a4976f7c1a1102702e8c13a91ab082d69ffa08a3f103f7d", size = 441526, upload-time = "2026-10-22T16:33:04.802Z" },
+    { url = "https://files.pythonhosted.org/packages/01/72/6ab41ad353139ec7ec0d70996d014079e2f956fa4bc002a258ff6fd3c62c/tvl_spec-2.0.0-py3-none-any.whl", hash = "sha256:5b2c2539b87323709437334301c8fba647e7a223b502360e782dc94f90c48653", size = 914844, upload-time = "2026-12-13T23:18:48.042Z" },
 ]
 
 [[package]]

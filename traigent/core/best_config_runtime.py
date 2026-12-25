@@ -16,9 +16,13 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 from traigent.core import best_config_diagnostics as diag
+from traigent.core.session_types import (
+    API_KEY_PROJECT_MISMATCH_CODE,
+    API_KEY_PROJECT_MISMATCH_MESSAGE,
+)
 from traigent.utils.exceptions import ConfigurationError
 from traigent.utils.logging import get_logger
 
@@ -170,6 +174,7 @@ class CloudPublishUnavailableReason(StrEnum):
     STALE_HEAD_GENERATION = "stale_head_generation"
     HEAD_REFUSED = "head_refused"
     HEAD_CAPTURE_MISSING = "head_capture_missing"
+    KEY_LACKS_ACCESS = "key_lacks_access"
 
 
 class HeadRefusalCode(StrEnum):
@@ -202,6 +207,38 @@ class CloudPublishUnavailable(ConfigurationError):
     def __init__(self, reason: CloudPublishUnavailableReason, message: str) -> None:
         super().__init__(message, details={"reason": reason.value})
         self.reason = reason
+
+
+class CloudBestConfigAccessDeniedError(CloudPublishUnavailable):
+    """Raised when the backend refuses the API key the best config (HTTP 403).
+
+    Raised in every source mode: running on a default or another source instead would hide
+    that the key cannot read the configuration it was asked to run with.
+    ``details["http_summary"]`` holds the status and the closed backend code only.
+    """
+
+    def __init__(self, http_summary: str) -> None:
+        remedy = (
+            API_KEY_PROJECT_MISMATCH_MESSAGE
+            if http_summary.endswith(API_KEY_PROJECT_MISMATCH_CODE)
+            else "Use a key that is granted the agent or experiment, or a "
+            "project-wide key."
+        )
+        super().__init__(
+            CloudPublishUnavailableReason.KEY_LACKS_ACCESS,
+            "This API key does not have access to the cloud best config (HTTP 403). "
+            + remedy,
+        )
+        self.details["http_summary"] = http_summary
+
+
+def best_config_access_denied(http_summary: str) -> CloudBestConfigAccessDeniedError:
+    """The trusted refusal for a 403, so the public boundaries pass it through unchanged."""
+
+    return cast(
+        CloudBestConfigAccessDeniedError,
+        diag._mark_safe(CloudBestConfigAccessDeniedError(http_summary)),
+    )
 
 
 class CloudBestConfigStaleHeadError(CloudPublishUnavailable):
@@ -1380,6 +1417,7 @@ __all__ = [
     "CloudBestConfigStaleHeadError",
     "CloudPublishUnavailable",
     "CloudPublishUnavailableReason",
+    "CloudBestConfigAccessDeniedError",
     "HeadRefusalCode",
     "SafetySensitiveBestConfigError",
     "canonical_json",

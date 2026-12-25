@@ -21,7 +21,7 @@ from traigent.config.types import (
 )
 from traigent.optimizers import get_optimizer
 from traigent.utils.env_config import is_backend_offline
-from traigent.utils.exceptions import OptimizationError
+from traigent.utils.exceptions import OptimizationError, PlatformCapabilityError
 from traigent.utils.logging import get_logger
 
 # Cloud imports - required at runtime for this integration module
@@ -30,8 +30,6 @@ try:
         BackendClientConfig,
         BackendIntegratedClient,
     )
-    from traigent.cloud.client import CloudServiceError
-    from traigent.cloud.optimizer_client import OptimizerDirectClient
 
     _CLOUD_AVAILABLE = True
 except (
@@ -50,8 +48,6 @@ except (
             BackendClientConfig,
             BackendIntegratedClient,
         )
-        from traigent.cloud.client import CloudServiceError
-        from traigent.cloud.optimizer_client import OptimizerDirectClient
 
 logger = get_logger(__name__)
 _SAAS_ACTIVE_STATUSES = frozenset(
@@ -203,7 +199,6 @@ class TraigentClient:
 
         # Initialize execution adapter
         self.execution_adapter = None
-        self.optimizer_client = None
         self.agent_builder = agent_builder
 
     def _resolve_legacy_positional_args(
@@ -263,6 +258,12 @@ class TraigentClient:
         Returns:
             Optimization results
         """
+        if self.execution_mode == ExecutionMode.HYBRID:
+            raise PlatformCapabilityError(
+                "Hybrid session optimization is not supported: the backend no "
+                "longer creates hybrid sessions, so no request was sent."
+            )
+
         logger.info(f"Starting optimization in {self.execution_mode} mode")
 
         # Normalize configuration space and derive fallback defaults
@@ -278,160 +279,14 @@ class TraigentClient:
                 "Optimization configuration space is missing required entries: model"
             )
 
-        # Determine execution strategy
-        if self.execution_mode == ExecutionMode.HYBRID:
-            return await self._optimize_hybrid(
-                function,
-                dataset,
-                configuration_space,
-                objectives,
-                max_trials,
-                optimization_config or {},
-                config_defaults,
-            )
-        else:
-            # Edge Analytics mode
-            return await self._optimize_local(
-                dataset,
-                configuration_space,
-                objectives,
-                max_trials,
-                optimization_config or {},
-                config_defaults,
-            )
-
-    async def _optimize_hybrid(
-        self,
-        function: Callable[..., Any],
-        dataset: dict[str, Any],
-        configuration_space: dict[str, Any],
-        objectives: list[str],
-        max_trials: int,
-        optimization_config: dict[str, Any | None],
-        config_defaults: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Hybrid mode: local execution with backend orchestration/tracking.
-
-        Data never leaves the client, only metrics are submitted.
-        """
-        logger.info("Starting hybrid mode optimization")
-
-        async with self.backend_client:
-            # Create hybrid session
-            (
-                session_id,
-                token,
-                endpoint,
-            ) = await self.backend_client.create_hybrid_session(
-                problem_statement=(
-                    function.__name__
-                    if hasattr(function, "__name__")
-                    else str(function)
-                ),
-                search_space=configuration_space,
-                optimization_config={
-                    "objectives": objectives,
-                    "max_trials": max_trials,
-                    **(optimization_config or {}),
-                },
-            )
-
-            logger.info(f"Created hybrid session: {session_id}")
-
-            # Initialize direct optimizer client
-            async with OptimizerDirectClient(
-                endpoint, token, no_egress=self.no_egress or is_backend_offline()
-            ) as optimizer:
-                # Initialize local execution adapter
-                if not self.agent_builder:
-                    raise ValueError("Agent builder required for hybrid mode")
-
-                adapter = LocalExecutionAdapter(self.agent_builder)
-
-                # Optimization loop
-                completed_trials = 0
-                best_result = None
-                best_metric = -float("inf")
-
-                for trial_num in range(max_trials):
-                    # Get next configuration from optimizer
-                    response = await optimizer.get_next_configuration(session_id)
-
-                    if not response.get("has_next"):
-                        logger.info("No more configurations to evaluate")
-                        break
-
-                    config = self._apply_config_defaults(
-                        response["configuration"], config_defaults
-                    )
-                    trial_id = response["trial_id"]
-
-                    logger.info(f"Executing trial {trial_num + 1}/{max_trials}")
-
-                    # Execute locally
-                    try:
-                        result = await adapter.execute_configuration(
-                            agent_spec=config, dataset=dataset, trial_id=trial_id
-                        )
-
-                        # Submit metrics directly to optimizer
-                        await optimizer.submit_metrics(
-                            session_id=session_id,
-                            trial_id=trial_id,
-                            metrics=result["metrics"],
-                            execution_time=result["execution_time"],
-                            metadata=result.get("metadata"),
-                        )
-
-                        # Track best result
-                        primary_metric = result["metrics"].get(objectives[0], 0)
-                        if primary_metric > best_metric:
-                            best_metric = primary_metric
-                            best_result = {
-                                "configuration": config,
-                                "metrics": result["metrics"],
-                                "trial_id": trial_id,
-                            }
-
-                        completed_trials += 1
-
-                    except Exception as e:
-                        logger.exception(f"Trial {trial_id} failed: {str(e)}")
-                        # Continue with next trial
-
-                # Finalize and get results. If the backend is unreachable at
-                # finalize, keep the optimization provenance honest and record
-                # persistence_status separately.
-                try:
-                    final_results = await self.backend_client.finalize_hybrid_session(
-                        session_id
-                    )
-                    final_results.setdefault("source", "cloud_brain")
-                    final_results.setdefault("persistence_status", "succeeded")
-                except (CloudServiceError, OSError) as e:
-                    logger.warning(
-                        "⚠️  Traigent backend unreachable at finalize (%s); "
-                        "returning computed results with persistence_status='failed'. "
-                        "%d trial(s) were completed locally; they will sync on the "
-                        "next successful run.",
-                        e,
-                        completed_trials,
-                    )
-                    final_results = {
-                        "source": "cloud_brain",
-                        "backend_finalized": False,
-                        "persistence_status": "failed",
-                        "persistence_error": str(e),
-                    }
-
-                # Enhance with local best result if backend doesn't have it
-                if best_result and not final_results.get("best_configuration"):
-                    final_results["best_configuration"] = best_result
-
-                final_results["execution_mode"] = "hybrid"
-                final_results["completed_trials"] = completed_trials
-
-                return cast(dict[str, Any], final_results)
+        return await self._optimize_local(
+            dataset,
+            configuration_space,
+            objectives,
+            max_trials,
+            optimization_config or {},
+            config_defaults,
+        )
 
     async def _optimize_saas(
         self,

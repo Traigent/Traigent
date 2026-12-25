@@ -3,7 +3,8 @@
 Everything here is local. The snapshot holds the dataset rows, configuration,
 agent source, evaluator source and (opt in) the uncommitted git diff, so a
 customer can store them in a bucket they own. Nothing in this module talks to a
-Traigent endpoint.
+Traigent endpoint. A part holding a well-known credential format is never kept,
+and a part whose name holds one is declared under a neutral name instead.
 """
 
 from __future__ import annotations
@@ -11,10 +12,15 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import platform
 import re
+import secrets
+import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib import metadata
+from pathlib import Path
 from typing import Any
 
 from traigent.identity.agent_build import (
@@ -22,12 +28,16 @@ from traigent.identity.agent_build import (
     agent_bound_state,
     candidate_agent_version,
     collect_agent_build_base,
+    declared_asset_content,
+    dependency_lock_file,
     git_output,
     git_output_bounded,
     innermost_callable,
+    is_bytecode_cache,
     sdk_version,
     survey_agent_sources,
 )
+from traigent.security.redaction import contains_well_known_secret
 from traigent.snapshot.manifest import (
     FORMAT,
     MANDATORY_PARTS,
@@ -36,6 +46,7 @@ from traigent.snapshot.manifest import (
     UnavailableReason,
     canonical_manifest_bytes,
     digest_of,
+    is_valid_digest,
     validate_part_path,
 )
 from traigent.utils import fp2
@@ -65,6 +76,25 @@ BOUND_STATE_PATH = "agent/bound_state.json"
 GIT_PATH = "agent/git.json"
 GIT_DIFF_PATH = "agent/git_diff.patch"
 EVALUATOR_UNAVAILABLE_PATH = "evaluator/source"
+EVALUATOR_SOURCE_PREFIX = "evaluator/source/"
+#: Declared unavailable when the evaluator's helper files could not all be listed.
+EVALUATOR_SOURCE_GAP_PATH = "evaluator/source/.incomplete"
+RUNTIME_PATH = "environment/runtime.json"
+PACKAGES_PATH = "environment/packages.json"
+LOCK_PATH = "environment/lock"
+SETTINGS_PATH = "run/settings.json"
+TRIALS_PATH = "trials/trials.jsonl"
+#: Survey gaps that mean source files are missing from a capture.
+SOURCE_GAPS = frozenset(
+    {
+        "agent_not_provided",
+        "callable_source_unavailable",
+        "entry_source_file_unknown",
+        "helper_module_name_not_representable",
+        "helper_module_unreadable",
+        "helper_modules_over_limit",
+    }
+)
 
 
 def _asset_path(kind: str) -> str:
@@ -114,19 +144,54 @@ def serialize_example(example: Any) -> dict[str, Any]:
     return row
 
 
+#: Part paths built from customer names (files, metrics, evaluator functions).
+_NAMED_PREFIXES = (
+    "agent/source/",
+    EVALUATOR_SOURCE_PREFIX,
+    "evaluator/custom_evaluator/",
+    "evaluator/scoring_function/",
+    "evaluator/metric/",
+    f"{LOCK_PATH}/",
+)
+
+
+def _holds_secret(name: str) -> bool:
+    return contains_well_known_secret(name.encode("utf-8", "surrogatepass"))
+
+
 class _Parts:
     """Accumulates present and unavailable parts."""
 
     def __init__(self) -> None:
         self.present: dict[str, tuple[bytes, PartMediaType]] = {}
         self.unavailable: dict[str, UnavailableReason] = {}
+        self._redacted = 0
+
+    def redact(self, prefix: str) -> None:
+        """Declare a part whose name must not be stored, under a neutral name."""
+        self._redacted += 1
+        path = f"{prefix}redacted-{self._redacted}.py"
+        self.unavailable[path] = UnavailableReason.SECRET_DETECTED
+
+    def _redacted_name(self, path: str) -> bool:
+        validate_part_path(path)
+        if not _holds_secret(path):
+            return False
+        self.redact(next((p for p in _NAMED_PREFIXES if path.startswith(p)), ""))
+        return True
 
     def add(self, path: str, data: bytes, media: PartMediaType) -> None:
-        validate_part_path(path)
+        if self._redacted_name(path):
+            return
+        if contains_well_known_secret(data):
+            # Never stored, and neither the value nor its position is reported.
+            self.unavailable[path] = UnavailableReason.SECRET_DETECTED
+            return
         self.present[path] = (bytes(data), media)
 
     def skip(self, path: str, reason: UnavailableReason) -> None:
-        validate_part_path(path)
+        if self._redacted_name(path):
+            return
         self.unavailable[path] = reason
 
     def add_json(self, path: str, value: Any) -> None:
@@ -196,6 +261,10 @@ def _capture_git(
         parts.skip(GIT_PATH, UnavailableReason.GIT_UNAVAILABLE)
     else:
         untracked = git_output(root, "ls-files", "--others", "--exclude-standard", "-z")
+        if isinstance(untracked, str):
+            untracked = "\0".join(
+                n for n in untracked.split("\0") if n and not is_bytecode_cache(n)
+            )
         entry = None
         if survey.entry_file is not None:
             try:
@@ -252,12 +321,14 @@ def _capture_agent(
     *,
     capture_git_metadata: bool,
     capture_dirty_diff: bool,
-) -> tuple[str, tuple[str, ...]]:
-    """Capture the agent; return ``(snapshot coverage, content-free gaps)``."""
+) -> tuple[str, tuple[str, ...], Path | None]:
+    """Capture the agent: ``(snapshot coverage, content-free gaps, project root)``."""
     declared = dict(declared_assets or {})
     if agent is None:
         _capture_missing_agent(parts)
-        return "partial", ("agent_not_provided",)
+        return "partial", ("agent_not_provided",), None
+    for kind, content in declared_asset_content(agent).items():
+        declared.setdefault(kind, content)
 
     gaps: list[str] = []
     _capture_callable(parts, agent, gaps)
@@ -299,7 +370,7 @@ def _capture_agent(
         if path.startswith("agent/") and path not in (GIT_PATH, GIT_DIFF_PATH)
     ]
     coverage = "complete" if stored_all and not gaps else "partial"
-    return coverage, tuple(sorted(set(gaps)))
+    return coverage, tuple(sorted(set(gaps))), survey.project_root
 
 
 def _capture_missing_agent(parts: _Parts) -> None:
@@ -327,8 +398,99 @@ def _capture_agent_assets(
         if kind not in declared:
             parts.skip(_asset_path(kind), UnavailableReason.NOT_PROVIDED)
             gaps.append(f"{kind}_not_provided")
+        elif _has_digest_only_asset(declared[kind]):
+            parts.skip(_asset_path(kind), UnavailableReason.DIGEST_ONLY)
+            gaps.append(f"{kind}_digest_only")
         else:
             parts.add_json(_asset_path(kind), declared[kind])
+
+
+def _has_digest_only_asset(assets: Any) -> bool:
+    return isinstance(assets, Mapping) and any(
+        isinstance(value, str) and is_valid_digest(value) for value in assets.values()
+    )
+
+
+def _capture_evaluator_sources(
+    parts: _Parts, functions: Iterable[Callable[..., Any]]
+) -> None:
+    """The project helper files of the evaluator callables."""
+    helpers: dict[str, Path] = {}
+    incomplete = False
+    for function in functions:
+        survey = survey_agent_sources(function)
+        helpers.update(survey.helper_files)
+        incomplete = incomplete or bool(SOURCE_GAPS.intersection(survey.gaps))
+    for name, helper in sorted(helpers.items()):
+        member = EVALUATOR_SOURCE_PREFIX + name
+        try:
+            parts.add(member, helper.read_bytes(), PartMediaType.PYTHON)
+        except OSError:
+            parts.skip(member, UnavailableReason.SOURCE_UNAVAILABLE)
+    if incomplete:
+        parts.skip(EVALUATOR_SOURCE_GAP_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
+
+
+def _installed_packages() -> dict[str, str]:
+    """Installed distribution name to version; the first on ``sys.path`` wins."""
+    found: dict[str, str] = {}
+    for distribution in metadata.distributions():
+        name = distribution.metadata["Name"]
+        if name:
+            found.setdefault(str(name), str(distribution.version))
+    return found
+
+
+def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
+    parts.add_json(
+        RUNTIME_PATH,
+        {
+            "python_version": platform.python_version(),
+            "python_implementation": sys.implementation.name,
+            "platform": platform.platform(),
+            "sdk_version": sdk_version(),
+        },
+    )
+    parts.add_json(PACKAGES_PATH, _installed_packages())
+    lock = None if project_root is None else dependency_lock_file(project_root)
+    if lock is None:
+        parts.skip(LOCK_PATH, UnavailableReason.NO_LOCKFILE)
+        return
+    try:
+        data = lock.read_bytes()
+    except OSError:
+        parts.skip(LOCK_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
+    else:
+        parts.add(f"{LOCK_PATH}/{lock.name}", data, PartMediaType.TEXT)
+
+
+def _capture_settings(parts: _Parts, settings: Mapping[str, Any] | None) -> None:
+    if settings is None:
+        parts.skip(SETTINGS_PATH, UnavailableReason.NOT_PROVIDED)
+    else:
+        parts.add_json(SETTINGS_PATH, dict(settings))
+
+
+def _capture_trials(parts: _Parts, trials: Iterable[Any] | None) -> None:
+    if trials is None:
+        parts.skip(TRIALS_PATH, UnavailableReason.NOT_PROVIDED)
+        return
+    try:
+        data = b"".join(
+            _json_bytes(
+                {
+                    "trial_id": trial.trial_id,
+                    "configuration": trial.config,
+                    "status": str(trial.status),
+                }
+            )
+            + b"\n"
+            for trial in trials
+        )
+    except (TypeError, ValueError, AttributeError, RecursionError):
+        parts.skip(TRIALS_PATH, UnavailableReason.NOT_SERIALIZABLE)
+    else:
+        parts.add(TRIALS_PATH, data, PartMediaType.JSONL)
 
 
 def _safe_name(name: str, taken: set[str]) -> str:
@@ -398,6 +560,10 @@ def _capture_evaluator(
         return fp1, code_identity
     taken: dict[str, set[str]] = {}
     for role, name, function in members:
+        # The raw name: cleaning and truncation below could hide the format.
+        if _holds_secret(str(name)):
+            parts.redact(f"evaluator/{role}/")
+            continue
         label = _safe_name(name, taken.setdefault(role, set()))
         path = f"evaluator/{role}/{label}.py"
         try:
@@ -406,6 +572,7 @@ def _capture_evaluator(
             )
         except (OSError, TypeError):
             parts.skip(path, UnavailableReason.SOURCE_UNAVAILABLE)
+    _capture_evaluator_sources(parts, [function for _, _, function in members])
     return fp1, code_identity
 
 
@@ -450,6 +617,8 @@ def build_execution_snapshot(
     capture_git_metadata: bool = True,
     capture_dirty_diff: bool = False,
     declared_assets: Mapping[str, Any] | None = None,
+    settings: Mapping[str, Any] | None = None,
+    trials: Iterable[Any] | None = None,
     clock: Callable[[], datetime] = _now,
 ) -> ExecutionSnapshot:
     """Capture a snapshot of the given inputs, entirely locally.
@@ -458,6 +627,10 @@ def build_execution_snapshot(
     unavailable with a closed reason code instead of being guessed. The result
     is an *unbound client declaration*: it says these bytes were captured, not
     that they are what ran.
+
+    Prompts and tool definitions come from ``declared_assets`` or, per category
+    not given there, from ``declare_agent_assets`` on ``agent``. ``settings`` is
+    a JSON mapping of run settings and ``trials`` the finished trial results.
 
     ``capture_dirty_diff`` is opt in: the diff of uncommitted changes can
     contain anything in the working tree (untracked files are never included
@@ -476,7 +649,7 @@ def build_execution_snapshot(
     parts = _Parts()
     dataset_fp = _capture_dataset(parts, dataset)
     _capture_config(parts, config, config_space)
-    coverage, gaps = _capture_agent(
+    coverage, gaps, project_root = _capture_agent(
         parts,
         agent,
         declared_assets,
@@ -484,12 +657,15 @@ def build_execution_snapshot(
         capture_dirty_diff=capture_dirty_diff,
     )
     evaluator_fp1, code_identity = _capture_evaluator(parts, evaluator)
+    _capture_environment(parts, project_root)
+    _capture_settings(parts, settings)
+    _capture_trials(parts, trials)
 
     fixed = list(MANDATORY_PARTS)
     evaluator_paths = sorted(
         path
         for path in (*parts.present, *parts.unavailable)
-        if path.startswith("evaluator/")
+        if path.startswith(("evaluator/", LOCK_PATH))
     )
     manifest_parts: dict[str, dict[str, Any]] = {}
     for path, (data, media) in parts.present.items():
@@ -505,6 +681,7 @@ def build_execution_snapshot(
         "format": FORMAT,
         "sdk_version": sdk_version(),
         "created_at": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "nonce": secrets.token_hex(32),
         "binding": {"kind": "unbound"},
         "parts": manifest_parts,
         "required_parts": sorted(

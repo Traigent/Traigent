@@ -131,7 +131,6 @@ def _build_optimize_kwargs(
     samples_include_pruned: bool,
     max_total_examples: int | None,
     tvl_spec: str | None,
-    tvl_environment: str | None,
 ) -> dict[str, Any]:
     """Build keyword arguments for the optimize call."""
     optimize_kwargs: dict[str, Any] = {
@@ -144,8 +143,6 @@ def _build_optimize_kwargs(
         optimize_kwargs["max_total_examples"] = max_total_examples
     if tvl_spec:
         optimize_kwargs["tvl_spec"] = tvl_spec
-    if tvl_environment:
-        optimize_kwargs["tvl_environment"] = tvl_environment
     return optimize_kwargs
 
 
@@ -988,7 +985,6 @@ async def _run_optimizations(
     type=click.Path(exists=True),
     help="Load configuration from a TVL spec",
 )
-@click.option("--tvl-environment", help="TVL environment overlay to apply")
 def optimize(
     file_path: str,
     algorithm: str,
@@ -1000,7 +996,6 @@ def optimize(
     output_dir: str,
     verbose: bool,
     tvl_spec: str | None,
-    tvl_environment: str | None,
 ) -> None:
     """Optimize a Python file containing @traigent.optimize decorators.
 
@@ -1056,7 +1051,6 @@ def optimize(
             samples_include_pruned,
             max_total_examples,
             tvl_spec,
-            tvl_environment,
         )
         persistence = PersistenceManager(str(output_dir_resolved))
 

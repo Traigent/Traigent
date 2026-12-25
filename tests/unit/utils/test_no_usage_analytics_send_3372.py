@@ -46,10 +46,6 @@ class _Spy:
     async def __aexit__(self, *a: Any) -> None:
         return None
 
-    async def create_hybrid_session(self, **kwargs: Any):
-        _Spy.calls.append("create_hybrid_session")
-        return "sid", "tok", "http://127.0.0.1:1"
-
     async def submit_privacy_trial_results(self, **kwargs: Any) -> bool:
         _Spy.calls.append("submit_privacy_trial_results")
         return True

@@ -77,6 +77,9 @@ __all__ = [
     "candidate_agent_version",
     "collect_agent_build_base",
     "declare_agent_assets",
+    "declared_asset_content",
+    "dependency_lock_file",
+    "is_bytecode_cache",
     "innermost_callable",
 ]
 
@@ -86,6 +89,8 @@ _SHA256_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _MAX_ASSETS_PER_CATEGORY = 256
 _DECLARED_ASSETS_ATTR = "__traigent_agent_assets__"
+_DECLARED_CONTENT_ATTR = "__traigent_agent_asset_content__"
+_CONTENT_CATEGORIES = ("prompts", "tool_definitions")
 _LOCK_FILES = ("uv.lock", "poetry.lock", "Pipfile.lock", "pdm.lock")
 _EXCLUDED_PATH_PARTS = frozenset(
     {"site-packages", "dist-packages", ".venv", "venv", ".tox", "node_modules"}
@@ -99,8 +104,23 @@ _SDK_ROOT = Path(__file__).resolve().parents[1]  # the installed ``traigent`` pa
 # --------------------------------------------------------------------------
 
 
+class _DeclaredContent:
+    """Declared asset content, held in memory for local snapshot capture only.
+
+    ``repr`` shows nothing, and no wire payload or log reads this holder.
+    """
+
+    __slots__ = ("categories",)
+
+    def __init__(self, categories: dict[str, dict[str, Any]]) -> None:
+        self.categories = categories
+
+    def __repr__(self) -> str:
+        return "<declared agent asset content>"
+
+
 def _asset_digest(value: Any) -> str:
-    """Digest one declared asset. Content is hashed locally and never kept."""
+    """Digest one declared asset, locally."""
     if isinstance(value, str) and _SHA256_DIGEST_RE.fullmatch(value):
         return value
     if isinstance(value, str):
@@ -151,7 +171,11 @@ def declare_agent_assets(
     call (``declare_agent_assets(fn, prompts=...)``). Each value is the asset's
     text or bytes, a JSON-serializable specification (tool / function-calling /
     retriever schemas), or an already computed ``sha256:<hex>`` digest. Only
-    digests are kept; content never leaves this call.
+    digests are ever sent. The declared ``prompts`` and ``tool_definitions``
+    content is also referenced in memory on the function, so that an execution
+    snapshot (``ExecutionOptions.snapshot_store``) can store it in your own
+    storage; it never reaches Traigent, a log or a ``repr``. A value declared as
+    a digest only cannot be stored in a snapshot.
 
     Pass ``{}`` to declare that a category is empty. A category left
     undeclared keeps the agent's manifest at ``coverage: "partial"`` -- the SDK
@@ -176,11 +200,24 @@ def declare_agent_assets(
         "coverage": coverage,
     }
 
+    content = {
+        category: dict(assets)
+        for category, assets in zip(
+            _CONTENT_CATEGORIES, (prompts, tool_definitions), strict=True
+        )
+        if assets is not None
+    }
+
     def apply(target: Callable[..., Any]) -> Callable[..., Any]:
         existing = getattr(target, _DECLARED_ASSETS_ATTR, None) or {}
         merged = dict(existing)
         merged.update({k: v for k, v in declared.items() if v is not None})
         setattr(target, _DECLARED_ASSETS_ATTR, merged)
+        held = getattr(target, _DECLARED_CONTENT_ATTR, None)
+        previous = held.categories if isinstance(held, _DeclaredContent) else {}
+        setattr(
+            target, _DECLARED_CONTENT_ATTR, _DeclaredContent({**previous, **content})
+        )
         return target
 
     if func is None:
@@ -206,6 +243,29 @@ def _declared_assets_of(func: Any) -> dict[str, dict[str, str]]:
         declared = getattr(layer, _DECLARED_ASSETS_ATTR, None)
         if isinstance(declared, dict):
             _merge_layer(found, declared)
+    return found
+
+
+def _as_text(value: Any) -> Any:
+    """UTF-8 bytes as text (same digest); anything else unchanged."""
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            return bytes(value).decode("utf-8")
+        except UnicodeDecodeError:
+            return value
+    return value
+
+
+def declared_asset_content(func: Any) -> dict[str, dict[str, Any]]:
+    """Declared ``prompts`` / ``tool_definitions`` content, for local capture only."""
+    found: dict[str, dict[str, Any]] = {}
+    for layer in _unwrap_chain(func):
+        held = getattr(layer, _DECLARED_CONTENT_ATTR, None)
+        if isinstance(held, _DeclaredContent):
+            for category, assets in held.categories.items():
+                found.setdefault(
+                    category, {name: _as_text(v) for name, v in assets.items()}
+                )
     return found
 
 
@@ -278,7 +338,11 @@ def _instance_attributes(target: Any) -> Any:
     instance = getattr(target, "__self__", None)
     if instance is None or inspect.ismodule(instance):
         return {}
-    return getattr(instance, "__dict__", None)
+    attributes = getattr(instance, "__dict__", None)
+    if attributes is not None and _DECLARED_CONTENT_ATTR in attributes:
+        attributes = dict(attributes)
+        del attributes[_DECLARED_CONTENT_ATTR]
+    return attributes
 
 
 def _bound_state(
@@ -438,11 +502,11 @@ def _git_state(start: Path) -> tuple[Path, str, set[str]] | None:
             if index < len(entries) and entries[index]:
                 paths.append(entries[index])
             index += 1
-        dirty.update(p for p in paths if not _is_bytecode_cache(p))
+        dirty.update(p for p in paths if not is_bytecode_cache(p))
     return Path(toplevel.strip()).resolve(), commit, dirty
 
 
-def _is_bytecode_cache(relative_path: str) -> bool:
+def is_bytecode_cache(relative_path: str) -> bool:
     """Interpreter bytecode caches are derived from sources, never behaviour inputs.
 
     Importing the agent writes ``__pycache__/`` next to its modules; in a
@@ -504,17 +568,26 @@ def _enumerate_helper_modules(
     return digests, set(files), gaps
 
 
-def _dependency_lock_digest(project_root: Path) -> str | None:
+def dependency_lock_file(project_root: Path) -> Path | None:
+    """The project's lockfile, the one the build manifest digests."""
     for name in _LOCK_FILES:
         candidate = project_root / name
         try:
             if candidate.is_file():
-                return (
-                    _SHA256_PREFIX + hashlib.sha256(candidate.read_bytes()).hexdigest()
-                )
+                return candidate
         except OSError:
             return None
     return None
+
+
+def _dependency_lock_digest(project_root: Path) -> str | None:
+    candidate = dependency_lock_file(project_root)
+    if candidate is None:
+        return None
+    try:
+        return _SHA256_PREFIX + hashlib.sha256(candidate.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def project_relative_name(path: Path) -> str | None:

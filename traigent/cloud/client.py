@@ -117,6 +117,9 @@ from .url_security import validate_cloud_base_url
 
 logger = get_logger(__name__)
 
+_OP_SUBMIT_OPTIMIZATION = "submit optimization"
+_OP_CHECK_SERVICE_STATUS = "check service status"
+
 # Error messages for session state validation
 _SESSION_NOT_INITIALIZED = "Session not initialized"
 _CLIENT_SESSION_NOT_INITIALIZED = "Client session not initialized"
@@ -1348,7 +1351,7 @@ class TraigentCloudClient(BaseTraigentClient):
         self, request_data: dict[str, Any]
     ) -> dict[str, Any]:
         """Submit optimization request to the reserved remote service."""
-        self._raise_if_backend_egress_disabled("submit optimization")
+        self._raise_if_backend_egress_disabled(_OP_SUBMIT_OPTIMIZATION)
         oo_egress.refuse_if_active(
             "hosted_optimization", explicit=oo_egress.policy_of(self)
         )
@@ -1371,11 +1374,11 @@ class TraigentCloudClient(BaseTraigentClient):
 
         async def submit_request():
             """Internal function to submit request with proper error handling."""
-            self._raise_if_backend_egress_disabled("submit optimization")
+            self._raise_if_backend_egress_disabled(_OP_SUBMIT_OPTIMIZATION)
             headers = await self._get_headers()
             headers["Idempotency-Key"] = idempotency_key
             try:
-                self._raise_if_backend_egress_disabled("submit optimization")
+                self._raise_if_backend_egress_disabled(_OP_SUBMIT_OPTIMIZATION)
                 async with session.post(
                     url, json=request_data, headers=headers
                 ) as response:
@@ -1587,7 +1590,7 @@ class TraigentCloudClient(BaseTraigentClient):
 
     async def check_service_status(self) -> dict[str, Any]:
         """Check Traigent backend service status."""
-        self._raise_if_backend_egress_disabled("check service status")
+        self._raise_if_backend_egress_disabled(_OP_CHECK_SERVICE_STATUS)
         await self._ensure_session()
         if self._aio_session is None:
             raise CloudServiceError(_SESSION_NOT_INITIALIZED)
@@ -1624,9 +1627,9 @@ class TraigentCloudClient(BaseTraigentClient):
         Returns:
             dict with status on success/final failure, or None to signal retry.
         """
-        self._raise_if_backend_egress_disabled("check service status")
+        self._raise_if_backend_egress_disabled(_OP_CHECK_SERVICE_STATUS)
         headers = await self._get_headers()
-        self._raise_if_backend_egress_disabled("check service status")
+        self._raise_if_backend_egress_disabled(_OP_CHECK_SERVICE_STATUS)
         request = self._aio_session.get(url, headers=headers)  # type: ignore[union-attr]
         response_candidate = await request if asyncio.iscoroutine(request) else request
 
@@ -1930,49 +1933,70 @@ class TraigentCloudClient(BaseTraigentClient):
             async with self._aio_session.post(
                 url, json=request_data, headers=headers, **send_options
             ) as response:
-                if crew_declaration_sent and 300 <= response.status < 400:
-                    raise CloudServiceError(
-                        _SESSION_CREATE_REDIRECT_REFUSED
-                    )  # no-echo-ok: module constant fixed text
-                if response.status == 201:
-                    data = await response.json()
-                    if content_less_ctx is not None:
-                        issued = _content_less.accept_response(data, content_less_ctx)
-                        if issued:
-                            from traigent.labels.transport import send_session_labels
-
-                            await send_session_labels(
-                                _content_less.label_texts(request),
-                                issued,
-                                self.api_base_url,
-                                self._get_headers,
-                                policy=oo_egress.policy_of(self, headers, url),
-                            )
-                    result = self._deserialize_session_response(data)
-                    if not crew_declaration_sent:
-                        result.crew_binding = UNKNOWN_BINDING
-                    oo_egress.register_session_objectives(
-                        result.session_id, declared_metrics
-                    )
-                    self._remember_session_owner(
-                        result.session_id,
-                        dict(request.metadata or {}),
-                        data.get("metadata", {}),
-                    )
-                    self._remember_cost_budget_armed_session(
-                        result.session_id, request_data.get("budget")
-                    )
-                    return result
-                else:
-                    if content_less_ctx is not None and response.status == 404:
-                        _content_less.forget_refused(content_less_ctx)
-                    await TraigentCloudClient._raise_session_creation_response_error(
-                        response
-                    )
+                return await self._process_session_creation_response(
+                    response,
+                    request=request,
+                    request_data=request_data,
+                    headers=headers,
+                    url=url,
+                    content_less_module=_content_less,
+                    content_less_ctx=content_less_ctx,
+                    declared_metrics=declared_metrics,
+                    crew_declaration_sent=crew_declaration_sent,
+                )
 
         except aiohttp.ClientError as e:
             await self._reset_http_session("create_session network error")
             raise_detached(CloudServiceError(f"Network error creating session: {e}"))
+
+    async def _process_session_creation_response(
+        self,
+        response: Any,
+        *,
+        request: SessionCreationRequest,
+        request_data: dict[str, Any],
+        headers: dict[str, str],
+        url: str,
+        content_less_module: Any,
+        content_less_ctx: Any,
+        declared_metrics: list[str],
+        crew_declaration_sent: bool,
+    ) -> SessionCreationResponse:
+        """Interpret the session creation response; raise on any non-201 status."""
+        if crew_declaration_sent and 300 <= response.status < 400:
+            raise CloudServiceError(
+                _SESSION_CREATE_REDIRECT_REFUSED
+            )  # no-echo-ok: module constant fixed text
+        if response.status == 201:
+            data = await response.json()
+            if content_less_ctx is not None:
+                issued = content_less_module.accept_response(data, content_less_ctx)
+                if issued:
+                    from traigent.labels.transport import send_session_labels
+
+                    await send_session_labels(
+                        content_less_module.label_texts(request),
+                        issued,
+                        self.api_base_url,
+                        self._get_headers,
+                        policy=oo_egress.policy_of(self, headers, url),
+                    )
+            result = self._deserialize_session_response(data)
+            if not crew_declaration_sent:
+                result.crew_binding = UNKNOWN_BINDING
+            oo_egress.register_session_objectives(result.session_id, declared_metrics)
+            self._remember_session_owner(
+                result.session_id,
+                dict(request.metadata or {}),
+                data.get("metadata", {}),
+            )
+            self._remember_cost_budget_armed_session(
+                result.session_id, request_data.get("budget")
+            )
+            return result
+        if content_less_ctx is not None and response.status == 404:
+            content_less_module.forget_refused(content_less_ctx)
+        await TraigentCloudClient._raise_session_creation_response_error(response)
 
     @staticmethod
     async def _raise_session_creation_response_error(response: Any) -> NoReturn:
@@ -2276,6 +2300,18 @@ class TraigentCloudClient(BaseTraigentClient):
         ) and not oo_egress.is_active(oo_egress.policy_of(self))
         # Added after filter_wire_metadata (which drops any hand-put raw value).
         payload["metadata"].update(crew_declaration_to_wire(request, send=send_crew))
+        TraigentCloudClient._add_optional_session_fields(payload, request)
+        identity_v2 = session_identity_v2_to_wire(request)
+        if "evaluator_id" in identity_v2:
+            payload.pop("evaluator_definition_id", None)
+        payload.update(identity_v2)
+        return payload
+
+    @staticmethod
+    def _add_optional_session_fields(
+        payload: dict[str, Any], request: SessionCreationRequest
+    ) -> None:
+        """Add the optional session fields that are set on the request."""
         if request.budget is not None:
             payload["budget"] = request.budget
         if request.constraints is not None:
@@ -2306,11 +2342,6 @@ class TraigentCloudClient(BaseTraigentClient):
         evaluator_definition_id = getattr(request, "evaluator_definition_id", None)
         if isinstance(evaluator_definition_id, str) and evaluator_definition_id.strip():
             payload["evaluator_definition_id"] = evaluator_definition_id.strip()
-        identity_v2 = session_identity_v2_to_wire(request)
-        if "evaluator_id" in identity_v2:
-            payload.pop("evaluator_definition_id", None)
-        payload.update(identity_v2)
-        return payload
 
     @staticmethod
     def _serialize_session_objective(

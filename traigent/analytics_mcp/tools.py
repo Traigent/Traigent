@@ -49,6 +49,7 @@ from traigent.cloud.analytics_client import (
     _project_observability_trace_slice,
     _validate_observability_trace_filters,
     normalize_decision_intent,
+    require_experiment_run_ref,
 )
 from traigent.utils.logging import get_logger
 
@@ -73,6 +74,7 @@ _TRACE_STATUS_FILTER_VALUES = frozenset(
 ANALYTICS_TOOL_NAMES: tuple[str, ...] = (
     "health_check",
     "auth_status",
+    "analytics_get_experiment_run_ref",
     "analytics_get_run_report",
     "analytics_get_project_overview",
     "analytics_compare_runs",
@@ -919,11 +921,47 @@ async def auth_status_tool() -> dict[str, Any]:
     }
 
 
-async def analytics_get_run_report_tool(project_id: str, run_id: str) -> dict[str, Any]:
-    """Fetch the backend's full analytics report for one run."""
+def _require_run_ref(value: str | None) -> str:
+    try:
+        return require_experiment_run_ref(value)
+    except ValueError as exc:
+        # The message is the validator's fixed text; it never holds the value.
+        raise _ToolInputError(str(exc)) from exc  # no-echo-ok: fixed text
+
+
+async def analytics_get_experiment_run_ref_tool(
+    project_id: str, run_id: str
+) -> dict[str, Any]:
+    """Fetch a run's public experiment_run_ref from its run id."""
     try:
         pid = _require_identifier(project_id, field="project_id")
         rid = _require_identifier(run_id, field="run_id")
+    except _ToolInputError as exc:
+        return _failure(str(exc))
+
+    refusals: list[str] = []
+
+    async def _read(reader: Any) -> str:
+        try:
+            return cast(str, await reader.get_experiment_run_ref(pid, rid))
+        except AnalyticsClientError as exc:
+            # The client raises fixed texts only; none holds the run id.
+            refusals.append(str(exc))  # no-echo-ok: fixed text
+            raise
+
+    result = await _call_backend(_read, what="experiment run ref")
+    if refusals:
+        result["message"] = refusals[0]
+    return result
+
+
+async def analytics_get_run_report_tool(
+    project_id: str, experiment_run_ref: str
+) -> dict[str, Any]:
+    """Fetch the backend's full analytics report for one run."""
+    try:
+        pid = _require_identifier(project_id, field="project_id")
+        rid = _require_run_ref(experiment_run_ref)
     except _ToolInputError as exc:
         return _failure(str(exc))
     return await _call_backend(
@@ -964,13 +1002,13 @@ async def analytics_compare_runs_tool(
 
 async def analytics_get_run_decision_brief_tool(
     project_id: str,
-    run_id: str,
+    experiment_run_ref: str,
     intent: str = "iterate",
 ) -> dict[str, Any]:
     """Fetch the backend's decision brief (decision_payload v0) for a run."""
     try:
         pid = _require_identifier(project_id, field="project_id")
-        rid = _require_identifier(run_id, field="run_id")
+        rid = _require_run_ref(experiment_run_ref)
     except _ToolInputError as exc:
         return _failure(str(exc))
     try:
@@ -1201,6 +1239,8 @@ async def analytics_get_experiment_group_tool(
 async def analytics_list_experiment_group_configuration_runs_tool(
     project_id: str,
     group_id: str,
+    cursor: str | None = None,
+    limit: int = 20,
 ) -> dict[str, Any]:
     """List configuration runs for one experiment group/cohort.
 
@@ -1211,14 +1251,21 @@ async def analytics_list_experiment_group_configuration_runs_tool(
 
     This returns the "one aggregated multi-run table": one row per
     configuration-run with ``configuration`` + ``measures`` + source ids.
+    It returns one page of ``limit`` (1..100) rows; while ``has_more`` is true,
+    pass ``next_cursor`` back unchanged as ``cursor``.
     """
     try:
         pid = _require_identifier(project_id, field="project_id")
         gid = _require_identifier(group_id, field="group_id")
+        page_limit = _bounded_limit(limit, maximum=100)
+        if cursor is not None and (not isinstance(cursor, str) or not cursor):
+            raise _ToolInputError("cursor must be a non-empty string.")
     except _ToolInputError as exc:
         return _failure(str(exc))
     return await _call_backend(
-        lambda reader: reader.list_experiment_group_configuration_runs(gid, pid),
+        lambda reader: reader.list_experiment_group_configuration_runs(
+            gid, pid, cursor=cursor, limit=page_limit
+        ),
         what="experiment group configuration runs",
     )
 

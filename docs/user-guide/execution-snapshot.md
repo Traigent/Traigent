@@ -2,7 +2,8 @@
 
 An execution snapshot is one verifiable bundle of everything an optimization
 used: the evaluation dataset rows, the configuration and configuration space,
-the agent's source, the evaluator's source, and (only if you ask) your
+the agent's source, prompts and tool definitions, the evaluator's source, the
+environment, the run settings and trials, and (only if you ask) your
 uncommitted git changes. You write it to storage **you own** (a local
 directory, an S3, Google Cloud Storage or Azure Blob container, or a private GitHub
 repository) and can verify it later.
@@ -10,14 +11,77 @@ repository) and can verify it later.
 Nothing in `traigent.snapshot` contacts Traigent. The snapshot is built and
 stored on your side.
 
+## Snapshot every run
+
+```python
+from traigent.snapshot.backends import LocalDirStore
+
+@traigent.optimize(..., execution={"snapshot_store": LocalDirStore("/data/snapshots")})
+def my_agent(question): ...
+
+result = my_agent.optimize_sync(max_trials=10, random_seed=7)
+result.snapshot_start_ref   # captured before the first trial
+result.snapshot_ref         # captured after the run, with the trials
+result.snapshot_status      # "complete", "partial" or "unavailable"
+result.snapshot_reasons     # why it is not complete (closed codes, below)
+result.snapshot_start_status, result.snapshot_start_reasons  # the first capture
+```
+
+This is local. It never contacts Traigent, and it never blocks or fails a run:
+an incomplete capture is marked `partial`, and if capturing or writing raises,
+one warning is logged and the status is `unavailable`. These result fields are
+not saved with the result and are never sent.
+
+A snapshot is written before the first trial and again after the run, in the
+run's own process. A slow or stalled remote store therefore delays the run, by
+as long as that store client's own timeouts and retries allow.
+
+A snapshot lets you restore **the same inputs, not identical outputs**: the
+deployed model, its sampling, and anything your agent reads that is not listed
+here can still differ.
+
+`complete` means there are no reasons. The start capture has no trials yet, so
+they count only after the run. A built-in evaluator is identified by the SDK
+version and the objectives, and is not a reason. The codes:
+
+| Code | Meaning |
+|------|---------|
+| `AGENT_SOURCE_UNAVAILABLE` | The agent source or a project helper file could not be captured. |
+| `AGENT_STATE_UNAVAILABLE` | Partial arguments, closure cells or instance attributes do not serialize. |
+| `PROMPTS_NOT_CAPTURED` / `TOOLS_NOT_CAPTURED` | Not declared with `declare_agent_assets` (declare `{}` for none), declared only as a digest, or not JSON. |
+| `DATASET_NOT_CAPTURED`, `EVALUATOR_NOT_CAPTURED`, `CONFIG_SPACE_NOT_CAPTURED`, `TRIALS_NOT_CAPTURED`, `SETTINGS_NOT_CAPTURED` | That input could not be stored. `SETTINGS_NOT_CAPTURED` also means the run used an option that is not stored, such as constraints, a promotion gate, a budget, a resume source or a surrogate evaluator, and covers the runtime and package lists. |
+| `NO_LOCKFILE` | No `uv.lock`, `poetry.lock`, `Pipfile.lock` or `pdm.lock` in the agent's project. |
+| `NO_SEED` | No random seed was set. |
+| `GIT_UNAVAILABLE` | The agent is not in a git repository. |
+| `UNCOMMITTED_CODE_NOT_CAPTURED` | The working tree is dirty and the diff is not stored. |
+| `UNTRACKED_FILES_NOT_CAPTURED` | The project has untracked files; a snapshot store inside the project counts. |
+| `SECRET_DETECTED` | A part, or its file or metric name, holds a well-known credential format and was not stored. |
+| `INPUT_CHANGED_DURING_RUN` | The dataset, configuration space, evaluator or agent differed after the run. |
+
+Callbacks are not captured: a callback that changes or stops a run is not part
+of the snapshot.
+
+Apply `declare_agent_assets` to your function itself (below `@traigent.optimize`
+when you use it as a decorator). Closure cells and instance attributes that your
+agent changes while it runs, such as counters or caches, count as a changed
+input.
+
+### Certificate evidence (`snapshot_certificate`)
+
+`execution={"snapshot_store": store, "snapshot_certificate": True}` also writes
+local client evidence for a certificate. In this mode the run is refused with
+`SnapshotBindingError` before any trial if the dataset, evaluator or
+configuration space cannot be captured or (online) the certificate service is
+not ready, and after the run if an input changed. `snapshot_g1_deadline_days`
+requires this mode.
+
 ## What a v1 snapshot does and does not say
 
 A v1 snapshot is an **unbound client declaration**. It says "these bytes were
-captured". It does not say "this is what ran": it is not linked to a run, a
-trial, or the configuration that was actually selected. Linking a snapshot to a
-run, and putting its digest into a signed certificate, are separate, later
-features. Treat the manifest digest as the snapshot's name, and keep it
-somewhere you trust.
+captured". It does not say "this is what ran": the manifest is not signed or
+bound to a run. Treat the manifest digest as the snapshot's name, and keep it
+somewhere you trust. Each manifest carries 32 random bytes (`nonce`), so the
+digest does not let anyone who sees it confirm a guess about the content.
 
 ## Capture and store
 
@@ -149,11 +213,17 @@ Safety rules:
 | `config/config.json`, `config/config_space.json` | Strict JSON. |
 | `agent/callable.py` | The agent callable's source. |
 | `agent/source/<project path>` | Each project source file the SDK finds loaded in the agent's project (the helper modules). |
-| `agent/assets/prompts.json`, `agent/assets/tool_definitions.json` | The prompts and tool definitions you declare through `declared_assets`. The SDK cannot discover these. |
+| `agent/assets/prompts.json`, `agent/assets/tool_definitions.json` | The prompts and tool definitions you declare with `declare_agent_assets` or pass as `declared_assets`. The SDK cannot discover these. |
 | `agent/bound_state.json` | Partial arguments, closure cells and instance attributes, when they serialize canonically. |
 | `agent/git.json` | Commit, dirty flag, project-relative entry path and a count of untracked files left out. Never a remote URL. |
 | `agent/git_diff.patch` | Only with `capture_dirty_diff=True` (below). |
 | `evaluator/<role>/<name>.py` | Source of the custom evaluator, scoring function and each metric function. External evaluators have no source (`EXTERNAL_EVALUATOR`). |
+| `evaluator/source/<project path>` | The project helper files of those evaluator callables. |
+| `environment/runtime.json` | Python version and implementation, platform and SDK version. |
+| `environment/packages.json` | Installed distribution names and versions. |
+| `environment/lock/<filename>` | The project's lockfile; without one, `environment/lock` is unavailable (`NO_LOCKFILE`). A lockfile is stored as it is, so check that yours holds no private index credentials. |
+| `run/settings.json` | Algorithm, `max_trials`, timeout, objectives, random seed (`null` if none), parallelism and the other options that change trials, sampling, stopping or scoring, from a fixed list of names (`omitted_options` is true if the run used one that is not stored). No keys, URLs, headers or environment values, so limits set only through environment variables are not recorded. |
+| `trials/trials.jsonl` | One row per trial: id, configuration and status. Only in the snapshot taken after the run. |
 
 The manifest (`tes1`, canonical JSON) lists every part with its SHA-256 and
 size, the legacy fingerprints (`dataset_fp1`, `config_space_fp1`, `agent_fp1`,
@@ -164,6 +234,14 @@ is `sha256:` plus the SHA-256 of the manifest bytes.
 
 A part that cannot be captured is recorded as unavailable with a closed reason
 code, so a partial snapshot says exactly what is missing.
+
+Before anything is stored, every part is checked for well-known credential
+formats (private key blocks, AWS access key ids, GitHub, Slack, OpenAI,
+Anthropic, Google and Traigent API keys, and a password or token inside a URL
+such as a private package index). A part that matches is not stored
+(`SECRET_DETECTED`), and a file or metric name that matches is replaced by a
+neutral `redacted-<n>` name. This is a narrow check, not a guarantee: other secrets and
+personal data in your inputs are stored as they are, in your storage.
 
 ## Uncommitted changes (opt in)
 
@@ -194,9 +272,9 @@ A missing manifest raises `SnapshotStoreError(NOT_FOUND)`. Authentication and
 transport failures always raise and are never reported as "missing".
 `load_snapshot` returns the snapshot only after validating every byte string.
 
-Republishing the same snapshot writes nothing new. Rebuilding later produces a
-new snapshot (the manifest has a new `created_at`), but unchanged parts are
-stored once.
+Republishing the same snapshot writes nothing new. Rebuilding produces a new
+snapshot (the manifest has a new `nonce` and `created_at`), but unchanged parts
+are stored once.
 
 ## Idempotent puts
 

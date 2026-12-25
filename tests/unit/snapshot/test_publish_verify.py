@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -200,19 +201,29 @@ def test_completeness_partial_lists_reasons(store: LocalDirStore) -> None:
     assert reasons["evaluator/source"] == "NOT_PROVIDED"
 
 
-def test_completeness_complete_when_nothing_unavailable(store: LocalDirStore) -> None:
-    snap = build_execution_snapshot(
-        dataset=[{"input": 1, "expected": 1}],
-        config={"a": 1},
-        config_space={"b": [1]},
-        evaluator=EvaluatorInputs(metric_functions={"a": helpers.metric_a}),
-        agent=helpers.sample_agent,
-        declared_assets={"prompts": {}, "tool_definitions": {}},
-        capture_git_metadata=True,
-    )
-    unavailable = dict(snap.unavailable())
-    # git state of this checkout varies; everything else is stored
-    assert set(unavailable) <= {"agent/git.json", "agent/git_diff.patch"}
+def test_completeness_complete_when_nothing_unavailable(
+    store: LocalDirStore, tmp_path: Path
+) -> None:
+    # A project of its own: what else of this repository is loaded must not matter.
+    repo, agent = helpers.make_git_agent(tmp_path, "snapagent_complete")
+    (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    helpers.git(repo, "add", "uv.lock")
+    helpers.git(repo, "commit", "-q", "-m", "lock")
+    try:
+        snap = build_execution_snapshot(
+            dataset=[{"input": 1, "expected": 1}],
+            config={"a": 1},
+            config_space={"b": [1]},
+            evaluator=EvaluatorInputs(metric_functions={"a": agent}),
+            agent=agent,
+            declared_assets={"prompts": {}, "tool_definitions": {}},
+            capture_git_metadata=True,
+            settings={"algorithm": "grid"},
+            trials=[],
+        )
+    finally:
+        sys.modules.pop("snapagent_complete", None)
+    assert dict(snap.unavailable()) == {}
 
 
 class FlakyStore(CountingStore):

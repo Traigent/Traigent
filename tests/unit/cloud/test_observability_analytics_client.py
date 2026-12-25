@@ -244,7 +244,7 @@ async def test_cohort_compare_rejects_unknown_response_fields() -> None:
         )
 
     assert "PRIVACY_CANARY" not in str(exc_info.value)
-    assert http.post.await_args.args[0].endswith("/analysis/cohorts/compare")
+    assert http.post.await_args.args[0].endswith("/observability/analysis/compare")
     body = http.post.await_args.kwargs["json"]
     assert set(body) == {"reference", "comparison", "metrics"}
     assert body["reference"]["variant_ids"] == []

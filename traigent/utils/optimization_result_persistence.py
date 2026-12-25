@@ -169,10 +169,16 @@ RESULT_RESET: frozenset[str] = frozenset(
         # of THIS run (config hash -> decision). Live evidence for the hosted deploy
         # path, recomputable only by re-running; not a fact to restore.
         "promotion_decisions",
-        # Local-only G1 snapshot evidence: the terminal SnapshotRef (digest + store
-        # locator) and the local client-evidence file path. Machine-local handles
-        # that must never reach Traigent or be reloaded onto another machine.
+        # Local-only snapshot handles: the SnapshotRefs (digest + store locator),
+        # their status and reason codes, and the local client-evidence file path.
+        # Machine-local handles that must never reach Traigent or be reloaded onto
+        # another machine.
         "snapshot_ref",
+        "snapshot_start_ref",
+        "snapshot_start_status",
+        "snapshot_start_reasons",
+        "snapshot_status",
+        "snapshot_reasons",
         "client_evidence_path",
     }
 )

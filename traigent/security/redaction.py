@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, overload
 
+from traigent.utils.api_key_formats import API_KEY_LENGTHS
+
 _EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _SSN_PATTERN = re.compile(r"\b\d{3}[- ]?\d{2}[- ]?\d{4}\b")
 _CREDIT_CARD_CANDIDATE = re.compile(r"\b(?:\d[ -]?){13,19}\b")
@@ -63,6 +65,94 @@ _EMBEDDED_CREDENTIAL_PATTERNS = (
 
 
 _REDACTED_API_KEY = "[REDACTED:api_key]"
+
+
+# High-precision subset used to decide that bytes must not be stored at all
+# (execution snapshots). No generic ``sk-``/``api_``/Bearer heuristics: those
+# match ordinary identifiers in source code.
+_STORABLE_SECRET_PATTERN = re.compile(
+    r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
+    r"|(?<![A-Za-z0-9])(?:"
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])"  # AWS access key id
+    r"|gh[pousr]_[A-Za-z0-9]{36,255}"  # GitHub
+    r"|github_pat_[A-Za-z0-9_]{22,255}"  # GitHub fine-grained PAT
+    r"|xox[abprs]-[A-Za-z0-9-]{10,}"  # Slack
+    r"|AIza[A-Za-z0-9_-]{35}"  # Google API key
+    r"|sk-ant-[A-Za-z0-9_-]{10,}"  # Anthropic
+    r"|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}"  # OpenAI, scoped keys
+    r"|sk-[A-Za-z0-9]{32,}"  # OpenAI, legacy keys
+    r")"
+)
+# A credential right after an escaped newline (``"x\\nAKIA..."`` in JSON or in a
+# string literal) would otherwise look glued to the letter of the escape.
+_ESCAPE_SEQUENCE_PATTERN = re.compile(r"\\(?:u[0-9a-fA-F]{4}|[bfnrt])")
+
+
+# Traigent's own keys: exact length, and no identifier character on either side.
+_TRAIGENT_KEY_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:"
+    + "|".join(
+        f"{prefix}[A-Za-z0-9_-]{{{length - len(prefix)}}}"
+        for prefix, length in API_KEY_LENGTHS.items()
+    )
+    + r")(?![A-Za-z0-9_-])"
+)
+# ``://userinfo@``. The userinfo stops at "/", "?" and "#", so an "@" in a path
+# or query is not one. Anchored on the literal and bounded, to stay linear; the
+# scheme is read just before the match.
+_URL_USERINFO_PATTERN = re.compile(r"://([^\s/?#@\"'`\\]{1,2048})@")
+_URL_SCHEME_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*\Z")
+#: A name alone before "@" is a user name unless it is this long and mixed.
+_URL_TOKEN_MIN_LENGTH = 16
+
+
+def _is_placeholder(value: str) -> bool:
+    """``${TOKEN}``, ``{password}``, ``$PASS``, ``<password>``, ``%s``, ``***``."""
+    return (
+        not value.strip("*")
+        or value.startswith(("$", "%("))
+        or value == "%s"
+        or any(mark in value for mark in ("{", "}", "<", ">"))
+    )
+
+
+def _is_url_credential(scheme: str, userinfo: str) -> bool:
+    user, _, password = userinfo.partition(":")
+    if password:
+        return not _is_placeholder(password)
+    # A token alone (``token@`` or ``token:@``). ssh URLs name a user there (``ssh://git@host``).
+    return (
+        "ssh" not in scheme.lower()
+        and len(user) >= _URL_TOKEN_MIN_LENGTH
+        and not _is_placeholder(user)
+        and any(c.isdigit() for c in user)
+        and any(c.isalpha() for c in user)
+    )
+
+
+def _has_url_credential(text: str) -> bool:
+    for match in _URL_USERINFO_PATTERN.finditer(text):
+        start = match.start()
+        scheme = _URL_SCHEME_PATTERN.search(text, max(0, start - 31), start)
+        if scheme and _is_url_credential(scheme[0], match[1]):
+            return True
+    return False
+
+
+def _holds_secret_text(text: str) -> bool:
+    return bool(
+        _STORABLE_SECRET_PATTERN.search(text)
+        or _TRAIGENT_KEY_PATTERN.search(text)
+        or _has_url_credential(text)
+    )
+
+
+def contains_well_known_secret(data: bytes) -> bool:
+    """True when ``data`` holds a well-known credential format. Reports nothing else."""
+    text = data.decode("latin-1")
+    return _holds_secret_text(text) or _holds_secret_text(
+        _ESCAPE_SEQUENCE_PATTERN.sub(" ", text)
+    )
 
 
 def redact_embedded_credentials(value: str) -> str:

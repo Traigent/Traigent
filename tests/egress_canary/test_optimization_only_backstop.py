@@ -199,27 +199,15 @@ ROUTE_CASES: list[tuple[str, str, Any, Any]] = [
     ),
     (
         "PUT",
-        "/configuration-runs/c1/status",
+        "/projects/p1/configuration-runs/c1/status",
         {"status": "failed", "error_message": "Alice has diabetes"},
         oo.PHASE_CONFIGURATION_RUN,
     ),
     (
         "PUT",
-        "/configuration-runs/c1/measures",
+        "/projects/p1/configuration-runs/c1/measurement",
         {"measures": [{"accuracy": 1.0, "patient_diabetes": 2}]},
         oo.PHASE_CONFIGURATION_RUN,
-    ),
-    (
-        "PUT",
-        "/experiment-runs/runs/r1",
-        {"status": "COMPLETED", "error_message": "free text"},
-        oo.PHASE_CONFIGURATION_RUN,
-    ),
-    (
-        "POST",
-        "/experiments/e1/runs",
-        {"name": "Alice's run", "metadata": {"agent_id": "a1"}},
-        oo.PHASE_PARENT_RUN,
     ),
     (
         "POST",
@@ -453,40 +441,6 @@ def test_mode_off_adds_no_enforcement_and_no_work(
 # ------------------------------------------------ sol's four probes (round 3) as regressions
 
 
-def test_probe_lazy_env_jwt_latched_then_a_fresh_clients_hybrid_create_sends_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from traigent.cloud.backend_client import (
-        BackendClientConfig,
-        BackendIntegratedClient,
-    )
-
-    jwt = "eyJhbGciOi." + "j" * 40
-    monkeypatch.delenv("TRAIGENT_API_KEY", raising=False)
-    monkeypatch.delenv("TRAIGENT_JWT_TOKEN", raising=False)
-    oo.note_response(
-        403,
-        CLOSED,
-        oo.credential_scope(BACKEND_URL, {"Authorization": f"Bearer {jwt}"}),
-    )
-    with capture_egress() as cap:
-        client = BackendIntegratedClient(
-            backend_config=BackendClientConfig(backend_base_url=BACKEND_URL)
-        )
-        # the JWT only appears in the environment AFTER the client exists (lazy credential)
-        monkeypatch.setenv("TRAIGENT_JWT_TOKEN", jwt)
-        with pytest.raises(Exception):  # noqa: B017 - refusal (guard or backstop) or auth
-            asyncio.run(
-                client.create_hybrid_session(
-                    problem_statement="Alice has diabetes",
-                    search_space={"m": ["a"]},
-                    optimization_config={"objectives": ["accuracy"]},
-                )
-            )
-    assert [r for r in cap.requests if "/hybrid/" in r.path] == []
-    assert not any(b"Alice" in r.body for r in cap.requests)
-
-
 def test_probe_latch_set_inside_get_headers_sends_nothing_or_a_projected_body() -> None:
     from traigent.cloud.client import TraigentCloudClient
 
@@ -534,11 +488,14 @@ def test_probe_create_evaluator_with_the_mode_on_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from traigent.evaluation.client import EvaluationClient
+    from traigent.evaluation.config import EvaluationConfig
 
     monkeypatch.setenv(oo.ENV_VAR, "1")
     with capture_egress() as cap:
         with pytest.raises(oo.OptimizationOnlyRefusal):
-            EvaluationClient().create_evaluator(
+            EvaluationClient(
+                config=EvaluationConfig(project_id="proj_1")
+            ).create_evaluator(
                 name="n",
                 measure_id="accuracy",
                 target_type="observability_trace",
@@ -547,10 +504,41 @@ def test_probe_create_evaluator_with_the_mode_on_sends_nothing(
     assert cap.requests == []
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.create_typed_measure({"label": "Alice has diabetes"}),
+        lambda c: c.update_typed_measure("m1", {"label": "Alice has diabetes"}),
+        lambda c: c.update_evaluator("e1", description="Alice has diabetes"),
+        lambda c: c.execute_evaluator(
+            "e1", target={"target_type": "observability_trace", "target_id": "t1"}
+        ),
+        lambda c: c.backfill_evaluator("e1"),
+        lambda c: c.create_score(
+            measure_id="m1",
+            target={"target_type": "observability_trace", "target_id": "t1"},
+            comment="Alice has diabetes",
+        ),
+    ],
+)
+def test_probe_evaluation_writes_with_the_mode_on_send_nothing(
+    monkeypatch: pytest.MonkeyPatch, call: Any
+) -> None:
+    from traigent.evaluation.client import EvaluationClient
+    from traigent.evaluation.config import EvaluationConfig
+
+    monkeypatch.setenv(oo.ENV_VAR, "1")
+    with capture_egress() as cap:
+        with pytest.raises(oo.OptimizationOnlyRefusal):
+            call(EvaluationClient(config=EvaluationConfig(project_id="proj_1")))
+    assert cap.requests == []
+
+
 def test_probe_run_playground_and_create_evaluator_with_only_a_latch_send_nothing() -> (
     None
 ):
     from traigent.evaluation.client import EvaluationClient
+    from traigent.evaluation.config import EvaluationConfig
     from traigent.prompts.client import PromptManagementClient
     from traigent.prompts.config import PromptManagementConfig
 
@@ -561,7 +549,9 @@ def test_probe_run_playground_and_create_evaluator_with_only_a_latch_send_nothin
                 PromptManagementConfig(project_id="proj_1")
             ).run_playground("p", prompt_text="Alice has diabetes", dry_run=True)
         with pytest.raises(oo.OptimizationOnlyRefusal):
-            EvaluationClient().create_evaluator(
+            EvaluationClient(
+                config=EvaluationConfig(project_id="proj_1")
+            ).create_evaluator(
                 name="n",
                 measure_id="accuracy",
                 target_type="observability_trace",

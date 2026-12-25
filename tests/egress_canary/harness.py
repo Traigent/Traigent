@@ -112,6 +112,7 @@ def normalize_path(path: str) -> str:
         "intermediate-report",
         "status",
         "measures",
+        "measurement",
         "batch",
         "next",
         "turn",
@@ -130,7 +131,13 @@ def normalize_path(path: str) -> str:
     }
     out: list[str] = []
     prev = ""
-    for seg in path.split("/"):
+    for index, seg in enumerate(path.split("/")):
+        if prev == "projects" and path.split("/")[index + 1 : index + 2] == [
+            "configuration-runs"
+        ]:
+            out.append("{project}")
+            prev = seg
+            continue
         if seg and prev in _ID_PARENTS and seg not in fixed_verbs and prev != "":
             out.append("{id}")
         else:
@@ -391,13 +398,7 @@ class FakeBackend:
         with self._lock:
             if p.endswith("/keys/validate"):
                 return 200, dict(self.validate_response)
-            if method == "POST" and p.endswith("/hybrid/sessions"):
-                return 201, {
-                    "session_id": "hybrid-canary",
-                    "token": "optimizer-token",
-                    "optimizer_endpoint": "https://backend.example.test/api/v1/hybrid/optimizer",
-                }
-            if method == "POST" and re.search(r"/sessions$", p) and "/hybrid/" not in p:
+            if method == "POST" and re.search(r"/sessions$", p):
                 content_less = "content_less_v1" in (payload.get("capabilities") or [])
                 if content_less and not self._content_less_shape_ok(payload):
                     return 400, {
@@ -506,7 +507,7 @@ class FakeBackend:
                         },
                     }
             if method == "PUT" and re.search(
-                r"/(status|measures)$|/experiment-runs/runs/", p
+                r"/(status|measurement)$|/experiment-runs/runs/", p
             ):
                 return 200, {"success": True}
             if method == "POST" and p.endswith("/best-configs"):
@@ -547,10 +548,6 @@ class FakeBackend:
                 return 200, {"status": "ok"}
             if p.endswith("/features"):
                 return 200, {"ok": True}
-            if "/hybrid/optimizer/" in p:
-                if p.endswith("/next"):
-                    return 200, {"configuration": {}, "done": True}
-                return 200, {"status": "ok", "accepted": True}
             if p.endswith("/optimization/plan") or "/optimization/recommendations" in p:
                 return 200, {"recommendations": []}
             self.unhandled.append(f"{method} {path}")

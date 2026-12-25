@@ -1267,11 +1267,19 @@ class OptimizationResult:
     # state of this run: not restored from persisted artifacts.
     promotion_decisions: dict[str, str] = field(default_factory=dict, repr=False)
 
-    # Local-only G1 snapshot evidence (``ExecutionOptions.snapshot_store``): the
-    # ``SnapshotRef`` (manifest digest + store locator) of the terminal capture and
-    # the path of the local client-evidence file. Never sent to Traigent and never
-    # restored from persisted artifacts (see ``RESULT_RESET``).
+    # Local-only execution snapshot handles (``ExecutionOptions.snapshot_store``):
+    # the ``SnapshotRef`` (manifest digest + store locator) of the capture after
+    # the run (``snapshot_ref``) and before it (``snapshot_start_ref``), whether
+    # each capture is "complete", "partial" or "unavailable", its closed reason
+    # codes, and (``snapshot_certificate`` only) the path of the local
+    # client-evidence file. Never sent to Traigent and never restored from
+    # persisted artifacts (see ``RESULT_RESET``).
     snapshot_ref: Any = field(default=None, repr=False)
+    snapshot_start_ref: Any = field(default=None, repr=False)
+    snapshot_start_status: str | None = field(default=None, repr=False)
+    snapshot_start_reasons: tuple[str, ...] = field(default=(), repr=False)
+    snapshot_status: str | None = field(default=None, repr=False)
+    snapshot_reasons: tuple[str, ...] = field(default=(), repr=False)
     client_evidence_path: str | None = field(default=None, repr=False)
 
     # Per-example consistency counts for the winner's reruns (see

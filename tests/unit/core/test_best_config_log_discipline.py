@@ -73,6 +73,33 @@ _LEGACY_BACKEND = (
 )
 ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
     (
+        "config_state_manager.py",
+        "_warn_published_config_not_used",
+        "log",
+        "a01864ed1d092be2",  # pragma: allowlist secret
+    ): (
+        1,
+        "code identifier (function_ref_for), a status and closed code, fixed phrase or exception type name, and an enum constant",
+    ),
+    (
+        "backend_client.py",
+        "BackendIntegratedClient.fetch_best_config_sync",
+        "raise",
+        "a51d2b90da6c14d9",  # pragma: allowlist secret
+    ): (
+        1,
+        "re-raises the SDK error already built, adding a status and closed code or fixed phrase",
+    ),
+    (
+        "backend_client.py",
+        "BackendIntegratedClient.fetch_best_config_sync",
+        "raise",
+        "8bb47872fda1c925",  # pragma: allowlist secret
+    ): (
+        1,
+        "re-raises the SDK error already built, adding a fixed phrase",
+    ),
+    (
         "backend_client.py",
         "_refuse_redirect_response",
         "raise",
@@ -237,7 +264,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient.fetch_best_config_sync",
         "raise",
-        "bfc1bc60bb0dd8f1",  # pragma: allowlist secret
+        "e87ccba7dd5cfa32",  # pragma: allowlist secret
     ): (
         1,
         "safe_http_error_summary only",
@@ -253,7 +280,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.get_interaction_policy",
+        "BackendIntegratedClient._read_interaction_policy_response",
         "raise",
         "133fb1c23887193a",  # pragma: allowlist secret
     ): (
@@ -264,14 +291,14 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient.publish_best_config_sync",
         "raise",
-        "f373422a6adc5c08",  # pragma: allowlist secret
+        "6bfcf7d826ede328",  # pragma: allowlist secret
     ): (
         1,
         "safe_http_error_summary only",
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.upload_example_features",
+        "_post_example_feature_chunks",
         "log",
         "66762c532b1f6fea",  # pragma: allowlist secret
     ): (
@@ -280,7 +307,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.upload_example_features",
+        "_example_feature_upload_headers",
         "log",
         "684478ff85c030ae",  # pragma: allowlist secret
     ): (
@@ -289,7 +316,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.upload_example_features",
+        "_post_example_feature_chunks",
         "log",
         "52781906c722fd80",  # pragma: allowlist secret
     ): (
@@ -315,7 +342,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.upload_example_features",
+        "_example_feature_upload_headers",
         "log",
         "b61870d25225ca50",  # pragma: allowlist secret
     ): (
@@ -356,7 +383,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "_raise_for_transient_backend_response",
         "raise",
-        "4213eec4251b9529",  # pragma: allowlist secret
+        "0f6af51f4325c271",  # pragma: allowlist secret
     ): (
         1,
         "operation literal + safe_http_error_summary (status code and fixed summary only)",
@@ -365,7 +392,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "_run_sync_backend_request_with_retry",
         "raise",
-        "02feea07c69229b3",  # pragma: allowlist secret
+        "2fba117243608c23",  # pragma: allowlist secret
     ): (
         1,
         "operation literal + pre-sanitized transient text or exception type name",

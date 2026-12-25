@@ -44,6 +44,7 @@ def _run(tmp_path: Path, *, with_store: bool = True) -> Any:
     execution: dict[str, Any] = {"offline": True}
     if with_store:
         execution["snapshot_store"] = LocalDirStore(tmp_path / "store")
+        execution["snapshot_certificate"] = True
 
     @traigent.optimize(
         eval_dataset=Dataset([EvaluationExample({"text": "q"}, "YES")], name="g1"),
@@ -151,6 +152,7 @@ def _run_with_deadline(tmp_path: Path, days: int) -> Any:
         execution={
             "offline": True,
             "snapshot_store": LocalDirStore(tmp_path / "store"),
+            "snapshot_certificate": True,
             "snapshot_g1_deadline_days": days,
         },
     )

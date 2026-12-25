@@ -20,7 +20,6 @@ import pytest
 
 from traigent.cloud.client import TraigentCloudClient
 from traigent.cloud.models import NextTrialRequest, TrialResultSubmission, TrialStatus
-from traigent.cloud.optimizer_client import OptimizerDirectClient
 from traigent.cloud.trial_operations import TrialOperations
 from traigent.utils import optimization_only_egress as oo
 from traigent.utils.trial_costs import COST_FLOOR_WIRE_KEY, lift_cost_floor_to_body
@@ -36,7 +35,6 @@ URLS = {
     oo.PHASE_SUMMARY_SUBMISSION: f"{API}/sessions/{SID}/results",
     oo.PHASE_NEXT_TRIAL: f"{API}/sessions/{SID}/next-trial",
     oo.PHASE_OPTIMIZER_METRICS: f"{API}/hybrid/optimizer/{SID}",
-    oo.PHASE_PARENT_RUN: f"{API}/experiments/exp1/runs",
 }
 
 
@@ -59,7 +57,8 @@ def _refused_or_clean(phase: str, body: Any) -> None:
     try:
         projected = oo.project_for_send(phase, body, explicit=True, declared=())
         raw = json.dumps(projected).encode()
-        oo.enforce_outgoing("POST", URLS[phase], {}, raw, explicit=True)
+        if phase in URLS:  # the parent-run phase has no allowed transport route
+            oo.enforce_outgoing("POST", URLS[phase], {}, raw, explicit=True)
     except (oo.MetadataContractViolation, oo.OptimizationOnlyRefusal):
         return
     assert SECRET not in raw.decode()
@@ -86,6 +85,7 @@ def _post_mocks() -> tuple[Mock, Mock]:
 def _trial_ops() -> TrialOperations:
     client = Mock()
     client.optimization_only = True
+    client.project_id = "proj_1"
     client.backend_config = Mock()
     client.backend_config.backend_base_url = "https://api.example.test"
     client.backend_config.api_base_url = API
@@ -262,48 +262,12 @@ def test_sync_manager_import_bodies_are_accepted() -> None:
     _judge(oo.PHASE_RESULTS, kinds["results"])
 
 
-def test_optimizer_metric_submission_bodies_are_accepted() -> None:
-    client = object.__new__(OptimizerDirectClient)
-    client.endpoint = "https://api.example.test/api/v1/hybrid/optimizer"
-    client.token = "tok"  # pragma: allowlist secret
-    client.optimization_only = True
-    body = client._wire_submission(
-        {
-            "trial_id": "trial_1",
-            "metrics": dict(_METRICS),
-            "execution_time": 1.5,
-            "metadata": {"duration": 1.5, "notes": SECRET},
-        },
-        SID,
-    )
-    assert SECRET not in json.dumps(body)
-    assert set(body) == {"trial_id", "metrics", "execution_time", "metadata"}
-    _judge(oo.PHASE_OPTIMIZER_METRICS, body)
-    batch = {"submissions": [body]}
-    oo.enforce_outgoing(
-        "POST",
-        f"{API}/hybrid/optimizer/{SID}/batch",
-        {},
-        json.dumps(batch).encode(),
-        explicit=True,
-    )
-    # metadata may be absent or empty
-    _judge(
-        oo.PHASE_OPTIMIZER_METRICS,
-        client._wire_submission(
-            {"trial_id": "t", "metrics": {}, "metadata": None}, SID
-        ),
-    )
-
-
 def test_parent_run_documented_body_is_accepted() -> None:
     body = {
         "name": "Alice's run",
         "description": SECRET,
-        "run_id": "run_1",
         "metadata": {"agent_id": "a1", "benchmark_id": "b1", "measures": ["accuracy"]},
         "experiment_data": {
-            "id": "exp1",
             "agent_id": "a1",
             "measures": ["accuracy"],
             "metadata": {"agent_id": "a1"},
@@ -314,7 +278,15 @@ def test_parent_run_documented_body_is_accepted() -> None:
     assert "name" not in projected and "description" not in projected
     assert "name" not in projected["experiment_data"]
     assert SECRET not in json.dumps(projected)
-    _judge(oo.PHASE_PARENT_RUN, projected)
+
+
+def test_stale_experiments_runs_address_has_no_allowed_route() -> None:
+    """The run-create address ``/experiments/<id>/runs`` is not a mount of the server: the transport
+    allow-list has no entry for it, so a request to it is refused."""
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        oo.enforce_outgoing(
+            "POST", f"{API}/experiments/exp1/runs", {}, b"{}", explicit=True
+        )
 
 
 # ------------------------------------------------------------ the allowlists, pinned
@@ -337,8 +309,6 @@ _NEXT_TRIAL_KEYS = {"session_id", "previous_results", "request_metadata"}
 _PARENT_RUN_KEYS = {
     "name",
     "description",
-    "id",
-    "run_id",
     "metadata",
     "experiment_data",
 }
@@ -560,9 +530,7 @@ def test_parent_run_keys_never_pass_nested_content(key: str, value: Any) -> None
 
 
 @pytest.mark.parametrize("value", _WRONG_VALUES)
-@pytest.mark.parametrize(
-    "key", ["id", "run_id", "agent_id", "benchmark_id", "measures", "metadata"]
-)
+@pytest.mark.parametrize("key", ["agent_id", "benchmark_id", "measures", "metadata"])
 def test_parent_run_experiment_data_keys_never_pass_nested_content(
     key: str, value: Any
 ) -> None:
@@ -572,7 +540,7 @@ def test_parent_run_experiment_data_keys_never_pass_nested_content(
 # ------------------------------------------------------------ configuration-run phase
 
 _CONFIG_RUN_KEYS = sorted(oo.CONFIG_RUN_FIELDS)
-_CONFIG_RUN_URL = f"{API}/configuration-runs/c1/status"
+_CONFIG_RUN_URL = f"{API}/projects/proj_1/configuration-runs/c1/status"
 
 
 def _config_run_refused_or_clean(body: Any) -> None:
@@ -634,6 +602,7 @@ async def _drive_api(call: Any) -> list[tuple[str, Any]]:
     session_cm.__aexit__ = AsyncMock(return_value=False)
     client = Mock()
     client.optimization_only = True
+    client.project_id = "proj_1"
     client.backend_config = Mock()
     client.backend_config.api_base_url = API
     client.auth_manager = AsyncMock()
@@ -658,6 +627,43 @@ def _judge_put(url: str, body: Any) -> None:
     oo.enforce_outgoing("PUT", url, {}, json.dumps(body).encode(), explicit=True)
 
 
+_ROUTE_BODY = {"status": "running"}
+_ROUTE_HOST = "https://api.example.test"
+
+
+def test_config_run_route_allows_the_project_scoped_tails() -> None:
+    for tail in ("status", "measurement", "summary-stats"):
+        _judge_put(f"{API}/projects/p/configuration-runs/c1/{tail}", _ROUTE_BODY)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # old unscoped paths, with and without the /api/v1 prefix
+        "/api/v1/configuration-runs/c1/status",
+        "/api/v1/configuration-runs/c1/measures",
+        "/api/v1/configuration-runs/c1/summary-stats",
+        "/configuration-runs/c1/status",
+        "/configuration-runs/c1/measures",
+        "/configuration-runs/c1/summary-stats",
+        # old tail under the project path
+        "/api/v1/projects/p/configuration-runs/c1/measures",
+        # neighbouring project-scoped paths
+        "/api/v1/projects/p/configuration-runs/c1",
+        "/api/v1/projects/p/configuration-runs/c1/delete",
+        "/api/v1/projects/p/configuration-runs/c1/measurement/extra",
+        "/api/v1/projects/p/configuration-runs/c1/status/extra",
+        "/api/v1/projects/p/x/configuration-runs/c1/status",
+        "/api/v1/projects//configuration-runs/c1/status",
+        "/api/v1/projects/p/experiment-runs/c1/summary-stats",
+        "/api/v1/projects/p/experiment-runs/runs/c1",
+    ],
+)
+def test_config_run_route_refuses_other_paths(path: str) -> None:
+    with pytest.raises(oo.OptimizationOnlyRefusal):
+        _judge_put(f"{_ROUTE_HOST}{path}", _ROUTE_BODY)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "error"),
@@ -670,7 +676,7 @@ async def test_real_config_run_status_body_is_accepted(
         lambda ops: ops.update_config_run_status("c1", status, error)
     )
     url, body = sent[0]
-    assert url.endswith("/configuration-runs/c1/status")
+    assert url == f"{API}/projects/proj_1/configuration-runs/c1/status"
     assert "Alice" not in json.dumps(body)
     _judge_put(url, body)
 
@@ -683,18 +689,8 @@ async def test_real_config_run_measures_body_is_accepted() -> None:
         )
     )
     url, body = sent[0]
-    assert url.endswith("/configuration-runs/c1/measures")
+    assert url == f"{API}/projects/proj_1/configuration-runs/c1/measurement"
     assert set(body) == {"measures"}
-    _judge_put(url, body)
-
-
-@pytest.mark.asyncio
-async def test_real_experiment_run_status_body_is_accepted() -> None:
-    sent = await _drive_api(
-        lambda ops: ops.update_experiment_run_status_on_completion("run_1", "completed")
-    )
-    url, body = sent[0]
-    assert url.endswith("/experiment-runs/runs/run_1")
     _judge_put(url, body)
 
 
@@ -707,7 +703,7 @@ async def test_real_weighted_score_summary_stats_body_is_accepted() -> None:
     )
     body = bodies[0]
     assert set(body) == {"summary_stats"}
-    _judge_put(f"{API}/configuration-runs/trial_1/summary-stats", body)
+    _judge_put(f"{API}/projects/proj_1/configuration-runs/trial_1/summary-stats", body)
 
 
 @pytest.mark.asyncio

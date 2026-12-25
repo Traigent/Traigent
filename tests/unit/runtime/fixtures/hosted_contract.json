@@ -1,5 +1,5 @@
 {
-  "compiler_pin": "tvl-spec==1.4.0",
+  "compiler_pin": "tvl-spec==2.0.0",
   "contract": {
     "backend_profiles": [
       {

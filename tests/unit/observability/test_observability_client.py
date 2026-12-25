@@ -61,6 +61,7 @@ def _clear_observability_offline_mode(monkeypatch, jwt_development_mode):
     monkeypatch.delenv("TRAIGENT_OBSERVABILITY_CONTENT", raising=False)
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
     monkeypatch.setenv("TRAIGENT_ENV", "development")
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_test")
 
 
 def _mock_public_backend_dns(monkeypatch):
@@ -390,6 +391,8 @@ def test_observe_propagates_tool_identity_and_execution_context():
 
 def test_observability_client_offline_mode_does_not_attempt_ingest(monkeypatch, caplog):
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "true")
+    from traigent.observability import client as client_module
+
     urlopen_calls = {"count": 0}
 
     def fake_urlopen(*args, **kwargs):
@@ -418,7 +421,10 @@ def test_observability_client_offline_mode_does_not_attempt_ingest(monkeypatch, 
     client.end_trace(trace_id)
 
     result = client.flush()
-    assert client._post_batch_sync([{"id": "trace_manual"}]) is None
+    assert (
+        client._post_batch_sync([{"id": "trace_manual"}])
+        is client_module._BATCH_SUPPRESSED
+    )
     close_result = client.close()
 
     assert client.config.offline_mode is True

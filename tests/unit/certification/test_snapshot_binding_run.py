@@ -1,4 +1,4 @@
-"""``ExecutionOptions.snapshot_store``: S0 before dispatch, S1 from the terminal result."""
+"""``snapshot_certificate``: S0 before dispatch, S1 from the terminal result."""
 
 from __future__ import annotations
 
@@ -60,6 +60,7 @@ def _agent(
     options: dict[str, Any] = {"offline": True}
     if store is not None:
         options["snapshot_store"] = store
+        options["snapshot_certificate"] = True
     options.update(execution or {})
 
     @traigent.optimize(
@@ -90,13 +91,23 @@ def test_offline_run_captures_s0_s1_and_attaches_local_handles(
     result = _agent(store).optimize_sync(max_trials=2)
     assert result.snapshot_ref is not None
     assert result.snapshot_ref.manifest_digest.startswith("sha256:")
+    assert result.snapshot_start_status == "partial"
+    assert "TRIALS_NOT_CAPTURED" not in result.snapshot_start_reasons
     path = Path(result.client_evidence_path)
     assert path.is_file() and path.is_relative_to(tmp_path / "home")
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
 def test_result_fields_are_local_only() -> None:
-    assert {"snapshot_ref", "client_evidence_path"} <= RESULT_RESET
+    assert {
+        "snapshot_ref",
+        "snapshot_start_ref",
+        "snapshot_start_status",
+        "snapshot_start_reasons",
+        "snapshot_status",
+        "snapshot_reasons",
+        "client_evidence_path",
+    } <= RESULT_RESET
     result = OptimizationResult(
         trials=[],
         best_config={"a": 1},
@@ -205,6 +216,8 @@ def test_s1_drift_raises_typed_error_with_result_on_sync_and_async(
 
 
 def test_no_eligible_winner_refuses_with_result(store: LocalDirStore) -> None:
+    from traigent.snapshot import EvaluatorInputs
+
     run = snapshot_binding.SnapshotRun(store)
     result = OptimizationResult(
         trials=[],
@@ -218,7 +231,13 @@ def test_no_eligible_winner_refuses_with_result(store: LocalDirStore) -> None:
         algorithm="random",
         timestamp=__import__("datetime").datetime.now(),
     )
-    run._s0_dataset = ("present", "x")
+    run.capture_s0(
+        dataset=_dataset(),
+        configuration_space={"temperature": [0.1]},
+        agent=_scorer,
+        evaluator=EvaluatorInputs(scoring_function=_scorer),
+        offline=True,
+    )
     with pytest.raises(SnapshotBindingError) as caught:
         run.capture_s1(result)
     assert caught.value.code == "NO_ELIGIBLE_WINNER"
@@ -292,3 +311,49 @@ def test_s0_requires_every_evaluator_part_present(store: LocalDirStore) -> None:
             offline=True,
         )
     assert caught.value.code == "SNAPSHOT_INCOMPLETE"
+
+
+def test_plain_snapshot_does_not_import_certification(tmp_path: Path) -> None:
+    script = textwrap.dedent(f"""
+        import sys
+        import traigent
+        from traigent.evaluators.base import Dataset, EvaluationExample
+        from traigent.snapshot.backends import LocalDirStore
+
+        @traigent.optimize(
+            eval_dataset=Dataset([EvaluationExample({{"text": "q"}}, "YES")], name="g"),
+            objectives=["accuracy"],
+            configuration_space={{"temperature": [0.1]}},
+            scoring_function=lambda p, e: 1.0,
+            execution={{"offline": True, "snapshot_store": LocalDirStore({str(tmp_path / "s")!r})}},
+        )
+        def agent(text):
+            from traigent.api.functions import with_usage
+            return with_usage("YES", total_cost=0.0)
+
+        result = agent.optimize_sync(max_trials=1)
+        print(result.snapshot_ref is not None, any(
+            m.startswith("traigent.certification") for m in sys.modules))
+        """)
+    env = dict(
+        os.environ, TRAIGENT_COST_APPROVED="true", TRAIGENT_RUN_COST_LIMIT="100.0"
+    )
+    done = subprocess.run(  # nosec B603 - fixed argv, test-only
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    assert done.stdout.strip().splitlines()[-1] == "True False"
+
+
+def test_certificate_mode_refuses_a_change_in_the_agents_bound_state(
+    store: LocalDirStore,
+) -> None:
+    # The agent closes over ``calls`` and appends to it while it runs.
+    with pytest.raises(SnapshotBindingError) as caught:
+        _agent(store, calls=[]).optimize_sync(max_trials=1)
+    assert caught.value.code == "SNAPSHOT_INPUT_DRIFT"
+    assert caught.value.result.snapshot_ref is None
