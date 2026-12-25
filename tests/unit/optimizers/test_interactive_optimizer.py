@@ -578,7 +578,9 @@ def _suggested(indices: list[int]) -> TrialSuggestion:
         session_id="session-123",
         trial_number=1,
         config={"temperature": 0.5},
-        dataset_subset=DatasetSubsetIndices(indices, "random", 0.5, 0.5),
+        dataset_subset=DatasetSubsetIndices(
+            indices, "random" if indices else "full_dataset", 0.5, 0.5
+        ),
         exploration_type="exploration",
     )
 

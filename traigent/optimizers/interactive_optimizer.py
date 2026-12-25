@@ -279,6 +279,8 @@ class InteractiveOptimizer(BaseOptimizer):
 
         # Tracking
         self._pending_trials: dict[str, TrialSuggestion] = {}
+        # Dataset size each pending trial was requested with, by trial id.
+        self._pending_dataset_sizes: dict[str, int] = {}
         self._completed_trials: list[TrialResultSubmission] = []
         self._start_time: float | None = None
         self._completion_reason: str | None = None
@@ -425,11 +427,11 @@ class InteractiveOptimizer(BaseOptimizer):
 
         # Store pending trial
         self._pending_trials[suggestion.trial_id] = suggestion
+        self._pending_dataset_sizes[suggestion.trial_id] = dataset_size
 
-        logger.info(
-            f"Got suggestion {suggestion.trial_id}: "
-            f"{suggestion.exploration_type} with "
-            f"{len(suggestion.dataset_subset.indices)} examples"
+        rows = len(suggestion.dataset_subset.indices)
+        logger.info(  # no-echo-ok: a row count only
+            "Got a suggestion with %s examples", rows or "all"
         )
 
         return suggestion
@@ -454,6 +456,7 @@ class InteractiveOptimizer(BaseOptimizer):
         # The caller runs this trial from the returned config and reports it
         # elsewhere, so nothing here would ever release the suggestion.
         self._pending_trials.pop(suggestion.trial_id, None)
+        self._pending_dataset_sizes.pop(suggestion.trial_id, None)
 
         config = dict(suggestion.config or {})
         config["_traigent_backend_trial_id"] = suggestion.trial_id
@@ -542,6 +545,7 @@ class InteractiveOptimizer(BaseOptimizer):
 
             # Clean up pending trial
             self._pending_trials.pop(trial_id, None)
+            self._pending_dataset_sizes.pop(trial_id, None)
 
             logger.info(
                 f"Reported results for {trial_id}: status={status}, metrics={metrics}"
@@ -697,9 +701,11 @@ class InteractiveOptimizer(BaseOptimizer):
             # no suggested rows means the whole dataset.
             evaluated = result_metadata.get("examples_attempted")
             if evaluated is None:
-                evaluated = len(
-                    suggestion.dataset_subset.indices
-                ) or self.dataset_metadata.get("size", 0)
+                evaluated = (
+                    len(suggestion.dataset_subset.indices)
+                    or self._pending_dataset_sizes.get(trial_id)
+                    or self.dataset_metadata.get("size", 0)
+                )
 
             observation = build_tvar_observation(
                 session_id=self.session_id,

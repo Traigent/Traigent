@@ -510,6 +510,25 @@ def _finalize_aiohttp_session(session: Any, owner: str) -> None:
         logger.debug("Error finalizing %s aiohttp session: %s", owner, exc)
 
 
+def _named_rows(subset: Any) -> list[Any]:
+    """The rows a next-trial reply names; an empty list means every row.
+
+    ``full_dataset`` means every row, also when the reply lists rows beside it:
+    the word decides. Any other strategy, or none, must list the rows, so an
+    empty list never means all or none by itself. The message carries no content
+    from the reply.
+    """
+    indices = subset.get("indices") if isinstance(subset, dict) else None
+    if isinstance(indices, list):
+        if subset.get("selection_strategy") == "full_dataset":
+            return []
+        if indices:
+            return indices
+    raise CloudServiceError(
+        "Invalid next-trial reply: dataset_subset does not say which rows to evaluate."
+    )
+
+
 def _coerce_enum(enum_cls: Any, raw: Any, *, fallback: Any) -> Any:
     """Case/format-tolerant enum coercion for inbound backend status fields.
 
@@ -2392,16 +2411,17 @@ class TraigentCloudClient(BaseTraigentClient):
         suggestion = None
         if data.get("suggestion"):
             sugg_data = data["suggestion"]
+            rows = _named_rows(sugg_data.get("dataset_subset"))
             suggestion = TrialSuggestion(
                 trial_id=sugg_data["trial_id"],
                 session_id=sugg_data["session_id"],
                 trial_number=sugg_data["trial_number"],
                 config=sugg_data["config"],
                 dataset_subset=DatasetSubsetIndices(
-                    indices=sugg_data["dataset_subset"]["indices"],
-                    selection_strategy=sugg_data["dataset_subset"][
-                        "selection_strategy"
-                    ],
+                    indices=rows,
+                    selection_strategy=sugg_data["dataset_subset"].get(
+                        "selection_strategy", ""
+                    ),
                     confidence_level=sugg_data["dataset_subset"]["confidence_level"],
                     estimated_representativeness=sugg_data["dataset_subset"][
                         "estimated_representativeness"
