@@ -64,6 +64,7 @@ from traigent.identity.examples import DatasetContentIdentity, identify_dataset
 from traigent.identity.keys import get_content_identity_keys
 from traigent.utils import fp2
 from traigent.utils.logging import get_logger
+from traigent.utils.static_read import static_attr
 
 logger = get_logger(__name__)
 
@@ -149,7 +150,7 @@ def _resolve_agent_id(
             UserWarning,
             stacklevel=3,
         )
-    name = getattr(innermost_callable(func), "__name__", None)
+    name = static_attr(innermost_callable(func), "__name__")
     if isinstance(name, str) and _FOREIGN_KEY_ID.fullmatch(name):
         return name, "fallback"
     return None, None

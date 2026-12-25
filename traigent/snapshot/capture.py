@@ -12,10 +12,12 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import math
 import platform
 import re
 import secrets
 import sys
+import types
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,7 +27,6 @@ from typing import Any
 
 from traigent.identity.agent_build import (
     GitOutputTooLarge,
-    agent_bound_state,
     candidate_agent_version,
     collect_agent_build_base,
     declared_asset_content,
@@ -49,7 +50,8 @@ from traigent.snapshot.manifest import (
     is_valid_digest,
     validate_part_path,
 )
-from traigent.utils import fp2
+from traigent.snapshot.state import callable_state, source_object
+from traigent.snapshot.values import decode_value, encode_value
 from traigent.utils.artifact_fingerprints import (
     compute_agent_fingerprint,
     compute_config_space_fingerprint,
@@ -59,6 +61,12 @@ from traigent.utils.artifact_fingerprints import (
     example_input_and_expected,
     materialized_examples,
 )
+from traigent.utils.example_id import (
+    LOCAL_MARKER_KEY,
+    TRIAL_ROW_INDICES_ATTR,
+    rows_from_indices,
+)
+from traigent.utils.static_read import static_attr, static_target
 
 __all__ = ["EvaluatorInputs", "build_execution_snapshot", "serialize_example"]
 
@@ -82,6 +90,19 @@ EVALUATOR_SOURCE_GAP_PATH = "evaluator/source/.incomplete"
 RUNTIME_PATH = "environment/runtime.json"
 PACKAGES_PATH = "environment/packages.json"
 LOCK_PATH = "environment/lock"
+#: The project's install metadata, under its project-relative name.
+PROJECT_PREFIX = "environment/project/"
+#: Declared unavailable, under these neutral names, for each project file left
+#: out because uncommitted files are not stored.
+OMITTED_UNTRACKED = "omitted-untracked-"
+OMITTED_UNCOMMITTED = "omitted-uncommitted-"
+_PROJECT_FILES = ("pyproject.toml", "setup.cfg", "setup.py")
+_PROJECT_GLOBS = (
+    "requirements*.txt",
+    "requirements*.in",
+    "requirements/*.txt",
+    "requirements/*.in",
+)
 SETTINGS_PATH = "run/settings.json"
 TRIALS_PATH = "trials/trials.jsonl"
 #: Survey gaps that mean source files are missing from a capture.
@@ -113,10 +134,9 @@ class EvaluatorInputs:
 
 
 def _json_bytes(value: Any) -> bytes:
-    """Strict JSON: a non-JSON value raises (never ``default=str``)."""
+    """Strict JSON in the order given: a non-JSON value raises (no ``default=str``)."""
     return json.dumps(
         value,
-        sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
         allow_nan=False,
@@ -152,6 +172,7 @@ _NAMED_PREFIXES = (
     "evaluator/scoring_function/",
     "evaluator/metric/",
     f"{LOCK_PATH}/",
+    PROJECT_PREFIX,
 )
 
 
@@ -162,7 +183,11 @@ def _holds_secret(name: str) -> bool:
 class _Parts:
     """Accumulates present and unavailable parts."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, committed_only: bool = False) -> None:
+        self.committed_only = committed_only
+        #: Part path -> the project file stored there whole.
+        self.files: dict[str, Path] = {}
+        self._omitted: set[tuple[str, Path]] = set()
         self.present: dict[str, tuple[bytes, PartMediaType]] = {}
         self.unavailable: dict[str, UnavailableReason] = {}
         self._redacted = 0
@@ -200,34 +225,140 @@ class _Parts:
         except (TypeError, ValueError, RecursionError):
             self.skip(path, UnavailableReason.NOT_SERIALIZABLE)
 
+    def allows(self, prefix: str, source: Path, data: bytes) -> bool:
+        """Whether ``data``, read from ``source``, may be stored; else record why."""
+        if not self.committed_only:
+            return True
+        kind = _uncommitted_kind(source, data)
+        if kind is None:
+            return True
+        self.omit(prefix, source, kind)
+        return False
+
+    def omit(self, prefix: str, source: Path, kind: str) -> None:
+        if (prefix, source) not in self._omitted:
+            self._omitted.add((prefix, source))
+            path = f"{prefix}{kind}{len(self._omitted)}"
+            self.unavailable[path] = UnavailableReason.NOT_REQUESTED
+
+    def add_file(
+        self,
+        prefix: str,
+        member: str,
+        source: Path,
+        data: bytes,
+        media: PartMediaType,
+    ) -> bool:
+        """Store one whole project file, unless it is left out."""
+        if not self.allows(prefix, source, data):
+            return False
+        self.files[member] = source
+        self.add(member, data, media)
+        return True
+
+    def unreadable(self, prefix: str, member: str, source: Path) -> None:
+        """A file that cannot be read cannot be shown to be committed either."""
+        if self.committed_only:
+            self.omit(prefix, source, OMITTED_UNCOMMITTED)
+        else:
+            self.skip(member, UnavailableReason.SOURCE_UNAVAILABLE)
+
+    def add_value(self, path: str, value: Any) -> None:
+        """Store ``value`` typed and ordered (see ``traigent.snapshot.values``)."""
+        try:
+            encoded = encode_value(value)
+        except (TypeError, ValueError, RecursionError):
+            self.skip(path, UnavailableReason.NOT_SERIALIZABLE)
+        else:
+            self.add_json(path, encoded)
+
     def declared(self, path: str) -> bool:
         return path in self.present or path in self.unavailable
 
 
-def _capture_dataset(parts: _Parts, dataset: Any) -> str | None:
+def _uncommitted_kind(source: Path, data: bytes) -> str | None:
+    """``None`` when ``data`` is what the commit holds, else how it is not.
+
+    Compared byte for byte with no filter. A file git cannot be asked about
+    counts as uncommitted.
+    """
+    top = git_output(source.parent, "rev-parse", "--show-toplevel")
+    if not top:
+        return OMITTED_UNCOMMITTED
+    root = Path(top.strip()).resolve()
+    try:
+        name = source.resolve().relative_to(root).as_posix()
+    except (OSError, ValueError):
+        return OMITTED_UNCOMMITTED
+    committed = git_output(root, "cat-file", "blob", f"HEAD:{name}", binary=True)
+    if committed == data:
+        return None
+    tracked = git_output(root, "ls-files", "--error-unmatch", f":(literal){name}")
+    return OMITTED_UNTRACKED if tracked is None else OMITTED_UNCOMMITTED
+
+
+def _function_source(parts: _Parts, prefix: str, function: Any) -> tuple[str, bool]:
+    """``(source, allowed)``; raises ``OSError``/``TypeError`` without source.
+
+    When only committed code is stored, the text must come from a file that is
+    as committed and be found in it.
+    """
+    source = inspect.getsource(static_target(function))
+    if not parts.committed_only:
+        return source, True
+    target = innermost_callable(function)
+    if type(target) is types.MethodType:
+        target = static_attr(target, "__func__")
+    try:
+        path = Path(str(inspect.getsourcefile(target))).resolve()
+        data = path.read_bytes()
+    except (OSError, TypeError):
+        parts.omit(prefix, Path("<unknown>"), OMITTED_UNCOMMITTED)
+        return "", False
+    if not parts.allows(prefix, path, data):
+        return "", False
+    if source not in data.decode("utf-8", "replace").replace("\r\n", "\n"):
+        parts.omit(prefix, path, OMITTED_UNCOMMITTED)
+        return "", False
+    return source, True
+
+
+def _faithful(value: Any) -> bool:
+    """Whether ``value`` holds only plain data, so reading it runs no user code."""
+    try:
+        encode_value(value)
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return True
+
+
+def _capture_dataset(parts: _Parts, dataset: Any) -> tuple[str | None, int | None]:
+    """The dataset's fp1 and row count."""
     if dataset is None:
         parts.skip(DATASET_PATH, UnavailableReason.NOT_PROVIDED)
-        return None
+        return None, None
     examples = materialized_examples(dataset)
     if examples is None:
         parts.skip(DATASET_PATH, UnavailableReason.DATASET_NOT_MATERIALIZED)
-        return None
-    original_fp: str | None = compute_dataset_fingerprint(dataset)
+        return None, None
+    original_fp: str | None = None
     try:
         rows = [serialize_example(example) for example in examples]
-        data = "".join(_json_bytes(row).decode("utf-8") + "\n" for row in rows).encode(
-            "utf-8"
-        )
+        data = b"".join(_json_bytes(encode_value(row)) + b"\n" for row in rows)
+        # Only now: fingerprinting other values could run their own code.
+        original_fp = compute_dataset_fingerprint(dataset)
         decoded = [
-            json.loads(line) for line in data.decode("utf-8").split("\n") if line
+            decode_value(json.loads(line))
+            for line in data.decode("utf-8").split("\n")
+            if line
         ]
         if compute_dataset_fingerprint(decoded) != original_fp:
             raise ValueError("dataset does not round-trip")
     except (TypeError, ValueError, AttributeError, RecursionError):
         parts.skip(DATASET_PATH, UnavailableReason.NOT_SERIALIZABLE)
-        return original_fp
+        return original_fp, len(examples)
     parts.add(DATASET_PATH, data, PartMediaType.JSONL)
-    return original_fp
+    return original_fp, len(examples)
 
 
 def _capture_config(parts: _Parts, config: Any, config_space: Any) -> None:
@@ -235,16 +366,21 @@ def _capture_config(parts: _Parts, config: Any, config_space: Any) -> None:
         if value is None:
             parts.skip(path, UnavailableReason.NOT_PROVIDED)
         else:
-            parts.add_json(path, value)
+            parts.add_value(path, value)
 
 
-def _callable_text(func: Any) -> str | None:
-    target = func.func if isinstance(func, functools.partial) else func
-    inner = innermost_callable(target)
-    try:
-        return inspect.getsource(getattr(inner, "__func__", inner))
-    except (OSError, TypeError):
+def _left_out(root: Path, stored: set[Path], *args: str) -> int | None:
+    """How many of the files git lists are not stored; ``None`` if git fails."""
+    listed = git_output(root, *args, "-z")
+    if not isinstance(listed, str):
         return None
+    return len(
+        [
+            name
+            for name in listed.split("\0")
+            if name and not is_bytecode_cache(name) and root / name not in stored
+        ]
+    )
 
 
 def _capture_git(
@@ -260,13 +396,15 @@ def _capture_git(
     elif survey.commit is None or root is None:
         parts.skip(GIT_PATH, UnavailableReason.GIT_UNAVAILABLE)
     else:
-        untracked = git_output(root, "ls-files", "--others", "--exclude-standard", "-z")
-        if isinstance(untracked, str):
-            untracked = "\0".join(
-                n for n in untracked.split("\0") if n and not is_bytecode_cache(n)
-            )
+        stored = {
+            path.resolve()
+            for member, path in parts.files.items()
+            if member in parts.present
+        }
         entry = None
-        if survey.entry_file is not None:
+        if survey.entry_file is not None and (
+            not parts.committed_only or survey.entry_file.resolve() in stored
+        ):
             try:
                 entry = survey.entry_file.relative_to(root).as_posix()
             except ValueError:
@@ -277,10 +415,12 @@ def _capture_git(
                 "commit": survey.commit,
                 "dirty": survey.dirty,
                 "entry_path": entry,
-                "untracked_files_excluded": (
-                    len([n for n in untracked.split("\0") if n])
-                    if isinstance(untracked, str)
-                    else None
+                # Changed or untracked files of the project that are not stored.
+                "uncommitted_files_excluded": _left_out(
+                    root, stored, "diff", "--name-only", "--no-renames", "HEAD"
+                ),
+                "untracked_files_excluded": _left_out(
+                    root, stored, "ls-files", "--others", "--exclude-standard"
                 ),
             },
         )
@@ -318,11 +458,8 @@ def _capture_agent(
     parts: _Parts,
     agent: Callable[..., Any] | None,
     declared_assets: Mapping[str, Any] | None,
-    *,
-    capture_git_metadata: bool,
-    capture_dirty_diff: bool,
-) -> tuple[str, tuple[str, ...], Path | None]:
-    """Capture the agent: ``(snapshot coverage, content-free gaps, project root)``."""
+) -> tuple[str, tuple[str, ...], Any]:
+    """Capture the agent: ``(snapshot coverage, content-free gaps, source survey)``."""
     declared = dict(declared_assets or {})
     if agent is None:
         _capture_missing_agent(parts)
@@ -338,39 +475,36 @@ def _capture_agent(
     for name, helper in survey.helper_files.items():
         member = f"agent/source/{name}"
         try:
-            parts.add(member, helper.read_bytes(), PartMediaType.PYTHON)
+            data = helper.read_bytes()
         except OSError:
-            parts.skip(member, UnavailableReason.SOURCE_UNAVAILABLE)
+            parts.unreadable("agent/source/", member, helper)
             gaps.append("helper_module_unreadable")
+        else:
+            parts.add_file("agent/source/", member, helper, data, PartMediaType.PYTHON)
 
     _capture_agent_assets(parts, declared, gaps)
 
-    bound = agent_bound_state(agent)
-    bound_bytes: bytes | None = None
-    if bound is not None:
-        try:
-            bound_bytes = fp2.canonicalize(bound).encode("utf-8")
-        except fp2.Fp2UnsupportedValue:
-            bound_bytes = None
-    if bound_bytes is None:
-        parts.skip(BOUND_STATE_PATH, UnavailableReason.BOUND_STATE_UNAVAILABLE)
+    bound = callable_state(agent)
+    # Defaults and closure values of code that is left out are its content too.
+    left_out = bool(bound) and CALLABLE_PATH not in parts.present
+    if bound is None or (parts.committed_only and left_out):
+        parts.skip(
+            BOUND_STATE_PATH,
+            UnavailableReason.BOUND_STATE_UNAVAILABLE
+            if bound is None
+            else UnavailableReason.NOT_REQUESTED,
+        )
         gaps.append("bound_state_unavailable")
     else:
-        parts.add(BOUND_STATE_PATH, bound_bytes, PartMediaType.JSON)
+        parts.add_json(BOUND_STATE_PATH, bound)
 
-    _capture_git(
-        parts,
-        survey,
-        capture_git_metadata=capture_git_metadata,
-        capture_dirty_diff=capture_dirty_diff,
-    )
     stored_all = not [
         path
         for path in parts.unavailable
         if path.startswith("agent/") and path not in (GIT_PATH, GIT_DIFF_PATH)
     ]
     coverage = "complete" if stored_all and not gaps else "partial"
-    return coverage, tuple(sorted(set(gaps))), survey.project_root
+    return coverage, tuple(sorted(set(gaps))), survey
 
 
 def _capture_missing_agent(parts: _Parts) -> None:
@@ -383,8 +517,18 @@ def _capture_missing_agent(parts: _Parts) -> None:
 def _capture_callable(
     parts: _Parts, agent: Callable[..., Any], gaps: list[str]
 ) -> None:
-    source = _callable_text(agent)
-    if source is None:
+    partial = issubclass(type(agent), functools.partial)
+    target = static_attr(agent, "func") if partial else agent
+    try:
+        source, allowed = _function_source(
+            parts, "agent/source/", innermost_callable(target)
+        )
+    except (OSError, TypeError):
+        source, allowed = None, True
+    if not allowed:
+        parts.skip(CALLABLE_PATH, UnavailableReason.NOT_REQUESTED)
+        gaps.append("callable_source_unavailable")
+    elif source is None:
         parts.skip(CALLABLE_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
         gaps.append("callable_source_unavailable")
     else:
@@ -415,20 +559,40 @@ def _capture_evaluator_sources(
     parts: _Parts, functions: Iterable[Callable[..., Any]]
 ) -> None:
     """The project helper files of the evaluator callables."""
-    helpers: dict[str, Path] = {}
+    helpers: dict[str, list[Path]] = {}
     incomplete = False
     for function in functions:
-        survey = survey_agent_sources(function)
-        helpers.update(survey.helper_files)
+        survey = survey_agent_sources(source_object(function))
+        for name, helper in survey.helper_files.items():
+            found = helpers.setdefault(name, [])
+            if helper not in found:
+                found.append(helper)
         incomplete = incomplete or bool(SOURCE_GAPS.intersection(survey.gaps))
-    for name, helper in sorted(helpers.items()):
-        member = EVALUATOR_SOURCE_PREFIX + name
-        try:
-            parts.add(member, helper.read_bytes(), PartMediaType.PYTHON)
-        except OSError:
-            parts.skip(member, UnavailableReason.SOURCE_UNAVAILABLE)
+    for name, paths in sorted(helpers.items()):
+        _capture_helper(parts, name, paths)
     if incomplete:
         parts.skip(EVALUATOR_SOURCE_GAP_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
+
+
+def _capture_helper(parts: _Parts, name: str, paths: list[Path]) -> None:
+    """Every content found under one stored name, none overwriting another.
+
+    Evaluators from different projects can hold the same relative file name.
+    A further content is stored under ``@root<n>/``, which no file name can be.
+    """
+    contents: list[bytes] = []
+    for helper in paths:
+        root = f"@root{len(contents) + 1}/" if contents else ""
+        member = f"{EVALUATOR_SOURCE_PREFIX}{root}{name}"
+        try:
+            data = helper.read_bytes()
+        except OSError:
+            parts.unreadable(EVALUATOR_SOURCE_PREFIX, member, helper)
+            continue
+        if data not in contents and parts.add_file(
+            EVALUATOR_SOURCE_PREFIX, member, helper, data, PartMediaType.PYTHON
+        ):
+            contents.append(data)
 
 
 def _installed_packages() -> dict[str, str]:
@@ -438,7 +602,33 @@ def _installed_packages() -> dict[str, str]:
         name = distribution.metadata["Name"]
         if name:
             found.setdefault(str(name), str(distribution.version))
-    return found
+    return dict(sorted(found.items()))
+
+
+def _capture_project_metadata(parts: _Parts, project_root: Path) -> None:
+    """``pyproject.toml``, ``setup.cfg``, ``setup.py`` and requirements files."""
+    found = [project_root / name for name in _PROJECT_FILES]
+    for pattern in _PROJECT_GLOBS:
+        found.extend(sorted(project_root.glob(pattern)))
+    for index, path in enumerate(found):
+        try:
+            if not path.is_file():
+                continue
+            # A link must not bring a file from outside the project into it.
+            if not path.resolve().is_relative_to(project_root.resolve()):
+                raise OSError("outside the project")
+            data = path.read_bytes()
+        except OSError:
+            data = None
+        member = PROJECT_PREFIX + path.relative_to(project_root).as_posix()
+        try:
+            validate_part_path(member)
+        except ValueError:
+            member = f"{PROJECT_PREFIX}unnamed-{index}"
+        if data is None:
+            parts.unreadable("environment/", member, path)
+        else:
+            parts.add_file("environment/", member, path, data, PartMediaType.TEXT)
 
 
 def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
@@ -452,6 +642,8 @@ def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
         },
     )
     parts.add_json(PACKAGES_PATH, _installed_packages())
+    if project_root is not None:
+        _capture_project_metadata(parts, project_root)
     lock = None if project_root is None else dependency_lock_file(project_root)
     if lock is None:
         parts.skip(LOCK_PATH, UnavailableReason.NO_LOCKFILE)
@@ -461,7 +653,9 @@ def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
     except OSError:
         parts.skip(LOCK_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
     else:
-        parts.add(f"{LOCK_PATH}/{lock.name}", data, PartMediaType.TEXT)
+        member = f"{LOCK_PATH}/{lock.name}"
+        if not parts.add_file("environment/", member, lock, data, PartMediaType.TEXT):
+            parts.skip(LOCK_PATH, UnavailableReason.NOT_REQUESTED)
 
 
 def _capture_settings(parts: _Parts, settings: Mapping[str, Any] | None) -> None:
@@ -471,26 +665,96 @@ def _capture_settings(parts: _Parts, settings: Mapping[str, Any] | None) -> None
         parts.add_json(SETTINGS_PATH, dict(settings))
 
 
-def _capture_trials(parts: _Parts, trials: Iterable[Any] | None) -> None:
+def _trial_examples(trial: Any, size: int | None) -> list[int] | None:
+    """The dataset rows (positions) the trial evaluated; ``None`` when unknown."""
+    metadata = getattr(trial, "metadata", None) or {}
+    local = metadata.get(LOCAL_MARKER_KEY)
+    subset = local.get("subset_indices") if isinstance(local, dict) else None
+    results = metadata.get("example_results")
+    if isinstance(results, list) and results:
+        rows = rows_from_indices(
+            getattr(trial, TRIAL_ROW_INDICES_ATTR, None), len(results), subset
+        )
+        if rows == "full":
+            return list(range(len(results)))
+        if rows != "unordered":
+            return list(rows)
+    # Without row provenance, only a trial that attempted every row is known.
+    whole = subset if subset is not None else None if size is None else range(size)
+    attempted = (getattr(trial, "metrics", None) or {}).get("examples_attempted")
+    if (
+        whole is not None
+        and type(attempted) in (int, float)
+        and attempted == len(whole)
+    ):
+        return list(whole)
+    return None
+
+
+def _trial_metrics(trial: Any, neutral: dict[str, str]) -> dict[str, Any]:
+    """The trial's scores by name, sorted.
+
+    Only finite ``int``, ``float`` and ``bool`` values are stored; any other
+    keeps its name with ``None``, which makes the snapshot partial. ``neutral``
+    holds the stand-ins for names that must not be stored.
+    """
+    metrics = getattr(trial, "metrics", None) or {}
+    row: dict[str, Any] = {}
+    for name, value in sorted(metrics.items()):
+        if _holds_secret(name):
+            name = neutral.setdefault(name, f"redacted-{len(neutral) + 1}")
+        finite = type(value) in (bool, int) or (
+            isinstance(value, float) and math.isfinite(value)
+        )
+        row[name] = value if finite else None
+    return row
+
+
+def _capture_trials(
+    parts: _Parts,
+    trials: Iterable[Any] | None,
+    *,
+    pending: bool,
+    selected_trial_id: str | None,
+    winner_expected: bool,
+    dataset_size: int | None,
+) -> None:
     if trials is None:
-        parts.skip(TRIALS_PATH, UnavailableReason.NOT_PROVIDED)
+        # ``NOT_REQUESTED``: the capture before the first trial.
+        parts.skip(
+            TRIALS_PATH,
+            UnavailableReason.NOT_REQUESTED
+            if pending
+            else UnavailableReason.NOT_PROVIDED,
+        )
         return
+    neutral: dict[str, str] = {}
     try:
+        finished = list(trials)
+        known = any(trial.trial_id == selected_trial_id for trial in finished)
         data = b"".join(
             _json_bytes(
                 {
                     "trial_id": trial.trial_id,
-                    "configuration": trial.config,
+                    "configuration": encode_value(trial.config),
                     "status": str(trial.status),
+                    "metrics": _trial_metrics(trial, neutral),
+                    "examples": _trial_examples(trial, dataset_size),
+                    # ``None``: the run has a winner but not which trial it is.
+                    "selected": None
+                    if winner_expected and not known
+                    else trial.trial_id == selected_trial_id,
                 }
             )
             + b"\n"
-            for trial in trials
+            for trial in finished
         )
     except (TypeError, ValueError, AttributeError, RecursionError):
         parts.skip(TRIALS_PATH, UnavailableReason.NOT_SERIALIZABLE)
     else:
         parts.add(TRIALS_PATH, data, PartMediaType.JSONL)
+        if neutral:
+            parts.redact("trials/")
 
 
 def _safe_name(name: str, taken: set[str]) -> str:
@@ -501,6 +765,11 @@ def _safe_name(name: str, taken: set[str]) -> str:
         candidate = f"{base}-{index}"
     taken.add(candidate)
     return candidate
+
+
+def _own_name(function: Any, fallback: str) -> str:
+    name = static_attr(function, "__name__")
+    return name if type(name) is str else fallback
 
 
 def _capture_evaluator(
@@ -536,7 +805,7 @@ def _capture_evaluator(
         members.append(
             (
                 "custom_evaluator",
-                getattr(evaluator.custom_evaluator, "__name__", "evaluator"),
+                _own_name(evaluator.custom_evaluator, "evaluator"),
                 evaluator.custom_evaluator,
             )
         )
@@ -544,7 +813,7 @@ def _capture_evaluator(
         members.append(
             (
                 "scoring_function",
-                getattr(evaluator.scoring_function, "__name__", "scorer"),
+                _own_name(evaluator.scoring_function, "scorer"),
                 evaluator.scoring_function,
             )
         )
@@ -559,19 +828,38 @@ def _capture_evaluator(
         parts.skip(EVALUATOR_UNAVAILABLE_PATH, reason)
         return fp1, code_identity
     taken: dict[str, set[str]] = {}
-    for role, name, function in members:
+    for position, (role, name, function) in enumerate(members, start=1):
         # The raw name: cleaning and truncation below could hide the format.
         if _holds_secret(str(name)):
             parts.redact(f"evaluator/{role}/")
             continue
-        label = _safe_name(name, taken.setdefault(role, set()))
-        path = f"evaluator/{role}/{label}.py"
+        source, allowed, failed = "", True, False
         try:
-            parts.add(
-                path, inspect.getsource(function).encode("utf-8"), PartMediaType.PYTHON
+            source, allowed = _function_source(
+                parts, EVALUATOR_SOURCE_PREFIX, source_object(function)
             )
         except (OSError, TypeError):
+            failed = True
+        # A metric's name is the run option's key. The other two are read from
+        # the code, so they are stored only with code that may be stored.
+        if parts.committed_only and role != "metric" and (failed or not allowed):
+            name = f"evaluator_{position}"
+        label = _safe_name(name, taken.setdefault(role, set()))
+        path = f"evaluator/{role}/{label}.py"
+        if failed:
             parts.skip(path, UnavailableReason.SOURCE_UNAVAILABLE)
+        elif allowed:
+            parts.add(path, source.encode("utf-8"), PartMediaType.PYTHON)
+        else:
+            parts.skip(path, UnavailableReason.NOT_REQUESTED)
+        state_path = f"evaluator/{role}/{label}.state.json"
+        state = callable_state(function)
+        if state and not allowed:
+            parts.skip(state_path, UnavailableReason.NOT_REQUESTED)
+        elif state is None:
+            parts.skip(state_path, UnavailableReason.BOUND_STATE_UNAVAILABLE)
+        elif state:
+            parts.add_json(state_path, state)
     _capture_evaluator_sources(parts, [function for _, _, function in members])
     return fp1, code_identity
 
@@ -602,6 +890,20 @@ def _agent_build(
     }
 
 
+def with_settings(
+    snapshot: ExecutionSnapshot, extra: Mapping[str, Any]
+) -> ExecutionSnapshot:
+    """``snapshot`` with ``extra`` added to its stored settings, if it has them."""
+    if SETTINGS_PATH not in snapshot.parts:
+        return snapshot
+    data = _json_bytes({**json.loads(snapshot.parts[SETTINGS_PATH]), **extra})
+    manifest = dict(snapshot.manifest)
+    manifest["parts"][SETTINGS_PATH].update(sha256=digest_of(data), size=len(data))
+    return ExecutionSnapshot(
+        canonical_manifest_bytes(manifest), {**snapshot.parts, SETTINGS_PATH: data}
+    )
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -616,9 +918,13 @@ def build_execution_snapshot(
     agent_id: str | None = None,
     capture_git_metadata: bool = True,
     capture_dirty_diff: bool = False,
+    capture_uncommitted_files: bool = True,
     declared_assets: Mapping[str, Any] | None = None,
     settings: Mapping[str, Any] | None = None,
     trials: Iterable[Any] | None = None,
+    trials_pending: bool = False,
+    selected_trial_id: str | None = None,
+    winner_expected: bool = False,
     clock: Callable[[], datetime] = _now,
 ) -> ExecutionSnapshot:
     """Capture a snapshot of the given inputs, entirely locally.
@@ -630,12 +936,25 @@ def build_execution_snapshot(
 
     Prompts and tool definitions come from ``declared_assets`` or, per category
     not given there, from ``declare_agent_assets`` on ``agent``. ``settings`` is
-    a JSON mapping of run settings and ``trials`` the finished trial results.
+    a JSON mapping of run settings and ``trials`` the finished trial results
+    (``trials_pending``: they do not exist yet), ``selected_trial_id`` the one
+    that won. ``config``, ``config_space``, dataset rows and trial
+    configurations are stored typed and ordered; read them back with
+    ``traigent.snapshot.decode_value``.
+
+    The project files the run loaded are stored as they are, committed or
+    not. With ``capture_uncommitted_files=False`` a file git does not track, or
+    that differs from the commit, is left out and the snapshot is partial.
 
     ``capture_dirty_diff`` is opt in: the diff of uncommitted changes can
-    contain anything in the working tree (untracked files are never included
-    and are only counted).
+    contain anything changed in the working tree. It cannot be combined with
+    ``capture_uncommitted_files=False``.
     """
+    if capture_dirty_diff and not capture_uncommitted_files:
+        raise ValueError(
+            "capture_dirty_diff stores uncommitted changes; it cannot be combined "
+            "with capture_uncommitted_files=False"
+        )
     if declared_assets is not None:
         if not isinstance(declared_assets, Mapping):
             raise TypeError("declared_assets must be a mapping")
@@ -646,20 +965,29 @@ def build_execution_snapshot(
     if agent_id is not None and not isinstance(agent_id, str):
         raise TypeError("agent_id must be a string")
 
-    parts = _Parts()
-    dataset_fp = _capture_dataset(parts, dataset)
+    parts = _Parts(committed_only=not capture_uncommitted_files)
+    dataset_fp, dataset_size = _capture_dataset(parts, dataset)
     _capture_config(parts, config, config_space)
-    coverage, gaps, project_root = _capture_agent(
-        parts,
-        agent,
-        declared_assets,
-        capture_git_metadata=capture_git_metadata,
-        capture_dirty_diff=capture_dirty_diff,
-    )
+    coverage, gaps, survey = _capture_agent(parts, agent, declared_assets)
     evaluator_fp1, code_identity = _capture_evaluator(parts, evaluator)
-    _capture_environment(parts, project_root)
+    _capture_environment(parts, None if survey is None else survey.project_root)
+    # Last: it counts the project files that nothing above stored.
+    if survey is not None:
+        _capture_git(
+            parts,
+            survey,
+            capture_git_metadata=capture_git_metadata,
+            capture_dirty_diff=capture_dirty_diff,
+        )
     _capture_settings(parts, settings)
-    _capture_trials(parts, trials)
+    _capture_trials(
+        parts,
+        trials,
+        pending=trials_pending,
+        selected_trial_id=selected_trial_id,
+        winner_expected=winner_expected,
+        dataset_size=dataset_size,
+    )
 
     fixed = list(MANDATORY_PARTS)
     evaluator_paths = sorted(
@@ -689,11 +1017,13 @@ def build_execution_snapshot(
         ),
         "fingerprints": {
             "dataset_fp1": dataset_fp,
-            "config_space_fp1": compute_config_space_fingerprint(config_space),
+            "config_space_fp1": compute_config_space_fingerprint(
+                config_space if _faithful(config_space) else None
+            ),
             "agent_fp1": compute_agent_fingerprint(agent),
             "evaluator_fp1": evaluator_fp1,
             "evaluator_code_identity": code_identity,
-            **_agent_build(agent, agent_id, config),
+            **_agent_build(agent, agent_id, config if _faithful(config) else None),
         },
         "snapshot_coverage": {"agent": coverage, "agent_gaps": list(gaps)},
     }

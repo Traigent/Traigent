@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from traigent.storage.local_storage import LocalStorageManager
 
 from traigent.config.backend_config import PRICING_URL, get_no_credentials_hint
+from traigent.config.project import read_optional_project_env
 from traigent.core.execution_policy_runtime import (
     RESULT_SOURCES,
     SOURCE_CLOUD_BRAIN,
@@ -155,6 +156,13 @@ def environment_default_store_root() -> Path | None:
         return (Path.home() / ".traigent").expanduser().resolve()
     except Exception:
         return None
+
+
+# The run reference forms the snapshot-link route accepts.
+_SNAPSHOT_LINK_RUN_REF = re.compile(
+    r"experiment_run_[0-9a-f]{32}"
+    r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
 
 
 class _BackendFinalizeNotAcknowledgedError(RuntimeError):
@@ -1132,6 +1140,57 @@ class BackendSessionManager:
         if mapping is None:
             return None
         return getattr(mapping, "experiment_run_id", None)
+
+    def snapshot_links_apply(self, session_id: str | None) -> bool:
+        """True for a connected, tracked run with a server-issued run ID."""
+        if (
+            session_id is None
+            or not self._backend_client
+            or not self._backend_tracking_enabled
+            or not self.finalize_egress_allowed()
+        ):
+            return False
+        run_ref = self.get_recorded_experiment_run_id(session_id)
+        return isinstance(run_ref, str) and bool(run_ref)
+
+    def send_snapshot_link(
+        self, session_id: str | None, body: dict[str, Any]
+    ) -> str | None:
+        """Send one snapshot link of a connected run.
+
+        ``None``: nothing was sent (offline, untracked, no run id). Otherwise
+        ``"recorded"``, ``"conflict"``, ``"unknown"`` or ``"not_recorded"``.
+        Never raises.
+        """
+        client = self._backend_client
+        if (
+            session_id is None
+            or client is None
+            or not self.snapshot_links_apply(session_id)
+        ):
+            return None
+        run_ref = self.get_recorded_experiment_run_id(session_id)
+        try:
+            # Membership tests: the send-point inventory reads ``.get`` here as HTTP.
+            contexts = self._session_owning_context
+            context = contexts[session_id] if session_id in contexts else {}
+            project = (
+                (context["project_id"] if "project_id" in context else None)
+                or getattr(client, "project_id", None)
+                or read_optional_project_env()
+            )
+            if (
+                not isinstance(project, str)
+                or not isinstance(run_ref, str)
+                or not _SNAPSHOT_LINK_RUN_REF.fullmatch(run_ref)
+            ):
+                return "not_recorded"
+            return str(client.record_run_snapshot_link(project.strip(), run_ref, body))
+        except Exception as exc:  # noqa: BLE001 - a link never fails a run
+            logger.debug(  # no-echo-ok: the exception class name only
+                "Snapshot link request failed (%s)", type(exc).__name__
+            )
+            return "not_recorded"
 
     def ensure_run_id_recorded(self, session_id: str | None) -> None:
         """Fail closed if require_run_id is set but no run id was recorded.

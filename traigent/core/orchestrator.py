@@ -125,6 +125,7 @@ from traigent.core.result_selection import (
     resolve_weighted_selection_schema,
     select_best_configuration,
 )
+from traigent.core.run_snapshot_links import link_run_end, link_run_start
 from traigent.core.sample_budget import SampleBudgetManager
 from traigent.core.selection_receipt import build_selection_receipt
 from traigent.core.sigterm_cancellation import sigterm_as_cancellation
@@ -5993,6 +5994,22 @@ class OptimizationOrchestrator:
                     self._optimization_id,
                 )
 
+    #: This run's snapshot capture (``ExecutionOptions.snapshot_store``), if any.
+    snapshot_run: Any = None
+
+    async def _link_snapshot_start(self, session_id: str | None) -> None:
+        if self.snapshot_run is None:
+            return
+        began = time.time()
+        try:
+            self.snapshot_run.index_start(self._optimization_id)
+            await link_run_start(
+                self.snapshot_run, self.backend_session_manager, session_id
+            )
+        finally:
+            if self._start_time:  # the link does not use up the run's timeout
+                self._start_time += time.time() - began
+
     async def _finalize_optimization(
         self,
         result: OptimizationResult,
@@ -6050,6 +6067,12 @@ class OptimizationOrchestrator:
         if syncable_id is not None:
             result.sync_session_id = syncable_id
             result.metadata["local_session_id"] = syncable_id
+
+        # The end snapshot and its link must precede the backend finalize.
+        if self.snapshot_run is not None:
+            await link_run_end(
+                self.snapshot_run, self.backend_session_manager, session_id, result
+            )
 
         persistence_status = "skipped"
         if (
@@ -6492,6 +6515,8 @@ class OptimizationOrchestrator:
         self._apply_resume(dataset)
 
         try:
+            await self._link_snapshot_start(session_id)
+
             # Check for immediate timeout
             if self.timeout is not None and self.timeout == 0:
                 zero_timeout_result = self._cancel_for_zero_timeout()

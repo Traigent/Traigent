@@ -175,6 +175,7 @@ ROUTE_WORDS: frozenset[str] = frozenset(
         "search",
         "session",
         "sessions",
+        "snapshot-links",
         "sso",
         "stage",
         "start",

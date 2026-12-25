@@ -354,6 +354,21 @@ def _coerce_callbacks(value: Any, name: str = "callbacks") -> list[Any] | None:
     return items
 
 
+def _has_user_callbacks(callbacks: list[Any] | None) -> bool:
+    """True when a callback other than the SDK's own progress display is in use."""
+    from traigent.utils import callbacks as sdk
+
+    display = (
+        sdk.DetailedProgressCallback,
+        sdk.ManagedProgressCallback,
+        sdk.ProgressBarCallback,
+        sdk.ResultsTableCallback,
+        sdk.SimpleProgressCallback,
+    )
+    # Exact types: a subclass can do anything.
+    return any(type(callback) not in display for callback in callbacks or ())
+
+
 def _resolve_callbacks(
     explicit_callbacks: list[Any] | None,
     decorator_callbacks: list[Any] | None,
@@ -1637,6 +1652,7 @@ class OptimizedFunction[**P, R]:
         # evidence. Not runtime overrides of the wrapped call.
         self.snapshot_store = kwargs.pop("snapshot_store", None)
         self.snapshot_certificate = kwargs.pop("snapshot_certificate", False)
+        self.snapshot_uncommitted_files = kwargs.pop("snapshot_uncommitted_files", True)
         self.snapshot_g1_deadline_days = kwargs.pop("snapshot_g1_deadline_days", None)
         self.optimization_history_limit = kwargs.pop("optimization_history_limit", 100)
         if (
@@ -1690,6 +1706,7 @@ class OptimizedFunction[**P, R]:
             "require_run_id",
             "snapshot_store",
             "snapshot_certificate",
+            "snapshot_uncommitted_files",
             "snapshot_g1_deadline_days",
             # Multi-agent configuration
             "agents",
@@ -2683,6 +2700,7 @@ class OptimizedFunction[**P, R]:
             options[name] = getattr(self, name, None)
         options["injection_mode"] = None if mode == "context" else mode
         options.update(resolved)
+        options["callbacks"] = _has_user_callbacks(options.get("callbacks")) or None
         return options
 
     def _new_snapshot_run(self) -> Any:
@@ -2691,10 +2709,10 @@ class OptimizedFunction[**P, R]:
         if getattr(self, "snapshot_certificate", False):
             from traigent.certification.snapshot_binding import SnapshotRun
 
-            return SnapshotRun(self.snapshot_store)
+            return SnapshotRun(self.snapshot_store, self.snapshot_uncommitted_files)
         from traigent.snapshot.run_capture import PlainSnapshotRun
 
-        return PlainSnapshotRun(self.snapshot_store)
+        return PlainSnapshotRun(self.snapshot_store, self.snapshot_uncommitted_files)
 
     async def _optimize_run(
         self,
@@ -2844,7 +2862,8 @@ class OptimizedFunction[**P, R]:
             )
             if snapshot_run is not None:
                 # S1 from the terminal result on every completion path (local,
-                # cloud, offline). Only certificate mode raises here: its
+                # cloud, offline); a plain snapshot captured it before finalize
+                # and only attaches it here. Only certificate mode raises here: its
                 # SnapshotBindingError carries the finished result and is an
                 # OptimizationError, so it is never re-wrapped.
                 snapshot_run.capture_s1(result)
@@ -3831,6 +3850,7 @@ class OptimizedFunction[**P, R]:
         execution_budget: ExecutionBudget | None = None,
         snapshot_g1_required: bool = False,
         snapshot_g1_pending: bool = False,
+        snapshot_run: Any = None,
     ) -> OptimizationOrchestrator:
         """Build the optimization orchestrator with all configuration."""
         orchestrator_kwargs = collect_orchestrator_kwargs(
@@ -3887,6 +3907,8 @@ class OptimizedFunction[**P, R]:
             **orchestrator_kwargs,
         )
 
+        if snapshot_run is not None:
+            orchestrator.snapshot_run = snapshot_run
         deadline_days = getattr(self, "snapshot_g1_deadline_days", None)
         if snapshot_g1_required:
             orchestrator.set_snapshot_g1_required(deadline_days)
@@ -4329,6 +4351,7 @@ class OptimizedFunction[**P, R]:
         custom_evaluator: Callable[..., Any] | None = None,
         snapshot_g1_required: bool = False,
         seed_configs: list[dict[str, Any]] | None = None,
+        snapshot_run: Any = None,
     ) -> OptimizationResult | None:
         """Try cloud-brain execution, returning None for allowed local fallback."""
 
@@ -4420,6 +4443,7 @@ class OptimizedFunction[**P, R]:
                 requested_algorithm=requested_algorithm,
                 execution_budget=execution_budget,
                 snapshot_g1_required=snapshot_g1_required,
+                **({} if snapshot_run is None else {"snapshot_run": snapshot_run}),
             )
             orchestrator._cloud_guidance_client = cloud_client
             if seed_configs:
@@ -4979,6 +5003,7 @@ Remediation:
                     "algorithm_kwargs": algorithm_kwargs,
                     "options": self._snapshot_run_options(
                         budget=execution_budget,
+                        callbacks=callbacks,
                         execution_mode=self.execution_mode,
                         external_evaluator=external_evaluator or None,
                         max_total_examples=max_total_examples_value,
@@ -5022,6 +5047,7 @@ Remediation:
             custom_evaluator=custom_evaluator,
             snapshot_g1_required=g1_required,
             seed_configs=validated_seed_configs,
+            **({} if snapshot_run is None else {"snapshot_run": snapshot_run}),
         )
         if cloud_result is not None:
             return cloud_result
@@ -5082,6 +5108,7 @@ Remediation:
             execution_budget=execution_budget,
             snapshot_g1_required=g1_required,
             snapshot_g1_pending=g1_pending,
+            **({} if snapshot_run is None else {"snapshot_run": snapshot_run}),
         )
 
         if validated_seed_configs:

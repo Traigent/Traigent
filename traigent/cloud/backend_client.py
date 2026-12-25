@@ -124,6 +124,7 @@ from traigent.utils.send_policy import (
     _telemetry_key_validation_context,
     _TelemetryAuthSuppressed,
 )
+from traigent.utils.snapshot_link_limits import SNAPSHOT_LINK_TOTAL_SECONDS
 from traigent.utils.thread_timeout import run_in_thread_with_timeout
 
 BACKEND_CLIENT = "backend client"
@@ -179,6 +180,10 @@ _OP_FETCH_AGENT_HEAD = "fetch agent head"
 _OP_PUBLISH_BEST_CONFIG = "publish best config"
 _OP_FETCH_CONTENT_IDENTITY_KEYS = "fetch content-identity keys"
 _OP_CALL_PROCESS_RECORD_SERVICE = "call the process-record service"
+_OP_RECORD_SNAPSHOT_LINK = "record a run snapshot link"
+# One run waits for at most two of these per link: a link never holds up a run for long.
+_SNAPSHOT_LINK_TIMEOUT_SECONDS = 5.0
+_SNAPSHOT_LINK_MAX_RETRIES = 1
 _ALLOWED_EXAMPLE_FEATURE_KINDS = frozenset({"simhash_v1"})
 # Service-side per-request cap on example features (HTTP 400 above it).
 _MAX_EXAMPLE_FEATURES_PER_REQUEST = 1000
@@ -532,6 +537,19 @@ def _refuse_redirect_response(response: Any, operation: str) -> None:
     status = int(getattr(response, "status_code", 0))
     if 300 <= status < 400:
         raise CloudServiceError(f"{operation} refused HTTP redirect (status {status})")
+
+
+def _confirms_snapshot_link(response: Any, link: Mapping[str, Any]) -> bool:
+    """True when a 200 carries the success envelope naming the link just sent."""
+    try:
+        payload = response.json()
+        return bool(
+            payload["success"] is True
+            and payload["message"] == "Run snapshot links"
+            and payload["data"][link["phase"]]["snapshot_id"] == link["snapshot_id"]
+        )
+    except (ValueError, KeyError, TypeError, RecursionError):  # silent-ok: unconfirmed
+        return False
 
 
 def _session_is_closed(session: Any) -> bool:
@@ -3488,6 +3506,99 @@ class BackendIntegratedClient:
         return self._process_records_request_sync(
             "GET", f"/{quote(str(build_session_row_id), safe='')}", None
         )
+
+    def record_run_snapshot_link(
+        self, project_id: str, experiment_run_ref: str, body: dict[str, Any]
+    ) -> str:
+        """``POST .../experiment-runs/{ref}/snapshot-links``.
+
+        ``body`` is reduced to the contract's closed fields in every egress mode;
+        an invalid value refuses the send. One retry with the same body, no
+        redirects, and no new attempt after ``SNAPSHOT_LINK_TOTAL_SECONDS``.
+        Returns ``"recorded"`` (200 confirming this link), ``"conflict"`` (409),
+        ``"unknown"`` (no readable answer, so the link may have been stored) or
+        ``"not_recorded"``. Raises only when nothing can have been stored.
+        """
+        import requests
+
+        deadline = time.monotonic() + SNAPSHOT_LINK_TOTAL_SECONDS
+        self._raise_if_backend_egress_disabled(_OP_RECORD_SNAPSHOT_LINK)
+        link = oo_egress.project_run_snapshot_link(body)
+        parsed = urlparse(self.api_base_url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+            or project_id in {"", ".", ".."}
+        ):
+            return "not_recorded"
+        path = (
+            f"{parsed.path.rstrip('/')}/projects/{quote(project_id, safe='')}"
+            f"/experiment-runs/{quote(experiment_run_ref, safe='')}/snapshot-links"
+        )
+        url = urlunparse(parsed._replace(path=path))
+        headers = self._get_sync_auth_headers(target="backend")
+        maybe_stored = False
+
+        def _post_link() -> Any:
+            nonlocal maybe_stored
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise CloudServiceError("link time limit reached")
+            body_json = freeze_json_body(link)
+            try:
+                preflight_requests("POST", url, json=body_json)
+                response = requests.post(  # nosec B113 - timeout is provided
+                    # Egress is checked again for every attempt, after preflight.
+                    self._backend_url_for_send(url, _OP_RECORD_SNAPSHOT_LINK),
+                    json=body_json,
+                    headers=headers,
+                    timeout=min(_SNAPSHOT_LINK_TIMEOUT_SECONDS, remaining),
+                    allow_redirects=False,
+                )
+            except (CloudEgressBlockedError, TransportGateRefusal):
+                raise  # refused before anything left
+            except (
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+                requests.exceptions.ChunkedEncodingError,
+                ConnectionError,
+                TimeoutError,
+            ) as exc:
+                maybe_stored = True
+                raise _SyncBackendTransientError(  # no-echo-ok: fixed, sanitized text
+                    transport_failed_message(_OP_RECORD_SNAPSHOT_LINK, exc)
+                ) from None
+            except Exception:
+                maybe_stored = True  # the request may have left
+                raise
+            status = response.status_code
+            # A gateway answering for the service may follow a stored write.
+            maybe_stored = maybe_stored or status in {200, 502, 504}
+            observe_requests_response(response)
+            _raise_for_transient_backend_response(response, _OP_RECORD_SNAPSHOT_LINK)
+            if status == 200 and not _confirms_snapshot_link(response, link):
+                raise _SyncBackendTransientError("unreadable link answer")
+            return response
+
+        try:
+            response = _run_sync_backend_request_with_retry(
+                _OP_RECORD_SNAPSHOT_LINK, _post_link, _SNAPSHOT_LINK_MAX_RETRIES
+            )
+        except Exception:
+            if maybe_stored:  # whatever stopped the retry, it may be stored
+                return "unknown"
+            raise
+        status = int(response.status_code)
+        if status == 409:
+            return "conflict"
+        if status == 200:
+            return "recorded"
+        return "unknown" if maybe_stored else "not_recorded"
 
     def upload_example_features(
         self,

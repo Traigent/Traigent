@@ -411,6 +411,8 @@ def test_save_load_resets_every_field_in_the_reset_manifest(tmp_path) -> None:
     result.snapshot_status = "partial"
     result.snapshot_reasons = ("NO_SEED",)
     result.client_evidence_path = "/local/only/evidence.json"
+    result.snapshot_start_link_status = "recorded"
+    result.snapshot_end_link_status = "unknown"
     assert result.experiment_stats is not None  # populate the memo cache
 
     persistence.save_result(result, "reset-fields")
@@ -428,6 +430,8 @@ def test_save_load_resets_every_field_in_the_reset_manifest(tmp_path) -> None:
             "snapshot_status",
             "snapshot_reasons",
             "client_evidence_path",
+            "snapshot_start_link_status",
+            "snapshot_end_link_status",
         }
     )
     assert loaded.sync_session_id is None
@@ -438,6 +442,8 @@ def test_save_load_resets_every_field_in_the_reset_manifest(tmp_path) -> None:
     assert loaded.snapshot_status is None
     assert loaded.snapshot_reasons == ()
     assert loaded.client_evidence_path is None
+    assert loaded.snapshot_start_link_status is None
+    assert loaded.snapshot_end_link_status is None
     assert loaded.promotion_decisions == {}
     assert loaded._experiment_stats is None
     # … and the cache recomputes to the same value from the restored trials.

@@ -284,51 +284,19 @@ def test_bound_state_shapes() -> None:
     assert list(state) == ["partial_args", "partial_kwargs", "instance"]
 
 
-class _FalsyMapping(dict):  # type: ignore[type-arg]
-    def __bool__(self) -> bool:
-        return False
-
-
-class _FalsyState:
-    """Instance whose ``__dict__`` is a non-empty mapping that is falsy.
-
-    A property named ``__dict__`` supplies the mapping (plain classes cannot be
-    assigned a dict subclass as ``__dict__``).
-    """
+class _PropertyState:
+    """``__dict__`` written in Python: reading it would run user code."""
 
     @property
     def __dict__(self) -> Any:  # type: ignore[override]
-        return _FalsyMapping(secret=1)
+        raise AssertionError("the property was run")
 
     def m(self) -> None:
         return None
 
 
-class _TruthyEmptyCopy(dict):  # type: ignore[type-arg]
-    def __bool__(self) -> bool:
-        return True
-
-    def keys(self) -> Any:
-        return []
-
-    def __iter__(self) -> Any:
-        return iter(())
-
-
-class _TruthyState:
-    @property
-    def __dict__(self) -> Any:  # type: ignore[override]
-        return _TruthyEmptyCopy(secret=1)
-
-    def m(self) -> None:
-        return None
-
-
-def test_bound_state_truth_tests_the_raw_instance_dict() -> None:
-    # raw __dict__ is falsy -> no "instance" key, even though a copy is non-empty
-    assert _bound_state(None, _FalsyState().m) == {}
-    # raw __dict__ is truthy -> "instance" holds dict(raw), here an empty copy
-    assert _bound_state(None, _TruthyState().m) == {"instance": {}}
+def test_bound_state_does_not_run_a_dict_property() -> None:
+    assert _bound_state(None, _PropertyState().m) is None
 
 
 def test_afp2_digest_exact() -> None:

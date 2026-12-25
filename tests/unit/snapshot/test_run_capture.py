@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import functools
-import importlib.util
 import json
 import logging
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -15,6 +15,9 @@ import pytest
 
 import traigent
 from tests.unit.snapshot import helpers
+from tests.unit.snapshot.helpers import AGENT as _AGENT
+from tests.unit.snapshot.helpers import SCORER as _SCORER
+from tests.unit.snapshot.helpers import load_module as _load
 from traigent.api.types import TrialResult
 from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.identity.agent_build import declare_agent_assets
@@ -31,80 +34,18 @@ from traigent.snapshot.run_capture import (
 )
 from traigent.utils.api_key_formats import API_KEY_LENGTHS
 
-_AGENT = """\
-from traigent.api.functions import with_usage
-
-HOOK = None
-
-
-def run(text):
-    if HOOK is not None:
-        HOOK()
-    return with_usage("YES", total_cost=0.0)
-"""
-_SCORER = """\
-def scorer(output, expected):
-    return 1.0
-"""
 # Built by concatenation so that secret scanners do not flag this repository.
 _FAKE_KEY = "AK" + "IA" + "Q7" * 8
 
 
-@pytest.fixture(autouse=True)
-def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("TRAIGENT_RESULTS_FOLDER", str(tmp_path / "results"))
-    monkeypatch.setenv("TRAIGENT_COST_APPROVED", "true")
-    monkeypatch.setenv("TRAIGENT_RUN_COST_LIMIT", "100.0")
-    for name in ("TRAIGENT_REQUIRE_CLOUD", "TRAIGENT_OFFLINE", "TRAIGENT_OFFLINE_MODE"):
-        monkeypatch.delenv(name, raising=False)
-
-
-def _load(repo: Path, name: str) -> Any:
-    spec = importlib.util.spec_from_file_location(name, repo / f"{name}.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture
-def project(tmp_path: Path, request: pytest.FixtureRequest) -> Any:
-    """A clean, committed agent project with a lockfile and declared assets."""
-    repo = tmp_path / "project"
-    repo.mkdir()
-    suffix = str(abs(hash(request.node.nodeid)))
-    names = (f"run_agent_{suffix}", f"run_scorer_{suffix}")
-    (repo / f"{names[0]}.py").write_text(_AGENT, encoding="utf-8")
-    (repo / f"{names[1]}.py").write_text(_SCORER, encoding="utf-8")
-    (repo / "uv.lock").write_text("version = 1\n", encoding="utf-8")
-    helpers.git(repo, "init", "-q")
-    helpers.git(repo, "config", "user.email", "t@example.invalid")
-    helpers.git(repo, "config", "user.name", "t")
-    helpers.git(repo, "add", ".")
-    helpers.git(repo, "commit", "-q", "-m", "init")
-    agent_module, scorer_module = _load(repo, names[0]), _load(repo, names[1])
-    declare_agent_assets(
-        agent_module.run, prompts={"system": "be brief"}, tool_definitions={}
-    )
-    yield Mock(
-        repo=repo,
-        module=agent_module,
-        agent=agent_module.run,
-        scorer=scorer_module.scorer,
-        agent_file=repo / f"{names[0]}.py",
-        scorer_file=repo / f"{names[1]}.py",
-    )
-    for name in names:
-        sys.modules.pop(name, None)
+pytestmark = pytest.mark.usefixtures("run_env")
 
 
 def _trial(config: Any = None) -> TrialResult:
     return TrialResult(
         trial_id="t1",
         config={"temperature": 0.1} if config is None else config,
-        metrics={},
+        metrics={"examples_attempted": 1},
         status="completed",
         duration=0.0,
         timestamp=__import__("datetime").datetime.now(),
@@ -129,10 +70,14 @@ def _inputs(project: Any, **changes: Any) -> RunInputs:
 
 
 def _build(project: Any, *, trials: Any = None, **changes: Any) -> Any:
-    return _inputs(project, **changes).build(
-        config={"temperature": 0.1},
+    """The end capture of a run whose one trial won."""
+    result = SimpleNamespace(
+        best_config={"temperature": 0.1},
         trials=[_trial()] if trials is None else trials,
+        algorithm="RandomSearchOptimizer",
+        metadata={"best_trial_id": "t1"},
     )
+    return _inputs(project, **changes).build(result=result)
 
 
 def test_fully_captured_inputs_are_complete(project: Any) -> None:
@@ -154,6 +99,9 @@ def test_fully_captured_inputs_are_complete(project: Any) -> None:
         "trial_id": "t1",
         "configuration": {"temperature": 0.1},
         "status": "completed",
+        "metrics": {"examples_attempted": 1},
+        "examples": [0],
+        "selected": True,
     }
     assert f"evaluator/source/{project.scorer_file.name}" in parts
     assert snapshot.manifest["fingerprints"]["agent_build_digest"] is not None
@@ -213,7 +161,12 @@ def test_reason_codes_from_the_project(project: Any, code: str, change: str) -> 
     elif change == "no_git":
         (project.repo / ".git").rename(project.repo / "not-git")
     elif change == "edit":
-        (project.repo / "uv.lock").write_text("version = 2\n", encoding="utf-8")
+        # A committed file that is not stored; a changed stored one is captured.
+        notes = project.repo / "notes.txt"
+        notes.write_text("1", encoding="utf-8")
+        helpers.git(project.repo, "add", notes.name)
+        helpers.git(project.repo, "commit", "-q", "-m", "notes")
+        notes.write_text("2", encoding="utf-8")
     else:
         (project.repo / "new.txt").write_text("x", encoding="utf-8")
     status, reasons = snapshot_status(_build(project))
@@ -263,11 +216,6 @@ def _run(optimized: Any, **kwargs: Any) -> Any:
     return optimized.optimize_sync(**kwargs)
 
 
-@pytest.fixture
-def store(tmp_path: Path) -> LocalDirStore:
-    return LocalDirStore(tmp_path / "store")
-
-
 def test_plain_run_is_complete_and_has_both_refs(
     project: Any, store: LocalDirStore, tmp_path: Path
 ) -> None:
@@ -275,7 +223,7 @@ def test_plain_run_is_complete_and_has_both_refs(
     assert (result.snapshot_status, result.snapshot_reasons) == ("complete", ())
     start = load_snapshot(store, result.snapshot_start_ref.manifest_digest)
     end = load_snapshot(store, result.snapshot_ref.manifest_digest)
-    assert dict(start.unavailable())["trials/trials.jsonl"] == "NOT_PROVIDED"
+    assert dict(start.unavailable())["trials/trials.jsonl"] == "NOT_REQUESTED"
     rows = end.parts["trials/trials.jsonl"].decode().splitlines()
     assert len(rows) == len(result.trials) == 2
     settings = json.loads(end.parts["run/settings.json"])
@@ -285,6 +233,7 @@ def test_plain_run_is_complete_and_has_both_refs(
     assert not (tmp_path / "home" / ".traigent" / "certification").exists()
 
 
+@pytest.mark.backend_online
 def test_plain_online_run_never_touches_the_certificate_service(
     project: Any, store: LocalDirStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

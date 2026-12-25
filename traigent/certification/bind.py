@@ -8,7 +8,9 @@ Only closed catalog fields cross to the Backend: the nonce, the run id, the
 manifest root, the commitment scheme and attestor version, the derived client
 key reference, the signature algorithm, the declared mode, the SDK identity and
 the final co-attestation. Slot documents, blinds, snapshot digests and locators
-never leave :class:`~traigent.certification.client_evidence.ClientEvidence`.
+never leave :class:`~traigent.certification.client_evidence.ClientEvidence`
+through these calls. (A connected run separately sends its snapshot ID; see
+:mod:`traigent.core.run_snapshot_links`.)
 """
 
 from __future__ import annotations

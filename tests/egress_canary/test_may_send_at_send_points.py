@@ -2616,8 +2616,76 @@ def test_new_http_handoffs_require_a_canary():
     assert not unexpected, f"Add a capture test and a canary entry for: {unexpected}"
 
 
+@pytest.mark.parametrize("flag", (None, OFFLINE))
+@pytest.mark.parametrize("point", ("auth", "preflight", "retry"))
+def test_snapshot_link_rechecks_before_each_post(monkeypatch, flag, point):
+    from traigent.cloud.client import CloudEgressBlockedError
+
+    client = backend_client.BackendIntegratedClient.__new__(
+        backend_client.BackendIntegratedClient
+    )
+    client.no_egress = False
+    client.api_base_url = ORIGIN
+    client.max_retries = 1
+
+    def headers(**kwargs):
+        if point == "auth":
+            _flip(monkeypatch, flag)
+        return dict(HEADERS)
+
+    client._get_sync_auth_headers = Mock(side_effect=headers)
+    preflight = backend_client.preflight_requests
+
+    def before_send(*args, **kwargs):
+        preflight(*args, **kwargs)
+        if point == "preflight":
+            _flip(monkeypatch, flag)
+
+    def post_response(*args, **kwargs):
+        if post.call_count == 1 and point == "retry":
+            _flip(monkeypatch, flag)
+            response = _Response(503)
+            response.text = ""
+            return response
+        link = kwargs["json"]
+        data = {link["phase"]: {"snapshot_id": link["snapshot_id"]}}
+        envelope = {"success": True, "message": "Run snapshot links", "data": data}
+        return SimpleNamespace(status_code=200, json=lambda: envelope)
+
+    post = Mock(side_effect=post_response)
+    monkeypatch.setattr(backend_client, "preflight_requests", before_send)
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    body = {
+        "phase": "end",
+        "snapshot_id": "sha256:" + "a" * 64,
+        "status": "complete",
+        "reasons": [],
+    }
+
+    def send():
+        return client.record_run_snapshot_link("project", "run", body)
+
+    if flag is None:
+        assert send() == "recorded"
+        assert post.call_count == (2 if point == "retry" else 1)
+        assert post.call_args.kwargs["json"] == body
+        assert post.call_args.args[0].endswith(
+            "/projects/project/experiment-runs/run/snapshot-links"
+        )
+    else:
+        with pytest.raises(CloudEgressBlockedError):
+            send()
+        assert post.call_count == int(point == "retry")
+
+
 # New HTTP sites go here with the name of the test that captures their handoff.
-_NEW_HANDOFF_CANARIES = {}
+_NEW_HANDOFF_CANARIES = {
+    (
+        "cloud/backend_client.py",
+        "_post_link/post",
+    ): "test_snapshot_link_rechecks_before_each_post",
+}
 
 # Baseline by module, enclosing function and method. Repeat entries for multiple
 # handoffs with the same identifier so another call in the function is detected.

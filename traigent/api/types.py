@@ -1272,7 +1272,10 @@ class OptimizationResult:
     # the run (``snapshot_ref``) and before it (``snapshot_start_ref``), whether
     # each capture is "complete", "partial" or "unavailable", its closed reason
     # codes, and (``snapshot_certificate`` only) the path of the local
-    # client-evidence file. Never sent to Traigent and never restored from
+    # client-evidence file. ``snapshot_*_link_status`` say whether a connected
+    # run's snapshot link was "recorded", "conflict", "unknown" (no readable
+    # answer in time, so it may be stored) or "not_recorded" (``None``: no link
+    # applied, as offline or without a snapshot store). These fields are never sent and never restored from
     # persisted artifacts (see ``RESULT_RESET``).
     snapshot_ref: Any = field(default=None, repr=False)
     snapshot_start_ref: Any = field(default=None, repr=False)
@@ -1281,6 +1284,8 @@ class OptimizationResult:
     snapshot_status: str | None = field(default=None, repr=False)
     snapshot_reasons: tuple[str, ...] = field(default=(), repr=False)
     client_evidence_path: str | None = field(default=None, repr=False)
+    snapshot_start_link_status: str | None = field(default=None, repr=False)
+    snapshot_end_link_status: str | None = field(default=None, repr=False)
 
     # Per-example consistency counts for the winner's reruns (see
     # ``example_consistency()``). A dedicated attribute rather than a
