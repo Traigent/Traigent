@@ -484,7 +484,7 @@ def test_a_credential_in_the_entry_path_or_a_package_name_is_not_stored(
     monkeypatch.setattr(
         capture.metadata,
         "distributions",
-        lambda: [Mock(metadata={"Name": _FAKE_KEY}, version="1")],
+        lambda: [Mock(read_text=lambda _name: f"Name: {_FAKE_KEY}\nVersion: 1\n")],
     )
     try:
         snapshot = _build(project, agent=module.run)

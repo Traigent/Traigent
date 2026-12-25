@@ -486,6 +486,12 @@ or per-logger via `OptimizationLogger(..., log_example_content=False)`. With it
 disabled, trial jsonl retains `example_id`, `accuracy`, `cost_usd`, `latency_ms`
 and `error`, but `query` / `response` / `expected` are `null`.
 
+The environment variable also turns off the default
+[execution snapshots](../user-guide/execution-snapshot.md), which are otherwise
+written under the local storage path with dataset rows, prompts and source in
+clear text; `TRAIGENT_SNAPSHOTS=on` does not override it. A `snapshot_store` you
+pass is still used. The per-logger argument does not affect snapshots.
+
 Traigent writes a `.gitignore` (`*`) into the log root so this content is not
 accidentally committed, but you should still keep `.traigent/` out of version
 control and CI artifact collection in sensitive projects.

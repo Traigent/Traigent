@@ -14,8 +14,10 @@ import json
 import logging
 import math
 import os
+import stat
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass
+from pathlib import Path
 from typing import Any, ClassVar, cast
 
 from traigent.core.cost_enforcement import (
@@ -25,6 +27,7 @@ from traigent.core.cost_enforcement import (
 from traigent.identity.run import _resolve_agent_id
 from traigent.security.redaction import is_credential_key_name
 from traigent.snapshot import capture
+from traigent.snapshot.backends.local import LocalDirStore
 from traigent.snapshot.capture import (
     EvaluatorInputs,
     build_execution_snapshot,
@@ -45,6 +48,7 @@ from traigent.utils.env_config import (
     is_strict_cost_accounting,
     is_truthy,
 )
+from traigent.utils.snapshot_default import SNAPSHOTS_ENV, default_snapshot_folder
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +56,7 @@ __all__ = [
     "REASON_CODES",
     "PlainSnapshotRun",
     "RunInputs",
+    "default_snapshot_run",
     "input_states",
     "inputs_changed",
     "run_settings",
@@ -434,8 +439,11 @@ class PlainSnapshotRun:
     g1_required: ClassVar[bool] = False
     g1_pending: ClassVar[bool] = False
 
+    #: ``None``: the default folder could not be used.
     store: Any
     capture_uncommitted_files: bool = True
+    #: The default folder, to say once where snapshots go.
+    default_folder: str | None = field(default=None, repr=False)
     _inputs: RunInputs | None = field(default=None, repr=False)
     # Only digests and codes of the start capture are kept, never its bytes.
     _start_states: dict[str, tuple[str, str]] | None = field(default=None, repr=False)
@@ -503,6 +511,9 @@ class PlainSnapshotRun:
         settings: dict[str, Any] | None = None,
     ) -> None:
         """Capture before the first trial (``offline`` changes nothing here)."""
+        if self.store is None:
+            self._fail()
+            return
         self._inputs = RunInputs(
             dataset,
             configuration_space,
@@ -519,6 +530,8 @@ class PlainSnapshotRun:
             self._start_status = snapshot_status(start)
         except Exception:
             self._fail()
+        else:
+            _announce(self.default_folder)
 
     def capture_end(self, result: Any) -> None:
         """Capture and publish the end snapshot of ``result``. Never raises.
@@ -581,3 +594,52 @@ class PlainSnapshotRun:
         result.snapshot_ref = end_ref
         result.snapshot_status = status
         result.snapshot_reasons = reasons
+
+
+_announced = False
+
+
+def _announce(folder: str | None) -> None:
+    """Once per process: where default snapshots go and how to turn them off."""
+    global _announced
+    if folder is None or _announced:
+        return
+    _announced = True
+    logger.info(  # no-echo-ok: the user's own snapshot folder and a constant name
+        "Execution snapshots are stored in %s. To turn this off set %s=off or "
+        "ExecutionOptions(snapshot_store=False).",
+        folder,
+        SNAPSHOTS_ENV,
+    )
+
+
+def _make_private(folder: Path) -> None:
+    """Narrow an existing default folder of this user to 0700 (POSIX only)."""
+    if os.name == "nt":
+        return
+    info = folder.stat()
+    if info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) & 0o077:
+        folder.chmod(0o700)
+
+
+def default_snapshot_run(
+    local_storage_path: str | None, capture_uncommitted_files: bool
+) -> PlainSnapshotRun:
+    """The snapshot run of a run given no store. Never raises.
+
+    The folder ignores itself in git, so a store inside the project is neither
+    untracked content nor a change of it. A folder that is itself a symbolic
+    link is refused: content must not follow it elsewhere.
+    """
+    try:
+        folder = default_snapshot_folder(local_storage_path)
+        if folder.is_symlink():
+            raise OSError("the default snapshot folder is a symbolic link")
+        store = LocalDirStore(folder)
+        _make_private(folder)
+        # Not read first: a special file at that name must not block the run.
+        if not os.path.lexists(folder / ".gitignore"):
+            store.create_if_absent(".gitignore", b"*\n")
+    except Exception:  # silent-ok: the run says "unavailable" and warns once
+        return PlainSnapshotRun(None, capture_uncommitted_files)
+    return PlainSnapshotRun(store, capture_uncommitted_files, str(folder))

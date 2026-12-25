@@ -43,6 +43,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import inspect
+import os
 import platform
 import re
 import subprocess  # nosec B404 - fixed argv, no shell, see _git
@@ -71,6 +72,7 @@ __all__ = [
     "AgentBuildBase",
     "AgentSourceSurvey",
     "GitOutputTooLarge",
+    "ProjectScans",
     "agent_bound_state",
     "git_output",
     "git_output_bounded",
@@ -543,39 +545,87 @@ def is_bytecode_cache(relative_path: str) -> bool:
     return "__pycache__" in path.split("/") or path.endswith((".pyc", ".pyo"))
 
 
+def _relative_text(path: str, root: str) -> str | None:
+    """``path`` below ``root`` (both resolved), else ``None``; raises nothing."""
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    # normcase: Windows compares paths without regard to case, as pathlib does.
+    if not os.path.normcase(path).startswith(os.path.normcase(prefix)):
+        return None
+    return path[len(prefix) :]
+
+
+def _is_excluded_text(path: str) -> bool:
+    """:func:`_is_excluded` of a resolved path's text."""
+    if not _EXCLUDED_PATH_PARTS.isdisjoint(path.split(os.sep)):
+        return True
+    sdk = str(_SDK_ROOT)
+    return path == sdk or _relative_text(path, sdk) is not None
+
+
 def _is_excluded(path: Path) -> bool:
-    if any(part in _EXCLUDED_PATH_PARTS for part in path.parts):
-        return True
-    try:
-        path.relative_to(_SDK_ROOT)
-        return True
-    except ValueError:
-        return False
+    return _is_excluded_text(str(path))
+
+
+def _resolved_file(filename: str, directories: dict[str, str]) -> str:
+    """``str(Path(filename).resolve())``, resolving each directory only once.
+
+    ``directories`` lives for one scan: files and links change during a run.
+    """
+    directory, name = os.path.split(filename)
+    # Windows also corrects the case of the file name, so resolve all of it; and a
+    # name with a NUL byte must be refused, as ``resolve`` does.
+    if os.name != "nt" and "\0" not in name:
+        resolved = directories.get(directory)
+        if resolved is None:
+            resolved = directories[directory] = os.path.realpath(directory)
+        path = os.path.join(resolved, name)
+        if not os.path.islink(path):
+            return path
+    return str(Path(filename).resolve())
 
 
 def _loaded_project_files(project_root: Path) -> dict[str, Path]:
     """``project-relative name -> path`` of every loaded project ``.py`` module."""
     files: dict[str, Path] = {}
+    directories: dict[str, str] = {}
+    root = str(project_root)
     for module in list(sys.modules.values()):
         filename = getattr(module, "__file__", None)
         if not isinstance(filename, str) or not filename.endswith(".py"):
             continue
         try:
-            path = Path(filename).resolve()
-            relative = path.relative_to(project_root)
+            resolved = _resolved_file(filename, directories)
         except (OSError, ValueError):
             continue
-        if _is_excluded(path):
+        relative = _relative_text(resolved, root)
+        if relative is None or _is_excluded_text(resolved):
             continue
-        files[relative.as_posix()] = path
+        files[relative.replace(os.sep, "/")] = Path(resolved)
+    return files
+
+
+#: The scans of one capture, by project root, so that it scans each root once.
+#: Never kept beyond that capture: modules, files and links change during a run.
+ProjectScans = dict[Path, dict[str, Path]]
+
+
+def _scanned_project_files(
+    project_root: Path, scans: ProjectScans | None
+) -> dict[str, Path]:
+    if scans is None:
+        return _loaded_project_files(project_root)
+    files = scans.get(project_root)
+    if files is None:
+        files = scans[project_root] = _loaded_project_files(project_root)
     return files
 
 
 def _enumerate_helper_modules(
     project_root: Path,
+    scans: ProjectScans | None = None,
 ) -> tuple[dict[str, str], set[str], list[str]]:
     """``(name -> digest, enumerated relative paths, gaps)`` for project modules."""
-    files = _loaded_project_files(project_root)
+    files = _scanned_project_files(project_root, scans)
     gaps: list[str] = []
     digests: dict[str, str] = {}
     for name in sorted(files):
@@ -700,7 +750,10 @@ def _code_revision_of(
 
 
 def _helper_modules_of(
-    declared: Mapping[str, Any], project_root: Path | None, gaps: list[str]
+    declared: Mapping[str, Any],
+    project_root: Path | None,
+    gaps: list[str],
+    scans: ProjectScans | None,
 ) -> tuple[dict[str, str], set[str]]:
     """``(helper modules, names they cover)``, declared or SDK-enumerated."""
     if "helper_modules" in declared:
@@ -712,14 +765,19 @@ def _helper_modules_of(
     # The SDK's own enumeration sees only modules already loaded from
     # inside the project, as .py files; it cannot prove it saw every
     # helper, so it never supports a complete claim (M2 review).
-    helper_modules, covered, helper_gaps = _enumerate_helper_modules(project_root)
+    helper_modules, covered, helper_gaps = _enumerate_helper_modules(
+        project_root, scans
+    )
     gaps.extend(helper_gaps)
     gaps.append("helper_modules_not_declared")
     return helper_modules, covered
 
 
 def collect_agent_build_base(
-    func: Callable[..., Any], *, agent_id: str | None
+    func: Callable[..., Any],
+    *,
+    agent_id: str | None,
+    scans: ProjectScans | None = None,
 ) -> AgentBuildBase | None:
     """Collect the run-constant part of ``func``'s build manifest.
 
@@ -760,7 +818,7 @@ def collect_agent_build_base(
         return None
 
     declared = _declared_assets_of(func)
-    helper_modules, covered = _helper_modules_of(declared, project_root, gaps)
+    helper_modules, covered = _helper_modules_of(declared, project_root, gaps, scans)
     if dirty_paths - covered:
         gaps.append("dirty_files_outside_manifest")
 
@@ -821,7 +879,9 @@ def _select_helper_files(loaded: dict[str, Path], gaps: list[str]) -> dict[str, 
     return helper_files
 
 
-def survey_agent_sources(func: Callable[..., Any]) -> AgentSourceSurvey:
+def survey_agent_sources(
+    func: Callable[..., Any], *, scans: ProjectScans | None = None
+) -> AgentSourceSurvey:
     """Enumerate the agent's project files the way the build manifest does."""
     gaps: list[str] = []
     partial = issubclass(type(func), functools.partial)
@@ -830,7 +890,9 @@ def survey_agent_sources(func: Callable[..., Any]) -> AgentSourceSurvey:
     code_revision, dirty_paths, project_root = _code_revision_of(source_file, gaps)
     helper_files: dict[str, Path] = {}
     if project_root is not None:
-        helper_files = _select_helper_files(_loaded_project_files(project_root), gaps)
+        helper_files = _select_helper_files(
+            _scanned_project_files(project_root, scans), gaps
+        )
         covered = set(helper_files)
         if dirty_paths - covered:
             gaps.append("dirty_files_outside_manifest")

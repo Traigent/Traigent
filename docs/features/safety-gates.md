@@ -137,6 +137,11 @@ content-bearing fields from disk:
 export TRAIGENT_LOG_EXAMPLE_CONTENT=false
 ```
 
+This also turns off the default
+[execution snapshots](../user-guide/execution-snapshot.md), which hold dataset
+rows, prompts and source; `TRAIGENT_SNAPSHOTS=on` does not override it. A
+`snapshot_store` you pass is still used.
+
 ## Copy-Paste Example
 
 ```bash

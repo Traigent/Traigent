@@ -3,24 +3,87 @@
 An execution snapshot is one verifiable bundle of everything an optimization
 used: the evaluation dataset rows, the configuration and configuration space,
 the agent's source, prompts and tool definitions, the evaluator's source, the
-environment, the run settings and trials, and (only if you ask) your
-uncommitted git changes. You write it to storage **you own** (a local
-directory, an S3, Google Cloud Storage or Azure Blob container, or a private GitHub
-repository) and can verify it later.
+environment, the run settings and trials, and your uncommitted git changes
+(unless you turn that off). It is written to storage **you own** (by default a
+folder on your machine; or a local directory, an S3, Google Cloud Storage or
+Azure Blob container, or a private GitHub repository you choose) and can be
+verified later.
+
+**Every run through `optimize()` is snapshotted unless you turn it off.**
+
+## On by default
+
+With nothing configured, a run stores its snapshots in the folder `execution-snapshots`
+under the SDK's local storage path:
+
+1. `local_storage_path` of the function, when you set it;
+2. else `$TRAIGENT_RESULTS_FOLDER`;
+3. else `~/.traigent`, so `~/.traigent/execution-snapshots`.
+
+**The dataset rows, prompts and source of your agent and evaluator are stored
+there in clear text.** Only well-known credential formats are left out. A folder
+the SDK creates is private to your user (`0700`, files `0600`, where the
+platform has these modes), and an existing default folder of yours with wider
+permissions is narrowed to `0700`. The folder gets a `.gitignore` containing `*`, so one
+inside your repository is never untracked content. The first snapshot of a
+process logs one `INFO` line naming the folder.
+
+**A run connected to Traigent therefore sends the snapshot links by default**
+(IDs, status and reason codes, never content): see
+[What a connected run sends](#what-a-connected-run-sends).
+
+A default folder that is itself a symbolic link is not used (a symlinked home
+or results folder is fine). A folder that is refused, or cannot be created or
+written, never changes the run:
+`result.snapshot_status` is `unavailable` and one warning is logged.
+
+### Turn it off
+
+For one function:
+
+```python
+@traigent.optimize(..., execution={"snapshot_store": False})
+def my_agent(question): ...
+```
+
+Everywhere:
+
+```bash
+export TRAIGENT_SNAPSHOTS=off   # also 0, false or no, in any case
+```
+
+A value of `TRAIGENT_SNAPSHOTS` that is not recognised (`on`, `1`, `true` and
+`yes` leave snapshots on) also turns them off, with one warning. A store you
+pass as `snapshot_store` is always used, whatever the variable says.
+
+Turning off `TRAIGENT_LOG_EXAMPLE_CONTENT` (`false`, `0`, `no`, `off` or empty),
+which keeps example content off the disk, turns the default snapshots off too,
+with one `INFO` line. `TRAIGENT_SNAPSHOTS=on` does not override it; a store you
+pass is still used.
+
+When off,
+nothing is captured, written or sent.
+
+### Delete it
+
+**Nothing is cleaned up automatically**, and every run adds to the folder.
+Delete it whenever you like (`rm -rf ~/.traigent/execution-snapshots`); you can then no
+longer restore or compare the runs it held.
 
 ## What is stored by default
 
 A snapshot holds your dataset rows, configuration, prompts, the source of your
 agent and evaluator, your lockfile and install metadata, and the project's
 Python files the run loaded **exactly as they are on disk, committed or not**.
-It goes only to the storage you choose, and
+It goes only to the snapshot store (the default folder, or the one you
+choose), and
 **anyone who can read that storage can read all of it**. A file holding a
 well-known credential format is left out; other private text is not detected.
 
 To leave out uncommitted work, set `snapshot_uncommitted_files` to `False`:
 
 ```python
-execution={"snapshot_store": store, "snapshot_uncommitted_files": False}
+execution={"snapshot_uncommitted_files": False}  # with any snapshot store
 ```
 
 (`build_execution_snapshot` takes `capture_uncommitted_files=False`.) Then every
@@ -35,7 +98,7 @@ Nothing in `traigent.snapshot` contacts Traigent. The snapshot is built and
 stored on your side. A run that is connected to Traigent does send which
 snapshot IDs belong to it: see [What a connected run sends](#what-a-connected-run-sends).
 
-## Snapshot every run
+## Store them somewhere else
 
 ```python
 from traigent.snapshot.backends import LocalDirStore
@@ -125,7 +188,7 @@ version and the objectives, and is not a reason. The codes:
 | `NO_SEED` | No random seed was set. |
 | `GIT_UNAVAILABLE` | The agent is not in a git repository. |
 | `UNCOMMITTED_CODE_NOT_CAPTURED` | A file of the project is changed from the commit and neither it nor the diff is stored. By default the changed Python files the run loaded are stored, so this is about other files. |
-| `UNTRACKED_FILES_NOT_CAPTURED` | The project has untracked files that are not stored (by default, ones the run did not load as source, lockfile or install metadata); a snapshot store inside the project counts. |
+| `UNTRACKED_FILES_NOT_CAPTURED` | The project has untracked files that are not stored (by default, ones the run did not load as source, lockfile or install metadata); a snapshot store of your own inside the project counts, the default folder does not. |
 | `SECRET_DETECTED` | A part, or its file or metric name, holds a well-known credential format and was not stored. |
 | `INPUT_CHANGED_DURING_RUN` | The dataset, configuration space, evaluator, agent, run settings, installed packages, lockfile, install metadata or git commit differed after the run. Files the run writes, and a snapshot store inside the project, do not count. |
 
@@ -150,7 +213,8 @@ input.
 ### Certificate evidence (`snapshot_certificate`)
 
 `execution={"snapshot_store": store, "snapshot_certificate": True}` also writes
-local client evidence for a certificate. In this mode the run is refused with
+local client evidence for a certificate. It needs a store you pass, not the
+default folder. In this mode the run is refused with
 `SnapshotBindingError` before any trial if the dataset, evaluator or
 configuration space cannot be captured or (online) the certificate service is
 not ready, and after the run if an input changed. `snapshot_g1_deadline_days`
@@ -345,7 +409,16 @@ Safety rules:
 folder, so you can repeat a run with the same inputs. **Same inputs, not
 identical outputs**: models and services can answer differently the next time.
 
+Without `--store` it searches the default folder
+(`$TRAIGENT_RESULTS_FOLDER/execution-snapshots`, else
+`~/.traigent/execution-snapshots`). Pass
+`--store` for any other storage, including the folder of a function's own
+`local_storage_path`.
+
 ```bash
+# A run stored in the default folder.
+traigent checkout <run id> --to ./restored
+
 # By snapshot ID: no call to Traigent (your storage may use the network).
 traigent checkout sha256:<64 hex> --store file:///srv/snapshots --to ./restored
 
@@ -516,8 +589,10 @@ as a difference.
 ## What differs: `traigent snapshot-diff`
 
 ```bash
-traigent snapshot-diff <run id or sha256:...> <run id or sha256:...> --store file:///srv/snapshots
+traigent snapshot-diff <run id or sha256:...> <run id or sha256:...>
 ```
+
+`--store` is as for `checkout`.
 
 It compares the inputs of two snapshots (a run means its end snapshot;
 `--phase start` compares the ones taken before the first trial) and reports each
