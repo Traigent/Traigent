@@ -205,13 +205,6 @@ class SDKBackendBridge:
                     if hasattr(trial, "dataset_subset") and trial.dataset_subset
                     else 0.0
                 ),
-                "subset_size": (
-                    len(trial.dataset_subset.indices)
-                    if hasattr(trial, "dataset_subset")
-                    and trial.dataset_subset
-                    and hasattr(trial.dataset_subset, "indices")
-                    else 0
-                ),
             },
             # Trial execution metadata
             "exploration_type": getattr(trial, "exploration_type", "optimization"),

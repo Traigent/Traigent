@@ -268,6 +268,8 @@ class TestSDKBackendBridge:
         assert subset_data["indices"] == [0, 2, 4]
         assert subset_data["selection_strategy"] == "random"
         assert subset_data["confidence_level"] == 0.95
+        # full_dataset comes with an empty list, so its length is no example count
+        assert "subset_size" not in subset_data
 
         # Check that original trial metadata is preserved
         assert "trial_info" in config_run.trial_metadata
