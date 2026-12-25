@@ -35,6 +35,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A suggested list of dataset rows is now applied the same way when trials run one at a time as when they run together: exactly those rows are evaluated, no list or every row means the whole dataset, and a list naming a row the dataset does not have stops the run with an error instead of being dropped or ignored.
 - A numeric range such as `"depth": (1, 8)` was declared to a connected run as two choices, so a sampled value like 3 was refused and the run fell back to local. The declared domain now matches what the SDK samples for every form of a space entry, also after an offline run is synced. The legacy session contract now refuses continuous ranges instead of treating their bounds as two grid points. Random search now draws from categorical and fixed dict entries instead of returning the dict as the value.
 
 ### Breaking

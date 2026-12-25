@@ -451,6 +451,10 @@ class InteractiveOptimizer(BaseOptimizer):
         if suggestion is None:
             raise CloudBrainOptimizationComplete(self._completion_reason)
 
+        # The caller runs this trial from the returned config and reports it
+        # elsewhere, so nothing here would ever release the suggestion.
+        self._pending_trials.pop(suggestion.trial_id, None)
+
         config = dict(suggestion.config or {})
         config["_traigent_backend_trial_id"] = suggestion.trial_id
         config["_traigent_cloud_trial_number"] = suggestion.trial_number
@@ -689,6 +693,14 @@ class InteractiveOptimizer(BaseOptimizer):
                 or session_metadata.get("catalog_entry_ids")
             )
             primary_metric = self.objectives[0] if self.objectives else "score"
+            # What the caller says it evaluated; else the suggested rows, and
+            # no suggested rows means the whole dataset.
+            evaluated = result_metadata.get("examples_attempted")
+            if evaluated is None:
+                evaluated = len(
+                    suggestion.dataset_subset.indices
+                ) or self.dataset_metadata.get("size", 0)
+
             observation = build_tvar_observation(
                 session_id=self.session_id,
                 trial_id=trial_id,
@@ -697,7 +709,7 @@ class InteractiveOptimizer(BaseOptimizer):
                 primary_metric=primary_metric,
                 comparability={
                     "scope": "trial",
-                    "n": len(suggestion.dataset_subset.indices),
+                    "n": evaluated,
                 },
                 catalog_entry_ids=catalog_entry_ids,
                 agent_type=(

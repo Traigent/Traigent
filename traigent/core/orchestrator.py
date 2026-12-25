@@ -9,7 +9,6 @@ import copy
 import dataclasses
 import inspect
 import math
-import operator
 import statistics
 import sys
 import time
@@ -99,15 +98,13 @@ from traigent.core.metrics_aggregator import (
 from traigent.core.model_config_keys import is_model_config_key, is_model_suffix_key
 from traigent.core.objectives import ObjectiveDefinition, ObjectiveSchema
 from traigent.core.orchestrator_helpers import (
-    EFFECTIVE_SUBSET_ATTR,
     allocate_parallel_ceilings,
     constraint_requires_metrics,
-    effective_subset_indices,
     normalize_parallel_trials,
     pre_trial_validate_config,
     prepare_evaluation_config,
     prepare_objectives,
-    subset_indices_of_dataset,
+    trial_dataset,
     validate_constructor_arguments,
     validate_dataset,
 )
@@ -158,8 +155,7 @@ from traigent.utils.example_consistency import (
     summarize_example_outcomes,
     trial_example_outcomes,
 )
-from traigent.utils.example_id import LOCAL_MARKER_KEY
-from traigent.utils.example_manifest import is_held_out, mark_derived
+from traigent.utils.example_manifest import is_held_out
 from traigent.utils.exceptions import (
     ConfigurationError,
     OptimizationError,
@@ -3437,7 +3433,7 @@ class OptimizationOrchestrator:
             tuple[dict[str, Any], dict[str, Any] | Any, Dataset, int | None]
         ] = []
 
-        for idx, cfg in enumerate(configs):
+        for cfg in configs:
             cfg_copy = dict(cfg) if isinstance(cfg, dict) else cfg
             optuna_id = (
                 cfg_copy.get("_optuna_trial_id") if isinstance(cfg_copy, dict) else None
@@ -3445,36 +3441,7 @@ class OptimizationOrchestrator:
 
             cfg_eval = prepare_evaluation_config(cfg_copy)
 
-            ds_for_trial = dataset
-            if isinstance(cfg_copy, dict) and "__subset_indices__" in cfg_copy:
-                try:
-                    kept = effective_subset_indices(
-                        cfg_copy.get("__subset_indices__"), len(dataset.examples)
-                    )
-                    examples = [dataset.examples[j] for j in kept]
-                    ds_for_trial = Dataset(
-                        examples=examples,
-                        name=f"{getattr(dataset, 'name', 'dataset')}_subset_{idx}",
-                        description=getattr(
-                            dataset,
-                            "description",
-                            "Traigent evaluation dataset",
-                        ),
-                    )
-                    # What was actually evaluated (same filtered list), kept on
-                    # the subset dataset object -- never on the config, which is
-                    # hashed and sent to callbacks/optimizers/the backend.
-                    mark_derived(ds_for_trial, dataset, kept)
-                    setattr(
-                        ds_for_trial,
-                        EFFECTIVE_SUBSET_ATTR,
-                        [operator.index(j) for j in kept],
-                    )
-                except Exception as exc:
-                    logger.debug(
-                        "Subset indices provided but failed to build subset: %s",
-                        exc,
-                    )
+            ds_for_trial = trial_dataset(cfg_copy, dataset)
 
             trial_descriptors.append((cfg, cfg_eval, ds_for_trial, optuna_id))
 
@@ -3509,31 +3476,6 @@ class OptimizationOrchestrator:
         return cast(
             list[int | None], [len(desc[2].examples) for desc in trial_descriptors]
         )
-
-    @staticmethod
-    async def _run_trial_recording_subset(
-        run_trial: Callable[..., Awaitable[Any]],
-        subset: list[int] | None,
-        /,
-        *args: Any,
-        **kwargs: Any,
-    ) -> Any:
-        """Run a trial; stamp the rows its subset evaluated onto its RESULT.
-
-        Takes the trial callable and creates its coroutine here, so a wrapper that
-        is closed or cancelled before it starts leaves no never-awaited coroutine.
-        Indices only, set on ``trial_result.metadata`` under the reserved local
-        key after the result exists, so the trial config (hashed, submitted) is
-        never touched and no metric key can collide.
-        """
-        result = await run_trial(*args, **kwargs)
-        if subset is not None and isinstance(result, TrialResult):
-            local = result.metadata.get(LOCAL_MARKER_KEY)
-            if not isinstance(local, dict):
-                local = {}
-                result.metadata[LOCAL_MARKER_KEY] = local
-            local["subset_indices"] = list(subset)
-        return result
 
     async def _schedule_and_run_parallel_trials(
         self,
@@ -3580,9 +3522,7 @@ class OptimizationOrchestrator:
             tasks.append(
                 self._run_and_remember_trial(
                     trial_index,
-                    self._run_trial_recording_subset,
                     self._trial_lifecycle.run_trial,
-                    subset_indices_of_dataset(ds_for_trial),
                     func,
                     cfg,
                     ds_for_trial,

@@ -247,15 +247,13 @@ def test_end_to_end_run_then_report_example_map_by_session_id(
     from traigent.core.orchestrator import OptimizationOrchestrator
 
     parallel_calls = []
-    original = OptimizationOrchestrator._run_trial_recording_subset
+    original = OptimizationOrchestrator._run_and_remember_trial
 
     async def spy(*args, **kwargs):
         parallel_calls.append(1)
         return await original(*args, **kwargs)
 
-    monkeypatch.setattr(
-        OptimizationOrchestrator, "_run_trial_recording_subset", staticmethod(spy)
-    )
+    monkeypatch.setattr(OptimizationOrchestrator, "_run_and_remember_trial", spy)
     extra = {"parallel_config": {"trial_concurrency": 2}} if parallel else {}
 
     @traigent.optimize(
@@ -567,20 +565,9 @@ def test_malformed_artifacts_are_rejected_without_echo(tmp_path, session):
 
 @pytest.mark.parametrize(
     ("requested", "rows"),
-    [
-        # origin/develop traigent/core/orchestrator.py:2661-2666 -- the filter is
-        # `0 <= j < len(examples)`, then `dataset.examples[j]`; any exception
-        # falls back to the whole dataset (:2676-2680). Reasoned per value:
-        ([2, 9, -1, 0], [2, 0]),  # 9 and -1 fail the range filter; order kept
-        ([True], [1]),  # 0 <= True < 3 and examples[True] is row 1
-        ([0.5], None),  # passes the filter; examples[0.5] raises TypeError
-        ([1.0], None),  # passes the filter; examples[1.0] raises TypeError
-        (["1"], None),  # `0 <= "1"` raises TypeError
-        ([-1], []),  # filtered out; an empty subset dataset, no exception
-        ([], []),  # `[] or []`: an empty subset dataset, no exception
-    ],
+    [([2, 0], [2, 0]), ([1], [1])],
 )
-def test_effective_subset_reproduces_develop_semantics(requested, rows):
+def test_suggested_rows_are_kept_in_order(requested, rows):
     from traigent.core.orchestrator import OptimizationOrchestrator
     from traigent.core.orchestrator_helpers import subset_indices_of_dataset
     from traigent.evaluators.base import Dataset, EvaluationExample
@@ -593,15 +580,23 @@ def test_effective_subset_reproduces_develop_semantics(requested, rows):
         None, [cfg], dataset
     )
     ds_for_trial = descriptor[2]
-    if rows is None:
-        assert ds_for_trial is dataset  # develop falls back to the full dataset
-        assert subset_indices_of_dataset(ds_for_trial) is None  # no provenance
-    else:
-        assert [e.input_data for e in ds_for_trial.examples] == [
-            {"t": str(r)} for r in rows
-        ]
-        assert subset_indices_of_dataset(ds_for_trial) == rows
-        assert all(type(r) is int for r in rows)
+    assert [e.input_data for e in ds_for_trial.examples] == [
+        {"t": str(r)} for r in rows
+    ]
+    assert subset_indices_of_dataset(ds_for_trial) == rows
+
+
+@pytest.mark.parametrize("requested", [[2, 9], [-1], [True], [0.5], ["1"], 1])
+def test_a_list_that_is_not_rows_is_refused(requested):
+    from traigent.core.orchestrator_helpers import trial_dataset
+    from traigent.evaluators.base import Dataset, EvaluationExample
+    from traigent.utils.exceptions import OptimizationError
+
+    dataset = Dataset(
+        [EvaluationExample({"t": str(i)}, "ok") for i in range(3)], name="d"
+    )
+    with pytest.raises(OptimizationError, match="Suggested dataset rows"):
+        trial_dataset({"__subset_indices__": requested}, dataset)
 
 
 def test_subset_recording_never_touches_the_trial_config_or_its_hash():
@@ -625,57 +620,6 @@ def test_subset_recording_never_touches_the_trial_config_or_its_hash():
     assert generate_trial_hash(
         session_id="s", config=cfg, dataset_name="d"
     ) == generate_trial_hash(session_id="s", config=pristine, dataset_name="d")
-
-
-def _trial_result_factory():
-    from datetime import UTC, datetime
-
-    from traigent.api.types import TrialResult, TrialStatus
-
-    async def trial(*args, **kwargs):
-        return TrialResult(
-            trial_id="t",
-            config={"x": "a"},
-            metrics={},
-            status=TrialStatus.COMPLETED,
-            duration=0.0,
-            timestamp=datetime.now(UTC),
-        )
-
-    return trial
-
-
-def test_run_wrapper_stamps_subset_on_the_result_only():
-    from traigent.core.orchestrator import OptimizationOrchestrator
-
-    trial = _trial_result_factory()
-    run = OptimizationOrchestrator._run_trial_recording_subset
-    result = asyncio.run(run(trial, [2, 0], "func", 1, key="v"))
-    assert result.metadata["_traigent_local"] == {"subset_indices": [2, 0]}
-    assert "subset_indices" not in result.metadata  # no bare, collidable key
-    assert result.config == {"x": "a"}
-    result = asyncio.run(run(trial, None))
-    assert "_traigent_local" not in result.metadata
-
-
-def test_run_wrapper_closed_before_start_leaves_no_unawaited_coroutine():
-    import gc
-    import warnings
-
-    from traigent.core.orchestrator import OptimizationOrchestrator
-
-    calls = []
-
-    async def trial(*args, **kwargs):  # pragma: no cover - must never be created
-        calls.append(1)
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
-        wrapper = OptimizationOrchestrator._run_trial_recording_subset(trial, [0], "a")
-        wrapper.close()  # permit denied / cancelled before it ran
-        del wrapper
-        gc.collect()
-    assert calls == []
 
 
 def _sync_posted_ids(tmp_path, monkeypatch, session):
