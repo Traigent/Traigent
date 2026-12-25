@@ -23,6 +23,8 @@ from uuid import uuid4
 
 import psutil
 
+from traigent.utils.discrete_domains import typed_ranges
+
 from ..api.types import OptimizationStatus
 from ..utils.exceptions import TraigentStorageError
 from ..utils.file_lock import storage_lock
@@ -440,6 +442,13 @@ class LocalStorageManager:
         Returns:
             session_id: Unique identifier for the session
         """
+        if optimization_config and "search_space" in optimization_config:
+            # JSON would turn a range tuple into a list, which syncs as choices.
+            optimization_config = {
+                **optimization_config,
+                "search_space": typed_ranges(optimization_config["search_space"]),
+            }
+
         timestamp = datetime.now(UTC)
         if session_id is not None:
             existing = self.load_session(session_id)

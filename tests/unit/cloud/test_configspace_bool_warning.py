@@ -89,7 +89,7 @@ def test_scalar_bool_and_typed_categorical_bool_are_preserved(caplog):
     assert normalized["include_schema"] is config_space["include_schema"]
 
 
-def test_unknown_typed_fields_still_pass_to_backend_validation(caplog):
+def test_categorical_values_are_sent_under_the_choices_key(caplog):
     config_space = {
         "use_context": {"type": "categorical", "values": [True, False]},
     }
@@ -99,7 +99,10 @@ def test_unknown_typed_fields_still_pass_to_backend_validation(caplog):
 
     warnings = _bool_config_warnings(caplog)
     assert warnings == []
-    assert normalized["use_context"] is config_space["use_context"]
+    assert normalized["use_context"] == {
+        "type": "categorical",
+        "choices": [True, False],
+    }
 
 
 def test_explicit_legacy_payload_preserves_search_space_without_stale_warning(
@@ -118,4 +121,4 @@ def test_explicit_legacy_payload_preserves_search_space_without_stale_warning(
 
     warnings = _bool_config_warnings(caplog)
     assert warnings == []
-    assert payload["search_space"] is config_space
+    assert payload["search_space"] == config_space

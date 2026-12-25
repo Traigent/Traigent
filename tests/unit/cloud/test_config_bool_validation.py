@@ -89,7 +89,12 @@ def test_connected_session_preserves_boolean_choices(value):
     request = client._create_traigent_session_via_api.call_args.args[0]
     payload = ApiOperations(client)._build_typed_session_payload(request, max_trials=5)
     wire = json.loads(json.dumps(payload))
-    choices = wire["configuration_space"]["flag"]["choices"]
+    entry = wire["configuration_space"]["flag"]
+    if isinstance(value, tuple):
+        # A tuple is a range to the samplers, which draw the ints 0 and 1 from it.
+        assert entry == {"type": "int", "low": 0, "high": 1}
+        return
+    choices = entry["choices"]
     if type(value) is bool:
         expected = [value]
     elif isinstance(value, (list, tuple)):

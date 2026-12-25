@@ -2270,9 +2270,9 @@ class TestTypedConfigurationSpace:
             "model": {"type": "categorical", "choices": ["gpt-4o-mini", "gpt-4o"]}
         }
 
-    def test_tuple_becomes_categorical(self):
-        result = _typed_configuration_space({"model": ("a", "b")})
-        assert result == {"model": {"type": "categorical", "choices": ["a", "b"]}}
+    def test_numeric_tuple_becomes_a_range(self):
+        result = _typed_configuration_space({"depth": (1, 8)})
+        assert result == {"depth": {"type": "int", "low": 1, "high": 8}}
 
     def test_scalar_float_becomes_single_choice_categorical(self):
         # temperature=0.0 (fixed value) must be wrapped, not passed raw to BE
@@ -2291,9 +2291,10 @@ class TestTypedConfigurationSpace:
         result = _typed_configuration_space({"temperature": {"low": 0.0, "high": 1.0}})
         assert result == {"temperature": {"type": "float", "low": 0.0, "high": 1.0}}
 
-    def test_dict_with_low_high_ints_infers_int_type(self):
+    def test_dict_with_low_high_ints_and_no_type_is_a_float_range(self):
+        # The samplers draw floats from a range dict unless its type says int.
         result = _typed_configuration_space({"top_k": {"low": 1, "high": 10}})
-        assert result == {"top_k": {"type": "int", "low": 1, "high": 10}}
+        assert result == {"top_k": {"type": "float", "low": 1, "high": 10}}
 
     def test_dict_with_type_already_set_passes_through(self):
         entry = {"type": "float", "low": 0.0, "high": 1.0}

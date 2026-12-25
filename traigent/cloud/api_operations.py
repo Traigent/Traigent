@@ -77,6 +77,11 @@ from traigent.utils.crew_declaration import (
     parse_crew_binding,
     without_crew_declaration,
 )
+from traigent.utils.discrete_domains import (
+    discrete_cardinality_for_config_param,
+    discrete_values_for_config_param,
+    range_definition,
+)
 from traigent.utils.env_config import is_backend_offline
 from traigent.utils.exceptions import MetricExtractionError
 from traigent.utils.logging import get_logger
@@ -296,12 +301,14 @@ def map_status_to_wire(status: str, *, endpoint: str = "experiment_run") -> str:
 
 
 def _typed_configuration_space(space: Any) -> Any:
-    """Normalize shorthand configuration space to the typed wire contract.
+    """Write each entry of a configuration space in the typed wire contract.
 
-    Normalization rules applied in order:
-    - list/tuple → {"type": "categorical", "choices": [...]}
-    - dict with "type" already set → pass through unchanged
-    - dict with "low"/"high" but no "type" → infer "int" (both int) or "float"
+    The entry states the domain the SDK samples from:
+
+    - list → {"type": "categorical", "choices": [...]}
+    - (low, high) tuple → an "int" range when both bounds are int, else "float"
+    - dict with "low"/"high" → "int" for an int/integer type, else "float"
+    - categorical, choice or fixed dict → {"type": "categorical", "choices": [...]}
     - scalar (bool/int/float/str) → {"type": "categorical", "choices": [value]}
     - anything else → pass through for the backend to reject with a clear error
     """
@@ -314,25 +321,42 @@ def _typed_configuration_space(space: Any) -> Any:
 
 
 def _typed_configuration_entry(entry: Any) -> Any:
-    if isinstance(entry, (list, tuple)):
+    if isinstance(entry, list):
         return {"type": "categorical", "choices": list(entry)}
+    if isinstance(entry, tuple):
+        return range_definition(entry)
     if isinstance(entry, dict):
-        if "type" not in entry and ("low" in entry or "high" in entry):
-            low, high = entry.get("low"), entry.get("high")
-            inferred = (
-                "int"
-                if isinstance(low, int)
-                and not isinstance(low, bool)
-                and isinstance(high, int)
-                and not isinstance(high, bool)
-                else "float"
-            )
-            return {**entry, "type": inferred}
-        return entry
+        return _typed_dict_entry(entry)
     if isinstance(entry, (bool, int, float, str)):
         # Scalar/fixed values use a single-choice categorical on the wire.
         return {"type": "categorical", "choices": [entry]}
     return entry
+
+
+def _typed_dict_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    param_type = str(entry.get("type") or "").lower()
+    if ("low" in entry or "high" in entry) and param_type not in {
+        "categorical",
+        "choice",
+        "fixed",
+        "constant",
+    }:
+        if param_type not in {"int", "integer"}:
+            # The samplers draw floats unless the type says int.
+            return entry if param_type == "float" else {**entry, "type": "float"}
+        typed = {**entry, "type": "int"}
+        for key in ("low", "high", "step"):
+            value = typed.get(key)
+            if isinstance(value, float) and value.is_integer():
+                typed[key] = int(value)
+        return typed
+    if param_type == "categorical" and not {"values", "value"} & entry.keys():
+        return entry
+    values = discrete_values_for_config_param(entry)
+    if values is None or values == (entry,):
+        return entry
+    rest = {k: v for k, v in entry.items() if k not in ("values", "value")}
+    return {**rest, "type": "categorical", "choices": list(values)}
 
 
 #: HTTP statuses of a typed session create that mean "the typed shape was not
@@ -347,18 +371,47 @@ _LEGACY_GRID_KNOBS = frozenset(
 )
 #: The backend rejects session requests over 1 MiB with HTTP 413 (#2805).
 _LEGACY_MAX_PAYLOAD_BYTES = 1024 * 1024
+#: The backend's own cap on a materialized legacy grid.
+_LEGACY_MAX_AXIS_POINTS = 10_000
 
 
 def _discrete_grid_size(configuration_space: dict[str, Any]) -> int | None:
     """Number of grid points, or ``None`` when any axis is not a finite list."""
     size = 1
-    for values in configuration_space.values():
-        if isinstance(values, dict) and isinstance(values.get("choices"), list):
-            values = values["choices"]
-        if not isinstance(values, (list, tuple)):
+    for definition in configuration_space.values():
+        count = discrete_cardinality_for_config_param(definition)
+        if count is None:
             return None
-        size *= max(len(values), 1)
+        size *= max(count, 1)
     return size
+
+
+def _legacy_grid_points(definition: Any) -> Any:
+    """``definition`` as its list of grid points; unchanged when it has no list."""
+    if isinstance(definition, list):
+        return definition
+    count = discrete_cardinality_for_config_param(definition)
+    if count is None or count > _LEGACY_MAX_AXIS_POINTS:  # never materialize more
+        return definition
+    values = discrete_values_for_config_param(definition)
+    if values is None or (
+        isinstance(definition, (dict, tuple)) and values == (definition,)
+    ):
+        return definition
+    return list(values)
+
+
+def _legacy_list_blocker(space: Any) -> str | None:
+    """Why ``space``, as written for the grid contract, cannot be sent, if so."""
+    if not isinstance(space, dict):
+        return None
+    names = sorted(str(k) for k, v in space.items() if not isinstance(v, list))
+    if not names:
+        return None
+    return (
+        "the legacy contract carries only lists of grid points, which cannot be "
+        "written for: " + ", ".join(names)
+    )
 
 
 def _legacy_contract_blockers(
@@ -377,6 +430,9 @@ def _legacy_contract_blockers(
                 "the search space tunes knob(s) the legacy contract rejects: "
                 + ", ".join(unsupported)
             )
+        list_blocker = _legacy_list_blocker(space)
+        if list_blocker:
+            blockers.append(list_blocker)
         grid_size = _discrete_grid_size(space)
         if grid_size is not None and grid_size > max_trials:
             blockers.append(
@@ -804,7 +860,15 @@ class ApiOperations:
                 stacklevel=3,
             )
             crew_declaration_to_wire(session_request, send=False)
-            return self._build_legacy_session_payload(session_request, max_trials)
+            legacy_payload = self._build_legacy_session_payload(
+                session_request, max_trials
+            )
+            list_blocker = _legacy_list_blocker(legacy_payload["search_space"])
+            if list_blocker:
+                raise SessionContractError(  # no-echo-ok: knob names only
+                    f"TRAIGENT_SESSION_CONTRACT=legacy: {list_blocker}"
+                )
+            return legacy_payload
         return self._build_typed_session_payload(session_request, max_trials)
 
     def _optimization_only_active(self) -> bool:
@@ -995,6 +1059,12 @@ class ApiOperations:
                 "Legacy sessions require an objective with an explicit orientation"
             )
         optimization_goal = first_objective.get("orientation")
+        search_space = session_request.configuration_space
+        if isinstance(search_space, dict):
+            search_space = {
+                name: _legacy_grid_points(definition)
+                for name, definition in search_space.items()
+            }
 
         payload: dict[str, Any] = {
             "problem_statement": session_request.function_name,
@@ -1002,7 +1072,7 @@ class ApiOperations:
                 "examples": [],  # Privacy mode - no actual data sent
                 "metadata": session_request.dataset_metadata,
             },
-            "search_space": session_request.configuration_space,
+            "search_space": search_space,
             "optimization_config": {
                 "algorithm": "grid",
                 "max_trials": max_trials,
