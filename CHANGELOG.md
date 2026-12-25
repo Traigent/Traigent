@@ -10,6 +10,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Execution snapshots hold what is needed to rerun: declared prompts and tool definitions, the agent build digest, evaluator helper files, Python/platform/SDK versions, installed packages, the lockfile, run settings and (after the run) the trials. `result.snapshot_start_ref`, `snapshot_status` and `snapshot_reasons` say what was captured. Parts holding a well-known credential format are not stored. Same inputs, not identical outputs. See `docs/user-guide/execution-snapshot.md`.
 
+### Fixed
+
+- A numeric range such as `"depth": (1, 8)` was declared to a connected run as two choices, so a sampled value like 3 was refused and the run fell back to local. The declared domain now matches what the SDK samples for every form of a space entry, also after an offline run is synced. The legacy session contract now refuses continuous ranges instead of treating their bounds as two grid points. Random search now draws from categorical and fixed dict entries instead of returning the dict as the value.
+
 ### Breaking
 
 - `ExecutionOptions.snapshot_store` alone now takes a plain, local execution snapshot: it never contacts Traigent, declares no certificate intent, writes no client-evidence file and never blocks or fails a run. The previous strict behaviour (refusals, readiness probe, evidence file) needs `snapshot_certificate=True`, and `snapshot_g1_deadline_days` now requires it. `tes1` manifests require a random `nonce` and the new environment, run-settings and trials parts, so snapshots written by earlier versions no longer load.

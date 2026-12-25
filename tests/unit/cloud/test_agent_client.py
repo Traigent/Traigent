@@ -145,7 +145,10 @@ class TestAgentOptimization:
         # Verify request was made correctly
         agent_client._session.post.assert_called_once()
         call_args = agent_client._session.post.call_args
-        assert call_args[1]["json"]["configuration_space"] == config_space
+        assert call_args[1]["json"]["configuration_space"] == {
+            **config_space,
+            "temperature": {"type": "float", "low": 0.1, "high": 0.9},
+        }
         assert call_args[1]["json"]["objectives"] == ["accuracy", "cost"]
         assert call_args[1]["json"]["max_trials"] == 20
 
@@ -422,7 +425,9 @@ class TestAgentSerialization:
 
         assert "agent_spec" in serialized
         assert "dataset" in serialized
-        assert serialized["configuration_space"] == {"temperature": (0.1, 0.9)}
+        assert serialized["configuration_space"] == {
+            "temperature": {"type": "float", "low": 0.1, "high": 0.9}
+        }
         assert serialized["objectives"] == ["accuracy"]
         assert serialized["max_trials"] == 10
         assert serialized["target_cost_reduction"] == 0.5

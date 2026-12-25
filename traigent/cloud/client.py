@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
 from traigent.cloud._detached_raise import raise_detached
 from traigent.labels.transport_gate import client_origins, gate_session
+from traigent.utils.discrete_domains import typed_ranges
 from traigent.utils.exception_pickling import PicklableExceptionMixin
 
 # Capture the genuine, unpatched ClientSession class at module-load time — before
@@ -2259,7 +2260,7 @@ class TraigentCloudClient(BaseTraigentClient):
         objectives_payload = normalize_typed_objectives(request.objectives)
         payload: dict[str, Any] = {
             "function_name": request.function_name,
-            "configuration_space": request.configuration_space,
+            "configuration_space": typed_ranges(request.configuration_space),
             "objectives": objectives_payload,
             "dataset_metadata": request.dataset_metadata,
             "max_trials": request.max_trials,
@@ -2818,7 +2819,7 @@ class TraigentCloudClient(BaseTraigentClient):
         return {
             "agent_spec": self._serialize_agent_spec(request.agent_spec),
             "dataset": self._serialize_dataset(request.dataset),
-            "configuration_space": request.configuration_space,
+            "configuration_space": typed_ranges(request.configuration_space),
             "objectives": request.objectives,
             "max_trials": request.max_trials,
             "target_cost_reduction": request.target_cost_reduction,

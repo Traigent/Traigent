@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numbers
 import sys
 from typing import Any
 
@@ -365,6 +366,32 @@ def _dict_values(definition: dict[Any, Any]) -> tuple[Any, ...] | None:
         return _range_values(definition, param_type)
 
     return (definition,)
+
+
+def range_definition(definition: Any) -> Any:
+    """A ``(low, high)`` range as a typed range dict; anything else unchanged.
+
+    A tuple is a range exactly when it has no finite values, as for the samplers;
+    its values are integers only when both bounds are ``int``. A tuple leaves
+    Python as a JSON list, which reads as choices, so serialize through this.
+    """
+    if not isinstance(definition, tuple):
+        return definition
+    if discrete_values_for_config_param(definition) is not None:
+        return definition
+    low, high = definition
+    if not (isinstance(low, numbers.Real) and isinstance(high, numbers.Real)):
+        return definition
+    if isinstance(low, int) and isinstance(high, int):
+        return {"type": "int", "low": int(low), "high": int(high)}
+    return {"type": "float", "low": float(low), "high": float(high)}
+
+
+def typed_ranges(space: Any) -> Any:
+    """``space`` with every range tuple written as a typed range dict."""
+    if not isinstance(space, dict):
+        return space
+    return {name: range_definition(entry) for name, entry in space.items()}
 
 
 def discrete_cardinality_for_config_param(definition: Any) -> int | None:
