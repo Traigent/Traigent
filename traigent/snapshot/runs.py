@@ -2,7 +2,9 @@
 
 When a run publishes a snapshot it writes one small record per phase to the same
 store, at ``runs/<sha256 of the run ID>/<phase>.json``, holding only the format,
-the phase, the snapshot ID, the status and the reason codes. Stores never
+the phase, the snapshot ID, the status, the reason codes and, for a connected
+run, the ID the server knows the run by (``None`` otherwise) with whether that ID
+is the one the record is under. Stores never
 overwrite, so the first record of a phase stays. :func:`lookup_run` needs no
 network beyond the store and never trusts a record over the snapshot it names.
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -19,11 +22,31 @@ from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.manifest import is_valid_digest
 from traigent.snapshot.store import SnapshotStore, verify_snapshot
 
-__all__ = ["RunSnapshot", "RunSnapshots", "lookup_run", "record_run_snapshot"]
+__all__ = [
+    "SERVER_RUN_RE",
+    "RunSnapshot",
+    "RunSnapshots",
+    "lookup_run",
+    "record_run_snapshot",
+]
+
+#: The run IDs Traigent can be asked about.
+SERVER_RUN_RE = re.compile(
+    r"experiment_run_[0-9a-f]{32}"
+    r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
 
 _FORMAT = "tri1"
 _PHASES = ("start", "end")
-_FIELDS = {"format", "phase", "snapshot_id", "status", "reasons"}
+_FIELDS = {
+    "format",
+    "phase",
+    "snapshot_id",
+    "status",
+    "reasons",
+    "server_run_id",
+    "under_server_id",
+}
 _MAX_RECORD_BYTES = 4096
 _TRIALS = "trials/trials.jsonl"
 
@@ -39,6 +62,11 @@ class RunSnapshot:
     status: str
     reasons: tuple[str, ...]
     integrity: str
+    #: What the server knows the run by; ``None`` for a run that was not connected.
+    server_run_id: str | None = None
+    #: The record was written under the server ID. A ``run_id`` alone does not say:
+    #: ``result.optimization_id`` can have the same form.
+    under_server_id: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,22 +95,27 @@ def record_run_snapshot(
     snapshot_id: str,
     status: str,
     reasons: tuple[str, ...],
+    server_run_id: str | None = None,
 ) -> None:
     """Write the index record of one published snapshot."""
     if phase not in _PHASES:
         raise ValueError("phase must be 'start' or 'end'")
+    if server_run_id is not None and not SERVER_RUN_RE.fullmatch(server_run_id):
+        raise ValueError("server_run_id is not a server run ID")
     record = {
         "format": _FORMAT,
         "phase": phase,
         "snapshot_id": snapshot_id,
         "status": status,
         "reasons": list(reasons),
+        "server_run_id": server_run_id,
+        "under_server_id": server_run_id == run_id,
     }
     store.create_if_absent(_key(run_id, phase), _encode(record))
 
 
-def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...]]:
-    """``(snapshot_id, reasons)`` of a record that is exactly as written."""
+def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...], str | None, bool]:
+    """``(snapshot_id, reasons, server_run_id, under_server_id)`` of a record that is exactly as written."""
     try:
         if len(data) > _MAX_RECORD_BYTES:
             raise ValueError("too large")
@@ -91,6 +124,8 @@ def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...]]:
         if set(record) != _FIELDS or _encode(record) != data:
             raise ValueError("shape")
         reasons = record["reasons"]
+        server = record["server_run_id"]
+        under = record["under_server_id"]
         if (
             record["format"] != _FORMAT
             or record["phase"] != phase
@@ -98,20 +133,22 @@ def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...]]:
             or not REASON_CODES.issuperset(reasons)
             or reasons != sorted(set(reasons))
             or record["status"] != status_of(tuple(reasons))
+            or (server is not None and not SERVER_RUN_RE.fullmatch(server))
+            or type(under) is not bool
         ):
             raise ValueError("value")
     except (ValueError, TypeError, AttributeError, RecursionError):
         raise SnapshotStoreError(  # no-echo-ok: closed code and fixed part name
             SnapshotErrorCode.CORRUPT, part="run_record"
         ) from None
-    return record["snapshot_id"], tuple(reasons)
+    return record["snapshot_id"], tuple(reasons), server, under
 
 
 def _phase(store: SnapshotStore, run_id: str, phase: str) -> RunSnapshot | None:
     data = store.read(_key(run_id, phase))
     if data is None:
         return None
-    snapshot_id, recorded = _parse(data, phase)
+    snapshot_id, recorded, server, under = _parse(data, phase)
     checked = verify_snapshot(store, snapshot_id)
     before_run = (_TRIALS, "NOT_REQUESTED") in checked.unavailable
     if checked.integrity != "manifest_mismatch" and before_run != (phase == "start"):
@@ -121,7 +158,7 @@ def _phase(store: SnapshotStore, run_id: str, phase: str) -> RunSnapshot | None:
     # The union: a record can never make a snapshot look more complete.
     reasons = tuple(sorted({*recorded, *checked.reasons}))
     status = "partial" if checked.completeness == "partial" else status_of(reasons)
-    return RunSnapshot(snapshot_id, status, reasons, checked.integrity)
+    return RunSnapshot(snapshot_id, status, reasons, checked.integrity, server, under)
 
 
 def lookup_run(store: SnapshotStore, run_id: str) -> RunSnapshots:

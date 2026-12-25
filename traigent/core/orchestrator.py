@@ -6002,7 +6002,14 @@ class OptimizationOrchestrator:
             return
         began = time.time()
         try:
-            self.snapshot_run.index_start(self._optimization_id)
+            manager = self.backend_session_manager
+            # The ID the start link is sent with, so that it finds the records.
+            server_run_id = (
+                manager.get_recorded_experiment_run_id(session_id)
+                if manager.snapshot_links_apply(session_id)
+                else None
+            )
+            self.snapshot_run.index_start(self._optimization_id, server_run_id)
             await link_run_start(
                 self.snapshot_run, self.backend_session_manager, session_id
             )

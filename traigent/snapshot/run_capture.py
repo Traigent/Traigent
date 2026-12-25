@@ -37,7 +37,7 @@ from traigent.snapshot.completeness import (
     status_of,
 )
 from traigent.snapshot.manifest import ExecutionSnapshot
-from traigent.snapshot.runs import record_run_snapshot
+from traigent.snapshot.runs import SERVER_RUN_RE, record_run_snapshot
 from traigent.snapshot.store import SnapshotRef, publish_snapshot
 from traigent.snapshot.values import encode_value
 from traigent.utils.env_config import (
@@ -396,22 +396,34 @@ def index_run_snapshot(
     ref: SnapshotRef | None,
     status: str,
     reasons: tuple[str, ...],
+    server_run_id: str | None = None,
 ) -> None:
-    """Record ``ref`` under ``run_id`` in the run index. Never raises."""
-    if ref is None or not isinstance(run_id, str) or not run_id:
+    """Record ``ref`` in the run index under each ID of the run. Never raises."""
+    if ref is None:
         return
-    try:
-        record_run_snapshot(
-            store,
-            run_id,
-            phase,
-            snapshot_id=ref.manifest_digest,
-            status=status,
-            reasons=reasons,
-        )
-    except Exception:
-        # Content-free on purpose; the snapshot itself is stored.
-        logger.warning("Execution snapshot not indexed; the run continues.")
+    for key in (run_id, server_run_id):
+        if not isinstance(key, str) or not key:
+            continue
+        try:
+            record_run_snapshot(
+                store,
+                key,
+                phase,
+                snapshot_id=ref.manifest_digest,
+                status=status,
+                reasons=reasons,
+                server_run_id=server_run_id,
+            )
+        except Exception:
+            # Content-free on purpose; the snapshot itself is stored.
+            logger.warning("Execution snapshot not indexed; the run continues.")
+
+
+def usable_server_run_id(value: Any) -> str | None:
+    """``value`` when it is an ID the server can be asked about, else ``None``."""
+    if isinstance(value, str) and SERVER_RUN_RE.fullmatch(value):
+        return value
+    return None
 
 
 @dataclass
@@ -437,14 +449,22 @@ class PlainSnapshotRun:
         default=None, repr=False
     )
     start_link_status: str | None = field(default=None, repr=False)
+    #: What the start link is sent with; both phases are indexed under it.
+    _server_run_id: str | None = field(default=None, repr=False)
     #: The end link request of this attempt, so it is sent once.
     end_delivery: Any = field(default=None, repr=False)
     sends_end_link: ClassVar[bool] = True
 
-    def index_start(self, run_id: str) -> None:
-        """Index the start snapshot under the run's ID."""
+    def index_start(self, run_id: str, server_run_id: Any = None) -> None:
+        """Index the start snapshot under the run's ID and its server ID."""
+        self._server_run_id = usable_server_run_id(server_run_id)
         index_run_snapshot(
-            self.store, run_id, "start", self._start_ref, *self._start_status
+            self.store,
+            run_id,
+            "start",
+            self._start_ref,
+            *self._start_status,
+            server_run_id=self._server_run_id,
         )
 
     def reset_end(self) -> None:
@@ -540,7 +560,15 @@ class PlainSnapshotRun:
             status, reasons = "unavailable", ()
         else:
             run_id = getattr(result, "optimization_id", None)
-            index_run_snapshot(self.store, run_id, "end", end_ref, status, reasons)
+            index_run_snapshot(
+                self.store,
+                run_id,
+                "end",
+                end_ref,
+                status,
+                reasons,
+                server_run_id=self._server_run_id,
+            )
         self._end = (key, end_ref, status, reasons)
 
     def capture_s1(self, result: Any) -> None:
@@ -553,9 +581,3 @@ class PlainSnapshotRun:
         result.snapshot_ref = end_ref
         result.snapshot_status = status
         result.snapshot_reasons = reasons
-        # A connected run is also known by the ID the platform gave it.
-        run_id = getattr(result, "experiment_run_id", None)
-        index_run_snapshot(
-            self.store, run_id, "start", self._start_ref, *self._start_status
-        )
-        index_run_snapshot(self.store, run_id, "end", end_ref, status, reasons)

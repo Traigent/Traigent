@@ -41,7 +41,16 @@ def test_a_local_run_is_found_by_its_run_id(
     record = json.loads(
         _record(tmp_path / "store", result.optimization_id, "end").read_bytes()
     )
-    assert set(record) == {"format", "phase", "snapshot_id", "status", "reasons"}
+    assert set(record) == {
+        "format",
+        "phase",
+        "snapshot_id",
+        "status",
+        "reasons",
+        "server_run_id",
+        "under_server_id",
+    }
+    assert record["server_run_id"] is None  # an offline run has none
     assert not any(
         result.optimization_id in path.as_posix()
         for path in (tmp_path / "store").rglob("*")
