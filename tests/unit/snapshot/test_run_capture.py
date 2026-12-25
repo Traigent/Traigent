@@ -233,6 +233,7 @@ def test_plain_run_is_complete_and_has_both_refs(
     assert not (tmp_path / "home" / ".traigent" / "certification").exists()
 
 
+@pytest.mark.backend_online
 def test_plain_online_run_never_touches_the_certificate_service(
     project: Any, store: LocalDirStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

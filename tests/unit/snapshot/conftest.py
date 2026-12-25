@@ -21,8 +21,7 @@ def run_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("TRAIGENT_RESULTS_FOLDER", str(tmp_path / "results"))
     monkeypatch.setenv("TRAIGENT_COST_APPROVED", "true")
     monkeypatch.setenv("TRAIGENT_RUN_COST_LIMIT", "100.0")
-    for name in ("TRAIGENT_REQUIRE_CLOUD", "TRAIGENT_OFFLINE", "TRAIGENT_OFFLINE_MODE"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TRAIGENT_REQUIRE_CLOUD", raising=False)
 
 
 @pytest.fixture

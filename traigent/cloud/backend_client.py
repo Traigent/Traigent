@@ -548,7 +548,7 @@ def _confirms_snapshot_link(response: Any, link: Mapping[str, Any]) -> bool:
             and payload["message"] == "Run snapshot links"
             and payload["data"][link["phase"]]["snapshot_id"] == link["snapshot_id"]
         )
-    except (ValueError, KeyError, TypeError, RecursionError):
+    except (ValueError, KeyError, TypeError, RecursionError):  # silent-ok: unconfirmed
         return False
 
 
