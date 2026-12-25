@@ -6,8 +6,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed: execution snapshots describe the run or say what is missing
+
+- Configuration spaces, configurations, dataset rows and stored options keep their types and order; `rebuild_config_space` and `rebuild_settings` read them back.
+- Scorer state (closures, partial arguments, defaults, attributes) is stored, or reported as `EVALUATOR_NOT_CAPTURED`.
+- Trials name the dataset rows they evaluated and the winner; settings record the algorithm that ran and environment limits; project install metadata is stored.
+- A change of settings, packages, lockfile, install metadata or git commit during a run is `INPUT_CHANGED_DURING_RUN`; a callback of your own is `SETTINGS_NOT_CAPTURED`.
+- `verify_snapshot` uses the same completeness rule as the result and returns its `reasons`.
+- Project Python files a run loaded are stored as they are, committed or not; `ExecutionOptions.snapshot_uncommitted_files=False` leaves uncommitted and untracked ones out. `UNCOMMITTED_CODE_NOT_CAPTURED` and `UNTRACKED_FILES_NOT_CAPTURED` now count only files that are not stored.
+- A run indexes its snapshots in your store; `traigent.snapshot.lookup_run(store, run_id)` finds them by run ID, offline and after the process has exited.
+
 ### Added
 
+- A run connected to Traigent with `ExecutionOptions.snapshot_store` now sends which snapshot IDs belong to it: the snapshot ID, `complete`/`partial` and reason codes, plus the parent run reference for a rerun (read from `traigent-checkout.json` in the working directory). The snapshot's content stays in your storage and offline runs send nothing. The end snapshot is now captured before the session is closed. The end status and reasons now include what was missing at the start. A link never fails a run and is waited for at most 10 seconds; `result.snapshot_start_link_status` and `snapshot_end_link_status` say what happened. With `snapshot_certificate=True` only the start link is sent.
 - Execution snapshots hold what is needed to rerun: declared prompts and tool definitions, the agent build digest, evaluator helper files, Python/platform/SDK versions, installed packages, the lockfile, run settings and (after the run) the trials. `result.snapshot_start_ref`, `snapshot_status` and `snapshot_reasons` say what was captured. Parts holding a well-known credential format are not stored. Same inputs, not identical outputs. See `docs/user-guide/execution-snapshot.md`.
 
 ### Fixed
@@ -16,7 +27,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
-- `ExecutionOptions.snapshot_store` alone now takes a plain, local execution snapshot: it never contacts Traigent, declares no certificate intent, writes no client-evidence file and never blocks or fails a run. The previous strict behaviour (refusals, readiness probe, evidence file) needs `snapshot_certificate=True`, and `snapshot_g1_deadline_days` now requires it. `tes1` manifests require a random `nonce` and the new environment, run-settings and trials parts, so snapshots written by earlier versions no longer load.
+- `ExecutionOptions.snapshot_store` alone now takes a plain, local execution snapshot: it declares no certificate intent, writes no client-evidence file and never blocks or fails a run. The previous strict behaviour (refusals, readiness probe, evidence file) needs `snapshot_certificate=True`, and `snapshot_g1_deadline_days` now requires it. `tes1` manifests require a random `nonce` and the new environment, run-settings and trials parts, so snapshots written by earlier versions no longer load.
 - `EvaluationClient` evaluator, evaluator-run, score and typed-measure calls now require a project: set `project_id` on the configuration or `TRAIGENT_PROJECT_ID`. Without one they raise `ProjectRequiredError` before anything is sent instead of calling the unscoped `/api/v1beta` address.
 - `BackendAnalyticsClient` run report, Pareto, correlations, leaderboard and parameter-insights reads now call `/api/v1beta/projects/{project_id}/analytics/runs/{run_id}/...` instead of `/api/v1/analytics/runs/{run_id}/...`.
 - `OptimizerDirectClient.get_next_configuration` now raises `PlatformCapabilityError`: the backend serves no address for it, so the call sends nothing.

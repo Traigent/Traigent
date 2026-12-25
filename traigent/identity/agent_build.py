@@ -49,6 +49,7 @@ import subprocess  # nosec B404 - fixed argv, no shell, see _git
 import sys
 import textwrap
 import threading
+import types
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +61,7 @@ from traigent.identity.content_identity import (
 )
 from traigent.utils import fp2
 from traigent.utils.logging import get_logger
+from traigent.utils.static_read import is_class, is_routine, static_attr, static_target
 
 _SHA256_PREFIX = "sha256:"
 
@@ -240,7 +242,7 @@ def _declared_assets_of(func: Any) -> dict[str, dict[str, str]]:
     """Merge declarations found on ``func`` and every layer it wraps."""
     found: dict[str, dict[str, str]] = {}
     for layer in _unwrap_chain(func):
-        declared = getattr(layer, _DECLARED_ASSETS_ATTR, None)
+        declared = static_attr(layer, _DECLARED_ASSETS_ATTR)
         if isinstance(declared, dict):
             _merge_layer(found, declared)
     return found
@@ -260,8 +262,8 @@ def declared_asset_content(func: Any) -> dict[str, dict[str, Any]]:
     """Declared ``prompts`` / ``tool_definitions`` content, for local capture only."""
     found: dict[str, dict[str, Any]] = {}
     for layer in _unwrap_chain(func):
-        held = getattr(layer, _DECLARED_CONTENT_ATTR, None)
-        if isinstance(held, _DeclaredContent):
+        held = static_attr(layer, _DECLARED_CONTENT_ATTR)
+        if type(held) is _DeclaredContent:
             for category, assets in held.categories.items():
                 found.setdefault(
                     category, {name: _as_text(v) for name, v in assets.items()}
@@ -281,11 +283,11 @@ def _unwrap_chain(func: Any) -> list[Any]:
     while current is not None and id(current) not in seen and len(chain) < 32:
         seen.add(id(current))
         chain.append(current)
-        nxt = getattr(current, "__wrapped__", None)
+        nxt = static_attr(current, "__wrapped__")
         if nxt is None:
             # OptimizedFunction keeps the user callable on ``.func``.
-            candidate = getattr(current, "func", None)
-            if callable(candidate) and not isinstance(current, functools.partial):
+            candidate = static_attr(current, "func")
+            if callable(candidate) and not issubclass(type(current), functools.partial):
                 nxt = candidate
         current = nxt
     return chain
@@ -313,15 +315,31 @@ def normalize_source(
 
 def _source_without_decorators(target: Any) -> str | None:
     try:
-        source = inspect.getsource(target)
+        source = inspect.getsource(static_target(target))
     except (OSError, TypeError):
         return None
     return normalize_source(source)
 
 
+def _plain_function(target: Any) -> Any:
+    """A bound method's function (its ``__func__``); anything else unchanged."""
+    return static_attr(target, "__func__", target)
+
+
+def _source_file(target: Any) -> str | None:
+    """The file of a function or class; ``inspect`` would run another object's code."""
+    function = _plain_function(target)
+    if not (is_routine(function) or is_class(function)):
+        return None
+    try:
+        return inspect.getsourcefile(function)
+    except TypeError:
+        return None
+
+
 def _closure_cells(function: Any, closure: Any) -> dict[str, Any] | None:
     """``name -> value`` for ``function``'s closure; ``None`` if unobservable."""
-    code = getattr(function, "__code__", None)
+    code = static_attr(function, "__code__")
     if code is None:
         return None
     cells: dict[str, Any] = {}
@@ -335,10 +353,16 @@ def _closure_cells(function: Any, closure: Any) -> dict[str, Any] | None:
 
 def _instance_attributes(target: Any) -> Any:
     """A bound method's raw instance ``__dict__`` (``{}`` if none); ``None`` if unobservable."""
-    instance = getattr(target, "__self__", None)
-    if instance is None or inspect.ismodule(instance):
+    instance = static_attr(target, "__self__")
+    if instance is None or issubclass(type(instance), types.ModuleType):
         return {}
-    attributes = getattr(instance, "__dict__", None)
+    attributes = static_attr(instance, "__dict__")
+    # A ``__dict__`` written in Python would have to be run to be read.
+    if attributes is not None and type(attributes) not in (
+        dict,
+        types.MappingProxyType,
+    ):
+        return None
     if attributes is not None and _DECLARED_CONTENT_ATTR in attributes:
         attributes = dict(attributes)
         del attributes[_DECLARED_CONTENT_ATTR]
@@ -355,12 +379,14 @@ def _bound_state(
     """
     bound: dict[str, Any] = {}
     if partial is not None:
-        if partial.args:
-            bound["partial_args"] = list(partial.args)
-        if partial.keywords:
-            bound["partial_kwargs"] = dict(partial.keywords)
-    function = getattr(target, "__func__", target)
-    closure = getattr(function, "__closure__", None)
+        args = static_attr(partial, "args")
+        keywords = static_attr(partial, "keywords")
+        if args:
+            bound["partial_args"] = list(args)
+        if keywords:
+            bound["partial_kwargs"] = dict(keywords)
+    function = _plain_function(target)
+    closure = static_attr(function, "__closure__")
     if closure:
         cells = _closure_cells(function, closure)
         if cells is None:
@@ -381,9 +407,9 @@ def afp2_source_digest(func: Callable[..., Any]) -> str | None:
     that cannot be observed or canonically serialized) -- never a digest that
     silently skipped something.
     """
-    partial = func if isinstance(func, functools.partial) else None
-    target = _innermost(partial.func if partial is not None else func)
-    source = _source_without_decorators(getattr(target, "__func__", target))
+    partial: Any = func if issubclass(type(func), functools.partial) else None
+    target = _innermost(static_attr(partial, "func") if partial is not None else func)
+    source = _source_without_decorators(_plain_function(target))
     if source is None:
         return None
     bound = _bound_state(partial, target)
@@ -713,11 +739,7 @@ def collect_agent_build_base(
         "sdk_version": _sdk_version(),
     }
     target = _innermost(func)
-    source_file = None
-    try:
-        source_file = inspect.getsourcefile(getattr(target, "__func__", target))
-    except TypeError:
-        source_file = None
+    source_file = _source_file(target)
     source_digest = afp2_source_digest(func)
     if source_digest is None:
         gaps.append("source_digest_unknown")
@@ -802,11 +824,9 @@ def _select_helper_files(loaded: dict[str, Path], gaps: list[str]) -> dict[str, 
 def survey_agent_sources(func: Callable[..., Any]) -> AgentSourceSurvey:
     """Enumerate the agent's project files the way the build manifest does."""
     gaps: list[str] = []
-    target = _innermost(func.func if isinstance(func, functools.partial) else func)
-    try:
-        source_file = inspect.getsourcefile(getattr(target, "__func__", target))
-    except TypeError:
-        source_file = None
+    partial = issubclass(type(func), functools.partial)
+    target = _innermost(static_attr(func, "func") if partial else func)
+    source_file = _source_file(target)
     code_revision, dirty_paths, project_root = _code_revision_of(source_file, gaps)
     helper_files: dict[str, Path] = {}
     if project_root is not None:
@@ -831,8 +851,8 @@ def agent_bound_state(func: Callable[..., Any]) -> dict[str, Any] | None:
     ``None`` when bound state exists but cannot be observed (same rule as the
     ``afp2`` source digest).
     """
-    partial = func if isinstance(func, functools.partial) else None
-    target = _innermost(partial.func if partial is not None else func)
+    partial: Any = func if issubclass(type(func), functools.partial) else None
+    target = _innermost(static_attr(partial, "func") if partial is not None else func)
     return _bound_state(partial, target)
 
 

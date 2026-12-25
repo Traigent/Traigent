@@ -7,7 +7,8 @@ store and (for online G1) requires the Backend readiness probe to say
 completion path, refuses on drift against S0, publishes the snapshot, writes the
 local client-evidence file and attaches local-only handles to the result.
 
-Everything here is local except the readiness probe, which sends no body.
+Everything here is local except the readiness probe, which sends no body. A
+connected run sends the S0 snapshot ID (``traigent.core.run_snapshot_links``).
 Failures raise :class:`~traigent.utils.exceptions.SnapshotBindingError`.
 """
 
@@ -16,7 +17,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from traigent.certification.bind import BindError, check_g1_readiness
 from traigent.certification.client_evidence import (
@@ -28,9 +29,11 @@ from traigent.certification.transport import G1Transport
 from traigent.snapshot import EvaluatorInputs, ExecutionSnapshot, publish_snapshot
 from traigent.snapshot.run_capture import (
     RunInputs,
+    index_run_snapshot,
     input_states,
     inputs_changed,
     snapshot_status,
+    with_start_gaps,
 )
 from traigent.utils.exceptions import SnapshotBindingError
 
@@ -96,6 +99,7 @@ class SnapshotRun:
     """Per-run S0/S1 state. Holds local references only; nothing here is serialized."""
 
     store: Any
+    capture_uncommitted_files: bool = True
     # Only digests and codes of the S0 capture are kept, never its bytes.
     _s0_states: dict[str, tuple[str, str]] | None = field(default=None, repr=False)
     _s0_status: tuple[str, tuple[str, ...]] = field(
@@ -108,6 +112,26 @@ class SnapshotRun:
     #: True once S0 passed for an offline run: the local session is marked so a
     #: later sync registers with G1 intent after the readiness check.
     g1_pending: bool = field(default=False, repr=False)
+    start_link_status: str | None = field(default=None, repr=False)
+    #: Strict mode takes S1 only on the returned result, so it sends no end link.
+    sends_end_link: ClassVar[bool] = False
+
+    def index_start(self, run_id: str) -> None:
+        """Index the S0 snapshot under the run's ID."""
+        index_run_snapshot(self.store, run_id, "start", self._s0_ref, *self._s0_status)
+
+    def reset_end(self) -> None:
+        """Nothing to forget: S1 is taken only on the returned result."""
+
+    def start_link(self) -> tuple[str, str, tuple[str, ...]] | None:
+        """``(snapshot_id, status, reasons)`` of the S0 capture."""
+        if self._s0_ref is None:
+            return None
+        return (self._s0_ref.manifest_digest, *self._s0_status)
+
+    def end_link(self, result: Any) -> None:
+        """No end link: S1 and its refusals stay where they are, after the run."""
+        return None
 
     def capture_s0(
         self,
@@ -123,7 +147,13 @@ class SnapshotRun:
     ) -> None:
         """Capture before dispatch; raise ``SnapshotBindingError`` before any spend."""
         self._inputs = RunInputs(
-            dataset, configuration_space, agent, evaluator, agent_key, settings
+            dataset,
+            configuration_space,
+            agent,
+            evaluator,
+            agent_key,
+            settings,
+            self.capture_uncommitted_files,
         )
         try:
             snapshot = self._inputs.build()
@@ -151,7 +181,7 @@ class SnapshotRun:
             except Exception:
                 raise SnapshotBindingError("READINESS_UNAVAILABLE") from None
         self._s0_states = input_states(snapshot)
-        self._s0_status = snapshot_status(snapshot, start=True)
+        self._s0_status = snapshot_status(snapshot)
         self._s0_ref = start_ref
         # Online and ready: declare G1 intent at run registration.
         self.g1_required = not offline
@@ -166,9 +196,7 @@ class SnapshotRun:
         if not isinstance(best_config, dict) or not best_config:
             raise SnapshotBindingError("NO_ELIGIBLE_WINNER", result=result)
         try:
-            snapshot = self._inputs.build(
-                config=dict(best_config), trials=result.trials
-            )
+            snapshot = self._inputs.build(result=result)
         except Exception:
             raise SnapshotBindingError(
                 "SNAPSHOT_CAPTURE_FAILED", result=result
@@ -202,7 +230,21 @@ class SnapshotRun:
         result.snapshot_start_ref = self._s0_ref
         result.snapshot_start_status, result.snapshot_start_reasons = self._s0_status
         result.snapshot_ref = ref
-        result.snapshot_status, result.snapshot_reasons = snapshot_status(snapshot)
+        result.snapshot_status, result.snapshot_reasons = with_start_gaps(
+            self._s0_status[1], snapshot_status(snapshot)
+        )
         result.client_evidence_path = path
+        for run_id in (result.optimization_id, result.experiment_run_id):
+            index_run_snapshot(
+                self.store, run_id, "start", self._s0_ref, *self._s0_status
+            )
+            index_run_snapshot(
+                self.store,
+                run_id,
+                "end",
+                ref,
+                result.snapshot_status,
+                result.snapshot_reasons,
+            )
         if self.g1_required:
             logger.warning(BIND_GUIDANCE)

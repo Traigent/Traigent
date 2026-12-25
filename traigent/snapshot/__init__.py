@@ -17,6 +17,7 @@ from traigent.snapshot.manifest import (
     LoadedSnapshot,
     UnavailableReason,
 )
+from traigent.snapshot.runs import RunSnapshot, RunSnapshots, lookup_run
 from traigent.snapshot.store import (
     CreateResult,
     SnapshotArtifactStore,
@@ -27,12 +28,19 @@ from traigent.snapshot.store import (
     publish_snapshot,
     verify_snapshot,
 )
+from traigent.snapshot.values import (
+    decode_value,
+    rebuild_config_space,
+    rebuild_settings,
+)
 
 __all__ = [
     "CreateResult",
     "EvaluatorInputs",
     "ExecutionSnapshot",
     "LoadedSnapshot",
+    "RunSnapshot",
+    "RunSnapshots",
     "SnapshotArtifactStore",
     "SnapshotErrorCode",
     "SnapshotRef",
@@ -41,8 +49,12 @@ __all__ = [
     "SnapshotVerification",
     "UnavailableReason",
     "build_execution_snapshot",
+    "decode_value",
     "load_snapshot",
+    "lookup_run",
     "publish_snapshot",
+    "rebuild_config_space",
+    "rebuild_settings",
     "serialize_example",
     "verify_snapshot",
 ]

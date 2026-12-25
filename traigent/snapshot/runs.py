@@ -1,0 +1,138 @@
+"""The local run index: from a run ID and your store to that run's snapshots.
+
+When a run publishes a snapshot it writes one small record per phase to the same
+store, at ``runs/<sha256 of the run ID>/<phase>.json``, holding only the format,
+the phase, the snapshot ID, the status and the reason codes. Stores never
+overwrite, so the first record of a phase stays. :func:`lookup_run` needs no
+network beyond the store and never trusts a record over the snapshot it names.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from traigent.snapshot.completeness import REASON_CODES, status_of
+from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
+from traigent.snapshot.manifest import is_valid_digest
+from traigent.snapshot.store import SnapshotStore, verify_snapshot
+
+__all__ = ["RunSnapshot", "RunSnapshots", "lookup_run", "record_run_snapshot"]
+
+_FORMAT = "tri1"
+_PHASES = ("start", "end")
+_FIELDS = {"format", "phase", "snapshot_id", "status", "reasons"}
+_MAX_RECORD_BYTES = 4096
+_TRIALS = "trials/trials.jsonl"
+
+
+@dataclass(frozen=True)
+class RunSnapshot:
+    """One phase of a run: ``status``/``reasons`` of its record and snapshot.
+
+    ``integrity`` is the separate answer of ``verify_snapshot``.
+    """
+
+    snapshot_id: str
+    status: str
+    reasons: tuple[str, ...]
+    integrity: str
+
+
+@dataclass(frozen=True)
+class RunSnapshots:
+    """``None`` for a phase the store holds no record of."""
+
+    start: RunSnapshot | None
+    end: RunSnapshot | None
+
+
+def _key(run_id: str, phase: str) -> str:
+    if not isinstance(run_id, str) or not run_id:
+        raise ValueError("run_id must be a non-empty string")
+    return f"runs/{hashlib.sha256(run_id.encode('utf-8')).hexdigest()}/{phase}.json"
+
+
+def _encode(record: Mapping[str, object]) -> bytes:
+    return json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def record_run_snapshot(
+    store: SnapshotStore,
+    run_id: str,
+    phase: str,
+    *,
+    snapshot_id: str,
+    status: str,
+    reasons: tuple[str, ...],
+) -> None:
+    """Write the index record of one published snapshot."""
+    if phase not in _PHASES:
+        raise ValueError("phase must be 'start' or 'end'")
+    record = {
+        "format": _FORMAT,
+        "phase": phase,
+        "snapshot_id": snapshot_id,
+        "status": status,
+        "reasons": list(reasons),
+    }
+    store.create_if_absent(_key(run_id, phase), _encode(record))
+
+
+def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...]]:
+    """``(snapshot_id, reasons)`` of a record that is exactly as written."""
+    try:
+        if len(data) > _MAX_RECORD_BYTES:
+            raise ValueError("too large")
+        record = json.loads(data.decode("utf-8"))
+        # Canonical bytes only: a duplicated or reordered member cannot pass.
+        if set(record) != _FIELDS or _encode(record) != data:
+            raise ValueError("shape")
+        reasons = record["reasons"]
+        if (
+            record["format"] != _FORMAT
+            or record["phase"] != phase
+            or not is_valid_digest(record["snapshot_id"])
+            or not REASON_CODES.issuperset(reasons)
+            or reasons != sorted(set(reasons))
+            or record["status"] != status_of(tuple(reasons))
+        ):
+            raise ValueError("value")
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        raise SnapshotStoreError(  # no-echo-ok: closed code and fixed part name
+            SnapshotErrorCode.CORRUPT, part="run_record"
+        ) from None
+    return record["snapshot_id"], tuple(reasons)
+
+
+def _phase(store: SnapshotStore, run_id: str, phase: str) -> RunSnapshot | None:
+    data = store.read(_key(run_id, phase))
+    if data is None:
+        return None
+    snapshot_id, recorded = _parse(data, phase)
+    checked = verify_snapshot(store, snapshot_id)
+    before_run = (_TRIALS, "NOT_REQUESTED") in checked.unavailable
+    if checked.integrity != "manifest_mismatch" and before_run != (phase == "start"):
+        raise SnapshotStoreError(  # no-echo-ok: closed code and fixed part name
+            SnapshotErrorCode.CORRUPT, part="run_record"
+        )
+    # The union: a record can never make a snapshot look more complete.
+    reasons = tuple(sorted({*recorded, *checked.reasons}))
+    status = "partial" if checked.completeness == "partial" else status_of(reasons)
+    return RunSnapshot(snapshot_id, status, reasons, checked.integrity)
+
+
+def lookup_run(store: SnapshotStore, run_id: str) -> RunSnapshots:
+    """The snapshots ``store`` indexes for ``run_id``.
+
+    ``run_id`` is ``result.optimization_id`` (or, for a connected run,
+    ``result.experiment_run_id``). A malformed record raises ``CORRUPT`` and a
+    record naming a snapshot the store does not hold raises ``NOT_FOUND``.
+
+    The index is only as trustworthy as whoever can write to the store: records
+    are unsigned and a snapshot does not name its run. If you need more, keep
+    the snapshot ID (``result.snapshot_ref``) yourself.
+    """
+    return RunSnapshots(_phase(store, run_id, "start"), _phase(store, run_id, "end"))

@@ -1,10 +1,11 @@
 """Snapshots of one optimization run: before the first trial and after the run.
 
 :class:`PlainSnapshotRun` is what ``ExecutionOptions.snapshot_store`` alone
-does. It is entirely local, never raises into the run, and reports how much it
+does. The capture is local, never raises into the run, and reports how much it
 captured as a status plus closed reason codes (:func:`snapshot_status`).
 Certificate mode (``traigent.certification``) reuses the same capture and drift
-comparison and adds its own refusals.
+comparison and adds its own refusals. A connected run sends the snapshot IDs
+(``traigent.core.run_snapshot_links``); nothing here sends anything.
 """
 
 from __future__ import annotations
@@ -12,16 +13,38 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
+from traigent.core.cost_enforcement import (
+    DEFAULT_COST_LIMIT_USD,
+    resolve_fallback_trial_limit,
+)
 from traigent.identity.run import _resolve_agent_id
 from traigent.security.redaction import is_credential_key_name
 from traigent.snapshot import capture
-from traigent.snapshot.capture import EvaluatorInputs, build_execution_snapshot
-from traigent.snapshot.manifest import ExecutionSnapshot, UnavailableReason
+from traigent.snapshot.capture import (
+    EvaluatorInputs,
+    build_execution_snapshot,
+    with_settings,
+)
+from traigent.snapshot.completeness import (
+    INPUT_CHANGED,
+    REASON_CODES,
+    snapshot_reasons,
+    status_of,
+)
+from traigent.snapshot.manifest import ExecutionSnapshot
+from traigent.snapshot.runs import record_run_snapshot
 from traigent.snapshot.store import SnapshotRef, publish_snapshot
+from traigent.snapshot.values import encode_value
+from traigent.utils.env_config import (
+    is_mock_llm,
+    is_strict_cost_accounting,
+    is_truthy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,53 +58,13 @@ __all__ = [
     "snapshot_status",
 ]
 
-INPUT_CHANGED = "INPUT_CHANGED_DURING_RUN"
-
-#: Every code ``result.snapshot_reasons`` may hold. Closed list.
-REASON_CODES = frozenset(
-    {
-        "AGENT_SOURCE_UNAVAILABLE",
-        "AGENT_STATE_UNAVAILABLE",
-        "PROMPTS_NOT_CAPTURED",
-        "TOOLS_NOT_CAPTURED",
-        "DATASET_NOT_CAPTURED",
-        "EVALUATOR_NOT_CAPTURED",
-        "CONFIG_SPACE_NOT_CAPTURED",
-        "TRIALS_NOT_CAPTURED",
-        "SETTINGS_NOT_CAPTURED",
-        "NO_LOCKFILE",
-        "NO_SEED",
-        "GIT_UNAVAILABLE",
-        "UNCOMMITTED_CODE_NOT_CAPTURED",
-        "UNTRACKED_FILES_NOT_CAPTURED",
-        "SECRET_DETECTED",
-        INPUT_CHANGED,
-    }
-)
-
-_UNAVAILABLE_CODES = {
-    capture.CALLABLE_PATH: "AGENT_SOURCE_UNAVAILABLE",
-    capture.BOUND_STATE_PATH: "AGENT_STATE_UNAVAILABLE",
-    "agent/assets/prompts.json": "PROMPTS_NOT_CAPTURED",
-    "agent/assets/tool_definitions.json": "TOOLS_NOT_CAPTURED",
-    capture.DATASET_PATH: "DATASET_NOT_CAPTURED",
-    capture.CONFIG_SPACE_PATH: "CONFIG_SPACE_NOT_CAPTURED",
-    capture.TRIALS_PATH: "TRIALS_NOT_CAPTURED",
-    capture.SETTINGS_PATH: "SETTINGS_NOT_CAPTURED",
-    # Always captured; the closed list has no code of their own for them.
-    capture.RUNTIME_PATH: "SETTINGS_NOT_CAPTURED",
-    capture.PACKAGES_PATH: "SETTINGS_NOT_CAPTURED",
-    capture.GIT_PATH: "GIT_UNAVAILABLE",
-    capture.GIT_DIFF_PATH: "UNCOMMITTED_CODE_NOT_CAPTURED",
-}
-_UNAVAILABLE_PREFIX_CODES = (
-    ("agent/source/", "AGENT_SOURCE_UNAVAILABLE"),
-    ("evaluator/", "EVALUATOR_NOT_CAPTURED"),
-    (capture.LOCK_PATH, "NO_LOCKFILE"),
-)
 _SOURCE_PREFIXES = ("agent/source/", capture.EVALUATOR_SOURCE_PREFIX)
-
-
+_INPUT_PREFIXES = (
+    "agent/",
+    "evaluator/",
+    capture.LOCK_PATH,
+    capture.PROJECT_PREFIX,
+)
 #: Run options stored in ``run/settings.json``. Any other option a run uses, or a
 #: value that cannot be stored, marks the settings as not fully captured.
 _STORED_OPTIONS = frozenset(
@@ -120,77 +103,59 @@ _STORED_OPTIONS = frozenset(
         "winner_stability_reps",
     }
 )
+#: Options holding the user's own configurations: stored only if exact.
+_EXACT_OPTIONS = ("default_config", "seed_configs")
 #: Text under a key named like this is never stored (nor is any URL).
 _UNSTORED_KEY_WORDS = ("url", "uri", "header", "endpoint")
 
 
-def _unavailable_code(path: str, reason: str) -> str | None:
-    # A run without a winner has no selected configuration; nothing is missing.
-    if reason == UnavailableReason.BUILTIN_EVALUATOR:
-        # Fully identified by the SDK version and the objectives already stored.
-        return None
-    if path == capture.CONFIG_PATH:
-        if reason == UnavailableReason.NOT_PROVIDED:
-            return None
-        return "CONFIG_SPACE_NOT_CAPTURED"
-    if path in _UNAVAILABLE_CODES:
-        return _UNAVAILABLE_CODES[path]
-    for prefix, code in _UNAVAILABLE_PREFIX_CODES:
-        if path.startswith(prefix):
-            return code
-    return None
+def snapshot_status(snapshot: ExecutionSnapshot) -> tuple[str, tuple[str, ...]]:
+    """``(status, reasons)`` of one snapshot: "complete" only with no reasons."""
+    reasons = snapshot_reasons(snapshot.manifest, snapshot.parts)
+    return status_of(reasons), reasons
 
 
-def snapshot_status(
-    snapshot: ExecutionSnapshot, *, start: bool = False
+def with_start_gaps(
+    start_reasons: tuple[str, ...], end: tuple[str, tuple[str, ...]]
 ) -> tuple[str, tuple[str, ...]]:
-    """``(status, reasons)`` of one snapshot: "complete" only with no reasons.
+    """The end ``(status, reasons)`` including what the start capture lacked.
 
-    ``start`` is the capture before the first trial, where no trials exist yet.
+    A gap at the start stays one, even when the end capture no longer has it.
+    ``TRIALS_NOT_CAPTURED`` is not carried: the start has no trials.
     """
-    reasons: set[str] = set()
-    for path, reason in snapshot.unavailable():
-        if start and path == capture.TRIALS_PATH:
-            continue
-        if reason == UnavailableReason.SECRET_DETECTED:
-            reasons.add("SECRET_DETECTED")
-        code = _unavailable_code(path, reason)
-        if code is not None:
-            reasons.add(code)
-    manifest = snapshot.manifest
-    if capture.SOURCE_GAPS.intersection(manifest["snapshot_coverage"]["agent_gaps"]):
-        reasons.add("AGENT_SOURCE_UNAVAILABLE")
-    parts = snapshot.parts
-    if capture.GIT_PATH in parts:
-        git = json.loads(parts[capture.GIT_PATH])
-        if git["dirty"] and capture.GIT_DIFF_PATH not in parts:
-            reasons.add("UNCOMMITTED_CODE_NOT_CAPTURED")
-        if git["untracked_files_excluded"] is None:
-            reasons.add("GIT_UNAVAILABLE")
-        elif git["untracked_files_excluded"]:
-            reasons.add("UNTRACKED_FILES_NOT_CAPTURED")
-    if capture.SETTINGS_PATH in parts:
-        settings = json.loads(parts[capture.SETTINGS_PATH])
-        if settings.get("random_seed") is None:
-            reasons.add("NO_SEED")
-        if settings.get("omitted_options"):
-            reasons.add("SETTINGS_NOT_CAPTURED")
-    return ("partial" if reasons else "complete"), tuple(sorted(reasons))
+    status, reasons = end
+    merged = {*reasons, *start_reasons} - ({"TRIALS_NOT_CAPTURED"} - set(reasons))
+    return ("partial" if merged else status), tuple(sorted(merged))
 
 
 def input_states(snapshot: ExecutionSnapshot) -> dict[str, tuple[str, str]]:
-    """The state of every dataset, config space, evaluator and agent part."""
+    """The state of every captured input that must not change during a run.
+
+    Of git only the commit counts: a snapshot store inside the project, or a
+    file the run writes, changes the working tree but is no input.
+    """
     states: dict[str, tuple[str, str]] = {}
     for path, entry in snapshot.manifest["parts"].items():
-        if path in (capture.GIT_PATH, capture.GIT_DIFF_PATH):
+        if path not in (
+            capture.DATASET_PATH,
+            capture.CONFIG_SPACE_PATH,
+            capture.SETTINGS_PATH,
+            capture.PACKAGES_PATH,
+            capture.GIT_PATH,
+        ) and not path.startswith(_INPUT_PREFIXES):
             continue
-        if path in (capture.DATASET_PATH, capture.CONFIG_SPACE_PATH) or (
-            path.startswith(("agent/", "evaluator/"))
-        ):
-            if entry.get("status") == "unavailable":
-                states[path] = ("unavailable", str(entry["reason"]))
-            else:
-                states[path] = ("present", str(entry["sha256"]))
+        if path == capture.GIT_DIFF_PATH:
+            continue
+        if entry.get("status") == "unavailable":
+            states[path] = ("unavailable", str(entry["reason"]))
+        elif path == capture.GIT_PATH:
+            states[path] = ("present", json.loads(snapshot.parts[path])["commit"])
+        elif path == capture.SETTINGS_PATH:
+            settings = json.loads(snapshot.parts[path])
+            settings.pop("algorithm_ran", None)
+            states[path] = ("present", json.dumps(settings, sort_keys=True))
+        else:
+            states[path] = ("present", str(entry["sha256"]))
     return states
 
 
@@ -212,14 +177,20 @@ def inputs_changed(
 
 def _storable(value: Any) -> Any:
     """``value`` as plain JSON; ``TypeError``/``ValueError`` when it must not be."""
+    # By type alone first: a user's own class would run its code when read.
+    module = str(type(value).__module__).split(".")[0]
+    if module not in ("builtins", "traigent"):
+        raise TypeError("unstorable setting")
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, float) and math.isfinite(value):
         return value
     if isinstance(value, str) and "://" not in value:
         return value
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
         return [_storable(item) for item in value]
+    if isinstance(value, tuple):
+        return {"__tuple__": [_storable(item) for item in value]}
     if isinstance(value, Mapping):
         stored = {}
         for key, item in value.items():
@@ -231,6 +202,8 @@ def _storable(value: Any) -> Any:
             if named and not isinstance(item, (bool, int, float, type(None))):
                 raise ValueError("unstorable setting")
             stored[key] = _storable(item)
+        if len(stored) == 1 and ("__tuple__" in stored or "__dict__" in stored):
+            return {"__dict__": stored}
         return stored
     if is_dataclass(value) and not isinstance(value, type):
         return _storable(asdict(value))
@@ -264,6 +237,8 @@ def run_settings(raw: dict[str, Any] | None) -> dict[str, Any] | None:
             continue
         try:
             options[name] = _storable(value)
+            if name in _EXACT_OPTIONS:
+                encode_value(value)  # refuses what would be converted
         except (TypeError, ValueError, RecursionError):
             omitted = True
 
@@ -282,8 +257,57 @@ def run_settings(raw: dict[str, Any] | None) -> dict[str, Any] | None:
         "random_seed": seed if isinstance(seed, (int, str)) else None,
         "parallel": dict(raw.get("parallel") or {}),
         "options": options,
-        "omitted_options": omitted,
+        "omitted_options": omitted or raw.get("limits", {}) is None,
+        "limits": raw.get("limits") or {},
     }
+
+
+#: Environment variables whose JSON or file content changes reported costs.
+#: Their values are not stored, so a run that sets one is reported.
+_UNSTORED_ENVIRONMENT = (
+    "TRAIGENT_CUSTOM_MODEL_PRICING_FILE",
+    "TRAIGENT_CUSTOM_MODEL_PRICING_JSON",
+    "TRAIGENT_LITELLM_LIVE_PRICES",
+)
+
+
+def _effective_limits() -> dict[str, Any] | None:
+    """What the environment sets for a run, as numbers, flags and fixed words.
+
+    Never an environment string. ``None`` when a value cannot be told.
+    """
+    if any(os.environ.get(name, "").strip() for name in _UNSTORED_ENVIRONMENT):
+        return None
+    try:
+        raw_limit = os.environ.get("TRAIGENT_RUN_COST_LIMIT", "").strip()
+        cost_limit = (
+            float(raw_limit.removeprefix("$")) if raw_limit else DEFAULT_COST_LIMIT_USD
+        )
+        retries = os.environ.get("TRAIGENT_VENDOR_MAX_RETRIES", "").strip()
+        comparability = os.environ.get("TRAIGENT_COMPARABILITY_MODE", "warn")
+        comparability = comparability.strip().lower()
+        if not math.isfinite(cost_limit):
+            return None
+        return {
+            "run_cost_limit_usd": cost_limit,
+            "cost_approved": os.environ.get("TRAIGENT_COST_APPROVED", "").lower()
+            == "true",
+            "fallback_trial_limit": resolve_fallback_trial_limit(),
+            "require_cost_tracking": is_truthy(
+                os.environ.get("TRAIGENT_REQUIRE_COST_TRACKING")
+            ),
+            "strict_cost_accounting": is_strict_cost_accounting(),
+            "strict_metrics_nulls": is_truthy(
+                os.environ.get("TRAIGENT_STRICT_METRICS_NULLS")
+            ),
+            "vendor_max_retries": int(retries) if retries else 0,
+            "comparability_mode": comparability
+            if comparability in ("legacy", "warn", "strict")
+            else "warn",
+            "mock_llm": is_mock_llm(),
+        }
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -296,8 +320,39 @@ class RunInputs:
     evaluator: EvaluatorInputs = field(repr=False)
     agent_key: str | None = field(default=None, repr=False)
     settings: dict[str, Any] | None = field(default=None, repr=False)
+    capture_uncommitted_files: bool = True
 
-    def build(self, *, config: Any = None, trials: Any = None) -> ExecutionSnapshot:
+    def __post_init__(self) -> None:
+        if self.settings is None:
+            return
+        # The run takes entries out of these mappings as it goes; keep what it
+        # started with. A value changed in place still shows at the end.
+        settings = {**self.settings, "limits": _effective_limits()}
+        for name in ("algorithm_kwargs", "options", "parallel"):
+            settings[name] = dict(settings.get(name) or {})
+        self.settings = settings
+
+    def build(self, *, result: Any = None) -> ExecutionSnapshot:
+        """Capture before the first trial, or with ``result`` after the run."""
+        raw = self.settings
+        if result is not None and raw is not None:
+            # Read again: a limit changed while the run went on is a change.
+            raw = {**raw, "limits": _effective_limits()}
+        settings = run_settings(raw)
+        config, trials, selected = None, None, None
+        best = getattr(result, "best_config", None)
+        if result is not None:
+            trials = result.trials
+            selected = (getattr(result, "metadata", None) or {}).get("best_trial_id")
+            # A winner that is not plain data is reported by the capture.
+            if issubclass(type(best), dict) and dict.__len__(
+                cast("dict[str, Any]", best)
+            ):
+                config = best
+            if settings is not None:
+                settings["algorithm_ran"] = _algorithm_name(
+                    getattr(result, "algorithm", None)
+                )
         return build_execution_snapshot(
             dataset=self.dataset,
             config=config,
@@ -305,9 +360,58 @@ class RunInputs:
             agent=self.agent,
             agent_id=_resolve_agent_id(self.agent_key, self.agent)[0],
             evaluator=self.evaluator,
-            settings=run_settings(self.settings),
+            settings=settings,
             trials=trials,
+            trials_pending=result is None,
+            selected_trial_id=selected,
+            winner_expected=config is not None,
+            capture_uncommitted_files=self.capture_uncommitted_files,
         )
+
+
+def _winner_key(best: Any) -> str:
+    """Tells one winning configuration from another without calling its code."""
+    try:
+        return json.dumps(encode_value(best))
+    except (TypeError, ValueError, RecursionError):
+        return f"object {id(best)}"
+
+
+#: Optimizers whose sequence the stored settings determine. Any other one (the
+#: cloud-guided optimizer, a registered one of your own) leaves what ran unknown.
+_ALGORITHM_NAMES = {
+    "GridSearchOptimizer": "grid",
+    "RandomSearchOptimizer": "random",
+}
+
+
+def _algorithm_name(optimizer: Any) -> str | None:
+    return _ALGORITHM_NAMES.get(str(optimizer))
+
+
+def index_run_snapshot(
+    store: Any,
+    run_id: Any,
+    phase: str,
+    ref: SnapshotRef | None,
+    status: str,
+    reasons: tuple[str, ...],
+) -> None:
+    """Record ``ref`` under ``run_id`` in the run index. Never raises."""
+    if ref is None or not isinstance(run_id, str) or not run_id:
+        return
+    try:
+        record_run_snapshot(
+            store,
+            run_id,
+            phase,
+            snapshot_id=ref.manifest_digest,
+            status=status,
+            reasons=reasons,
+        )
+    except Exception:
+        # Content-free on purpose; the snapshot itself is stored.
+        logger.warning("Execution snapshot not indexed; the run continues.")
 
 
 @dataclass
@@ -319,6 +423,7 @@ class PlainSnapshotRun:
     g1_pending: ClassVar[bool] = False
 
     store: Any
+    capture_uncommitted_files: bool = True
     _inputs: RunInputs | None = field(default=None, repr=False)
     # Only digests and codes of the start capture are kept, never its bytes.
     _start_states: dict[str, tuple[str, str]] | None = field(default=None, repr=False)
@@ -327,6 +432,38 @@ class PlainSnapshotRun:
     )
     _start_ref: SnapshotRef | None = field(default=None, repr=False)
     _failed: bool = field(default=False, repr=False)
+    # The end capture, taken once before the session is finalized.
+    _end: tuple[Any, SnapshotRef | None, str, tuple[str, ...]] | None = field(
+        default=None, repr=False
+    )
+    start_link_status: str | None = field(default=None, repr=False)
+    #: The end link request of this attempt, so it is sent once.
+    end_delivery: Any = field(default=None, repr=False)
+    sends_end_link: ClassVar[bool] = True
+
+    def index_start(self, run_id: str) -> None:
+        """Index the start snapshot under the run's ID."""
+        index_run_snapshot(
+            self.store, run_id, "start", self._start_ref, *self._start_status
+        )
+
+    def reset_end(self) -> None:
+        """Forget the end capture of an earlier attempt of this run."""
+        self._end = None
+        self.end_delivery = None
+
+    def start_link(self) -> tuple[str, str, tuple[str, ...]] | None:
+        """``(snapshot_id, status, reasons)`` of the start capture, if it worked."""
+        if self._failed or self._start_ref is None:
+            return None
+        return (self._start_ref.manifest_digest, *self._start_status)
+
+    def end_link(self, result: Any) -> tuple[str, str, tuple[str, ...]] | None:
+        """Capture the end now; ``(snapshot_id, status, reasons)`` if it worked."""
+        self.capture_end(result)
+        if self._end is None or self._failed or self._end[1] is None:
+            return None
+        return (self._end[1].manifest_digest, self._end[2], self._end[3])
 
     def _fail(self) -> None:
         if not self._failed:
@@ -347,42 +484,78 @@ class PlainSnapshotRun:
     ) -> None:
         """Capture before the first trial (``offline`` changes nothing here)."""
         self._inputs = RunInputs(
-            dataset, configuration_space, agent, evaluator, agent_key, settings
+            dataset,
+            configuration_space,
+            agent,
+            evaluator,
+            agent_key,
+            settings,
+            self.capture_uncommitted_files,
         )
         try:
             start = self._inputs.build()
             self._start_ref = publish_snapshot(self.store, start)
             self._start_states = input_states(start)
-            self._start_status = snapshot_status(start, start=True)
+            self._start_status = snapshot_status(start)
         except Exception:
             self._fail()
 
-    def capture_s1(self, result: Any) -> None:
-        """Capture after the run and attach the local-only handles to ``result``."""
+    def capture_end(self, result: Any) -> None:
+        """Capture and publish the end snapshot of ``result``. Never raises.
+
+        A second call for unchanged trials and best configuration keeps the first
+        snapshot, so one run has one end snapshot ID.
+        """
         end_ref: SnapshotRef | None = None
         status = "unavailable"
         reasons: tuple[str, ...] = ()
+        key: Any = None
+        changed = False
         try:
             if self._inputs is None:
                 raise RuntimeError("capture_s0 was not called")
             best = getattr(result, "best_config", None)
-            end = self._inputs.build(
-                config=dict(best) if isinstance(best, dict) and best else None,
-                trials=result.trials,
+            key = (
+                _winner_key(best),
+                tuple((t.trial_id, str(t.status)) for t in result.trials),
             )
-            end_ref = publish_snapshot(self.store, end)
-            status, reasons = snapshot_status(end)
+            if self._end is not None and self._end[0] == key:
+                return
+            end = self._inputs.build(result=result)
             if self._start_states is not None and inputs_changed(
                 self._start_states, input_states(end)
             ):
+                end = with_settings(end, {"input_changed_during_run": True})
+                changed = True
+            end_ref = publish_snapshot(self.store, end)
+            status, reasons = snapshot_status(end)
+            # A snapshot without stored settings cannot carry the finding itself.
+            if changed:
                 status = "partial"
                 reasons = tuple(sorted({*reasons, INPUT_CHANGED}))
+            status, reasons = with_start_gaps(self._start_status[1], (status, reasons))
         except Exception:
             self._fail()
         if self._failed:
             status, reasons = "unavailable", ()
+        else:
+            run_id = getattr(result, "optimization_id", None)
+            index_run_snapshot(self.store, run_id, "end", end_ref, status, reasons)
+        self._end = (key, end_ref, status, reasons)
+
+    def capture_s1(self, result: Any) -> None:
+        """Attach the local-only handles to ``result``, capturing the end if needed."""
+        if self._end is None:
+            self.capture_end(result)
+        _, end_ref, status, reasons = self._end or (None, None, "unavailable", ())
         result.snapshot_start_ref = self._start_ref
         result.snapshot_start_status, result.snapshot_start_reasons = self._start_status
         result.snapshot_ref = end_ref
         result.snapshot_status = status
         result.snapshot_reasons = reasons
+        # A connected run is also known by the ID the platform gave it.
+        run_id = getattr(result, "experiment_run_id", None)
+        index_run_snapshot(
+            self.store, run_id, "start", self._start_ref, *self._start_status
+        )
+        index_run_snapshot(self.store, run_id, "end", end_ref, status, reasons)
