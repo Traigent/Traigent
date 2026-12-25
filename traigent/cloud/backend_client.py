@@ -3797,6 +3797,7 @@ class BackendIntegratedClient:
         status: str,
         error_message: str | None = None,
         metadata: dict[str, Any] | None = None,
+        example_manifest: dict[str, Any] | None = None,
     ) -> bool | None | TrialSubmissionResult:
         """Submit trial results via the Traigent session endpoint.
         Delegates to trial_operations module.
@@ -3806,18 +3807,11 @@ class BackendIntegratedClient:
             TrialSubmissionResult for permanent backend rejections, or None if
             the operation was skipped (e.g. offline mode).
         """
-        if metadata is None:
-            return cast(
-                bool | None | TrialSubmissionResult,
-                await self._trial_ops.submit_trial_result_via_session(
-                    session_id,
-                    trial_id,
-                    config,
-                    metrics,
-                    status,
-                    error_message,
-                ),
-            )
+        optional: dict[str, Any] = {}
+        if metadata is not None:
+            optional["metadata"] = metadata
+        if example_manifest is not None:
+            optional["example_manifest"] = example_manifest
         return cast(
             bool | None | TrialSubmissionResult,
             await self._trial_ops.submit_trial_result_via_session(
@@ -3827,7 +3821,7 @@ class BackendIntegratedClient:
                 metrics,
                 status,
                 error_message,
-                metadata=metadata,
+                **optional,
             ),
         )
 

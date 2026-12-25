@@ -268,6 +268,14 @@ def get_workflow_trace_context() -> dict[str, Any] | None:
         return None
 
 
+def in_held_out_trial() -> bool:
+    """Whether the current code runs for a trial on held-out test data.
+
+    Nothing it traces may then reach the Traigent backend.
+    """
+    return bool((get_workflow_trace_context() or {}).get("held_out"))
+
+
 def set_workflow_trace_context(
     payload: dict[str, Any] | None,
 ) -> Token[dict[str, Any] | None]:

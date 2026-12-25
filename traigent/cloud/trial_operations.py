@@ -40,6 +40,10 @@ from traigent.core.session_types import (
 from traigent.labels.transport_gate import client_origins, gate_session
 from traigent.utils import optimization_only_egress as oo_egress
 from traigent.utils.env_config import is_backend_offline, resolve_environment_label
+from traigent.utils.example_manifest import (
+    EXAMPLE_MANIFEST_KEY,
+    closed_example_manifest,
+)
 from traigent.utils.logging import get_logger
 from traigent.utils.send_policy import _TelemetryAuthSuppressed
 from traigent.utils.thread_timeout import run_in_thread_with_timeout
@@ -249,6 +253,29 @@ def _results_body_size(body: Any) -> int:
 
 
 def _fit_results_body(body: dict[str, Any], trial_id: str) -> dict[str, Any] | None:
+    """Fit ``body`` under the request-size cap, never at the report's expense.
+
+    The results are fitted as if no ``example_manifest`` were there; it is added
+    back only when it still fits, so it never costs a measure.
+    """
+    manifest = body.get(EXAMPLE_MANIFEST_KEY)
+    fitted = _fit_results(
+        {k: v for k, v in body.items() if k != EXAMPLE_MANIFEST_KEY}, trial_id
+    )
+    if fitted is None or manifest is None:
+        return fitted
+    with_manifest = {**fitted, EXAMPLE_MANIFEST_KEY: manifest}
+    if _results_body_size(with_manifest) <= _MAX_RESULTS_BODY_BYTES:
+        return with_manifest
+    logger.warning(  # no-echo-ok: server-issued trial id only
+        "Trial %s results are sent without the row report: it does not fit "
+        "the request-size limit.",
+        trial_id,
+    )
+    return fitted
+
+
+def _fit_results(body: dict[str, Any], trial_id: str) -> dict[str, Any] | None:
     """Return ``body`` shrunk to fit the request-size cap, or None if it cannot.
 
     Per-example ``measures`` are the only part trimmed (longest prefix that
@@ -1332,6 +1359,7 @@ class TrialOperations:
         status: str,
         error_message: str | None = None,
         metadata: dict[str, Any] | None = None,
+        example_manifest: dict[str, Any] | None = None,
     ) -> bool | None | TrialSubmissionResult:
         """Submit trial results via the Traigent session endpoint.
 
@@ -1343,6 +1371,7 @@ class TrialOperations:
             status: Trial status
             error_message: Optional error message
             metadata: Optional additional metadata to merge into the result payload
+            example_manifest: Optional report of the dataset rows the trial owed
 
         Returns:
             True if submission succeeded, False if it failed,
@@ -1382,6 +1411,9 @@ class TrialOperations:
             if prepared is None:
                 return False
             result_data, clean_metrics = prepared
+            manifest = closed_example_manifest(example_manifest)
+            if manifest is not None:
+                result_data[EXAMPLE_MANIFEST_KEY] = manifest
 
             if is_backend_offline():
                 return None

@@ -71,6 +71,7 @@ from traigent.evaluators.base import (
     _coerce_dataset_example_mapping,
     _example_correlation_key,
 )
+from traigent.utils.example_manifest import mark_rows
 from traigent.utils.file_lock import (
     FileLockTimeoutError,
     FileLockUnsupportedError,
@@ -846,9 +847,11 @@ def load_regression_dataset(
         candidates.append((position, (label, status), example))
     wanted = set(labels)
     examples: list[EvaluationExample] = []
+    rows: list[int] = []
     for position, names, example in candidates:
         if wanted.isdisjoint(names):
             continue
+        rows.append(position)
         if position != len(examples):
             # Filtering moves the example, so a positional fallback id would
             # change; pin the id the whole file gave it.
@@ -857,9 +860,11 @@ def load_regression_dataset(
                 "example_id": _example_correlation_key(example, position),
             }
         examples.append(example)
-    return Dataset(
+    dataset = Dataset(
         examples=examples,
         name="regression_set",
         description=f"Regression set from {path}",
         metadata={"source_path": str(path)},
     )
+    mark_rows(dataset, rows, len(candidates))
+    return dataset

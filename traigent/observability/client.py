@@ -21,6 +21,7 @@ from urllib import error, request
 from urllib.parse import urlencode
 
 from traigent.cloud.async_batch_transport import BatchFlushResult
+from traigent.config.context import in_held_out_trial
 from traigent.config.project import require_project_id
 from traigent.identity.agent_scope import ScopeLedger, new_trace_ledger
 from traigent.identity.workload import resolve_environment
@@ -2398,6 +2399,9 @@ class ObservabilityClient:
         redact_output: bool = False,
     ) -> str:
         trace_id = trace_id or _new_trace_id()
+        # Held-out test data: keep no trace, so no flush can ever send it.
+        if in_held_out_trial():
+            return trace_id
         # Read the ambient agent scope before any span of this trace opens: a
         # scope that already encloses the trace belongs to it.
         scope_ledger = new_trace_ledger()
@@ -2742,6 +2746,11 @@ class ObservabilityClient:
         redact_output: bool = False,
         error: BaseException | None = None,
     ) -> str:
+        # Nothing observed for held-out test data is kept, whichever trace it
+        # would have joined.
+        if in_held_out_trial():
+            return observation_id or _new_observation_id()
+
         requested_type = (
             ObservationType(observation_type)
             if isinstance(observation_type, str)
@@ -2881,6 +2890,8 @@ class ObservabilityClient:
         if status not in OBSERVABILITY_STATUSES:
             allowed = ", ".join(sorted(OBSERVABILITY_STATUSES))
             raise ValueError(f"status must be one of: {allowed}")
+        if in_held_out_trial():
+            return
         # A1: resolve against the trace's own base mode, not the client
         # config directly -- see `_resolve_trace_scoped_content_mode`.
         effective_content_mode = self._resolve_trace_scoped_content_mode(

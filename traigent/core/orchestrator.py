@@ -159,6 +159,7 @@ from traigent.utils.example_consistency import (
     trial_example_outcomes,
 )
 from traigent.utils.example_id import LOCAL_MARKER_KEY
+from traigent.utils.example_manifest import is_held_out, mark_derived
 from traigent.utils.exceptions import (
     ConfigurationError,
     OptimizationError,
@@ -3463,6 +3464,7 @@ class OptimizationOrchestrator:
                     # What was actually evaluated (same filtered list), kept on
                     # the subset dataset object -- never on the config, which is
                     # hashed and sent to callbacks/optimizers/the backend.
+                    mark_derived(ds_for_trial, dataset, kept)
                     setattr(
                         ds_for_trial,
                         EFFECTIVE_SUBSET_ATTR,
@@ -4414,6 +4416,9 @@ class OptimizationOrchestrator:
         self, func: Callable[..., Any], dataset: Dataset
     ) -> Any:
         """This run's content-identity snapshot, or ``None`` (no grant / failure)."""
+        # It lists the dataset's examples, which held-out test data never does.
+        if is_held_out(dataset):
+            return None
         try:
             from traigent.identity.run import prepare_content_identity_run
 
