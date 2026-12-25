@@ -6,6 +6,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-25
+
+### Summary of changes since 0.36.0
+
+0.36.0 was tagged but not published to PyPI. 46 non-merge commits since v0.36.0: 2 feat (1 breaking), 19 fix, 25 other (test, ci, docs, refactor, chore and untyped subjects).
+
+- feat: clients call the project addresses of the backend API (breaking, see below); plain run snapshots that are complete enough to rerun a run.
+- fix: a missing or foreign project is refused before sending, with a clear code; observability no longer loses or miscounts traces, including after a fork; TVL follows tvl-spec 2.0.0; security bumps (starlette, litellm, grpcio, urllib3, docutils).
+- other: security test hardening, Sonar refactors, live contract and CI updates.
+
 ### Added
 
 - `get_experiment_run_ref(project_id, run_id)` on the analytics clients, and the `analytics_get_experiment_run_ref` MCP tool, return the `experiment_run_ref` that the run report and decision brief take; a run without one raises `AnalyticsClientError`.
@@ -74,9 +84,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `ExampleInsightsClient.get_job_status` called an address the backend does not serve. It now reads the scoring job from `/api/v1/projects/{project_id}/example-scoring/jobs/{job_id}`. The other `ExampleInsightsClient` calls, used with a plain origin as documented, were also missing the `/api/v1` prefix and now include it.
 - `ExampleInsightsClient.get_job_status` and `get_dataset_quality` now return the response's `data` object, as documented, instead of the surrounding `{success, data}` wrapper. `get_example_scores` and `get_dataset_quality` keep waiting while scoring is still in progress or not yet computed and raise any other 404 at once, a response without the expected data raises `ValueError`, and filtering by several `example_ids` now returns all of them.
 - `ExampleInsightsClient.get_example_scores` now returns all scores, reading them page by page.
-
-### Fixed
-
 - `BenchmarkClient` with a project set calls `/api/v1/datasets/generate` with the project in `X-Project-Id`. The project address it used before is not served.
 
 ## [0.35.0] - 2026-12-08
