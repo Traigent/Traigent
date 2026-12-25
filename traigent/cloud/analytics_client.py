@@ -3474,6 +3474,24 @@ class BackendAnalyticsClient:
         _require_keys(payload, _DIRECTOR_STATE_REQUIRED_KEYS, what="director state")
         return payload
 
+    # === Run snapshot links ===
+
+    async def get_run_snapshot_links(
+        self, project_id: str, experiment_run_ref: str
+    ) -> dict[str, Any]:
+        """Read which execution snapshots belong to a run (the raw answer).
+
+        Endpoint: ``GET /api/v1/projects/{project_id}/experiment-runs/{ref}/snapshot-links``.
+        Validate with :func:`traigent.cloud.run_snapshot_links.parse_run_snapshot_links`.
+        """
+        project = _quote_segment(project_id, field="project_id")
+        run = _quote_segment(experiment_run_ref, field="experiment_run_ref")
+        return await self._get_json(
+            f"/api/v1/projects/{project}/experiment-runs/{run}/snapshot-links",
+            what="run snapshot links",
+            envelope=False,
+        )
+
     # === Agent decision (host-prompt) channel ===
 
     @staticmethod

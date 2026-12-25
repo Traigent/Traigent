@@ -49,6 +49,8 @@ from traigent.utils.optimization_result_persistence import RESULT_RESET
 _KEY = "tg_" + "z" * 61  # pragma: allowlist secret
 _RUN_REF = "experiment_run_" + "a1" * 16
 _PARENT_REF = "experiment_run_" + "b2" * 16
+#: A connected run's server ID, as the result and the link request carry it.
+_RUN_UUID = "0f6c2f7e-1d2b-4c3a-9e8f-0123456789ab"
 _DIGEST = "sha256:" + "c3" * 32
 _PROJECT = "proj-1"
 _DATASET_CANARY = "DATASETCANARY question text"
@@ -119,6 +121,7 @@ class _Backend:
         respond: Any = _ok,
         run_ref: str | None = _RUN_REF,
         project_id: str | None = _PROJECT,
+        finalizes: bool = True,
     ) -> None:
         self.events: list[str] = []
         self.requests: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
@@ -141,6 +144,8 @@ class _Backend:
 
         def _finalize(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
             self.events.append("finalize")
+            if not finalizes:
+                raise requests.ConnectionError("gone")
             return {"success": True}
 
         def _post(url: str, **kwargs: Any) -> _Response:
@@ -349,6 +354,54 @@ def test_end_snapshot_content_equals_a_capture_of_the_returned_result(
     after = original(built[-1], result=result)
     assert linked.manifest["parts"] == after.manifest["parts"]
     assert linked.manifest["fingerprints"] == after.manifest["fingerprints"]
+
+
+# ---- the run index carries the server ID
+
+
+@pytest.mark.parametrize("certificate", [False, True])
+def test_every_id_of_a_connected_run_finds_records_with_its_server_id(
+    monkeypatch: pytest.MonkeyPatch,
+    store: LocalDirStore,
+    _ready: None,
+    certificate: bool,
+) -> None:
+    _Backend(monkeypatch, run_ref=_RUN_UUID)
+
+    result = _run(_agent(store, snapshot_certificate=certificate))
+
+    for run_id in (result.optimization_id, _RUN_UUID):
+        found = lookup_run(store, run_id)
+        for phase, ref in (
+            (found.start, result.snapshot_start_ref),
+            (found.end, result.snapshot_ref),
+        ):
+            assert phase is not None
+            assert phase.snapshot_id == ref.manifest_digest
+            assert phase.server_run_id == _RUN_UUID
+            assert phase.under_server_id is (run_id == _RUN_UUID)
+
+
+def test_a_run_that_could_not_be_closed_is_still_indexed_under_its_server_id(
+    monkeypatch: pytest.MonkeyPatch, store: LocalDirStore
+) -> None:
+    def _gone() -> Any:
+        raise requests.ConnectionError("gone")
+
+    _Backend(monkeypatch, run_ref=_RUN_UUID, respond=_gone, finalizes=False)
+
+    result = _run(_agent(store))
+
+    assert result.experiment_run_id is None
+    end = lookup_run(store, _RUN_UUID).end
+    assert end is not None and end.snapshot_id == result.snapshot_ref.manifest_digest
+
+
+def test_an_offline_run_records_no_server_id(store: LocalDirStore) -> None:
+    result = _run(_agent(store, offline=True))
+
+    end = lookup_run(store, result.optimization_id).end
+    assert end is not None and end.server_run_id is None
 
 
 # ---- the parent run reference

@@ -136,7 +136,14 @@ The status of a snapshot you verify later follows the same rule as the result:
 see [Verify levels](#verify-levels).
 
 Apply `declare_agent_assets` to your function itself (below `@traigent.optimize`
-when you use it as a decorator). Closure cells and instance attributes that your
+when you use it as a decorator):
+
+```python
+from traigent.identity.agent_build import declare_agent_assets
+
+declare_agent_assets(agent, prompts={"system": PROMPT}, tool_definitions={})
+```
+ Closure cells and instance attributes that your
 agent changes while it runs, such as counters or caches, count as a changed
 input.
 
@@ -153,9 +160,11 @@ end snapshot is taken on the returned result, after the session is closed, so
 
 ## Finding a run's snapshots
 
-The run ID is `result.optimization_id`; a connected run is also indexed under
-`result.experiment_run_id`. With the ID and the store, no network or live
-process is needed:
+The run ID is `result.optimization_id`. A connected run also has a server ID, a
+UUID, on `result.experiment_run_id`, and is indexed under both: use either. The
+server ID is recorded from the start of the run, so `result.optimization_id` still
+finds it when the run could not be closed and `result.experiment_run_id` is
+`None`. With the ID and the store, no network or live process is needed:
 
 ```python
 from traigent.snapshot import lookup_run
@@ -168,7 +177,10 @@ found.end    # None for a run that failed before finishing
 
 Each snapshot a run publishes also gets a small record in the same store, at
 `runs/<sha256 of the run ID>/<start|end>.json`, holding only the format
-(`tri1`), the phase, the snapshot ID, the status and the reason codes.
+(`tri1`), the phase, the snapshot ID, the status, the reason codes and, for a
+connected run, its server ID (`server_run_id`, otherwise `null`) and whether the
+record is under that ID (`under_server_id`). The server ID is written only to
+your own store.
 `lookup_run` validates it, checks the snapshot it names, and never reports the
 run as more complete than that snapshot. **The index is only as trustworthy as
 whoever can write to your store**: records are unsigned and a snapshot does not
@@ -326,6 +338,220 @@ Safety rules:
   sent. The URL checked is the prepared URL that is actually sent. The token is never stored, shown
   in `repr` or put in an error. For GitHub Enterprise pass
   `api_url="https://<host>/api/v3"` (HTTPS required).
+
+## Restore a snapshot: `traigent checkout`
+
+`traigent checkout` restores a snapshot from your storage into a new or empty
+folder, so you can repeat a run with the same inputs. **Same inputs, not
+identical outputs**: models and services can answer differently the next time.
+
+```bash
+# By snapshot ID: no call to Traigent (your storage may use the network).
+traigent checkout sha256:<64 hex> --store file:///srv/snapshots --to ./restored
+
+# By run ID (result.optimization_id, or the server ID in
+# result.experiment_run_id): found in the run index of your storage; works offline.
+traigent checkout <run id> --store s3://bucket/prefix --to ./restored
+```
+
+A run restores its end snapshot; `--phase start` restores the one taken before
+the first trial. When no end snapshot is recorded the command says so and stops.
+A local `--store` folder must exist.
+
+### Where a run's snapshot ID comes from
+
+The run index in your storage (see [Finding a run's snapshots](#finding-a-runs-snapshots))
+is always read. Anyone who can write to the storage can change it, so when
+Traigent is configured (credentials, `TRAIGENT_PROJECT_ID` or `--project-id`,
+online mode) it is asked too, with the run reference or UUID you gave, or with
+the server ID the index records for the run; only that ID is sent. So either ID
+of a connected run gives the same answer and the same refusal. A server ID you
+give is the only ID asked about, and a record under it that names another server
+ID, or none, is refused. A writer of your storage can still redirect a lookup by
+`result.optimization_id`, which Traigent does not know, by changing both the
+snapshot and the server ID of its record; the output then says that Traigent was
+asked about the recorded server ID. A `result.optimization_id` and a server UUID
+look alike, so a writer who also rewrites `under_server_id` can do the same to a
+server UUID that Traigent does not know (a run of another project, or one it no
+longer has). Keep the snapshot ID if that matters.
+
+- Both name a snapshot and they differ: the command refuses and says which
+  source names which. Pass the snapshot ID you trust.
+- Traigent is not configured, or does not know the run: the index is used and the
+  output says so. When the index records a server ID that Traigent does not know,
+  the output is a `WARNING`.
+- Traigent fails for another reason: the index is used, with a `WARNING`.
+
+The folder holds the captured parts under their names in the snapshot, plus:
+
+- `README.md`: the snapshot ID, whether it is complete (and why not), git
+  commit and uncommitted changes, Python version, platform, seed, and the steps
+  to rerun.
+- `traigent-checkout.json`:
+  `{"format": "tco1", "snapshot_id": "sha256:...", "parent_run_ref": "experiment_run_..." or null}`.
+  `parent_run_ref` is the run you checked out, when its Traigent run reference
+  is known; a connected run started in this folder records it as its parent.
+- `traigent-manifest.json`: the snapshot's manifest as stored, which holds the
+  digest of every restored file.
+- `traigent-reasons.json`: every reason code checkout knew about, including the
+  ones only the run's records name, for `load_inputs`.
+
+**Review the code before you run it.** The command never installs, imports,
+evaluates or runs anything it restored, and never runs git.
+
+Safety rules:
+
+- The manifest is checked against the snapshot ID and every part against the
+  manifest before anything is written.
+- The folder is built beside the target and renamed into place. If the command
+  fails or is interrupted with Ctrl-C, nothing is left behind (a killed process
+  can leave a `.traigent-checkout-*` folder next to the target).
+- The target itself must not be a symbolic link. Links above it are followed
+  once, at the start.
+- A stored manifest over 8 MiB, or a part larger than the manifest declares, is
+  refused.
+- Size limits are checked after an object is read from the store, so an oversized
+  one is held in memory once before it is refused.
+- A snapshot whose file names could leave the folder or collide on some
+  filesystem (for example `..`, absolute paths, `:`, reserved Windows names,
+  names differing only in case, `.git`) is refused as a whole.
+- Files are readable by you only and are not executable.
+- At most 1000 parts and 512 MiB; raise with `--max-parts` (a snapshot never
+  holds more than 4096) and `--max-total-bytes`.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | restored, complete |
+| 3 | restored, partial: not everything was captured, or the run's link is partial (for example an input changed during the run) |
+| 1 | failed, nothing written |
+| 2 | wrong usage |
+
+A snapshot given by its ID alone is judged as it is: a start snapshot holds no
+trials, so it reports `TRIALS_NOT_CAPTURED`.
+
+The same from Python:
+
+```python
+from traigent.snapshot.checkout import checkout_snapshot
+
+result = checkout_snapshot(
+    "sha256:<64 hex>", store="file:///srv/snapshots", to="restored"
+)
+print(result.status, result.reasons)  # "complete" or "partial"
+```
+
+A failure raises `CheckoutError` and writes nothing.
+
+## Rerun from a restored folder
+
+`load_inputs` returns what a rerun needs as Python values, in the form the
+decorator and `optimize()` take. Run it in the restored folder after reviewing
+the code:
+
+```python
+import traigent
+from traigent.snapshot.inputs import load_inputs
+
+inputs = load_inputs(".")
+print(inputs.missing)  # what you have to supply or check yourself
+print(inputs.edited)  # files changed since the restore
+print(inputs.gaps)  # what the snapshot lacks and a rerun depends on
+
+from your_project import agent, scorer  # your own code
+
+optimized = traigent.optimize(scoring_function=scorer, **inputs.decorator_kwargs())(agent)
+result = optimized.optimize_sync(**inputs.optimize_kwargs())
+```
+
+It imports and runs nothing from the folder and checks every file it reads
+against `traigent-manifest.json`, which must match the snapshot ID in
+`traigent-checkout.json`. You may edit the restored files; `inputs.edited` names
+the ones you changed. `inputs` also holds `best_config`, `declared_assets` (for
+`declare_agent_assets`), `agent_state`, `evaluator_state` and `settings`.
+
+When `inputs.gaps` is not empty (for example the scorer was not captured, so it
+is stored only under a positional name such as `evaluator_1`, or the dataset is
+missing), `decorator_kwargs()` and `optimize_kwargs()` raise `InputsError` and
+name the gaps, so a rerun never silently uses something else. Supply them,
+check them, and pass `accept_gaps=True`.
+
+The gaps include the blocking reasons that only the run index or Traigent's link
+recorded, and each environment limit of the run (by name) that is set
+differently now; set it as it was and load again. Editing a restored file does
+not block: the two calls warn and name the edited files.
+
+What you still do yourself: get the code and dependencies, import your agent and
+scorer, set environment variables and keys, set any run option that is not
+stored (callbacks, constraints), and approve cost again (`cost_approved` is
+never restored).
+
+Without the original repository, make one new folder of the captured files and
+commit them there before you rerun. Without git the SDK records only the agent's
+own folder, so files above it (such as the lockfile) would be missing and the
+rerun would look different. From the restored folder:
+
+```sh
+mkdir ../rerun
+cp traigent-checkout.json ../rerun/
+cp -R evaluator/source/. ../rerun/
+cp -R agent/source/. ../rerun/
+cp -R environment/project/. ../rerun/
+cp -R environment/lock/. ../rerun/
+cd ../rerun
+git init
+git add -A
+git commit -m "restored from a snapshot"
+```
+
+Leave out a line whose folder the snapshot does not have; the restored
+`README.md` lists only the ones that apply. The agent's files are copied after
+the evaluator's, so its copy of a shared file wins. `traigent-checkout.json`
+names the run you restored from; committed with the rest, a connected rerun
+records it as its parent and still shows no difference.
+
+The script that starts the run is part of the captured code. A rerun started
+from another script, such as one that uses `load_inputs`, reports that one file
+as a difference.
+
+## What differs: `traigent snapshot-diff`
+
+```bash
+traigent snapshot-diff <run id or sha256:...> <run id or sha256:...> --store file:///srv/snapshots
+```
+
+It compares the inputs of two snapshots (a run means its end snapshot;
+`--phase start` compares the ones taken before the first trial) and reports each
+group as `same`, `differs` or `cannot tell`: agent code, agent state, prompts,
+tools, dataset, configuration space, settings, evaluator, environment, install
+metadata and trials. It shows part, setting, parameter and package names, counts
+and dataset row positions, never content. A group with something that was not
+captured is `cannot tell`, never `same`. The manifest's nonce and capture time
+and the trial IDs never count. When Traigent answered for a run that was itself
+restored from another one, that parent run is shown.
+
+Git (commit and uncommitted changes) is listed apart as context and does not
+change the exit code; the code groups decide whether code changed. When only one
+of the runs was outside a git project and something differs, a line says so. A run whose
+project files were changed and not captured stays `cannot tell` for agent code.
+
+The two runs may have found the project folder at different levels (a git
+repository in one, none in the other). Source files that differ only by one
+leading folder are then matched and compared by content, and the group says so.
+
+When both snapshots were taken after a run, a separate "Scores" section lists,
+metric by metric, the trials with the same configuration: original, new and
+difference. Only the objectives are scored; `--all-metrics` adds the other
+metrics. Several trials of one configuration are shown as a group (count, min,
+max), never paired by order, and a missing value is "not recorded". Scores, and
+which configuration won, are results: they are never reported as a changed input
+and never change the exit code.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | no difference |
+| 1 | differences |
+| 3 | cannot tell: something was not captured, or a snapshot could not be read |
+| 2 | wrong usage |
 
 ## What each part contains
 

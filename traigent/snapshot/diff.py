@@ -1,0 +1,538 @@
+"""Which inputs of two execution snapshots differ.
+
+Only part, setting, parameter, metric and package names, counts, positions,
+git commits and scores are reported, never content. A group with a part that was not captured is
+"cannot tell", never "same". The manifest's random nonce and capture time, and
+the random trial IDs, are not inputs and never count. Scores, and which trial or
+configuration won, are results: :func:`compare_scores` reports them on their own
+and they never make an input differ. Neither does git, which is context
+(:func:`describe_git`): the code groups decide whether code changed.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, cast
+
+from traigent.snapshot import capture
+from traigent.snapshot.completeness import snapshot_reasons
+from traigent.snapshot.manifest import ExecutionSnapshot, UnavailableReason
+
+__all__ = [
+    "GROUPS",
+    "GroupDiff",
+    "compare_scores",
+    "compare_snapshots",
+    "describe_git",
+    "ran_outside_git",
+]
+
+GROUPS = (
+    "agent code",
+    "agent state",
+    "prompts",
+    "tools",
+    "dataset",
+    "configuration space",
+    "settings",
+    "evaluator",
+    "environment",
+    "install metadata",
+    "trials",
+    "other",
+)
+_MAX_LISTED = 20
+_MOVED = "the project folder was found at a different level"
+_COMMIT_RE = re.compile(r"[0-9a-f]{40,64}")
+#: Configurations listed per metric.
+_MAX_CONFIGURATIONS = 100
+#: Members of a trial row that are not inputs.
+_RESULT_MEMBERS = ("trial_id", "metrics", "selected")
+_EXACT_GROUPS = {
+    capture.BOUND_STATE_PATH: "agent state",
+    "agent/assets/prompts.json": "prompts",
+    "agent/assets/tool_definitions.json": "tools",
+    capture.CONFIG_SPACE_PATH: "configuration space",
+    capture.SETTINGS_PATH: "settings",
+}
+_PREFIX_GROUPS = (
+    ("agent/", "agent code"),
+    ("dataset/", "dataset"),
+    ("evaluator/", "evaluator"),
+    (capture.PROJECT_PREFIX, "install metadata"),
+    ("environment/", "environment"),
+    ("trials/", "trials"),
+)
+#: Gaps that are not the absence of one named part.
+_REASON_GROUPS = {
+    "AGENT_SOURCE_UNAVAILABLE": ("agent code",),
+    "UNCOMMITTED_CODE_NOT_CAPTURED": ("agent code",),
+    "UNTRACKED_FILES_NOT_CAPTURED": ("agent code",),
+    "SETTINGS_NOT_CAPTURED": ("settings",),
+    "TRIALS_NOT_CAPTURED": ("trials",),
+    "INPUT_CHANGED_DURING_RUN": ("settings",),
+}
+
+
+@dataclass(frozen=True)
+class GroupDiff:
+    """``status`` is ``"same"``, ``"differs"`` or ``"cannot tell"``."""
+
+    group: str
+    status: str
+    details: tuple[str, ...] = ()
+
+
+def _group_of(path: str) -> str:
+    if path in _EXACT_GROUPS:
+        return _EXACT_GROUPS[path]
+    for prefix, group in _PREFIX_GROUPS:
+        if path.startswith(prefix):
+            return group
+    return "other"
+
+
+def _no_gap(path: str, left: str | None, right: str | None) -> bool:
+    """Two absences that are not a missing input (see the completeness rule)."""
+    if left != right:
+        return False
+    if left == UnavailableReason.BUILTIN_EVALUATOR:
+        return True
+    # No lockfile in either run.
+    return bool(path == capture.LOCK_PATH and left == UnavailableReason.NO_LOCKFILE)
+
+
+def _has_no_lockfile_against_one(
+    path: str, entries: list[dict[str, Any]], gaps: list[str | None]
+) -> bool:
+    """One run had no lockfile and the other had one: a difference, not a gap."""
+    if path != capture.LOCK_PATH or UnavailableReason.NO_LOCKFILE not in gaps:
+        return False
+    other = entries[1 - gaps.index(UnavailableReason.NO_LOCKFILE)]
+    return any(name.startswith(f"{capture.LOCK_PATH}/") for name in other)
+
+
+def _folder_shift(first: set[str], second: set[str]) -> tuple[int, str] | None:
+    """``(side, folder)``: that side's files lie under ``folder`` on the other.
+
+    Told from the file names alone. Every file of at least one side must have its
+    counterpart, and only one folder may do that; ``None`` otherwise, and when
+    the names already agree.
+    """
+    names = (first, second)
+
+    def covers(side: int, folder: str) -> bool:
+        shallow = {folder + name for name in names[side]}
+        deep = names[1 - side]
+        return shallow <= deep or deep <= shallow
+
+    if not first or not second or covers(0, ""):
+        return None
+    found = [
+        (side, folder)
+        for side in (0, 1)
+        for folder in {
+            deep[: -len(name)]
+            for name in names[side]
+            for deep in names[1 - side]
+            if deep.endswith(f"/{name}")
+        }
+        if covers(side, folder)
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _renames(
+    entries: list[dict[str, Any]],
+) -> tuple[list[dict[str, str]], set[str]]:
+    """Per side, ``old path -> new path`` of moved source files; and their groups."""
+    renames: list[dict[str, str]] = [{}, {}]
+    moved: set[str] = set()
+    for tree, _ in _TREES:
+        names = [
+            {
+                path.removeprefix(tree)
+                for path, entry in side.items()
+                if path.startswith(tree) and "sha256" in entry
+            }
+            for side in entries
+        ]
+        shift = _folder_shift(*names)
+        if shift is None:
+            continue
+        side, folder = shift
+        for name in names[side]:
+            if folder + name in names[1 - side] and folder + name not in names[side]:
+                renames[side][tree + name] = f"{tree}{folder}{name}"
+                moved.add(_group_of(tree))
+    return renames, moved
+
+
+_FUNCTION_PREFIXES = (
+    "evaluator/custom_evaluator/",
+    "evaluator/scoring_function/",
+    "evaluator/metric/",
+)
+#: The two trees of project files; each holds every project file that was loaded.
+_TREES = (
+    ("agent/source/", "evaluator/source/"),
+    ("evaluator/source/", "agent/source/"),
+)
+
+
+def _copies_of_the_other_side(snapshots: tuple[ExecutionSnapshot, ...]) -> set[str]:
+    """Paths that only repeat a file which belongs to the other side.
+
+    The file that holds the evaluator function is the evaluator's, so its copy
+    under the agent's files does not count, and the other way round. A file
+    holding neither function (a shared helper) counts for both.
+    """
+    agent: set[bytes] = set()
+    scorers: set[bytes] = set()
+    for snapshot in snapshots:
+        for path, data in snapshot.parts.items():
+            if path == capture.CALLABLE_PATH:
+                agent.add(data.strip())
+            elif path.startswith(_FUNCTION_PREFIXES) and path.endswith(".py"):
+                scorers.add(data.strip())
+    found: set[str] = set()
+    for (tree, other), own, others in zip(
+        _TREES, (agent, scorers), (scorers, agent), strict=True
+    ):
+        for snapshot in snapshots:
+            for path, data in snapshot.parts.items():
+                twin = other + path.removeprefix(tree)
+                if (
+                    path.startswith(tree)
+                    and twin in snapshot.parts
+                    and any(source and source in data for source in others)
+                    and not any(source and source in data for source in own)
+                ):
+                    found.add(path)
+    return found
+
+
+def _listed(items: list[Any]) -> str:
+    shown = ", ".join(str(item) for item in items[:_MAX_LISTED])
+    return f"{shown}, ..." if len(items) > _MAX_LISTED else shown
+
+
+def _lines(data: bytes) -> list[bytes]:
+    return [line for line in data.split(b"\n") if line]
+
+
+def _row_details(left: bytes, right: bytes) -> list[str]:
+    """Dataset rows by position: changed, added, removed."""
+    old, new = _lines(left), _lines(right)
+    changed = [n for n, pair in enumerate(zip(old, new)) if pair[0] != pair[1]]  # noqa: B905
+    found = []
+    for what, positions in (
+        ("changed", changed),
+        ("added", list(range(len(old), len(new)))),
+        ("removed", list(range(len(new), len(old)))),
+    ):
+        if positions:
+            found.append(
+                f"{len(positions)} row(s) {what}, at position(s) {_listed(positions)}"
+            )
+    return found
+
+
+def _trial_rows(data: bytes) -> list[dict[str, Any]]:
+    return [
+        {
+            name: value
+            for name, value in json.loads(line).items()
+            if name not in _RESULT_MEMBERS
+        }
+        for line in _lines(data)
+    ]
+
+
+def _package_details(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    found = []
+    for what, names in (
+        ("added", sorted(new.keys() - old.keys())),
+        ("removed", sorted(old.keys() - new.keys())),
+        (
+            "with a changed version",
+            sorted(n for n in old.keys() & new.keys() if old[n] != new[n]),
+        ),
+    ):
+        if names:
+            more = len(names) - _MAX_LISTED
+            tail = f" and {more} more" if more > 0 else ""
+            found.append(f"package(s) {what}: {', '.join(names[:_MAX_LISTED])}{tail}")
+    return found
+
+
+def _name_details(what: str, old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """The names that differ between two mappings; order alone is said too."""
+    names = sorted(
+        name
+        for name in old.keys() | new.keys()
+        if name not in old
+        or name not in new
+        or json.dumps(old[name]) != json.dumps(new[name])
+    )
+    if names:
+        return [f"{what}(s) {_listed(names)}"]
+    return [f"the order of the {what}s"] if list(old) != list(new) else []
+
+
+def _compare_part(path: str, left: bytes, right: bytes) -> tuple[str, list[str]]:
+    """``(status, details)`` of a part both snapshots hold."""
+    if left == right:
+        return "same", []
+    try:
+        if path == capture.DATASET_PATH:
+            return "differs", _row_details(left, right)
+        if path == capture.TRIALS_PATH:
+            old, new = _trial_rows(left), _trial_rows(right)
+            if json.dumps(old) == json.dumps(new):
+                return "same", []
+            return "differs", [f"{len(old)} and {len(new)} trial(s)"]
+        if path == capture.PACKAGES_PATH:
+            details = _package_details(json.loads(left), json.loads(right))
+            return "differs", details or [path]
+        if path == capture.CONFIG_SPACE_PATH:
+            return "differs", _name_details(
+                "parameter", json.loads(left), json.loads(right)
+            )
+        if path == capture.SETTINGS_PATH:
+            old, new = json.loads(left), json.loads(right)
+            # Absent from the snapshot taken before the run.
+            one_sided = ("algorithm_ran" in old) != ("algorithm_ran" in new)
+            if one_sided:
+                old.pop("algorithm_ran", None)
+                new.pop("algorithm_ran", None)
+            details = _name_details("setting", old, new)
+            if details:
+                return "differs", details
+            return ("cannot tell" if one_sided else "same"), []
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return "differs", [f"{path} (not readable)"]
+    return "differs", [path]
+
+
+def _only_results_are_unknown(snapshot: ExecutionSnapshot) -> bool:
+    """Whether every trial's examples are known.
+
+    Which trial won, and a score that is not a finite number, are results.
+    """
+    rows = [
+        json.loads(line)
+        for line in _lines(snapshot.parts.get(capture.TRIALS_PATH, b""))
+    ]
+    return bool(rows) and all(row["examples"] is not None for row in rows)
+
+
+def compare_snapshots(
+    left: ExecutionSnapshot, right: ExecutionSnapshot
+) -> tuple[GroupDiff, ...]:
+    """One :class:`GroupDiff` per group either snapshot has something for."""
+    original = [left.manifest["parts"], right.manifest["parts"]]
+    renames, moved = _renames(original)
+    entries, parts = (
+        [
+            {names.get(path, path): value for path, value in side.items()}
+            for names, side in zip(renames, sides, strict=True)
+        ]
+        for sides in (original, [left.parts, right.parts])
+    )
+    differs: dict[str, list[str]] = {}
+    unknown: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    copies = _copies_of_the_other_side((left, right))
+    skipped = {names.get(path, path) for names in renames for path in copies}
+    # The winner is a result (compare_scores); git is context (describe_git).
+    skipped |= {capture.CONFIG_PATH, capture.GIT_PATH, capture.GIT_DIFF_PATH}
+    for path in sorted((entries[0].keys() | entries[1].keys()) - skipped):
+        group = _group_of(path)
+        seen.add(group)
+        old, new = (side.get(path) for side in entries)
+        gaps = [None if entry is None else entry.get("reason") for entry in (old, new)]
+        if _has_no_lockfile_against_one(path, entries, gaps):
+            seen.add(group)  # the lockfile itself is listed as only on one side
+        elif gaps != [None, None]:
+            if not _no_gap(path, *gaps):
+                unknown.setdefault(group, []).append(f"{path} was not captured")
+        elif old is None:
+            differs.setdefault(group, []).append(f"{path} only in the second")
+        elif new is None:
+            differs.setdefault(group, []).append(f"{path} only in the first")
+        else:
+            status, details = _compare_part(path, parts[0][path], parts[1][path])
+            if status == "differs":
+                differs.setdefault(group, []).extend(details)
+            elif status == "cannot tell":
+                unknown.setdefault(group, []).append(
+                    f"{path}: only one side has a part"
+                )
+
+    for snapshot in (left, right):
+        for code in snapshot_reasons(snapshot.manifest, snapshot.parts):
+            if code == "TRIALS_NOT_CAPTURED" and _only_results_are_unknown(snapshot):
+                continue
+            for group in _REASON_GROUPS.get(code, ()):
+                seen.add(group)
+                if code not in unknown.setdefault(group, []):
+                    unknown[group].append(code)
+
+    found = []
+    for group in GROUPS:
+        note = (_MOVED,) if group in moved else ()
+        if group in differs:
+            rest = [f"cannot tell: {detail}" for detail in unknown.get(group, [])]
+            found.append(GroupDiff(group, "differs", (*note, *differs[group], *rest)))
+        elif group in unknown:
+            found.append(GroupDiff(group, "cannot tell", (*note, *unknown[group])))
+        elif group in seen:
+            found.append(GroupDiff(group, "same", note))
+    return tuple(found)
+
+
+def describe_git(snapshot: ExecutionSnapshot) -> str:
+    """The commit and dirty state of one run, or ``"not recorded"``."""
+    try:
+        git = json.loads(snapshot.parts[capture.GIT_PATH])
+        commit, dirty = git["commit"], git["dirty"]
+    except (KeyError, ValueError, TypeError, RecursionError):
+        return "not recorded"
+    if not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
+        return "not recorded"
+    state = "with" if dirty else "without"
+    return f"commit {commit[:12]}, {state} uncommitted changes"
+
+
+def ran_outside_git(snapshot: ExecutionSnapshot) -> bool:
+    """Whether the run found no git commit for the agent's project."""
+    entry = snapshot.manifest["parts"].get(capture.GIT_PATH, {})
+    return bool(entry.get("reason") == UnavailableReason.GIT_UNAVAILABLE)
+
+
+def _objective_names(snapshots: tuple[ExecutionSnapshot, ...]) -> set[str]:
+    """The names of the objectives the runs' settings store."""
+    found: set[str] = set()
+    for snapshot in snapshots:
+        try:
+            settings = json.loads(snapshot.parts[capture.SETTINGS_PATH])
+            for item in settings["objectives"]:
+                name = item if isinstance(item, str) else item["name"]
+                if isinstance(name, str):
+                    found.add(name)
+        except (KeyError, ValueError, TypeError, RecursionError):
+            continue
+    return found
+
+
+def _by_configuration(data: bytes) -> dict[str, list[tuple[int, dict[str, Any]]]]:
+    """``(position, metrics)`` of the trials of each configuration."""
+    found: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for position, line in enumerate(_lines(data), start=1):
+        row = json.loads(line)
+        key = json.dumps(row["configuration"], sort_keys=True)
+        metrics = row.get("metrics")
+        found.setdefault(key, []).append(
+            (position, metrics if isinstance(metrics, dict) else {})
+        )
+    return found
+
+
+def _numbers(rows: list[tuple[int, dict[str, Any]]], metric: str) -> list[float]:
+    values: list[float] = []
+    for _, metrics in rows:
+        value = metrics.get(metric)
+        if type(value) in (int, float):
+            values.append(cast(float, value))
+    return values
+
+
+def _side(rows: list[tuple[int, dict[str, Any]]], metric: str) -> str:
+    """One side of a group of trials: never paired with the other by order."""
+    values = _numbers(rows, metric)
+    text = f"{len(rows)} trial(s)"
+    if not values:
+        return f"{text}, not recorded"
+    if len(values) < len(rows):
+        text += f", {len(rows) - len(values)} not recorded"
+    return f"{text}, min {min(values):.6g}, max {max(values):.6g}"
+
+
+def _score_line(
+    old: list[tuple[int, dict[str, Any]]],
+    new: list[tuple[int, dict[str, Any]]],
+    metric: str,
+) -> str:
+    where = (
+        f"trial(s) {_listed([n for n, _ in old])} -> "
+        f"trial(s) {_listed([n for n, _ in new])}"
+    )
+    if len(old) > 1 or len(new) > 1:
+        return f"{where}: original {_side(old, metric)}; new {_side(new, metric)}"
+    values = [_numbers(rows, metric) for rows in (old, new)]
+    shown = [f"{v[0]:.6g}" if v else "not recorded" for v in values]
+    line = f"{where}: original {shown[0]}, new {shown[1]}"
+    if all(values):
+        line += f", difference {values[1][0] - values[0][0]:+.6g}"
+    return line
+
+
+def _winner(snapshot: ExecutionSnapshot) -> str | None:
+    data = snapshot.parts.get(capture.CONFIG_PATH)
+    return None if data is None else json.dumps(json.loads(data), sort_keys=True)
+
+
+def compare_scores(
+    left: ExecutionSnapshot, right: ExecutionSnapshot, *, all_metrics: bool = False
+) -> tuple[str, ...] | None:
+    """The scores of trials with the same configuration, metric by metric.
+
+    Only the runs' objectives, unless ``all_metrics`` or no objective is stored.
+    ``None`` unless both snapshots hold trials (are taken after a run).
+    Configurations are named by trial position, never by their values.
+    """
+    data = [side.parts.get(capture.TRIALS_PATH) for side in (left, right)]
+    if data[0] is None or data[1] is None:
+        return None
+    old, new = _by_configuration(data[0]), _by_configuration(data[1])
+    shared = [key for key in old if key in new]
+    lines = []
+    winners = (_winner(left), _winner(right))
+    if None in winners:
+        lines.append("winning configuration: not recorded")
+    else:
+        same = winners[0] == winners[1]
+        lines.append(f"winning configuration: {'same' if same else 'different'}")
+    for which, mine, other in (("original", old, new), ("new", new, old)):
+        alone = [n for key, rows in mine.items() if key not in other for n, _ in rows]
+        if alone:
+            lines.append(
+                f"configuration only in the {which}: trial(s) {_listed(alone)}"
+            )
+    metrics = sorted(
+        {
+            name
+            for side in (old, new)
+            for rows in side.values()
+            for _, held in rows
+            for name in held
+        }
+    )
+    if not metrics:
+        return (*lines, "metrics: not recorded")
+    shown = None if all_metrics else _objective_names((left, right))
+    others = [name for name in metrics if shown and name not in shown]
+    for metric in sorted(shown) if shown else metrics:
+        lines.append(f"{metric}:")
+        lines += [
+            f"  {_score_line(old[key], new[key], metric)}"
+            for key in shared[:_MAX_CONFIGURATIONS]
+        ]
+        if len(shared) > _MAX_CONFIGURATIONS:
+            lines.append(f"  ... {len(shared)} configurations in all")
+    if others:
+        lines.append(f"{len(others)} other metric(s); --all-metrics lists them")
+    return tuple(lines)
