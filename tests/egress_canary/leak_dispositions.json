@@ -31,7 +31,7 @@
    "field_path": "$.outputs_sample[0]",
    "kind": "model_output",
    "reason": "outputs_sample removed from the SDK (issue #2239, owner card security-policy-2026-10-21-sdk-2239-outputs-sample answered A): model outputs are customer content and the trial-result serializer no longer has the field.",
-   "reference": "traigent/cloud/client.py:2399"
+   "reference": "traigent/cloud/client.py:2432"
   },
   {
    "route": "POST /api/v1/sessions/{id}/results",
@@ -79,7 +79,7 @@
    "field_path": "$.error_message",
    "kind": "exception_message",
    "reason": "Removed: error text crosses only as a closed error code (commit b5f1a95fe); the key remains, the free text does not.",
-   "reference": "traigent/cloud/api_operations.py:1485"
+   "reference": "traigent/cloud/api_operations.py:1510"
   },
   {
    "route": "PUT /api/v1/configuration-runs/{id}/measures",
