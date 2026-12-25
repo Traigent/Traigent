@@ -31,9 +31,6 @@ The `BackendIntegratedClient` provides:
 ### Models (`models.py`)
 Core data models for optimization requests, sessions, and results.
 
-### Optimizer Client (`optimizer_client.py`)
-Direct metric submission for hybrid mode, where the SDK executes trials locally while the backend tracks sessions and results.
-
 ## DTO defaults
 
 DTOs null out some identifier fields by default. This is a payload-shaping default,

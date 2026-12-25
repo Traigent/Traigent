@@ -143,7 +143,6 @@
         "summary": "Read the exact pinned config version of an agent head",
         "description": "Returns the spec of EXACTLY the version the head pins plus {generation, version} in one read; ETag = generation. Customer content (outside the closed reactive contract). Tenant and project come from the authenticated request context only (X-Tenant-Id, query strings and unknown body fields are never consulted or are refused). Dark behind PRODUCTION_REQUIREMENTS_ENABLED: while off the route answers the closed 404 {\"success\":false,\"error\":\"reference_not_found\",\"error_code\":\"reference_not_found\",\"message\":\"Reference not found.\"} before authentication and body processing, indistinguishable from a missing or inaccessible reference. Every error body is the closed envelope ../optimization/tvl_reactive_common_schema.json#/definitions/Refusal except 429.",
         "operationId": "getAgentHeadPinnedConfig",
-        "x-asserted-against-backend": false,
         "parameters": [
           {
             "name": "agent_ref",

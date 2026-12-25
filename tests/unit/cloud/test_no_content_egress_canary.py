@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlparse
 
@@ -102,9 +103,6 @@ class _OutboundCapture:
             return "best-config-publish"
         if method == "GET" and "/best-configs/" in path:
             return "best-config-fetch"
-        if method == "POST" and path.endswith("/hybrid/sessions"):
-            return "hybrid-session-create"
-
         if method == "POST" and path.endswith("/keys/validate"):
             return "key-validation"
         if method == "POST" and path.endswith("/sessions"):
@@ -121,8 +119,6 @@ class _OutboundCapture:
             return "config-run-status"
         if method == "PUT" and path.endswith("/measurement"):
             return "config-run-measures"
-        if method == "PUT" and "/experiment-runs/runs/" in path:
-            return "experiment-run-completion-status"
 
         return f"{method} {path}"
 
@@ -146,16 +142,6 @@ class _OutboundCapture:
                         "experiment_run_id": "run-canary",
                     },
                     "optimization_strategy": {"source": "cloud_brain"},
-                },
-            )
-
-        if stage == "hybrid-session-create":
-            return (
-                201,
-                {
-                    "session_id": "hybrid-canary",
-                    "token": "optimizer-token",
-                    "optimizer_endpoint": "https://backend.example.test/optimizer",
                 },
             )
 
@@ -220,9 +206,6 @@ class _OutboundCapture:
 
         if stage == "config-run-measures":
             return 200, {}
-
-        if stage == "experiment-run-completion-status":
-            return 204, {}
 
         if stage == "upload_example_features":
             return 200, {"ok": True}
@@ -510,11 +493,6 @@ async def _call_api_guard_operation(client: Any, operation: str) -> Any:
             "cfg-canary",
             {"accuracy": 1.0},
             execution_time=0.25,
-        )
-    if operation == "experiment_completion_status":
-        return await client._update_experiment_run_status_on_completion(
-            "run-canary",
-            "completed",
         )
     raise AssertionError(f"unknown api operation: {operation}")
 
@@ -924,7 +902,6 @@ async def test_cloud_client_low_level_send_guard_blocks_before_transport(
     [
         ("config_status", "not sending update configuration run status"),
         ("config_measures", "not sending update configuration run measures"),
-        ("experiment_completion_status", "not sending update experiment run status"),
     ],
 )
 @pytest.mark.parametrize(
@@ -965,7 +942,6 @@ async def test_api_operations_direct_send_guards_block_before_transport(
     [
         ("config_status", "config-run-status", True),
         ("config_measures", "config-run-measures", True),
-        ("experiment_completion_status", "experiment-run-completion-status", None),
     ],
 )
 async def test_api_operations_direct_send_helpers_allow_online_transport(
@@ -1046,6 +1022,9 @@ def test_backend_sync_send_helpers_allow_online_transport(
     _install_transport_capture(monkeypatch, capture)
 
     client = _backend_client_for_guard_test()
+    client._active_sessions["sess-canary"] = SimpleNamespace(
+        metadata={"experiment_run_id": "run-canary", "project_id": "proj-canary"}
+    )
 
     result = _call_sync_guard_operation(client, operation)
 
@@ -1112,14 +1091,6 @@ async def test_backend_integrated_policy_guard_blocks_low_level_sends(
         no_egress=True,
     )
 
-    with pytest.raises(
-        CloudEgressBlockedError, match="not sending create hybrid session"
-    ):
-        await client.create_hybrid_session(
-            "guarded_problem",
-            {"temperature": [0.1]},
-            {"objectives": ["accuracy"], "max_trials": 1},
-        )
     with pytest.raises(CloudEgressBlockedError, match="not sending get next trial"):
         await client.request_trial_slot("sess-canary")
     with pytest.raises(
@@ -1132,10 +1103,6 @@ async def test_backend_integrated_policy_guard_blocks_low_level_sends(
             metrics={"accuracy": 1.0},
             status="completed",
         )
-    with pytest.raises(
-        CloudEgressBlockedError, match="not sending finalize hybrid session"
-    ):
-        await client.finalize_hybrid_session("sess-canary")
 
     assert capture.calls == []
 
@@ -1148,8 +1115,8 @@ async def test_offline_legacy_traigent_client_hybrid_zero_transport_calls(
     fail_unmocked_backend_transport: None,
     guard_source: str,
 ) -> None:
-    from traigent.cloud.client import CloudEgressBlockedError
     from traigent.traigent_client import TraigentClient
+    from traigent.utils.exceptions import PlatformCapabilityError
 
     class _UnusedAgentBuilder:
         def build_agent(self, _agent_spec: dict[str, Any]) -> Any:
@@ -1171,7 +1138,7 @@ async def test_offline_legacy_traigent_client_hybrid_zero_transport_calls(
     )
 
     with pytest.raises(
-        CloudEgressBlockedError, match="not sending create hybrid session"
+        PlatformCapabilityError, match="Hybrid session optimization is not supported"
     ):
         await client.optimize(
             function=lambda _example: "ok",

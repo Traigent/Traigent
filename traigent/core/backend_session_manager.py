@@ -59,6 +59,8 @@ from traigent.core.objectives import ObjectiveSchema
 from traigent.core.selection_receipt import sanitize_selection_receipt
 from traigent.core.session_context import SessionContext
 from traigent.core.session_types import (
+    API_KEY_PROJECT_MISMATCH_CODE,
+    API_KEY_PROJECT_MISMATCH_MESSAGE,
     SessionCreationFailureClassification,
     SessionCreationFailureDetail,
     SessionCreationFailureReason,
@@ -705,6 +707,9 @@ def _untracked_remedy_line(
     result: SessionCreationResult,
     classification: SessionCreationFailureClassification,
 ) -> str:
+    detail = result.failure_response
+    if detail and detail.safe_error_code == API_KEY_PROJECT_MISMATCH_CODE:
+        return f"Remedy: {API_KEY_PROJECT_MISMATCH_MESSAGE}"
     if classification == SessionCreationFailureClassification.INVALID_OR_REVOKED_KEY:
         raw = (result.failure_detail or "").lower()
         if "invalid api key format" in raw or "invalid_api_key_format" in raw:

@@ -380,6 +380,8 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     # trickling client or an endless upstream stream.
     daemon_threads = True
     allow_reuse_address = False
+    # A run with many parallel trials connects at the same moment; the default of 5 resets some.
+    request_queue_size = 128
 
     def __init__(self, port: int, log: RelayLog, upstream: tuple[str, str, int]):
         self.log = log

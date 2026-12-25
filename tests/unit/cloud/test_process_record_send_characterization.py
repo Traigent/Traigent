@@ -18,7 +18,7 @@ from traigent.cloud.process_record_linkage import (
     ProcessRecordRequestError,
 )
 
-ROW_ID = "build_session_" + "0123456789abcdef" * 2
+SESSION_REF = "bsn:" + "A" * 43
 OPENINGS = {"dataset": b"\x01" * 32, "config_space": b"\x02" * 32}
 ENCODED = {
     "dataset": base64.b64encode(b"\x01" * 32).decode("ascii"),
@@ -52,16 +52,16 @@ class _Client:
         self.get = list(get or [])
 
     def finalize_process_record_sync(
-        self, build_session_row_id: str, payload: dict[str, Any]
+        self, build_session_ref: str, payload: dict[str, Any]
     ) -> Any:
-        self.trace.append(("finalize", build_session_row_id, dict(payload)))
+        self.trace.append(("finalize", build_session_ref, dict(payload)))
         outcome = self.finalize.pop(0)
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
 
-    def get_process_record_sync(self, build_session_row_id: str) -> Any:
-        self.trace.append(("get", build_session_row_id))
+    def get_process_record_sync(self, build_session_ref: str) -> Any:
+        self.trace.append(("get", build_session_ref))
         outcome = self.get.pop(0)
         if isinstance(outcome, BaseException):
             raise outcome
@@ -91,7 +91,7 @@ def _send(
     *,
     link: Any,
 ) -> dict[str, Any]:
-    result: dict[str, Any] = plr._send(client, ROW_ID, payload, bundle, link=link)
+    result: dict[str, Any] = plr._send(client, SESSION_REF, payload, bundle, link=link)
     return result
 
 
@@ -110,7 +110,7 @@ def test_unlinked_send_without_bundle_returns_record_and_no_linkage() -> None:
     assert result == {"record": RECORD, "commitment_linkage": None}
     assert list(result) == ["record", "commitment_linkage"]
     assert trace == [
-        ("finalize", ROW_ID, {"refs": 1}),
+        ("finalize", SESSION_REF, {"refs": 1}),
         ("body_get", "data"),
         ("body_get", "commitment_linkage"),
     ]
@@ -124,7 +124,7 @@ def test_unlinked_send_with_bundle_records_the_record_without_linkage() -> None:
     result = _send(client, {"refs": 1}, bundle, link=False)
     assert result == {"record": RECORD, "commitment_linkage": None}
     assert trace == [
-        ("finalize", ROW_ID, {"refs": 1}),
+        ("finalize", SESSION_REF, {"refs": 1}),
         ("body_get", "data"),
         ("body_get", "commitment_linkage"),
         ("set_result", RECORD, None),
@@ -142,7 +142,7 @@ def test_linked_send_sends_encoded_openings_and_records_both() -> None:
     assert result["commitment_linkage"] is LINKAGE
     assert trace == [
         ("bundle_openings",),
-        ("finalize", ROW_ID, {"refs": 1, "openings": ENCODED}),
+        ("finalize", SESSION_REF, {"refs": 1, "openings": ENCODED}),
         ("body_get", "data"),
         ("body_get", "commitment_linkage"),
         ("set_result", RECORD, LINKAGE),
@@ -156,7 +156,7 @@ def test_linked_send_without_bundle_sends_no_openings() -> None:
     client = _Client(trace, [_ok(trace)])
     result = _send(client, {"refs": 1}, None, link=True)
     assert result == {"record": RECORD, "commitment_linkage": LINKAGE}
-    assert trace[0] == ("finalize", ROW_ID, {"refs": 1})
+    assert trace[0] == ("finalize", SESSION_REF, {"refs": 1})
 
 
 def test_unlinked_send_never_reads_bundle_openings() -> None:
@@ -164,7 +164,7 @@ def test_unlinked_send_never_reads_bundle_openings() -> None:
     client = _Client(trace, [_ok(trace)])
     _send(client, {}, _Bundle(trace), link=False)
     assert ("bundle_openings",) not in trace
-    assert trace[0] == ("finalize", ROW_ID, {})
+    assert trace[0] == ("finalize", SESSION_REF, {})
 
 
 def test_unlinked_send_drops_openings_already_in_the_payload_afterwards() -> None:
@@ -172,7 +172,7 @@ def test_unlinked_send_drops_openings_already_in_the_payload_afterwards() -> Non
     client = _Client(trace, [_ok(trace)])
     payload = {"openings": {"x": "y"}, "refs": 1}
     _send(client, payload, None, link=False)
-    assert trace[0] == ("finalize", ROW_ID, {"openings": {"x": "y"}, "refs": 1})
+    assert trace[0] == ("finalize", SESSION_REF, {"openings": {"x": "y"}, "refs": 1})
     assert payload == {"refs": 1}
 
 
@@ -312,7 +312,7 @@ def test_openings_are_dropped_after_a_translated_failure() -> None:
     payload = {"refs": 1}
     with pytest.raises(CommitmentLinkageClientError):
         _send(client, payload, _Bundle(trace), link=True)
-    assert trace[1] == ("finalize", ROW_ID, {"refs": 1, "openings": ENCODED})
+    assert trace[1] == ("finalize", SESSION_REF, {"refs": 1, "openings": ENCODED})
     assert payload == {"refs": 1}
 
 
@@ -332,8 +332,8 @@ def test_duplicate_issuance_when_linked_fetches_the_existing_record() -> None:
     assert result == {"record": RECORD, "commitment_linkage": LINKAGE}
     assert trace == [
         ("bundle_openings",),
-        ("finalize", ROW_ID, {"refs": 1, "openings": ENCODED}),
-        ("get", ROW_ID),
+        ("finalize", SESSION_REF, {"refs": 1, "openings": ENCODED}),
+        ("get", SESSION_REF),
         ("body_get", "data"),
         ("body_get", "commitment_linkage"),
         ("set_result", RECORD, LINKAGE),
@@ -348,7 +348,7 @@ def test_duplicate_issuance_when_linked_without_bundle_still_fetches() -> None:
     )
     result = _send(client, {}, None, link=True)
     assert result == {"record": RECORD, "commitment_linkage": LINKAGE}
-    assert ("get", ROW_ID) in trace
+    assert ("get", SESSION_REF) in trace
 
 
 def test_duplicate_issuance_when_unlinked_is_raised_without_fetching() -> None:
@@ -516,9 +516,9 @@ def test_link_truth_is_evaluated_exactly_once_per_use() -> None:
     assert result == {"record": RECORD, "commitment_linkage": None}
     assert trace == [
         ("link_bool", False),
-        ("finalize", ROW_ID, {"refs": 1}),
+        ("finalize", SESSION_REF, {"refs": 1}),
         ("link_bool", True),
-        ("get", ROW_ID),
+        ("get", SESSION_REF),
         ("body_get", "data"),
         ("body_get", "commitment_linkage"),
         ("link_bool", False),
@@ -541,7 +541,7 @@ def test_link_truth_reads_for_a_linked_send_with_a_bundle() -> None:
     assert trace == [
         ("link_bool", True),
         ("bundle_openings",),
-        ("finalize", ROW_ID, {"refs": 1, "openings": ENCODED}),
+        ("finalize", SESSION_REF, {"refs": 1, "openings": ENCODED}),
         ("body_get", "data"),
         ("body_get", "commitment_linkage"),
         ("link_bool", True),

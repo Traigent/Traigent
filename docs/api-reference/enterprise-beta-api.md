@@ -4,7 +4,7 @@ This document covers the enterprise-beta surfaces added on top of the existing T
 
 - project-scoped analytics dashboards
 - pricing and export history
-- project membership and governance policies
+- project membership
 
 All endpoints documented here are **project-scoped** and assume the backend tenant/project enforcement kernel is active.
 
@@ -32,21 +32,16 @@ Path shape: every route is project-scoped. The analytics summary, pricing catalo
 Authorization rules:
 - `viewer`: read-only dashboards, summaries, export-job history
 - `editor`: export generation and other write-like operational actions
-- `admin`: membership and governance policy management
+- `admin`: membership management
 
 ## Analytics Dashboards
 
-Base path for `/summary`, `/pricing-catalog` and the four `/dashboards/*` routes:
+Base path for `/summary`, `/optimization-overview`, `/evaluator-quality`, `/project-usage`, `/observability-summary`, `/pricing-catalog`, `/run-volume`, `/measures/{measure_key}` and `/export-jobs`:
 
 ```text
 /api/v1/projects/{project_id}/analytics
 ```
 
-Base path for `/trends/*`, `/distributions/*` and the export routes:
-
-```text
-/api/v1beta/projects/{project_id}/analytics
-```
 
 ### GET `/summary`
 Returns aggregate-safe project analytics.
@@ -70,7 +65,7 @@ Response highlights:
 - `total_models`
 - `providers[*].models[*]`
 
-### GET `/dashboards/optimization-overview`
+### GET `/optimization-overview`
 Returns the optimization overview dashboard.
 
 Query params:
@@ -82,7 +77,7 @@ Response highlights:
 - `cost_source_breakdown`
 - `recent_experiments`
 
-### GET `/dashboards/evaluator-quality`
+### GET `/evaluator-quality`
 Returns evaluator quality and throughput trends.
 
 Query params:
@@ -94,7 +89,7 @@ Response highlights:
 - `score_trend`
 - `top_evaluators`
 
-### GET `/dashboards/project-usage`
+### GET `/project-usage`
 Returns project-level usage, cost, token, and latency summaries.
 
 Query params:
@@ -106,7 +101,7 @@ Response highlights:
 - `run_volume_trend`
 - `top_experiments`
 
-### GET `/dashboards/observability-summary`
+### GET `/observability-summary`
 Returns aggregate observability activity for the active project.
 
 Query params:
@@ -118,7 +113,7 @@ Response highlights:
 - `trace_volume_trend`
 - `top_traces`
 
-### GET `/trends/run-volume`
+### GET `/run-volume`
 Returns run-volume time series.
 
 Query params:
@@ -126,7 +121,7 @@ Query params:
 - `bucket`
 - `experiment_id`
 
-### GET `/distributions/measures/{measure_key}`
+### GET `/measures/{measure_key}`
 Returns a measure histogram/distribution.
 
 Query params:
@@ -135,8 +130,8 @@ Query params:
 
 ## Export APIs
 
-### GET `/exports/fine-tuning.manifest`
-Generates a fine-tuning manifest export.
+### POST `/export-jobs` with `{"kind": "fine_tuning_manifest"}`
+Creates a fine-tuning manifest export job; read the manifest with `GET /export-jobs/{job_id}/artifact`.
 
 Authorization:
 - requires project `editor`
@@ -224,52 +219,6 @@ Authorization:
 
 Notes:
 - the service prevents removal of the last effective project admin
-
-### Rate-limit policy
-
-#### GET `/{project_id}/policies/rate-limits`
-Returns the current beta rate-limit policy.
-
-Authorization:
-- requires project `admin`
-
-#### PATCH `/{project_id}/policies/rate-limits`
-Updates the beta rate-limit policy.
-
-Authorization:
-- requires project `admin`
-
-### Retention policy
-
-#### GET `/{project_id}/policies/retention`
-Returns the current retention policy.
-
-Authorization:
-- requires project `admin`
-
-Beta retention categories:
-- `export_artifact`
-- `materialized_export`
-
-#### PATCH `/{project_id}/policies/retention`
-Updates retention windows for the beta-supported categories.
-
-Authorization:
-- requires project `admin`
-
-### Export policy
-
-#### GET `/{project_id}/policies/export`
-Returns export-policy settings for the project.
-
-Authorization:
-- requires project `admin`
-
-#### PATCH `/{project_id}/policies/export`
-Updates export-policy settings, including materialized-export gating.
-
-Authorization:
-- requires project `admin`
 
 ## Privacy Mode Expectations
 

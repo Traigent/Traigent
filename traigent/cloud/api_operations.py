@@ -50,7 +50,6 @@ from traigent.cloud.smart_pruning import (
 from traigent.config.backend_config import (
     BackendConfig,
     EndpointNotConfiguredError,
-    endpoint_missing_message,
 )
 from traigent.config.types import _warn_deprecated_once
 from traigent.core.session_types import (
@@ -1776,90 +1775,6 @@ class ApiOperations:
                         f"Failed to update config run measures: {safe_http_error_summary(response.status, error_msg)}"
                     )
                     return False
-
-    async def update_experiment_run_status_on_completion(
-        self, experiment_run_id: str, status: str
-    ) -> None:
-        """Update experiment run status when session is finalized.
-
-        Args:
-            experiment_run_id: Experiment run ID
-            status: Status to set (COMPLETED, FAILED, etc.)
-        """
-        self._raise_if_backend_egress_disabled("update experiment run status")
-        if not AIOHTTP_AVAILABLE:
-            logger.debug("aiohttp not available, skipping experiment run status update")
-            return
-
-        try:
-            # Map SDK status to the experiment-run wire vocab. The mapper is the
-            # single source of truth and already guarantees a member of
-            # EXPERIMENT_RUN_WIRE_STATUSES (UNKNOWN for anything it cannot
-            # resolve). The gate below is a defense-in-depth assertion against
-            # the same canonical set so the two can never drift (issue #1302).
-            backend_status = self.map_to_backend_status(
-                status, endpoint="experiment_run"
-            )
-
-            if backend_status not in EXPERIMENT_RUN_WIRE_STATUSES:
-                logger.warning(
-                    "Status %r mapped to non-canonical %r; sending neutral %r",
-                    status,
-                    backend_status,
-                    UNKNOWN_WIRE_STATUS,
-                )
-                backend_status = UNKNOWN_WIRE_STATUS
-
-            # Prepare headers with API key
-            headers = await self.client.auth_manager.augment_headers(
-                {"Content-Type": _JSON_CONTENT_TYPE}
-            )
-
-            connector = self._build_connector()
-
-            async with gate_session(
-                cast(Any, aiohttp).ClientSession(
-                    connector=connector,
-                    trust_env=True,
-                ),
-                origins=self._gate_origins(),
-                optimization_only=oo_egress.explicit_of(self.client),
-            ) as session:
-                api_base = (
-                    self.client.backend_config.api_base_url
-                    or BackendConfig.get_backend_api_url()
-                )
-                url = f"{api_base}/experiment-runs/runs/{experiment_run_id}"
-                run_status_body = oo_egress.project_for_send(
-                    oo_egress.PHASE_CONFIGURATION_RUN,
-                    {"status": backend_status},
-                    explicit=oo_egress.policy_of(self.client, headers, url),
-                )
-
-                if is_backend_offline():
-                    raise CloudEgressBlockedError("update experiment run status")
-                async with session.put(
-                    url,
-                    json=run_status_body,
-                    headers=headers,
-                    timeout=cast(Any, aiohttp).ClientTimeout(total=10),
-                ) as response:
-                    if response.status in [200, 204]:
-                        logger.info(
-                            f"✅ Updated experiment run {experiment_run_id} to status {backend_status}"
-                        )
-                    else:
-                        error_text = await response.text()
-                        logger.warning(
-                            f"Failed to update experiment run status: "
-                            f"{safe_http_error_summary(response.status, error_text)}"
-                        )
-        except EndpointNotConfiguredError:
-            logger.warning(endpoint_missing_message("experiment run status update"))
-        except Exception as e:
-            if isinstance(e, CloudEgressBlockedError) and is_backend_offline():
-                raise
-            logger.warning(f"Error updating experiment run status: {e}")
 
     # Cloud API Methods
 

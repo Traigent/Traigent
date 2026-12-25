@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import traigent.cloud.backend_client
+from traigent.cloud.api_operations import TraigentSessionApiResult
 from traigent.cloud.backend_client import (
     BackendClientConfig,
     BackendIntegratedClient,
@@ -22,6 +23,15 @@ from traigent.cloud.models import (
 )
 from traigent.config.backend_config import BackendConfig
 from traigent.evaluators.base import Dataset, EvaluationExample
+
+
+def _track_run(client, run_id, project_id):
+    """A tracked session for which the backend reported ``project_id``."""
+    metadata = {"experiment_run_id": run_id}
+    if project_id is not None:
+        metadata["project_id"] = project_id
+    client._active_sessions[f"sess_{run_id}"] = MagicMock(metadata=metadata)
+
 
 # SDK #2033: opt into the connected/backend code paths (see pyproject markers).
 pytestmark = pytest.mark.backend_online
@@ -284,6 +294,10 @@ class TestBackendIntegratedClient:
                 self.calls.append(("configuration_runs", args, kwargs))
                 return sentinel
 
+            async def list_experiment_group_experiments(self, *args, **kwargs):
+                self.calls.append(("experiments", args, kwargs))
+                return sentinel
+
         fake_reader = FakeReadClient()
 
         with (
@@ -306,8 +320,11 @@ class TestBackendIntegratedClient:
             get_result = await backend_client.experiment_groups.get("grp_1", "proj_abc")
             configuration_runs_result = (
                 await backend_client.experiment_groups.configuration_runs(
-                    "grp_1", "proj_abc", page=3, page_size=10
+                    "grp_1", "proj_abc", cursor="cur_1", limit=10
                 )
+            )
+            experiments_result = await backend_client.experiment_groups.experiments(
+                "grp_1", "proj_abc", cursor="cur_2", limit=5
             )
             with pytest.raises(ValueError, match="project_id"):
                 await backend_client.experiment_groups.list("  ")
@@ -321,6 +338,7 @@ class TestBackendIntegratedClient:
         assert list_result is sentinel
         assert get_result is sentinel
         assert configuration_runs_result is sentinel
+        assert experiments_result is sentinel
         assert fake_reader.calls == [
             (
                 "list",
@@ -336,7 +354,12 @@ class TestBackendIntegratedClient:
             (
                 "configuration_runs",
                 ("grp_1", "proj_abc"),
-                {"page": 3, "page_size": 10},
+                {"cursor": "cur_1", "limit": 10},
+            ),
+            (
+                "experiments",
+                ("grp_1", "proj_abc"),
+                {"cursor": "cur_2", "limit": 5},
             ),
         ]
 
@@ -369,6 +392,10 @@ class TestBackendIntegratedClient:
                 self.calls.append(("configuration_runs", args, kwargs))
                 return sentinel
 
+            async def list_experiment_group_experiments(self, *args, **kwargs):
+                self.calls.append(("experiments", args, kwargs))
+                return sentinel
+
         fake_reader = FakeReadClient()
 
         with (
@@ -393,8 +420,11 @@ class TestBackendIntegratedClient:
             )
             configuration_runs_result = (
                 await backend_client.analytics.list_experiment_group_configuration_runs(
-                    "grp_1", "proj_abc", page=3, page_size=10
+                    "grp_1", "proj_abc", cursor="cur_1", limit=10
                 )
+            )
+            experiments_result = await backend_client.experiment_groups.experiments(
+                "grp_1", "proj_abc", cursor="cur_2", limit=5
             )
             with pytest.raises(ValueError, match="project_id"):
                 await backend_client.analytics.list_experiment_groups("  ")
@@ -410,6 +440,7 @@ class TestBackendIntegratedClient:
         assert list_result is sentinel
         assert get_result is sentinel
         assert configuration_runs_result is sentinel
+        assert experiments_result is sentinel
         assert fake_reader.calls == [
             (
                 "list",
@@ -425,7 +456,12 @@ class TestBackendIntegratedClient:
             (
                 "configuration_runs",
                 ("grp_1", "proj_abc"),
-                {"page": 3, "page_size": 10},
+                {"cursor": "cur_1", "limit": 10},
+            ),
+            (
+                "experiments",
+                ("grp_1", "proj_abc"),
+                {"cursor": "cur_2", "limit": 5},
             ),
         ]
 
@@ -699,10 +735,11 @@ class TestBackendIntegratedClient:
         asyncio.run(run_test())
 
     @patch("requests.post")
-    def test_upload_example_features_posts_to_analytics_endpoint(
+    def test_upload_example_features_posts_to_project_endpoint(
         self, mock_post, backend_client
     ):
-        """Example features upload uses the analytics feature endpoint."""
+        """Example features upload uses the project's feature endpoint."""
+        _track_run(backend_client, "run_123", "proj_1")
         mock_response = MagicMock(status_code=200, text="ok")
         mock_post.return_value = mock_response
         with patch.object(
@@ -720,10 +757,14 @@ class TestBackendIntegratedClient:
         mock_get_headers.assert_awaited_once_with(target="backend")
         mock_post.assert_called_once()
         call_args = mock_post.call_args
-        assert call_args.args[0].endswith(
-            "/api/v1/analytics/example-scoring/run_123/features"
+        assert call_args.args[0] == (
+            f"{backend_client.api_base_url}/projects/proj_1/example-scoring/"
+            "run_123/features"
         )
-        assert call_args.kwargs["json"]["feature_kind"] == "simhash_v1"
+        assert call_args.kwargs["json"] == {
+            "feature_kind": "simhash_v1",
+            "features": [{"example_id": "ex_1", "feature": "0f0f"}],
+        }
         assert call_args.kwargs["headers"]["Authorization"] == "Bearer test-token"
 
     @patch("requests.post")
@@ -731,6 +772,7 @@ class TestBackendIntegratedClient:
         self, mock_post, backend_client
     ):
         """#2992: more than 1000 features are sent in <=1000-row requests."""
+        _track_run(backend_client, "run_123", "proj_1")
         mock_post.return_value = MagicMock(status_code=200, text="ok")
         rows = [{"example_id": f"ex_{i}", "feature": "0f0f"} for i in range(2500)]
         with patch.object(
@@ -752,6 +794,7 @@ class TestBackendIntegratedClient:
         self, mock_post, backend_client, caplog
     ):
         """#2992: a rejected chunk is a warning, not a silent debug line."""
+        _track_run(backend_client, "run_123", "proj_1")
         mock_post.side_effect = [
             MagicMock(status_code=200, text="ok"),
             MagicMock(status_code=400, text="bad"),
@@ -792,6 +835,8 @@ class TestBackendIntegratedClient:
         self, mock_post, backend_client
     ):
         """Run IDs are path-encoded before constructing the upload URL."""
+        _track_run(backend_client, "run_123", "proj_1")
+        _track_run(backend_client, "run/../unsafe", "proj_1")
         mock_response = MagicMock(status_code=200, text="ok")
         mock_post.return_value = mock_response
         with patch.object(
@@ -807,9 +852,183 @@ class TestBackendIntegratedClient:
 
         assert result is True
         assert mock_post.call_args.args[0] == (
-            f"{backend_client.api_base_url}/analytics/example-scoring/"
+            f"{backend_client.api_base_url}/projects/proj_1/example-scoring/"
             "run%2F..%2Funsafe/features"
         )
+
+    @staticmethod
+    def _upload(backend_client, run_id="run_123"):
+        with patch.object(
+            backend_client.auth_manager.auth,
+            "get_headers",
+            AsyncMock(return_value={"Authorization": "Bearer test-token"}),
+        ):
+            return backend_client.upload_example_features(
+                run_id, "simhash_v1", [{"example_id": "ex_1", "feature": "0f0f"}]
+            )
+
+    @patch("requests.post")
+    def test_upload_example_features_uses_the_session_project(
+        self, mock_post, backend_client, monkeypatch
+    ):
+        """Uploads go to the project the backend reports for the session."""
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", "from_env")
+        backend_client.project_id = "from_client"
+        backend_client._active_sessions["sess_1"] = MagicMock(
+            metadata={"experiment_run_id": "run_123", "project_id": "p s"}
+        )
+        mock_post.return_value = MagicMock(status_code=200, text="ok")
+
+        assert self._upload(backend_client) is True
+        assert mock_post.call_args.args[0] == (
+            f"{backend_client.api_base_url}/projects/p%20s/example-scoring/"
+            "run_123/features"
+        )
+
+    @patch("requests.post")
+    def test_upload_example_features_uses_backend_ids_for_each_run(
+        self, mock_post, backend_client, monkeypatch
+    ):
+        """Each run's upload goes to the project the backend reports for it."""
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        backend_client.project_id = None
+        responses = iter(
+            [
+                TraigentSessionApiResult(
+                    "sess_b", "exp_b", "run_b", project_id="other"
+                ),
+                TraigentSessionApiResult(
+                    "sess_a", "exp_a", "run_123", project_id="mine"
+                ),
+            ]
+        )
+
+        async def create_via_api(_request):
+            return next(responses)
+
+        monkeypatch.setattr(
+            backend_client, "_create_traigent_session_via_api", create_via_api
+        )
+        backend_client.create_session(
+            "other_function",
+            {"model": ["a"]},
+            metadata={
+                "experiment_id": "exp_a",
+                "experiment_run_id": "run_123",
+                "project_id": "from_metadata",
+            },
+        )
+        backend_client.create_session("my_function", {"model": ["a"]})
+        mock_post.return_value = MagicMock(status_code=200, text="ok")
+
+        other = backend_client._active_sessions["sess_b"].metadata
+        assert (other["experiment_id"], other["experiment_run_id"]) == (
+            "exp_b",
+            "run_b",
+        )
+        assert self._upload(backend_client) is True
+        assert self._upload(backend_client, "run_b") is True
+        assert [c.args[0] for c in mock_post.call_args_list] == [
+            f"{backend_client.api_base_url}/projects/mine/example-scoring/"
+            "run_123/features",
+            f"{backend_client.api_base_url}/projects/other/example-scoring/"
+            "run_b/features",
+        ]
+
+    @patch("requests.post")
+    def test_upload_example_features_skips_when_sessions_disagree(
+        self, mock_post, backend_client, caplog
+    ):
+        backend_client.project_id = "from_client"
+        for name, project in (("sess_1", "p1"), ("sess_2", "p2")):
+            backend_client._active_sessions[name] = MagicMock(
+                metadata={"experiment_run_id": "run_123", "project_id": project}
+            )
+
+        with caplog.at_level("WARNING"):
+            assert self._upload(backend_client) is False
+
+        mock_post.assert_not_called()
+        assert "sessions report different projects" in caplog.text
+
+    @pytest.mark.parametrize("tracked", [True, False])
+    @patch("requests.post")
+    def test_upload_example_features_without_backend_project_sends_nothing(
+        self, mock_post, backend_client, monkeypatch, caplog, tracked
+    ):
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", "from_env")
+        backend_client.project_id = "from_client"
+        if tracked:
+            _track_run(backend_client, "run_123", None)
+
+        with caplog.at_level("WARNING"):
+            assert self._upload(backend_client) is False
+
+        mock_post.assert_not_called()
+        assert "the backend reported no project" in caplog.text
+
+    @patch("requests.post")
+    def test_upload_example_features_when_create_reports_no_project(
+        self, mock_post, backend_client, monkeypatch
+    ):
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", "from_env")
+        backend_client.project_id = "from_client"
+
+        async def create_via_api(_request):
+            return TraigentSessionApiResult("sess_a", "exp_a", "run_123")
+
+        monkeypatch.setattr(
+            backend_client, "_create_traigent_session_via_api", create_via_api
+        )
+        backend_client.create_session(
+            "my_function",
+            {"model": ["a"]},
+            metadata={"project_id": "from_metadata", "tenant_id": "from_metadata"},
+        )
+
+        tracked = backend_client._active_sessions["sess_a"].metadata
+        assert "project_id" not in tracked and "tenant_id" not in tracked
+        assert self._upload(backend_client) is False
+        mock_post.assert_not_called()
+
+    @pytest.mark.parametrize("project_id", [".", "..", "a/b"])
+    @patch("requests.post")
+    def test_upload_example_features_bad_project_id_sends_nothing(
+        self, mock_post, backend_client, caplog, project_id
+    ):
+        _track_run(backend_client, "run_123", project_id)
+
+        with caplog.at_level("WARNING"):
+            assert self._upload(backend_client) is False
+
+        mock_post.assert_not_called()
+        assert "the backend reported no project" in caplog.text
+
+    @pytest.mark.parametrize("run_id", [".", ".."])
+    @patch("requests.post")
+    def test_upload_example_features_dot_run_id_sends_nothing(
+        self, mock_post, backend_client, caplog, run_id
+    ):
+        _track_run(backend_client, run_id, "proj_1")
+
+        with caplog.at_level("WARNING"):
+            assert self._upload(backend_client, run_id) is False
+
+        mock_post.assert_not_called()
+        assert "not a valid identifier" in caplog.text
+
+    @patch("requests.post")
+    def test_upload_example_features_without_project_skips_and_warns_once(
+        self, mock_post, backend_client, caplog
+    ):
+        _track_run(backend_client, "run_123", None)
+
+        with caplog.at_level("WARNING"):
+            assert self._upload(backend_client) is False
+            assert self._upload(backend_client, "run_456") is False
+
+        mock_post.assert_not_called()
+        assert caplog.text.count("the backend reported no project") == 1
 
 
 class TestPrivacyFirstOptimization:

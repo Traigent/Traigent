@@ -10,7 +10,6 @@ import pytest
 
 from traigent.cloud.client import CloudServiceError, TraigentCloudClient
 from traigent.cloud.dataset_converter import DatasetConverter
-from traigent.cloud.optimizer_client import OptimizerDirectClient
 from traigent.core.session_types import safe_http_error_summary
 
 pytestmark = pytest.mark.backend_online
@@ -195,54 +194,7 @@ class TestDatasetConverter:
         assert "500" in str(info.value)
 
 
-class TestOptimizerClient:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "call",
-        [
-            lambda c: c.get_session_status("s"),
-            lambda c: c._submit_single("s", {"a": 1}),
-            lambda c: c._submit_batch("s", [{"a": 1}]),
-        ],
-    )
-    async def test_403_paths(self, call, caplog):
-        oc = OptimizerDirectClient("https://api.example.com/opt", "tok")
-        sess = Mock()
-        sess.get = sess.post = Mock(return_value=_Resp(403))
-        oc.session = sess
-        with caplog.at_level(logging.DEBUG), pytest.raises(ValueError) as info:
-            await call(oc)
-        assert CANARY not in _blob(caplog, info.value)
-        assert "403" in str(info.value)
-
-
 class TestApiOperationsAndSync:
-    @pytest.mark.asyncio
-    async def test_experiment_run_status_log_excludes_body(self, caplog):
-        from traigent.cloud.api_operations import ApiOperations
-
-        mock_client = Mock()
-        mock_client.auth_manager = Mock()
-        mock_client.auth_manager.augment_headers = AsyncMock(return_value={})
-        mock_client.backend_config = Mock()
-        mock_client.backend_config.api_base_url = "https://api.example.com"
-        ops = ApiOperations(mock_client)
-        ops._raise_if_backend_egress_disabled = Mock()
-        sess = Mock()
-        sess.put = Mock(return_value=_Resp(500))
-        holder = Mock()
-        holder.__aenter__ = AsyncMock(return_value=sess)
-        holder.__aexit__ = AsyncMock(return_value=False)
-        with (
-            patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp,
-            caplog.at_level(logging.DEBUG),
-        ):
-            mock_aiohttp.ClientSession = Mock(return_value=holder)
-            mock_aiohttp.ClientTimeout = Mock()
-            await ops.update_experiment_run_status_on_completion("run_1", "completed")
-        assert CANARY not in _blob(caplog)
-        assert any("500" in r.getMessage() for r in caplog.records)
-
     def test_transient_backend_response_excludes_body(self):
         from traigent.cloud.backend_client import (
             _raise_for_transient_backend_response,

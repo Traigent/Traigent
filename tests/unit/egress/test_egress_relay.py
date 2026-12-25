@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import os
+import socket
 import stat
 import threading
 import time
@@ -159,6 +160,21 @@ def test_concurrent_requests_get_unique_increasing_seq(relay, upstream, log_path
     responses = sorted(ln["seq"] for ln in lines if ln["kind"] == "response")
     assert requests_ == sorted(requests_) == list(range(1, 21))
     assert responses == list(range(1, 21))
+
+
+def test_many_clients_can_connect_at_the_same_moment(upstream, log_path):
+    """A relay that is bound but not serving accepts nothing, so every connection
+    has to wait in the listening queue."""
+    relay = EgressRelay(upstream.url, RelayLog(log_path))
+    clients: list[socket.socket] = []
+    try:
+        for _ in range(64):
+            clients.append(socket.create_connection(("127.0.0.1", relay.port), 2))
+    finally:
+        for client in clients:
+            client.close()
+        relay.stop()
+    assert len(clients) == 64
 
 
 def test_request_line_is_fsynced_before_upstream_sees_a_byte(

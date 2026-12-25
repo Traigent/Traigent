@@ -480,12 +480,6 @@ async def test_invalid_url_cloud_ops_fail_closed_with_zero_transport(
     # network session ever constructed.
     with patch("traigent.cloud.backend_client.aiohttp.ClientSession") as mock_session:
         with pytest.raises(CloudEgressBlockedError):
-            await client.create_hybrid_session(
-                "guarded_problem",
-                {"temperature": [0.1]},
-                {"objectives": ["accuracy"], "max_trials": 1},
-            )
-        with pytest.raises(CloudEgressBlockedError):
             await client.request_trial_slot("sess-invalid-url")
 
     mock_session.assert_not_called()

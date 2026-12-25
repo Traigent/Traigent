@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
 from aiohttp import web
 from multidict import CIMultiDict
 
-from traigent.cloud.backend_client import BackendIntegratedClient
 from traigent.cloud.client import CloudServiceError, TraigentCloudClient
 from traigent.labels.transport_gate import gate_session
 
@@ -176,19 +175,3 @@ async def test_direct_cloud_client_other_422_stays_generic(write):
     with pytest.raises(CloudServiceError) as exc:
         await CLOUD_WRITES[write](client)
     assert "TRAIGENT_PROJECT_ID" not in str(exc.value)
-
-
-@pytest.mark.asyncio
-async def test_hybrid_finalize_422_maps_to_clear_error():
-    with patch("traigent.cloud.backend_client.AIOHTTP_AVAILABLE", True):
-        client = BackendIntegratedClient(
-            api_key="tg_" + "a" * 61,  # pragma: allowlist secret
-            base_url="http://localhost:5000",
-        )
-    client.auth_manager.auth.get_headers = AsyncMock(
-        return_value={"X-API-Key": "k"}  # pragma: allowlist secret
-    )
-    client._ensure_session = AsyncMock(return_value=_fake_http(422, BODY_422))
-    with pytest.raises(CloudServiceError) as exc:
-        await client._session_ops.finalize_hybrid_session("s-1")
-    assert "TRAIGENT_PROJECT_ID" in str(exc.value)

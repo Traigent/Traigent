@@ -46,12 +46,6 @@ def _trial_ops(meta):
     )
 
 
-def _submit_metrics(meta):
-    from traigent.cloud.optimizer_client import _wire_submission
-
-    return _wire_submission({"trial_id": "t", "metrics": {}, "metadata": meta})
-
-
 def _create_score(meta):
     from traigent.evaluation import (
         EvaluationClient,
@@ -129,7 +123,6 @@ def _create_agent_bridge(meta):
     [
         _trial_serializer,
         _trial_ops,
-        _submit_metrics,
         _create_score,
         _create_tenant,
         _update_tenant,

@@ -55,6 +55,10 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
         _TRAIGENT_CLOUD_DTOS,
         "ExperimentGroupStatusSummaryDTO",
     ),
+    "ExperimentGroupExperimentsPageDTO": (
+        _TRAIGENT_CLOUD_DTOS,
+        "ExperimentGroupExperimentsPageDTO",
+    ),
     "ExperimentGroupsPageDTO": (
         _TRAIGENT_CLOUD_DTOS,
         "ExperimentGroupsPageDTO",
@@ -92,6 +96,7 @@ __all__ = [
     "ExperimentGroupOverviewDTO",
     "ExperimentGroupDetailDTO",
     "ExperimentGroupStatusSummaryDTO",
+    "ExperimentGroupExperimentsPageDTO",
     "ExperimentGroupsPageDTO",
     "GroupedConfigurationRunsPageDTO",
     "RunGroupRow",

@@ -187,6 +187,13 @@ PROJECT_CONTEXT_REQUIRED_MESSAGE = (
 )
 
 
+API_KEY_PROJECT_MISMATCH_CODE = "api_key_project_mismatch"  # pragma: allowlist secret
+API_KEY_PROJECT_MISMATCH_MESSAGE = (
+    "This API key belongs to another project. Set TRAIGENT_PROJECT_ID to the "
+    "key's project (or unset it), or use a key of the project you named."
+)
+
+
 # Closed vocabulary of generic backend error codes that may appear in an SDK
 # error message. Anything else is rendered as "unknown" so backend-invented
 # text (which can echo customer content) never reaches an exception or a log
@@ -196,6 +203,8 @@ SAFE_HTTP_ERROR_CODES = (
     | CLOSED_REFUSAL_CODES
     | frozenset(
         {
+            "api_key_project_mismatch",
+            "api_key_project_required",
             "bad_request",
             "conflict",
             "forbidden",
@@ -204,9 +213,13 @@ SAFE_HTTP_ERROR_CODES = (
             "invalid_request",
             "not_found",
             "payload_too_large",
+            "project_access_denied",
             "project_context_required",
             "project_context_required_for_write",
+            "project_forbidden",
+            "project_not_found",
             "rate_limited",
+            "resource_access_denied",
             "service_unavailable",
             "session_not_found",
             "unauthorized",

@@ -218,11 +218,7 @@ class TestUnreachableEndpointNoVendorRequest:
 
             async def run() -> None:
                 async with client:
-                    await client.create_hybrid_session(
-                        problem_statement="p",
-                        search_space={"type": "t"},
-                        optimization_config={"max_trials": 1},
-                    )
+                    await client.request_trial_slot("sess-1")
 
             try:
                 asyncio.run(run())
@@ -299,11 +295,7 @@ def _build_backend_integrated_client() -> None:
             timeout=2.0,
         )
         async with client:
-            await client.create_hybrid_session(
-                problem_statement="p",
-                search_space={"type": "t"},
-                optimization_config={"max_trials": 1},
-            )
+            await client.request_trial_slot("sess-1")
 
     asyncio.run(run())
 

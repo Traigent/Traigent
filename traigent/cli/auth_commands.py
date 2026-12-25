@@ -397,6 +397,31 @@ def _merge_env_lines(existing_lines: list[str], updates: dict[str, str]) -> list
     return next_lines
 
 
+# Fixed sentences for known refusals; server text is never echoed.
+_API_KEY_REFUSALS = {
+    "API_KEY_EXCEEDS_OWNER_ROLE": (
+        "Your role does not allow a key that can write. "
+        "Ask a project admin for the editor role."
+    ),
+    "PROJECT_FORBIDDEN": (
+        "Your role does not allow creating a key for this project. "
+        "Ask a project admin for the editor role."
+    ),
+}
+_JWT_ONLY_NOTICE = "Continuing with the login token only."
+
+
+def _api_key_refusal_reason(status: int, response_text: str) -> str:
+    """Return a fixed sentence explaining why no API key was created."""
+    try:
+        code = json.loads(response_text)["error_code"]
+    except (ValueError, KeyError, TypeError):
+        code = None
+    if isinstance(code, str) and code in _API_KEY_REFUSALS:
+        return _API_KEY_REFUSALS[code]
+    return f"The server did not create an API key (HTTP {status})."
+
+
 def _interpret_api_key_response(
     status: int, response_text: str
 ) -> tuple[str | None, str | None]:
@@ -416,16 +441,15 @@ def _interpret_api_key_response(
             console.print(f"[yellow]Status: {status}[/yellow]")
             console.print("[yellow]Body: <suppressed>[/yellow]")
             console.print(f"[yellow]⚠️ Could not parse API key: {e}[/yellow]")
+            console.print(f"[yellow]{_JWT_ONLY_NOTICE}[/yellow]")
     elif status == 409:
         # Key name conflict - shouldn't happen with unique names, but handle it
         console.print("[yellow]⚠️ API key name conflict (409). Try again.[/yellow]")
+        console.print(f"[yellow]{_JWT_ONLY_NOTICE}[/yellow]")
     else:
-        console.print("\n[yellow]--- API Key Response ---[/yellow]")
-        console.print(f"[yellow]Status Code: {status}[/yellow]")
-        console.print("[yellow]Body: <suppressed>[/yellow]")
-        console.print(
-            "[yellow]⚠️ API key creation failed, using JWT token only[/yellow]"
-        )
+        reason = _api_key_refusal_reason(status, response_text)
+        console.print(f"\n[yellow]⚠️ {reason}[/yellow]")
+        console.print(f"[yellow]{_JWT_ONLY_NOTICE}[/yellow]")
     return api_key, api_key_expires_at
 
 
@@ -1390,14 +1414,7 @@ class TraigentAuthCLI:
         key_name = f"Traigent SDK CLI ({hostname[:20]} {timestamp})"
         key_payload = {
             "key_name": key_name,
-            "permissions": [
-                "read",
-                "write",
-                "experiment.read",
-                "experiment.write",
-                "session.read",
-                "session.write",
-            ],
+            "scope_preset": "sdk-compat",
         }
         if project_id:
             key_payload["project_id"] = project_id
@@ -1722,6 +1739,15 @@ class TraigentAuthCLI:
 
         if credentials.get("api_key"):
             console.print("[green]✅ API key generated and stored securely[/green]")
+            if storage_location is not None and not read_optional_project_env():
+                console.print(
+                    "[yellow]⚠️  This API key is limited: it is not tied to a "
+                    "project, so it cannot start runs, or see the project's existing "
+                    "agents and runs, until you choose one.[/yellow]\n"
+                    "To choose a project, run [cyan]traigent auth logout[/cyan], set "
+                    f"[cyan]{PROJECT_ENV_VAR}[/cyan] to your project ID, then run "
+                    "[cyan]traigent auth login[/cyan] again."
+                )
         else:
             console.print(
                 "[yellow]⚠️  Using JWT token (API key generation not available)[/yellow]"

@@ -52,6 +52,7 @@ from traigent.cloud.client import (
     raise_if_cloud_egress_disabled,
 )
 from traigent.cloud.cloud_operations import CloudOperations
+from traigent.cloud.key_project import PROJECT_REQUIRED_MESSAGE, require_key_project
 from traigent.cloud.models import (
     AgentExecutionRequest,
     AgentExecutionResponse,
@@ -86,6 +87,7 @@ from traigent.cloud.trial_operations import (
 from traigent.cloud.url_security import (
     CloudUrlUnreachableError,
     is_plain_http_origin_parts,
+    open_no_redirect,
     path_has_traversal,
     validate_cloud_base_url,
 )
@@ -96,6 +98,7 @@ from traigent.config.project import (
     is_project_context_required,
     project_header_for,
     read_optional_project_env,
+    require_project_id,
 )
 from traigent.core import best_config_diagnostics as diag
 from traigent.core.best_config_diagnostics import transport_failed_message
@@ -113,8 +116,9 @@ from traigent.labels.transport_gate import (
 )
 from traigent.security.session_manager import SessionManager as SecuritySessionManager
 from traigent.utils import optimization_only_egress as oo_egress
-from traigent.utils.env_config import is_backend_offline
-from traigent.utils.exceptions import RetryableError
+from traigent.utils.build_session_ref import BUILD_SESSION_REF_RE
+from traigent.utils.env_config import is_backend_offline, is_mock_llm
+from traigent.utils.exceptions import ProjectRequiredError, RetryableError
 from traigent.utils.logging import get_logger
 from traigent.utils.numeric_validation import positive_int_env
 from traigent.utils.optimization_only_egress import parse_flag
@@ -125,6 +129,7 @@ from traigent.utils.send_policy import (
     _TelemetryAuthSuppressed,
 )
 from traigent.utils.thread_timeout import run_in_thread_with_timeout
+from traigent.utils.url_segments import quote_path_segment, quote_scope_segment
 
 BACKEND_CLIENT = "backend client"
 REQUESTS_IS_UNAVAILABLE = "requests is unavailable"
@@ -374,9 +379,17 @@ class _SyncBackendTransientError(RetryableError):
         *,
         status_code: int | None = None,
         retry_after: float | None = None,
+        http_summary: str | None = None,
     ) -> None:
         super().__init__(message, retry_after=retry_after)
         self.status_code = status_code
+        self.http_summary = http_summary
+
+
+def _with_fetch_reason[ErrorT: Exception](error: ErrorT, reason: str) -> ErrorT:
+    """Attach the content-free reason a backend read failed to ``error``."""
+    error.fetch_reason = reason  # type: ignore[attr-defined]
+    return error
 
 
 _SAFE_ERROR_CODE_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -486,8 +499,10 @@ def _raise_for_transient_backend_response(response: Any, operation: str) -> None
         return
 
     response_text = getattr(response, "text", "")
+    summary = safe_http_error_summary(status_code, str(response_text))
     raise _SyncBackendTransientError(
-        f"{operation} returned transient {safe_http_error_summary(status_code, str(response_text))}",
+        f"{operation} returned transient {summary}",  # no-echo-ok: status and closed code
+        http_summary=summary,
         status_code=status_code,
         retry_after=_parse_retry_after(getattr(response, "headers", None)),
     )
@@ -513,7 +528,10 @@ def _run_sync_backend_request_with_retry(
     # other failure (e.g. a ``requests`` InvalidHeader quoting a header value) is named
     # by its type, never its text, and never chained.
     if isinstance(error, _SyncBackendTransientError):
-        raise CloudServiceError(f"{operation} failed: {error}") from None
+        failed = CloudServiceError(f"{operation} failed: {error}")
+        if error.http_summary:
+            failed = _with_fetch_reason(failed, error.http_summary)
+        raise failed from None
     if isinstance(error, TransportGateRefusal):
         # The gate's own refusal carries counts only (never values); callers key on it.
         raise CloudServiceError(
@@ -589,10 +607,20 @@ class AnalyticsNamespace:
             **credential_kwargs,
         )
 
-    async def get_run_report(self, project_id: str, run_id: str) -> dict[str, Any]:
+    async def get_experiment_run_ref(self, project_id: str, run_id: str) -> str:
+        """Return a run's public ``experiment_run_ref`` from its run id."""
+        async with await self._new_read_client() as reader:
+            return cast(str, await reader.get_experiment_run_ref(project_id, run_id))
+
+    async def get_run_report(
+        self, project_id: str, experiment_run_ref: str
+    ) -> dict[str, Any]:
         """Return the backend's full analytics report for one run."""
         async with await self._new_read_client() as reader:
-            return cast(dict[str, Any], await reader.get_run_report(project_id, run_id))
+            return cast(
+                dict[str, Any],
+                await reader.get_run_report(project_id, experiment_run_ref),
+            )
 
     async def get_project_overview(self, project_id: str) -> dict[str, Any]:
         """Return the backend's cross-run overview for a project."""
@@ -607,14 +635,16 @@ class AnalyticsNamespace:
     async def get_run_decision_brief(
         self,
         project_id: str,
-        run_id: str,
+        experiment_run_ref: str,
         intent: str = "iterate",
     ) -> dict[str, Any]:
         """Return the backend's decision brief (decision_payload v0) for a run."""
         async with await self._new_read_client() as reader:
             return cast(
                 dict[str, Any],
-                await reader.get_run_decision_brief(project_id, run_id, intent),
+                await reader.get_run_decision_brief(
+                    project_id, experiment_run_ref, intent
+                ),
             )
 
     async def get_single_run_pareto(
@@ -858,8 +888,8 @@ class AnalyticsNamespace:
         group_id: str,
         project_id: str,
         *,
-        page: int = 1,
-        page_size: int = 50,
+        cursor: str | None = None,
+        limit: int = 20,
     ) -> Any:
         """Compatibility alias for ``client.experiment_groups.configuration_runs``."""
         project_id = _require_project_id(project_id)
@@ -867,8 +897,8 @@ class AnalyticsNamespace:
             return await reader.list_experiment_group_configuration_runs(
                 group_id,
                 project_id,
-                page=page,
-                page_size=page_size,
+                cursor=cursor,
+                limit=limit,
             )
 
 
@@ -925,17 +955,35 @@ class ExperimentGroupsNamespace:
         group_id: str,
         project_id: str,
         *,
-        page: int = 1,
-        page_size: int = 50,
+        cursor: str | None = None,
+        limit: int = 20,
     ) -> Any:
-        """List source-preserving configuration rows for a group/cohort."""
+        """Read one cursor page of configuration rows for a group/cohort."""
         project_id = _require_project_id(project_id)
         async with await self._new_read_client() as reader:
             return await reader.list_experiment_group_configuration_runs(
                 group_id,
                 project_id,
-                page=page,
-                page_size=page_size,
+                cursor=cursor,
+                limit=limit,
+            )
+
+    async def experiments(
+        self,
+        group_id: str,
+        project_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> Any:
+        """Read one cursor page of the group's source experiments."""
+        project_id = _require_project_id(project_id)
+        async with await self._new_read_client() as reader:
+            return await reader.list_experiment_group_experiments(
+                group_id,
+                project_id,
+                cursor=cursor,
+                limit=limit,
             )
 
     async def table(
@@ -948,7 +996,7 @@ class ExperimentGroupsNamespace:
     ) -> Any:
         """Return one table across all runs in a run group (Traigent#1711).
 
-        Follows the backend's cursor mode (rows with ``measures``) and returns
+        Follows the backend's cursor pages of ``page_size`` (1..100) rows and returns
         a :class:`~traigent.cloud.run_group_table.RunGroupTable`. Cost is
         ``None`` when unmeasured, never ``0``. Fetching stops after
         ``max_rows`` rows and sets ``truncated``. Backend and transport errors
@@ -961,21 +1009,26 @@ class ExperimentGroupsNamespace:
         project_id = _require_project_id(project_id)
         if not isinstance(group_id, str) or not group_id.strip():
             raise ValueError("group_id must be a non-empty string")
-        if not 1 <= page_size <= 200 or max_rows < 1:
-            raise ValueError("page_size must be 1..200 and max_rows positive")
+        if not 1 <= page_size <= 100 or max_rows < 1:
+            raise ValueError("page_size must be 1..100 and max_rows positive")
         rows: list[Any] = []
         truncated = False
         cursor: str | None = None
+        seen: set[str] = set()
         try:
             async with await self._new_read_client() as reader:
                 while True:
-                    (
-                        window,
-                        cursor,
-                    ) = await reader.browse_experiment_group_configuration_runs(
+                    page = await reader.list_experiment_group_configuration_runs(
                         group_id, project_id, cursor=cursor, limit=page_size
                     )
-                    rows.extend(build_run_group_row(r) for r in window)
+                    cursor = page.next_cursor if page.has_more else None
+                    if cursor in seen:
+                        raise AnalyticsClientError(
+                            "run group table: the server repeated a page cursor"
+                        )
+                    if cursor is not None:
+                        seen.add(cursor)
+                    rows.extend(build_run_group_row(r) for r in page.items)
                     if len(rows) >= max_rows:
                         truncated = cursor is not None or len(rows) > max_rows
                         rows = rows[:max_rows]
@@ -2283,38 +2336,6 @@ class BackendIntegratedClient:
             snapshot_g1_deadline_days=snapshot_g1_deadline_days,
         )
 
-    async def create_hybrid_session(
-        self,
-        problem_statement: str,
-        search_space: dict[str, Any],
-        optimization_config: dict[str, Any],
-        metadata: dict[str, Any] | None = None,
-    ) -> tuple[str, str, str]:
-        """Create a hybrid execution session.
-        Delegates to session_operations module."""
-        return cast(
-            tuple[str, str, str],
-            await self._session_ops.create_hybrid_session(
-                problem_statement, search_space, optimization_config, metadata
-            ),
-        )
-
-    async def get_hybrid_session_status(self, session_id: str) -> dict[str, Any]:
-        """Get status of a hybrid session.
-        Delegates to session_operations module."""
-        return cast(
-            dict[str, Any],
-            await self._session_ops.get_hybrid_session_status(session_id),
-        )
-
-    async def finalize_hybrid_session(self, session_id: str) -> dict[str, Any]:
-        """Finalize hybrid session and get results.
-        Delegates to session_operations module."""
-        return cast(
-            dict[str, Any],
-            await self._session_ops.finalize_hybrid_session(session_id),
-        )
-
     async def finalize_session(
         self,
         session_id: str,
@@ -2504,9 +2525,21 @@ class BackendIntegratedClient:
             )
             return None
 
-        encoded_run_id = quote(experiment_run_id, safe="")
+        try:
+            encoded_run_id = quote_path_segment(experiment_run_id)
+        except ValueError:  # silent-ok: warned; returning None means "upload skipped"
+            logger.warning(
+                "Skipping example feature upload: the experiment run id is not "
+                "a valid identifier."
+            )
+            return None
+
+        project = self._feature_upload_project(experiment_run_id)
+        if project is None:
+            return None
+
         upload_path = (
-            f"{parsed.path.rstrip('/')}/analytics/example-scoring/"
+            f"{parsed.path.rstrip('/')}/projects/{project}/example-scoring/"
             f"{encoded_run_id}/features"
         )
         return cast(
@@ -2515,6 +2548,43 @@ class BackendIntegratedClient:
                 parsed._replace(path=upload_path, params="", query="", fragment="")
             ),
         )
+
+    def _feature_upload_project(self, experiment_run_id: str) -> str | None:
+        """Encoded project segment for a run's feature upload, or None to skip it.
+
+        Uploads go to the project the backend reports for the run's session.
+        Without one, or when sessions report different projects for the run,
+        the upload is skipped.
+        """
+        with self._active_sessions_lock:
+            session_projects = {
+                str(metadata["project_id"]).strip()
+                for metadata in (
+                    session.metadata for session in self._active_sessions.values()
+                )
+                if "experiment_run_id" in metadata
+                and metadata["experiment_run_id"] == experiment_run_id
+                and "project_id" in metadata
+                and metadata["project_id"]
+            } - {""}
+        if len(session_projects) > 1:
+            logger.warning(
+                "Skipping example feature upload: sessions report different "
+                "projects for this run."
+            )
+            return None
+        project = session_projects.pop() if session_projects else ""
+        try:
+            return quote_scope_segment(project, field="project_id")
+        except ValueError:  # silent-ok: warned below; None means "upload skipped"
+            pass
+        if not getattr(self, "_feature_upload_project_warned", False):
+            self._feature_upload_project_warned = True
+            logger.warning(
+                "Skipping example feature upload: the backend reported no project "
+                "for this run's session."
+            )
+        return None
 
     def _best_config_project_header(self) -> dict[str, str]:
         """``X-Project-Id`` for a flat best-config call; empty when no project is set.
@@ -3298,11 +3368,21 @@ class BackendIntegratedClient:
             _raise_for_transient_backend_response(response, BEST_CONFIG_FETCH)
             return response
 
-        response = _run_sync_backend_request_with_retry(
-            BEST_CONFIG_FETCH,
-            _get_best_config,
-            self.max_retries,
-        )
+        # ``fetch_reason`` on an error is status and closed code (or a fixed phrase)
+        # only: the runtime names it when it goes on without the published config.
+        try:
+            response = _run_sync_backend_request_with_retry(
+                BEST_CONFIG_FETCH,
+                _get_best_config,
+                self.max_retries,
+            )
+        except CloudServiceError as exc:
+            raise _with_fetch_reason(  # no-echo-ok: fixed SDK text
+                exc,
+                getattr(
+                    exc, "fetch_reason", "no answer (timeout or connection failure)"
+                ),
+            ) from None
         if response is None:
             raise CloudEgressBlockedError("fetch best config")
         if response.status_code == 304:
@@ -3316,11 +3396,24 @@ class BackendIntegratedClient:
             return None
         self._raise_if_project_context_required(response)
         if response.status_code >= 400:
-            raise CloudServiceError(
-                f"Best-config fetch rejected: "
-                f"{safe_http_error_summary(response.status_code, response.text)}"
-            )
-        fetched = self._extract_backend_data(response)
+            summary = safe_http_error_summary(response.status_code, response.text)
+            if response.status_code == 403 and not summary.endswith(
+                oo_egress.OPTIMIZATION_ONLY_CODE
+            ):
+                from traigent.core.best_config_runtime import best_config_access_denied
+
+                raise best_config_access_denied(
+                    summary
+                )  # no-echo-ok: status and closed code
+            rejected = CloudServiceError(f"Best-config fetch rejected: {summary}")
+            _with_fetch_reason(rejected, summary)
+            raise rejected  # no-echo-ok: status and closed code
+        try:
+            fetched = self._extract_backend_data(response)
+        except CloudServiceError as exc:
+            raise _with_fetch_reason(
+                exc, "unreadable answer"
+            ) from None  # no-echo-ok: fixed phrase
         # The answer must be for the requested config / function / environment: a direct
         # caller gets the same guarantee the runtime manager enforces (never another
         # environment's or function's config).
@@ -3402,19 +3495,51 @@ class BackendIntegratedClient:
             raise PurposeKeyGrantFetchError(200, "non_object_body")
         return grant
 
-    def _process_records_url(self, suffix: str) -> str | None:
-        """URL under ``<api base>/certification/process-records``, or ``None`` if unusable."""
+    def _process_records_project(self) -> str:
+        """The configured project, else the project of the API key.
+
+        Raises ``ProjectRequiredError`` before any process-record request when
+        there is none. The key is not asked about in mock or optimization-only
+        mode.
+        """
+        configured = (
+            read_optional_project_env() if self.project_id is None else self.project_id
+        )
+        if configured is not None:
+            return require_project_id(configured, purpose="Process records")
+        headers = self._get_sync_auth_headers(target="backend")
+        if is_mock_llm() or oo_egress.is_active(
+            oo_egress.policy_of(self, headers, self.api_base_url)
+        ):
+            raise ProjectRequiredError(  # no-echo-ok: fixed constant
+                PROJECT_REQUIRED_MESSAGE
+            )
+        return require_key_project(
+            self.api_base_url.rstrip("/").removesuffix("/api/v1"),
+            headers,
+            lambda req: open_no_redirect(  # nosec B310 - configured origin
+                req, timeout=min(self.timeout, 30.0)
+            ),
+        )
+
+    def _process_records_url(self, project_id: str, suffix: str) -> str | None:
+        """URL under the project's ``process-records``, or ``None`` if unusable."""
         parsed = urlparse(self.api_base_url)
         if not is_plain_http_origin_parts(parsed):
             return None
-        path = f"{parsed.path.rstrip('/')}/certification/process-records{suffix}"
+        project = quote_scope_segment(project_id, field="project_id")
+        path = f"{parsed.path.rstrip('/')}/projects/{project}/process-records{suffix}"
         return cast(
             str,
             urlunparse(parsed._replace(path=path, params="", query="", fragment="")),
         )
 
     def _process_records_request_sync(
-        self, method: str, suffix: str, body: dict[str, Any] | None
+        self,
+        method: str,
+        build_session_ref: str,
+        tail: str,
+        body: dict[str, Any] | None,
     ) -> dict[str, Any]:
         """One un-retried process-record call; raises a content-free error on any refusal.
 
@@ -3427,7 +3552,18 @@ class BackendIntegratedClient:
         self._raise_if_backend_egress_disabled(_OP_CALL_PROCESS_RECORD_SERVICE)
         import requests
 
-        url = self._process_records_url(suffix)
+        if not BUILD_SESSION_REF_RE.fullmatch(str(build_session_ref)):
+            raise ProcessRecordRequestError(
+                None, "BUILD_SESSION_REFERENCE_REQUIRED"
+            )  # no-echo-ok: fixed code
+        if body is not None and body.get("build_session_ref") != build_session_ref:
+            raise ProcessRecordRequestError(
+                None, "BUILD_SESSION_REF_MISMATCH"
+            )  # no-echo-ok: fixed code
+        url = self._process_records_url(
+            self._process_records_project(),
+            f"/{quote(build_session_ref, safe=':')}{tail}",
+        )
         if not url:
             raise ProcessRecordRequestError(None, "invalid_backend_url")
         headers = self._get_sync_auth_headers(target="backend")
@@ -3474,20 +3610,16 @@ class BackendIntegratedClient:
         return payload
 
     def finalize_process_record_sync(
-        self, build_session_row_id: str, payload: dict[str, Any]
+        self, build_session_ref: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """``POST /certification/process-records/<id>/finalize``; returns the full envelope."""
+        """``POST .../projects/<id>/process-records/<bsn>/finalize``; full envelope."""
         return self._process_records_request_sync(
-            "POST",
-            f"/{quote(str(build_session_row_id), safe='')}/finalize",
-            payload,
+            "POST", build_session_ref, "/finalize", payload
         )
 
-    def get_process_record_sync(self, build_session_row_id: str) -> dict[str, Any]:
-        """``GET /certification/process-records/<id>``; returns the full envelope."""
-        return self._process_records_request_sync(
-            "GET", f"/{quote(str(build_session_row_id), safe='')}", None
-        )
+    def get_process_record_sync(self, build_session_ref: str) -> dict[str, Any]:
+        """``GET .../projects/<id>/process-records/<bsn>``; full envelope."""
+        return self._process_records_request_sync("GET", build_session_ref, "", None)
 
     def upload_example_features(
         self,
@@ -3878,15 +4010,6 @@ class BackendIntegratedClient:
             await self._api_ops.update_config_run_measures(
                 config_run_id, metrics, execution_time
             ),
-        )
-
-    async def _update_experiment_run_status_on_completion(
-        self, experiment_run_id: str, status: str
-    ) -> None:
-        """Update experiment run status when session is finalized.
-        Delegates to api_operations module."""
-        await self._api_ops.update_experiment_run_status_on_completion(
-            experiment_run_id, status
         )
 
     # Cloud API methods (remote execution not implemented; fail closed in api_operations)

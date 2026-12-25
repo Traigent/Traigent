@@ -299,7 +299,7 @@ class TestBackendConfigDefaultBehavior:
 
 
 class TestCliAuthPayload:
-    """CLI _authenticate_with_backend() should send write permissions and User-Agent."""
+    """CLI _authenticate_with_backend() should send the SDK preset and User-Agent."""
 
     @pytest.mark.asyncio
     async def test_key_creation_requires_explicit_tenant_id(self):
@@ -323,8 +323,8 @@ class TestCliAuthPayload:
         mock_session.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_key_creation_includes_write_permissions_and_user_agent(self):
-        """POST /keys payload must include write scopes; both requests need User-Agent."""
+    async def test_key_creation_sends_sdk_preset_and_user_agent(self):
+        """POST /keys payload selects the SDK preset; both requests need User-Agent."""
         from traigent.cli.auth_commands import TraigentAuthCLI
 
         # Mock responses for login (200) and key creation (201)
@@ -402,18 +402,18 @@ class TestCliAuthPayload:
         assert login_call["headers"]["User-Agent"] == "Traigent-SDK-CLI/1.0"
         assert login_call["headers"]["X-Tenant-Id"] == "tenant_acme"
 
-        # Verify key creation request has User-Agent, tenant context, and write permissions.
+        # Verify key creation request has User-Agent, tenant context, and the SDK preset.
         key_call = post_calls[1]
         assert key_call["headers"]["User-Agent"] == "Traigent-SDK-CLI/1.0"
         assert key_call["headers"]["X-Tenant-Id"] == "tenant_acme"
 
-        payload = key_call["json"]
-        assert payload["project_id"] == "project_alpha"
-        assert "permissions" in payload
-        perms = payload["permissions"]
-        assert "experiment.write" in perms
-        assert "session.write" in perms
-        assert "write" in perms
+        payload = dict(key_call["json"])
+        assert payload.pop("key_name").startswith("Traigent SDK CLI (")
+        # Exact payload: the preset alone decides permissions and scopes.
+        assert payload == {
+            "scope_preset": "sdk-compat",
+            "project_id": "project_alpha",
+        }
 
         # Verify result
         assert result["api_key"] == "tg_created_key"  # pragma: allowlist secret
@@ -621,3 +621,104 @@ class TestCentralizedCredentialHints:
 
         assert "length" not in caplog.text
         assert "TRAIGENT_API_KEY" not in caplog.text
+
+
+class TestCliLoginProjectNotice:
+    """Login tells the user when the new key is not tied to a project."""
+
+    @staticmethod
+    def _login_output(env: dict[str, str]) -> str:
+        from traigent.cli import auth_commands
+
+        cli = object.__new__(auth_commands.TraigentAuthCLI)
+        with (
+            patch.dict("os.environ", env, clear=True),
+            patch.object(auth_commands, "console") as console,
+            patch.object(cli, "_display_storage_location", create=True),
+        ):
+            cli._display_login_success(
+                {"api_key": "k"},
+                "a@b.com",
+                "secure_store",  # pragma: allowlist secret
+            )
+        return "\n".join(str(c.args[0]) for c in console.print.call_args_list)
+
+    def test_notice_shown_for_key_without_project(self):
+        output = self._login_output({})
+
+        assert "This API key is limited" in output
+        assert "not tied to a project" in output
+        assert (
+            "it cannot start runs, or see the project's existing agents and runs, "
+            "until you choose one." in output
+        )
+        assert "datasets" not in output
+        assert "traigent auth logout" in output
+        assert "TRAIGENT_PROJECT_ID" in output
+
+    def test_no_notice_for_key_with_project(self):
+        output = self._login_output({"TRAIGENT_PROJECT_ID": "project_alpha"})
+
+        assert "API key generated" in output
+        assert "limited" not in output
+        assert "TRAIGENT_PROJECT_ID" not in output
+
+
+class TestCliKeyRefusalMessage:
+    """A refused key creation says why, without echoing anything the server sent."""
+
+    @staticmethod
+    def _output(status: int, body: str) -> str:
+        from traigent.cli import auth_commands
+
+        with patch.object(auth_commands, "console") as console:
+            result = auth_commands._interpret_api_key_response(status, body)
+        assert result == (None, None)
+        return "\n".join(str(c.args[0]) for c in console.print.call_args_list)
+
+    @pytest.mark.parametrize(
+        ("error_code", "sentence"),
+        [
+            (
+                "API_KEY_EXCEEDS_OWNER_ROLE",
+                "Your role does not allow a key that can write.",
+            ),
+            (
+                "PROJECT_FORBIDDEN",
+                "Your role does not allow creating a key for this project.",
+            ),
+        ],
+    )
+    def test_viewer_refusal_names_the_role(self, error_code, sentence):
+        body = json.dumps({"error_code": error_code, "message": "RAW-SERVER-TEXT"})
+
+        output = self._output(403, body)
+
+        assert sentence in output
+        assert "Ask a project admin for the editor role." in output
+        assert "Continuing with the login token only." in output
+        assert "RAW-SERVER-TEXT" not in output
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            json.dumps(
+                {
+                    "error_code": "SOMETHING_NEW",
+                    "message": "RAW-SERVER-TEXT",
+                    "data": {"key": "SECRET-VALUE"},
+                }
+            ),
+            json.dumps({"error_code": ["SECRET-VALUE"]}),
+            json.dumps(["SECRET-VALUE"]),
+            "<html>RAW-SERVER-TEXT SECRET-VALUE</html>",
+        ],
+    )
+    def test_unknown_refusal_gives_status_and_no_server_text(self, body):
+        output = self._output(418, body)
+
+        assert "The server did not create an API key (HTTP 418)." in output
+        assert "Continuing with the login token only." in output
+        assert "RAW-SERVER-TEXT" not in output
+        assert "SECRET-VALUE" not in output
+        assert "SOMETHING_NEW" not in output

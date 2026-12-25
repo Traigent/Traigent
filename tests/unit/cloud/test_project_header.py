@@ -240,17 +240,3 @@ async def test_trial_write_422_logs_clear_message(with_project, write, caplog):
     with caplog.at_level(logging.ERROR):
         await WRITES[write](client, _fake_http(422, BODY_422))
     assert any("TRAIGENT_PROJECT_ID" in r.getMessage() for r in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_hybrid_create_422_maps_to_clear_error(with_project):
-    client = _make_client()
-    session = _fake_http(422, BODY_422)
-    client._ensure_session = AsyncMock(return_value=session)
-    with pytest.raises(CloudServiceError) as exc:
-        await client._session_ops.create_hybrid_session(
-            problem_statement="p",
-            search_space={},
-            optimization_config={},
-        )
-    assert "TRAIGENT_PROJECT_ID" in str(exc.value)

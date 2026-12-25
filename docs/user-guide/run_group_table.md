@@ -21,7 +21,7 @@ Each `RunGroupRow` has `run_id`, `run_name`, `configuration_run_id`, `experiment
   `cost` is `None` and `cost_unmeasured` is `True`. `cost_floor` stays `None` until the
   backend reports a known-spend floor.
 - **Rows are source runs.** Nothing is merged or deduplicated by configuration.
-- **Limits.** Rows are fetched `page_size` (default 100) at a time, up to `max_rows`
+- **Limits.** Rows are fetched `page_size` (1 to 100, default 100) at a time, up to `max_rows`
   (default 10,000). `table.truncated` is `True` when the limit stopped the fetch.
 - **Errors.** A backend refusal (for example 401/403) raises `AnalyticsClientError`
   that carries only the HTTP status, never request or response content.

@@ -17,18 +17,27 @@ KEY = "test-key"  # pragma: allowlist secret
 CALLS = {
     "run_volume": (
         lambda c: c.get_run_volume_trend(experiment_id="e1", days=7, bucket="day"),
-        "/api/v1/projects/{p}/analytics/trends/run-volume"
-        "?experiment_id=e1&days=7&bucket=day",
+        "/api/v1/projects/{p}/analytics/run-volume?experiment_id=e1&days=7&bucket=day",
     ),
     "measure_distribution": (
         lambda c: c.get_measure_distribution("acc/1", experiment_id="e1", bins=5),
-        "/api/v1/projects/{p}/analytics/distributions/measures/acc%2F1"
-        "?experiment_id=e1&bins=5",
+        "/api/v1/projects/{p}/analytics/measures/acc%2F1?experiment_id=e1&bins=5",
     ),
-    "manifest": (
-        lambda c: c.export_fine_tuning_manifest(experiment_id="e1", limit=25),
-        "/api/v1/projects/{p}/analytics/exports/fine-tuning.manifest"
-        "?experiment_id=e1&limit=25&include_content=false",
+    "overview": (
+        lambda c: c.get_optimization_overview_dashboard(days=7, limit=3),
+        "/api/v1/projects/{p}/analytics/optimization-overview?days=7&limit=3",
+    ),
+    "evaluator_quality": (
+        lambda c: c.get_evaluator_quality_dashboard(days=7, limit=3),
+        "/api/v1/projects/{p}/analytics/evaluator-quality?days=7&limit=3",
+    ),
+    "project_usage": (
+        lambda c: c.get_project_usage_dashboard(days=7, limit=3),
+        "/api/v1/projects/{p}/analytics/project-usage?days=7&limit=3",
+    ),
+    "observability_summary": (
+        lambda c: c.get_observability_summary_dashboard(days=7, limit=3),
+        "/api/v1/projects/{p}/analytics/observability-summary?days=7&limit=3",
     ),
     "list_export_jobs": (
         lambda c: c.list_export_jobs(page=2, per_page=10),
@@ -123,3 +132,12 @@ def test_missing_or_blank_project_raises_and_sends_nothing(name, blank, monkeypa
             call(client)
     sender.assert_not_called()
     opener.assert_not_called()
+
+
+def test_removed_read_addresses_are_not_sent():
+    for name in ("run_volume", "measure_distribution", "overview"):
+        call, _ = CALLS[name]
+        url = _send(call, project_id="p").call_args.args[0].full_url
+        assert "/trends/" not in url
+        assert "/distributions/" not in url
+        assert "/dashboards/" not in url

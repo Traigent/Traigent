@@ -77,8 +77,10 @@ def _evaluation(c, i):
         lambda: c.add_annotation_queue_items(i, targets=[]),
         lambda: c.list_annotation_queue_items(i),
         lambda: c.get_next_annotation_queue_item(i),
-        lambda: c.update_annotation_queue_item(i, status="skipped"),
-        lambda: c.complete_annotation_queue_item(i, scores=[]),
+        lambda: c.update_annotation_queue_item(i, "item", status="skipped"),
+        lambda: c.update_annotation_queue_item("queue", i, status="skipped"),
+        lambda: c.complete_annotation_queue_item(i, "item", scores=[]),
+        lambda: c.complete_annotation_queue_item("queue", i, scores=[]),
         lambda: c.update_typed_measure(i, {}),
         lambda: c.preview_evaluation_dataset_example_from_trace(
             i, evaluation_dataset_id="d"
@@ -183,7 +185,9 @@ def test_example_insights_ids_are_encoded():
             urls.append(url)
             raise _Captured
 
-    client = ExampleInsightsClient(backend_url="http://localhost:5000", api_key="k")
+    client = ExampleInsightsClient(
+        backend_url="http://localhost:5000", api_key="k", project_id="proj_1"
+    )
     client._client = _FakeHttp()  # type: ignore[assignment]
     hostile = "a/b?c#d"
     with pytest.raises(_Captured):
