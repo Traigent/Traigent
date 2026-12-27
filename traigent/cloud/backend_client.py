@@ -3696,7 +3696,11 @@ class BackendIntegratedClient:
         return self._process_records_request_sync("GET", build_session_ref, "", None)
 
     def record_run_snapshot_link(
-        self, project_id: str, experiment_run_ref: str, body: dict[str, Any]
+        self,
+        project_id: str,
+        experiment_run_ref: str,
+        body: dict[str, Any],
+        note_answer: Callable[[int], None] | None = None,
     ) -> str:
         """``POST .../experiment-runs/{ref}/snapshot-links``.
 
@@ -3706,6 +3710,7 @@ class BackendIntegratedClient:
         Returns ``"recorded"`` (200 confirming this link), ``"conflict"`` (409),
         ``"unknown"`` (no readable answer, so the link may have been stored) or
         ``"not_recorded"``. Raises only when nothing can have been stored.
+        ``note_answer`` is given the HTTP status of every answer.
         """
         import requests
 
@@ -3751,6 +3756,8 @@ class BackendIntegratedClient:
                 maybe_stored = True  # the request may have left
                 raise
             status = response.status_code
+            if note_answer is not None:
+                note_answer(int(status))
             # A gateway answering for the service may follow a stored write.
             maybe_stored = maybe_stored or status in {200, 502, 504}
             observe_requests_response(response)

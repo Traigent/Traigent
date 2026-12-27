@@ -505,6 +505,10 @@ class PlainSnapshotRun:
         default=None, repr=False
     )
     start_link_status: str | None = field(default=None, repr=False)
+    #: That outcome with the answer's HTTP status: the same failure is said once.
+    start_link_settled: tuple[str | None, int | None] | None = field(
+        default=None, repr=False
+    )
     #: What the start link is sent with; both phases are indexed under it.
     _server_run_id: str | None = field(default=None, repr=False)
     #: The end link request of this attempt, so it is sent once.

@@ -740,6 +740,21 @@ def _raise(error: BaseException) -> Any:
     return _respond
 
 
+_WARNING = {
+    "conflict": (
+        "Snapshot link conflict: a different link is already recorded or the "
+        "run is closed; the run continues."
+    ),
+    "unknown": "Snapshot link outcome unknown; the run continues.",
+    "not_recorded": "Snapshot link not recorded; the run continues.",
+}
+
+
+def _link_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    messages = [record.getMessage() for record in caplog.records]
+    return [message for message in messages if "Snapshot link" in message]
+
+
 def _then(*answers: Any) -> Any:
     """Each link gets the same answers, in order, attempt by attempt."""
     queue: list[Any] = []
@@ -829,17 +844,65 @@ def test_a_link_that_fails_changes_nothing_else(
     assert result.snapshot_start_link_status == outcome
     assert result.snapshot_end_link_status == outcome
     assert backend.events[-1] == "finalize"
-    warnings = [
-        record.getMessage()
-        for record in caplog.records
-        if "Snapshot link" in record.getMessage()
-    ]
-    expected = {
-        "unknown": "Snapshot link outcome unknown; the run continues.",
-        "not_recorded": "Snapshot link not recorded; the run continues.",
-    }[outcome]
-    assert warnings == [expected] * 2
+    # Both links failed the same way: said once for the run.
+    assert _link_warnings(caplog) == [_WARNING[outcome]]
     assert _CHECKOUT_CANARY not in caplog.text
+
+
+_NO_ADDRESS = _Response(404)
+
+
+@pytest.mark.parametrize(
+    "end, outcome",
+    [
+        (_Response(403), "not_recorded"),  # another refusal with the same text
+        (_Response(409), "conflict"),
+        (_Response(502), "unknown"),
+        (_TIMEOUT, "unknown"),
+    ],
+    ids=["403", "409", "502", "timeout"],
+)
+def test_another_failure_at_the_end_of_the_run_is_still_said(
+    monkeypatch: pytest.MonkeyPatch,
+    store: LocalDirStore,
+    caplog: pytest.LogCaptureFixture,
+    end: Any,
+    outcome: str,
+) -> None:
+    backend = _Backend(monkeypatch, respond=_then(_NO_ADDRESS, end, end))
+    with caplog.at_level(logging.WARNING):
+        result = _run(_agent(store))
+    assert {body["phase"] for body in backend.bodies} == {"start", "end"}
+    assert result.snapshot_start_link_status == "not_recorded"
+    assert result.snapshot_end_link_status == outcome
+    assert _link_warnings(caplog) == [_WARNING["not_recorded"], _WARNING[outcome]]
+
+
+def test_a_failure_only_at_the_end_is_said(
+    monkeypatch: pytest.MonkeyPatch,
+    store: LocalDirStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _Backend(monkeypatch, respond=_then(_ok(), _NO_ADDRESS))
+    with caplog.at_level(logging.WARNING):
+        _run(_agent(store))
+    assert _link_warnings(caplog) == [_WARNING["not_recorded"]]
+
+
+@pytest.mark.parametrize("same_agent", [True, False])
+def test_the_next_run_says_it_again(
+    monkeypatch: pytest.MonkeyPatch,
+    store: LocalDirStore,
+    caplog: pytest.LogCaptureFixture,
+    same_agent: bool,
+) -> None:
+    backend = _Backend(monkeypatch, respond=lambda: _NO_ADDRESS)
+    agent = _agent(store)
+    with caplog.at_level(logging.WARNING):
+        _run(agent)
+        _run(agent if same_agent else _agent(store))
+    assert [body["phase"] for body in backend.bodies] == ["start", "end"] * 2
+    assert _link_warnings(caplog) == [_WARNING["not_recorded"]] * 2
 
 
 @pytest.mark.parametrize(
@@ -869,7 +932,7 @@ def test_conflict_is_reported_and_not_retried(
     assert [body["phase"] for body in backend.bodies] == ["start", "end"]
     assert result.snapshot_start_link_status == "conflict"
     assert result.snapshot_end_link_status == "conflict"
-    assert caplog.text.count("Snapshot link conflict") == 2
+    assert _link_warnings(caplog) == [_WARNING["conflict"]]
 
 
 def test_a_slow_start_link_does_not_use_up_the_run_timeout(
