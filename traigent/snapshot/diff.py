@@ -29,13 +29,16 @@ __all__ = [
     "ran_outside_git",
 ]
 
+_AGENT_STATE = "agent state"
+_CONFIGURATION_SPACE = "configuration space"
+_NOT_RECORDED = "not recorded"
 GROUPS = (
     "agent code",
-    "agent state",
+    _AGENT_STATE,
     "prompts",
     "tools",
     "dataset",
-    "configuration space",
+    _CONFIGURATION_SPACE,
     "settings",
     "evaluator",
     "environment",
@@ -53,10 +56,10 @@ _MAX_CONFIGURATIONS = 100
 _RESULT_MEMBERS = ("trial_id", "metrics", "selected")
 _OTHER_SNAPSHOT = "the run's other snapshot could not be read"
 _EXACT_GROUPS = {
-    capture.BOUND_STATE_PATH: "agent state",
+    capture.BOUND_STATE_PATH: _AGENT_STATE,
     "agent/assets/prompts.json": "prompts",
     "agent/assets/tool_definitions.json": "tools",
-    capture.CONFIG_SPACE_PATH: "configuration space",
+    capture.CONFIG_SPACE_PATH: _CONFIGURATION_SPACE,
     capture.SETTINGS_PATH: "settings",
 }
 _PREFIX_GROUPS = (
@@ -79,12 +82,12 @@ _REASON_GROUPS = {
 #: Gaps only the run's records know: no part of the snapshot shows them.
 _RECORDED_GROUPS = {
     **_REASON_GROUPS,
-    "AGENT_STATE_UNAVAILABLE": ("agent state",),
+    "AGENT_STATE_UNAVAILABLE": (_AGENT_STATE,),
     "PROMPTS_NOT_CAPTURED": ("prompts",),
     "TOOLS_NOT_CAPTURED": ("tools",),
     "DATASET_NOT_CAPTURED": ("dataset",),
     "EVALUATOR_NOT_CAPTURED": ("evaluator",),
-    "CONFIG_SPACE_NOT_CAPTURED": ("configuration space",),
+    "CONFIG_SPACE_NOT_CAPTURED": (_CONFIGURATION_SPACE,),
     "NO_LOCKFILE": ("environment",),
     "SECRET_DETECTED": ("other",),
 }
@@ -448,9 +451,9 @@ def describe_git(snapshot: ExecutionSnapshot) -> str:
         git = json.loads(snapshot.parts[capture.GIT_PATH])
         commit, dirty = git["commit"], git["dirty"]
     except (KeyError, ValueError, TypeError, RecursionError):
-        return "not recorded"
+        return _NOT_RECORDED
     if not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
-        return "not recorded"
+        return _NOT_RECORDED
     state = "with" if dirty else "without"
     return f"commit {commit[:12]}, {state} uncommitted changes"
 
@@ -521,7 +524,7 @@ def _score_line(
     if len(old) > 1 or len(new) > 1:
         return f"{where}: original {_side(old, metric)}; new {_side(new, metric)}"
     values = [_numbers(rows, metric) for rows in (old, new)]
-    shown = [f"{v[0]:.6g}" if v else "not recorded" for v in values]
+    shown = [f"{v[0]:.6g}" if v else _NOT_RECORDED for v in values]
     line = f"{where}: original {shown[0]}, new {shown[1]}"
     if all(values):
         line += f", difference {values[1][0] - values[0][0]:+.6g}"
@@ -536,7 +539,7 @@ def _statuses(data: bytes) -> dict[str, list[tuple[int, str]]]:
         key = json.dumps(row["configuration"], sort_keys=True)
         status = str(row.get("status"))
         if _STATUS_RE.fullmatch(status) is None:
-            status = "not recorded"
+            status = _NOT_RECORDED
         found.setdefault(key, []).append((position, status))
     return found
 
