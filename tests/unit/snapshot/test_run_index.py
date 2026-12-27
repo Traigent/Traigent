@@ -155,5 +155,48 @@ def test_a_store_that_refuses_records_does_not_fail_the_run(
             return super().create_if_absent(key, data)
 
     result = _run(_optimized(project, NoRecords(tmp_path / "store")))
-    assert result.snapshot_status == "complete"
+    assert result.snapshot_status == "partial"
     assert result.snapshot_ref is not None
+
+
+class _IndexRefused(LocalDirStore):
+    """Refuses the first ``failures`` index writes of each listed phase."""
+
+    def __init__(self, root: Path, failures: int, phases: tuple[str, ...]) -> None:
+        super().__init__(root)
+        self.failures = failures
+        self.phases = phases
+        self.refused: dict[str, int] = {}
+
+    def create_if_absent(self, key: str, data: bytes) -> Any:
+        phase = key.rsplit("/", 1)[-1].removesuffix(".json")
+        if key.startswith("runs/") and phase in self.phases:
+            count = self.refused.get(key, 0)
+            if count < self.failures:
+                self.refused[key] = count + 1
+                raise OSError("index refused")
+        return super().create_if_absent(key, data)
+
+
+@pytest.mark.parametrize("phase", ["start", "end"])
+def test_an_index_write_that_fails_once_is_tried_again(
+    project: Any, tmp_path: Path, phase: str
+) -> None:
+    store = _IndexRefused(tmp_path / "store", 1, (phase,))
+    result = _run(_optimized(project, store))
+    assert result.snapshot_status == "complete"
+    found = lookup_run(store, result.optimization_id)
+    assert found.start is not None and found.end is not None
+
+
+@pytest.mark.parametrize("phase", ["start", "end"])
+def test_a_run_that_cannot_be_indexed_is_not_complete(
+    project: Any, tmp_path: Path, phase: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = _IndexRefused(tmp_path / "store", 2, (phase,))
+    result = _run(_optimized(project, store))
+    assert result.snapshot_status == "partial"
+    assert result.snapshot_reasons == ()
+    assert result.snapshot_ref is not None
+    assert "was not indexed" in caplog.text
+    assert list(store.refused.values()) == [2]

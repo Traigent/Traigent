@@ -275,7 +275,10 @@ run as more complete than that snapshot. **The index is only as trustworthy as
 whoever can write to your store**: records are unsigned and a snapshot does not
 name its run, so a writer can point a run at another snapshot. If you need more
 than that, keep the snapshot ID (`result.snapshot_ref`) yourself. The first record of a phase stays, and a run
-that stopped before its trials started may have none.
+that stopped before its trials started may have none. A record that cannot be
+written is tried once more; if that fails too, a warning names the snapshot and
+`result.snapshot_status` is `partial` instead of `complete`, with no reason code:
+the snapshot is stored, but the run ID does not find it.
 
 ## What can change a result without being reported
 
