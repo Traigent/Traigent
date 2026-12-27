@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import inspect
 import math
 import os
@@ -161,6 +162,7 @@ from traigent.utils.removed_params import (
     removed_mock_parameter_message,
 )
 from traigent.utils.snapshot_default import default_snapshots_enabled
+from traigent.utils.static_read import static_attr
 from traigent.utils.validation import (
     validate_config_space,
     validate_dataset_path,
@@ -1194,6 +1196,20 @@ def _finite_grid_size(config_space: Any) -> int | None:
     return size
 
 
+def _wrapped_optimized_function(func: Any) -> Any:
+    """The optimized function that ``func`` is or wraps, else ``None``."""
+    seen: set[int] = set()
+    while func is not None and id(func) not in seen:
+        if issubclass(type(func), OptimizedFunction):
+            return func
+        seen.add(id(func))
+        inner = static_attr(func, "__wrapped__")
+        if inner is None and issubclass(type(func), functools.partial):
+            inner = func.func
+        func = inner
+    return None
+
+
 class OptimizedFunction[**P, R]:
     """Wrapper for functions decorated with @traigent.optimize.
 
@@ -1656,9 +1672,34 @@ class OptimizedFunction[**P, R]:
         # ``snapshot_certificate`` adds G1 client evidence. Not runtime overrides
         # of the wrapped call.
         self.snapshot_store = kwargs.pop("snapshot_store", None)
-        self.snapshot_certificate = kwargs.pop("snapshot_certificate", False)
-        self.snapshot_uncommitted_files = kwargs.pop("snapshot_uncommitted_files", True)
-        self.snapshot_g1_deadline_days = kwargs.pop("snapshot_g1_deadline_days", None)
+        uncommitted = kwargs.pop("snapshot_uncommitted_files", None)
+        certificate = kwargs.pop("snapshot_certificate", None)
+        deadline = kwargs.pop("snapshot_g1_deadline_days", None)
+        #: True: the store is the wrapped function's, not one given here.
+        self._snapshot_store_inherited = False
+        self._snapshot_inherited_veto = False
+        # Wrapping an optimized function again keeps what it said about
+        # snapshots, unless this layer says otherwise.
+        inner = _wrapped_optimized_function(self.func)
+        if inner is not None:
+            if uncommitted is None:
+                uncommitted = inner.snapshot_uncommitted_files
+            if self.snapshot_store is None:
+                self.snapshot_store = inner.snapshot_store
+                if self.snapshot_store is None:
+                    self._privacy_requested = (
+                        self._privacy_requested or inner._asks_for_privacy()
+                    )
+                else:
+                    self._snapshot_store_inherited = True
+                    self._snapshot_inherited_veto = inner._snapshot_vetoed()
+                    if certificate is None:
+                        certificate = inner.snapshot_certificate
+                    if certificate and deadline is None:
+                        deadline = inner.snapshot_g1_deadline_days
+        self.snapshot_uncommitted_files = True if uncommitted is None else uncommitted
+        self.snapshot_certificate = bool(certificate)
+        self.snapshot_g1_deadline_days = deadline
         self.optimization_history_limit = kwargs.pop("optimization_history_limit", 100)
         if (
             not isinstance(self.optimization_history_limit, int)
@@ -2708,9 +2749,29 @@ class OptimizedFunction[**P, R]:
         options["callbacks"] = _has_user_callbacks(options.get("callbacks")) or None
         return options
 
+    def _asks_for_privacy(self) -> bool:
+        return bool(
+            getattr(self, "privacy_enabled", False)
+            or getattr(self, "_privacy_requested", False)
+        )
+
+    def _snapshot_vetoed(self) -> bool:
+        """Privacy asked for above an inherited store: that store is not used."""
+        return bool(
+            getattr(self, "_snapshot_store_inherited", False)
+            and (self._snapshot_inherited_veto or self._asks_for_privacy())
+        )
+
     def _new_snapshot_run(self) -> Any:
         store = getattr(self, "snapshot_store", None)
         if store is False:
+            return None
+        if self._snapshot_vetoed():
+            if getattr(self, "snapshot_certificate", False):
+                logger.warning(  # no-echo-ok: a constant text
+                    "Privacy mode: the inherited snapshot store is not used, so "
+                    "this run makes no certificate evidence."
+                )
             return None
         if getattr(self, "snapshot_certificate", False):
             if store is None:  # certificate mode needs a store that was given
@@ -2720,11 +2781,7 @@ class OptimizedFunction[**P, R]:
             return SnapshotRun(store, self.snapshot_uncommitted_files)
         if store is None:
             # Privacy mode keeps content off the disk unless a store is given.
-            if (
-                getattr(self, "privacy_enabled", False)
-                or getattr(self, "_privacy_requested", False)
-                or not default_snapshots_enabled()
-            ):
+            if self._asks_for_privacy() or not default_snapshots_enabled():
                 return None
             from traigent.snapshot.run_capture import default_snapshot_run
 

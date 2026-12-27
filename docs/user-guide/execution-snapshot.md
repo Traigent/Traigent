@@ -67,6 +67,12 @@ still used.
 When off,
 nothing is captured, written or sent.
 
+Decorating an optimized function again keeps its `snapshot_store` (with its
+`snapshot_certificate` and `snapshot_g1_deadline_days`),
+`snapshot_uncommitted_files` and `privacy_enabled`, unless the outer decorator
+sets its own. `privacy_enabled=True` on an outer decorator turns an inherited
+store off; the environment variables treat an inherited store as a passed one.
+
 ### Delete it
 
 **Nothing is cleaned up automatically**, and every run adds to the folder.
