@@ -10,31 +10,17 @@ from unittest.mock import Mock
 import pytest
 
 from tests.unit.snapshot import helpers
-from traigent.identity.agent_build import declare_agent_assets, loaded_outside_files
+from traigent.identity.agent_build import declare_agent_assets
 from traigent.snapshot import capture
 from traigent.snapshot.backends import LocalDirStore
 
-_REPOSITORY = Path(__file__).resolve().parents[3]
 
-
-# Package scope: set up before the module fixtures that run an optimization.
+# Package scope: set up before the module fixtures that run an optimization, and
+# again whenever tests of other packages ran in between in the same process.
 @pytest.fixture(autouse=True, scope="package")
 def _without_the_test_harness() -> Any:
-    """Code of this repository is not code of the agent under test.
-
-    Other test files of the same process leave test modules, scripts and examples
-    loaded; the agent projects of these tests are in temporary folders.
-    """
-
-    def scan(project_root: Path) -> dict[str, Path]:
-        return {
-            name: path
-            for name, path in loaded_outside_files(project_root).items()
-            if not path.is_relative_to(_REPOSITORY)
-        }
-
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(capture, "loaded_outside_files", scan)
+        patch.setattr(capture, "loaded_outside_files", helpers.scan_from_now_on())
         yield
 
 
