@@ -141,6 +141,7 @@ class SnapshotRun:
 
     def end_link(self, result: Any) -> None:
         """No end link: S1 and its refusals stay where they are, after the run."""
+        del result  # same call as the plain run, which does use it
         return None
 
     def capture_s0(
