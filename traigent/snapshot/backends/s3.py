@@ -233,12 +233,24 @@ class S3Store:
             return
 
     def read(self, key: str) -> bytes | None:
+        return self._read_bounded(key, None)
+
+    def _read_bounded(self, key: str, limit: int | None) -> bytes | None:
+        """The object, or only its first ``limit + 1`` bytes when it is larger."""
         full = self._full(key)
         try:
             response = self._client.get_object(Bucket=self._bucket, Key=full)
             body = response["Body"]
             try:
-                return bytes(body.read())
+                if limit is None:
+                    return bytes(body.read())
+                data = bytearray()
+                while len(data) <= limit:
+                    chunk = body.read(limit + 1 - len(data))
+                    if not chunk:
+                        break
+                    data += chunk
+                return bytes(data)
             finally:
                 close = getattr(body, "close", None)
                 if callable(close):

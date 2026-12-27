@@ -301,9 +301,13 @@ class _BoundedStore:
         self.limits: dict[str, int] = {}
 
     def read(self, key: str) -> bytes | None:
-        # No store offers a size check: a hostile one fills memory once, here.
-        data: bytes | None = self._store.read(key)
-        if data is not None and len(data) > self.limits.get(key, self._default):
+        limit = self.limits.get(key, self._default)
+        # A store without a bounded read holds a hostile object in memory once.
+        bounded = getattr(self._store, "_read_bounded", None)
+        data: bytes | None = (
+            self._store.read(key) if bounded is None else bounded(key, limit)
+        )
+        if data is not None and len(data) > limit:
             raise CheckoutError(
                 "a stored object is larger than it may be; nothing was written"
             )

@@ -533,8 +533,9 @@ Safety rules:
   once, at the start.
 - A stored manifest over 8 MiB, or a part larger than the manifest declares, is
   refused.
-- Size limits are checked after an object is read from the store, so an oversized
-  one is held in memory once before it is refused.
+- Reading stops just past a size limit for a local folder, S3, Google Cloud
+  Storage and Azure Blob Storage. A GitHub store reads an object whole before it
+  is refused.
 - A snapshot whose file names could leave the folder (for example `..`,
   absolute paths, `:`, reserved Windows names, `.git`) is refused as a whole.
   So is one with names the filesystem of the target folder would merge, such as

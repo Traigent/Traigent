@@ -967,8 +967,10 @@ def _capture_trials(
     try:
         finished = list(trials)
         known = any(trial.trial_id == selected_trial_id for trial in finished)
-        data = b"".join(
-            _json_bytes(
+        lines: list[bytes] = []
+        size = 0
+        for trial in finished:
+            line = _json_bytes(
                 {
                     "trial_id": trial.trial_id,
                     "configuration": encode_value(trial.config),
@@ -981,13 +983,15 @@ def _capture_trials(
                     else trial.trial_id == selected_trial_id,
                 }
             )
-            + b"\n"
-            for trial in finished
-        )
+            size += len(line) + 1
+            if size > MAX_PART_BYTES:
+                parts.skip(TRIALS_PATH, UnavailableReason.TOO_LARGE)
+                return
+            lines.append(line + b"\n")
     except (TypeError, ValueError, AttributeError, RecursionError):
         parts.skip(TRIALS_PATH, UnavailableReason.NOT_SERIALIZABLE)
     else:
-        parts.add(TRIALS_PATH, data, PartMediaType.JSONL)
+        parts.add(TRIALS_PATH, b"".join(lines), PartMediaType.JSONL)
         if neutral:
             parts.redact("trials/")
 

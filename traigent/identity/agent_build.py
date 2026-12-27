@@ -820,6 +820,12 @@ def _scanned_project_files(
     return files
 
 
+def _file_digest(path: Path) -> str:
+    """The digest of a file, read in blocks."""
+    with path.open("rb") as handle:
+        return _SHA256_PREFIX + hashlib.file_digest(handle, "sha256").hexdigest()
+
+
 def _enumerate_helper_modules(
     project_root: Path,
     scans: ProjectScans | None = None,
@@ -836,11 +842,9 @@ def _enumerate_helper_modules(
             gaps.append("helper_module_name_not_representable")
             continue
         try:
-            data = files[name].read_bytes()
+            digests[name] = _file_digest(files[name])
         except OSError:
             gaps.append("helper_module_unreadable")
-            continue
-        digests[name] = _SHA256_PREFIX + hashlib.sha256(data).hexdigest()
     return digests, set(files), gaps
 
 
@@ -861,7 +865,7 @@ def _dependency_lock_digest(project_root: Path) -> str | None:
     if candidate is None:
         return None
     try:
-        return _SHA256_PREFIX + hashlib.sha256(candidate.read_bytes()).hexdigest()
+        return _file_digest(candidate)
     except OSError:
         return None
 

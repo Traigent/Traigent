@@ -141,11 +141,21 @@ class AzureBlobStore:
         return f"{self._prefix}/{key}" if self._prefix else key
 
     def read(self, key: str) -> bytes | None:
+        return self._read_bounded(key, None)
+
+    def _read_bounded(self, key: str, limit: int | None) -> bytes | None:
+        """The object, or a start longer than ``limit`` when it is larger."""
         full = self._full(key)
         try:
-            return bytes(
-                self._container.download_blob(full, timeout=_TIMEOUT_SECONDS).readall()
-            )
+            downloader = self._container.download_blob(full, timeout=_TIMEOUT_SECONDS)
+            if limit is None:
+                return bytes(downloader.readall())
+            data = bytearray()
+            for chunk in downloader.chunks():
+                data += chunk
+                if len(data) > limit:
+                    break
+            return bytes(data)
         except Exception as error:
             if _is_not_found(error):
                 return None
