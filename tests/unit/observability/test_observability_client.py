@@ -3542,7 +3542,7 @@ def test_observability_client_collaboration_helpers_follow_backend_contract():
                     },
                 }
             }
-        if method == "PATCH" and path == "/traces/trace_sdk/collaboration":
+        if method == "PATCH" and path == "/traces/trace_sdk":
             return {
                 "data": {
                     "is_bookmarked": bool(payload.get("is_bookmarked")),
@@ -3634,12 +3634,12 @@ def test_observability_client_collaboration_helpers_follow_backend_contract():
         ),
         (
             "PATCH",
-            "/traces/trace_sdk/collaboration",
+            "/traces/trace_sdk",
             {"is_bookmarked": True, "is_published": None},
         ),
         (
             "PATCH",
-            "/traces/trace_sdk/collaboration",
+            "/traces/trace_sdk",
             {"is_bookmarked": None, "is_published": True},
         ),
     ]
