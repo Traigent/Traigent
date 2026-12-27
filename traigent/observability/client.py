@@ -2881,6 +2881,26 @@ class ObservabilityClient:
         )
         return observation
 
+    def _note_missing_usage_locked(self, observation: Any) -> None:
+        """Say once that a finished generation has no usage. Needs the lock."""
+        if (
+            observation.type is ObservationType.GENERATION
+            and observation.status in {"completed", "failed"}
+            and observation.input_tokens is None
+            and observation.output_tokens is None
+            and observation.total_tokens is None
+            and observation.cost_usd is None
+            and not self._missing_generation_usage_notice_logged
+        ):
+            self._missing_generation_usage_notice_logged = True
+            logger.warning(  # no-echo-ok: name the caller gave this observation
+                "Generation observation '%s' has no token/cost usage fields; "
+                "usage will be reported as unknown. Pass input_tokens, "
+                "output_tokens, total_tokens, or cost_usd from your provider "
+                "response when recording generation spans.",
+                observation.name,
+            )
+
     def record_observation(
         self,
         trace_id: str,
@@ -3017,23 +3037,7 @@ class ObservabilityClient:
 
             state.observations[observation_id] = observation
 
-            if (
-                observation.type is ObservationType.GENERATION
-                and observation.status in {"completed", "failed"}
-                and observation.input_tokens is None
-                and observation.output_tokens is None
-                and observation.total_tokens is None
-                and observation.cost_usd is None
-                and not self._missing_generation_usage_notice_logged
-            ):
-                self._missing_generation_usage_notice_logged = True
-                logger.warning(
-                    "Generation observation '%s' has no token/cost usage fields; "
-                    "usage will be reported as unknown. Pass input_tokens, "
-                    "output_tokens, total_tokens, or cost_usd from your provider "
-                    "response when recording generation spans.",
-                    observation.name,
-                )
+            self._note_missing_usage_locked(observation)
 
         self._queue_trace_snapshot(trace_id)
         return observation_id
