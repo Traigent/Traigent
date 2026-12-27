@@ -19,6 +19,7 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
+from traigent.snapshot.completeness import REASON_PARTS, snapshot_reasons, status_of
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.manifest import (
     DIGEST_PREFIX,
@@ -120,9 +121,10 @@ class SnapshotVerification:
     """Two independent answers: is it intact, and is it complete.
 
     ``integrity``: ``ok | manifest_mismatch | part_missing | part_corrupt``.
-    ``completeness``: ``complete | partial`` (``partial`` lists every
-    unavailable part with its reason). ``problems`` lists ``(path, kind)`` for
-    each missing or corrupt part.
+    ``completeness``: ``complete | partial``, by the same rule as
+    ``result.snapshot_status``; ``reasons`` holds its codes and ``unavailable``
+    every unavailable part. ``problems`` lists ``(path, kind)`` for each missing
+    or corrupt part.
     """
 
     manifest_digest: str
@@ -130,6 +132,7 @@ class SnapshotVerification:
     completeness: str
     unavailable: tuple[tuple[str, str], ...] = ()
     problems: tuple[tuple[str, str], ...] = ()
+    reasons: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -204,6 +207,7 @@ def verify_snapshot(store: SnapshotStore, manifest_digest: str) -> SnapshotVerif
         if entry.get("status") == "unavailable"
     )
     problems: list[tuple[str, str]] = []
+    read: dict[str, bytes] = {}
     for path, entry in sorted(manifest["parts"].items()):
         if entry.get("status") == "unavailable":
             continue
@@ -212,6 +216,11 @@ def verify_snapshot(store: SnapshotStore, manifest_digest: str) -> SnapshotVerif
             problems.append((path, "part_missing"))
         elif len(blob) != entry["size"] or digest_of(blob) != entry["sha256"]:
             problems.append((path, "part_corrupt"))
+        elif path in REASON_PARTS:
+            read[path] = blob
+    reasons = snapshot_reasons(manifest, read)
+    # A part the rule reads that is not intact leaves completeness unproven.
+    unread = any(path in REASON_PARTS for path, _ in problems)
     kinds = {kind for _, kind in problems}
     integrity = (
         "part_missing" if "part_missing" in kinds else "part_corrupt" if kinds else "ok"
@@ -219,9 +228,10 @@ def verify_snapshot(store: SnapshotStore, manifest_digest: str) -> SnapshotVerif
     return SnapshotVerification(
         manifest_digest,
         integrity,
-        "partial" if unavailable else "complete",
+        "partial" if unread else status_of(reasons),
         unavailable,
         tuple(problems),
+        reasons,
     )
 
 

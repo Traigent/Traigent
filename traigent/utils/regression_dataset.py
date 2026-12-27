@@ -59,6 +59,7 @@ from typing import Any
 
 from traigent.evaluators.base import Dataset
 from traigent.security.redaction import redact_sensitive_data
+from traigent.utils.example_manifest import mark_derived
 from traigent.utils.exception_pickling import PicklableExceptionMixin
 from traigent.utils.persistence import _safe_json_value
 
@@ -268,7 +269,7 @@ def select_examples_by_id(
         metadata.setdefault("example_id", f"example_{index}")
         example.metadata = metadata
         examples.append(example)
-    return _subset(dataset, examples)
+    return _subset(dataset, sorted(ids_by_row), examples)
 
 
 def select_examples_with_run_ids(
@@ -293,16 +294,18 @@ def select_examples_with_run_ids(
         metadata["example_id"] = ids_by_row[index][0]
         example.metadata = metadata
         examples.append(example)
-    return _subset(dataset, examples)
+    return _subset(dataset, sorted(ids_by_row), examples)
 
 
-def _subset(dataset: Dataset, examples: list[Any]) -> Dataset:
-    return Dataset(
+def _subset(dataset: Dataset, indices: list[int], examples: list[Any]) -> Dataset:
+    subset = Dataset(
         examples=examples,
         name=dataset.name,
         description=dataset.description,
         metadata=copy.deepcopy(dataset.metadata),
     )
+    mark_derived(subset, dataset, indices)
+    return subset
 
 
 def _resolve_rows(

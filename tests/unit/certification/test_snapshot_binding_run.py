@@ -293,11 +293,11 @@ def test_default_off_changes_nothing(tmp_path: Path) -> None:
 
 
 def test_s0_requires_every_evaluator_part_present(store: LocalDirStore) -> None:
-    import functools
-
     from traigent.snapshot import EvaluatorInputs
 
-    unsourced = functools.partial(_scorer)  # inspect.getsource raises TypeError
+    namespace: dict[str, Any] = {}
+    exec("def unsourced(*args, **kwargs):\n    return 1.0", namespace)
+    unsourced = namespace["unsourced"]  # inspect.getsource raises OSError
     run = snapshot_binding.SnapshotRun(store)
     with pytest.raises(SnapshotBindingError) as caught:
         run.capture_s0(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 from traigent.evaluators.base import Dataset
+from traigent.utils.example_manifest import SPLIT_TEST, declare_split, mark_derived
 from traigent.utils.logging import get_logger
 
 from ._deterministic_indices import deterministic_index_order
@@ -12,13 +13,16 @@ from ._deterministic_indices import deterministic_index_order
 logger = get_logger(__name__)
 
 
-def _subset(dataset: Dataset, indices: list[int], name: str) -> Dataset:
-    return Dataset(
+def _subset(dataset: Dataset, indices: list[int], name: str, split: str) -> Dataset:
+    subset = Dataset(
         examples=[dataset.examples[i] for i in indices],
         name=name,
         description=dataset.description,
         metadata=dict(dataset.metadata or {}),
     )
+    mark_derived(subset, dataset, indices)
+    declare_split(subset, split)
+    return subset
 
 
 def split_dataset(
@@ -60,10 +64,14 @@ def split_dataset(
     train_indices = indices[selection_count + test_count :]
 
     base_name = dataset.name or "dataset"
-    train = _subset(dataset, train_indices, f"{base_name}__train")
-    selection = _subset(dataset, selection_indices, f"{base_name}__selection")
+    train = _subset(dataset, train_indices, f"{base_name}__train", "train")
+    selection = _subset(
+        dataset, selection_indices, f"{base_name}__selection", "selection"
+    )
     test = (
-        _subset(dataset, test_indices, f"{base_name}__test") if test_indices else None
+        _subset(dataset, test_indices, f"{base_name}__test", SPLIT_TEST)
+        if test_indices
+        else None
     )
     return train, selection, test
 

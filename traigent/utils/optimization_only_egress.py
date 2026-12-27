@@ -48,6 +48,10 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from traigent.utils.example_manifest import (
+    EXAMPLE_MANIFEST_KEY,
+    closed_example_manifest,
+)
 from traigent.utils.exception_pickling import PicklableExceptionMixin
 from traigent.utils.mock_transport_guard import _canonical_host
 
@@ -2960,6 +2964,7 @@ PHASE_NEXT_TRIAL = "next_trial"
 PHASE_OPTIMIZER_METRICS = "optimizer_metrics"
 PHASE_INTERMEDIATE_REPORT = "intermediate_report"
 PHASE_BEST_CONFIG = "best_config"
+PHASE_RUN_SNAPSHOT_LINK = "run_snapshot_link"
 
 _RESULT_FREEFORM_KEYS = (
     "metrics",
@@ -2969,6 +2974,14 @@ _RESULT_FREEFORM_KEYS = (
     "error_message",
 )
 _s_wire_scalar_id = s_null(s_id)
+
+
+def _s_example_manifest(value: Any, _c: _Ctx, _d: int) -> Any:
+    closed = closed_example_manifest(value)
+    if closed is None:
+        raise _Drop
+    return closed
+
 
 #: Top-level keys of a ``POST /sessions/<id>/results`` body (trial registration, trial result,
 #: privacy-mode summary submission, content-less session import). ``None`` = dedicated handling
@@ -2988,6 +3001,7 @@ _RESULT_ENVELOPE: dict[str, Spec | None] = {
     "status": _s_wire_scalar_id,
     "duration": s_null(s_num(0)),
     "cost_floor_usd": s_null(s_num(0)),
+    EXAMPLE_MANIFEST_KEY: _s_example_manifest,
 }
 
 #: Top-level keys of one optimizer-direct metric submission
@@ -3317,6 +3331,73 @@ def _project_best_config_ids(spec: dict[str, Any]) -> None:
             spec[key] = _strict_id(spec[key], _Ctx())
 
 
+#: Closed reason codes of a run snapshot link (a unit test keeps them equal to
+#: ``traigent.snapshot.run_capture.REASON_CODES``).
+SNAPSHOT_LINK_REASONS = frozenset(
+    {
+        "AGENT_SOURCE_UNAVAILABLE",
+        "AGENT_STATE_UNAVAILABLE",
+        "PROMPTS_NOT_CAPTURED",
+        "TOOLS_NOT_CAPTURED",
+        "DATASET_NOT_CAPTURED",
+        "EVALUATOR_NOT_CAPTURED",
+        "CONFIG_SPACE_NOT_CAPTURED",
+        "TRIALS_NOT_CAPTURED",
+        "SETTINGS_NOT_CAPTURED",
+        "NO_LOCKFILE",
+        "NO_SEED",
+        "GIT_UNAVAILABLE",
+        "UNCOMMITTED_CODE_NOT_CAPTURED",
+        "UNTRACKED_FILES_NOT_CAPTURED",
+        "SECRET_DETECTED",
+        "INPUT_CHANGED_DURING_RUN",
+    }
+)
+_SNAPSHOT_LINK_ID = re.compile(r"sha256:[0-9a-f]{64}")
+_SNAPSHOT_LINK_PARENT = re.compile(r"experiment_run_[0-9a-f]{32}")
+
+
+def project_run_snapshot_link(payload: Any) -> dict[str, Any]:
+    """One run snapshot link: exactly the contract's fields, everything else dropped.
+
+    ``phase``, ``snapshot_id``, ``status`` and ``reasons`` are required and closed; a
+    body without them, or with another value, is refused. ``parent_run_ref`` (a run
+    reference or null) is kept only on the start link.
+    """
+    body = _canonical_wire(payload)
+    if not isinstance(body, dict):
+        raise MetadataContractViolation
+    phase = body.get("phase")
+    snapshot_id = body.get("snapshot_id")
+    status = body.get("status")
+    reasons = body.get("reasons")
+    if (
+        phase not in ("start", "end")
+        or not isinstance(snapshot_id, str)
+        or not _SNAPSHOT_LINK_ID.fullmatch(snapshot_id)
+        or status not in ("complete", "partial")
+        or not isinstance(reasons, list)
+        or not all(isinstance(r, str) and r in SNAPSHOT_LINK_REASONS for r in reasons)
+        or len(set(reasons)) != len(reasons)
+        or (status == "complete") == bool(reasons)
+    ):
+        raise MetadataContractViolation
+    out = {
+        "phase": phase,
+        "snapshot_id": snapshot_id,
+        "status": status,
+        "reasons": reasons,
+    }
+    if phase == "start" and "parent_run_ref" in body:
+        parent = body["parent_run_ref"]
+        if parent is not None and not (
+            isinstance(parent, str) and _SNAPSHOT_LINK_PARENT.fullmatch(parent)
+        ):
+            raise MetadataContractViolation
+        out["parent_run_ref"] = parent
+    return out
+
+
 def project_best_config_payload(payload: Any) -> dict[str, Any]:
     """A best-config publish body ``{"spec": ..., "environment"?}``.
 
@@ -3481,6 +3562,11 @@ ALLOWED_ROUTES: tuple[Route, ...] = (
         PHASE_CONFIGURATION_RUN,
     ),
     _route("POST", r"/best-configs", PHASE_BEST_CONFIG),
+    _route(
+        "POST",
+        r"/projects/[^/]+/experiment-runs/[^/]+/snapshot-links",
+        PHASE_RUN_SNAPSHOT_LINK,
+    ),
     _route("POST", r"/director/sessions", None, "director"),
     _route("POST", r"/director/sessions/[^/]+/turn", None, "director"),
     _route("POST", r"/hybrid/optimizer/[^/]+", PHASE_OPTIMIZER_METRICS),
@@ -3838,6 +3924,7 @@ _PROJECTORS: dict[str, Callable[[Any, tuple[str, ...]], Any]] = {
         p, INTERMEDIATE_REPORT_KEYS
     ),
     PHASE_BEST_CONFIG: lambda p, d: project_best_config_payload(p),
+    PHASE_RUN_SNAPSHOT_LINK: lambda p, d: project_run_snapshot_link(p),
 }
 PHASES = frozenset(_PROJECTORS) | {PHASE_SESSION_CREATE_AUTO}
 

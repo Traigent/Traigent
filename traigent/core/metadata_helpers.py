@@ -8,12 +8,22 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from traigent._version import get_version
-from traigent.api.types import OptimizationResult, TrialResult
+from traigent.api.types import OptimizationResult, TrialResult, TrialStatus
 from traigent.config.types import ExecutionMode, TraigentConfig
 from traigent.utils.example_id import (
     SDK_MINTED_EXAMPLE_ID,
+    TRIAL_ROW_INDICES_ATTR,
     compute_dataset_hash,
     resolve_wire_example_id,
+)
+from traigent.utils.example_manifest import (
+    MAX_MANIFEST_ENTRIES,
+    SPLIT_TEST,
+    STATUS_FAILED,
+    STATUS_MEASURED,
+    STATUS_NOT_RUN,
+    TRIAL_OWED_ROWS_ATTR,
+    closed_example_manifest,
 )
 from traigent.utils.logging import get_logger
 from traigent.utils.outcome_signals import (
@@ -883,3 +893,105 @@ def _build_measures_privacy(
         if measure is not None:
             measures.append(measure)
     return measures
+
+
+def build_example_manifest(
+    trial_result: TrialResult,
+    primary_objective: str,
+    traigent_config: TraigentConfig,
+    dataset_name: str = "dataset",
+) -> dict[str, Any] | None:
+    """Report which dataset rows the trial owed and what happened to each.
+
+    Kept apart from ``measures``: it changes no metric. Returns ``None`` when no
+    row can be named for certain, and never raises, so a problem here cannot
+    cost a trial its results.
+    """
+    try:
+        return _example_manifest(
+            trial_result,
+            primary_objective,
+            bool(getattr(traigent_config, "privacy_enabled", False)),
+            dataset_name,
+        )
+    except Exception as exc:
+        # The class name only: the message could quote dataset content.
+        logger.debug(
+            "No row report for this trial (%s)", type(exc).__name__
+        )  # no-echo-ok: exception class name only
+        return None
+
+
+def _attempted(trial_result: TrialResult) -> bool:
+    """Whether the trial counted any example, even one it returned no result for."""
+    return bool((trial_result.metadata or {}).get("examples_attempted"))
+
+
+def _example_manifest(
+    trial_result: TrialResult,
+    primary_objective: str,
+    privacy_on: bool,
+    dataset_name: str,
+) -> dict[str, Any] | None:
+    owed_record = getattr(trial_result, TRIAL_OWED_ROWS_ATTR, None)
+    positions = getattr(trial_result, TRIAL_ROW_INDICES_ATTR, None)
+    results = (trial_result.metadata or {}).get("example_results")
+    if owed_record is None:
+        return None
+    # A row with no result was not run only if the trial is known to have stopped.
+    stopped = trial_result.status == TrialStatus.PRUNED or bool(
+        (trial_result.metadata or {}).get("sample_budget_exhausted")
+    )
+    if stopped and not results and not _attempted(trial_result):
+        positions, results = [], []
+    # Without a row stamp on every result, which row is which is unknown.
+    elif not positions or not isinstance(results, list):
+        return None
+    owed, row_count, split = owed_record
+    if split == SPLIT_TEST:
+        return None
+    if len(positions) != len(results) or len(set(owed)) != len(owed):
+        return None
+    if any(position >= len(owed) for position in positions):
+        return None
+
+    build_measure = (
+        _build_single_measure_privacy if privacy_on else _build_single_measure_full
+    )
+    dataset_hash = compute_dataset_hash(dataset_name)
+    reported: dict[int, tuple[str, str | None]] = {}
+    # ``index`` is the result's place in the list, which is what the measure ids
+    # are made from; ``position`` is its row within the rows the trial was given.
+    for index, (position, result) in enumerate(zip(positions, results, strict=True)):
+        succeeded = (
+            _example_field(result, "success") is not False
+            and _example_field(result, "error_message") is None
+        )
+        measure = build_measure(result, index, dataset_hash, primary_objective)
+        reported[owed[position]] = (
+            STATUS_MEASURED if succeeded else STATUS_FAILED,
+            measure["example_id"] if measure is not None else None,
+        )
+
+    entries: list[dict[str, Any]] = []
+    complete = len(owed) <= MAX_MANIFEST_ENTRIES
+    for row in owed:
+        if len(entries) >= MAX_MANIFEST_ENTRIES:
+            break
+        if row in reported:
+            status, example_id = reported[row]
+        elif stopped:
+            status, example_id = STATUS_NOT_RUN, None
+        else:
+            complete = False
+            continue
+        entries.append({"row": row, "status": status, "example_id": example_id})
+
+    return closed_example_manifest(
+        {
+            "dataset_row_count": row_count,
+            "split": split,
+            "complete": complete,
+            "entries": entries,
+        }
+    )

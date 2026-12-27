@@ -29,6 +29,7 @@ from traigent.utils.example_consistency import (
     trial_example_outcomes,
     wilson_interval,
 )
+from traigent.utils.example_manifest import mark_unknown_rows
 from traigent.utils.hashing import generate_config_hash
 from traigent.utils.regression_status import (
     OUTCOME_ERRORED,
@@ -115,6 +116,8 @@ def build_run_dataset(rows: Sequence[tuple[str, Mapping[str, Any]]]) -> RunDatas
         name="regression_rows",
         description="Regression rows selected for a run",
     )
+    # The pairs come without their positions in the set they were taken from.
+    mark_unknown_rows(dataset)
     return RunDataset(
         dataset=dataset,
         row_ids={

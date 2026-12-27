@@ -171,7 +171,6 @@ def test_parallel_interrupt_pairs_started_trials_3234() -> None:
     orch._trials_prevented = 0
     orch.parallel_execution_manager = MagicMock()
     orch._trial_lifecycle = MagicMock()
-    orch._run_trial_recording_subset = MagicMock(return_value=None)
     orch.callback_manager.on_trial_complete.reset_mock()
     orch.parallel_execution_manager.run_with_cost_permits = AsyncMock(
         side_effect=aio.CancelledError()
@@ -283,8 +282,8 @@ def test_parallel_trial_finished_before_interrupt_keeps_real_result_3234() -> No
         tasks[1].close()
         raise aio.CancelledError()
 
-    orch._run_trial_recording_subset = AsyncMock(return_value=real)
     orch._trial_lifecycle = MagicMock()
+    orch._trial_lifecycle.run_trial = AsyncMock(return_value=real)
     orch.parallel_execution_manager.run_with_cost_permits = finish_first_then_interrupt
     ds = MagicMock()
     ds.__iter__ = lambda self: iter([])

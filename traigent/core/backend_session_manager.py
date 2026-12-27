@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from traigent.storage.local_storage import LocalStorageManager
 
 from traigent.config.backend_config import PRICING_URL, get_no_credentials_hint
+from traigent.config.project import read_optional_project_env
 from traigent.core.execution_policy_runtime import (
     RESULT_SOURCES,
     SOURCE_CLOUD_BRAIN,
@@ -54,7 +55,10 @@ from traigent.core.execution_policy_runtime import (
     session_failure_is_connectivity,
     session_failure_is_session_create_400,
 )
-from traigent.core.metadata_helpers import build_backend_metadata
+from traigent.core.metadata_helpers import (
+    build_backend_metadata,
+    build_example_manifest,
+)
 from traigent.core.objectives import ObjectiveSchema
 from traigent.core.selection_receipt import sanitize_selection_receipt
 from traigent.core.session_context import SessionContext
@@ -75,6 +79,11 @@ from traigent.utils.example_id import (
     LOCAL_MARKER_KEY,
     TRIAL_ROW_INDICES_ATTR,
     rows_from_indices,
+)
+from traigent.utils.example_manifest import (
+    EXAMPLE_MANIFEST_KEY,
+    held_out_wire_copy,
+    is_held_out,
 )
 from traigent.utils.exceptions import ConfigurationError
 from traigent.utils.function_identity import FunctionDescriptor
@@ -157,6 +166,13 @@ def environment_default_store_root() -> Path | None:
         return (Path.home() / ".traigent").expanduser().resolve()
     except Exception:
         return None
+
+
+# The run reference forms the snapshot-link route accepts.
+_SNAPSHOT_LINK_RUN_REF = re.compile(
+    r"experiment_run_[0-9a-f]{32}"
+    r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
 
 
 class _BackendFinalizeNotAcknowledgedError(RuntimeError):
@@ -838,6 +854,9 @@ class BackendSessionManager:
     _snapshot_g1_pending: bool = False
     _snapshot_g1_deadline_days: int | None = None
 
+    # Set by ``create_session``: one session has one dataset.
+    _run_held_out: bool = False
+
     def __init__(
         self,
         backend_client: BackendIntegratedClient | None,
@@ -1137,6 +1156,57 @@ class BackendSessionManager:
         if mapping is None:
             return None
         return getattr(mapping, "experiment_run_id", None)
+
+    def snapshot_links_apply(self, session_id: str | None) -> bool:
+        """True for a connected, tracked run with a server-issued run ID."""
+        if (
+            session_id is None
+            or not self._backend_client
+            or not self._backend_tracking_enabled
+            or not self.finalize_egress_allowed()
+        ):
+            return False
+        run_ref = self.get_recorded_experiment_run_id(session_id)
+        return isinstance(run_ref, str) and bool(run_ref)
+
+    def send_snapshot_link(
+        self, session_id: str | None, body: dict[str, Any]
+    ) -> str | None:
+        """Send one snapshot link of a connected run.
+
+        ``None``: nothing was sent (offline, untracked, no run id). Otherwise
+        ``"recorded"``, ``"conflict"``, ``"unknown"`` or ``"not_recorded"``.
+        Never raises.
+        """
+        client = self._backend_client
+        if (
+            session_id is None
+            or client is None
+            or not self.snapshot_links_apply(session_id)
+        ):
+            return None
+        run_ref = self.get_recorded_experiment_run_id(session_id)
+        try:
+            # Membership tests: the send-point inventory reads ``.get`` here as HTTP.
+            contexts = self._session_owning_context
+            context = contexts[session_id] if session_id in contexts else {}
+            project = (
+                (context["project_id"] if "project_id" in context else None)
+                or getattr(client, "project_id", None)
+                or read_optional_project_env()
+            )
+            if (
+                not isinstance(project, str)
+                or not isinstance(run_ref, str)
+                or not _SNAPSHOT_LINK_RUN_REF.fullmatch(run_ref)
+            ):
+                return "not_recorded"
+            return str(client.record_run_snapshot_link(project.strip(), run_ref, body))
+        except Exception as exc:  # noqa: BLE001 - a link never fails a run
+            logger.debug(  # no-echo-ok: the exception class name only
+                "Snapshot link request failed (%s)", type(exc).__name__
+            )
+            return "not_recorded"
 
     def ensure_run_id_recorded(self, session_id: str | None) -> None:
         """Fail closed if require_run_id is set but no run id was recorded.
@@ -1719,6 +1789,8 @@ class BackendSessionManager:
         experiment_run_id: str | None,
     ) -> None:
         """Upload deterministic example features for backend-side content analytics."""
+        if is_held_out(dataset):
+            return
         if not bool(self._traigent_config.get("enable_dataset_feature_upload", False)):
             return
 
@@ -1820,6 +1892,7 @@ class BackendSessionManager:
             SessionContext with session_id (or None if backend disabled)
         """
         session_id = None
+        self._run_held_out = is_held_out(dataset)
         function_identifier = function_descriptor.identifier
         # experiment_display_name (from @traigent.optimize(experiment_name=...)) overrides
         # the descriptor's __qualname__-derived display_name in portal/storage.
@@ -2926,6 +2999,22 @@ class BackendSessionManager:
             return False
 
         _ = content_scores
+        # Decided by the run's dataset, so it also covers results built away
+        # from the trial itself (failed, cancelled, abandoned).
+        if not self._run_held_out:
+            return await self._submit_wire_trial(trial_result, session_id, dataset_name)
+
+        wire = held_out_wire_copy(trial_result)
+        try:
+            return await self._submit_wire_trial(wire, session_id, dataset_name)
+        finally:
+            # The backend mints the id this trial is known by from here on.
+            trial_result.trial_id = wire.trial_id
+
+    async def _submit_wire_trial(
+        self, trial_result: TrialResult, session_id: str, dataset_name: str
+    ) -> bool | BackendTrialSubmissionOutcome:
+        """Persist and send one trial exactly as ``trial_result`` shows it."""
 
         primary_objective = (
             self._optimizer.objectives[0] if self._optimizer.objectives else "score"
@@ -2939,6 +3028,13 @@ class BackendSessionManager:
             dataset_name,
             session_id=session_id,
         )
+        # Kept out of ``trial_metadata``: it travels beside the results.
+        manifest = build_example_manifest(
+            trial_result, primary_objective, self._traigent_config, dataset_name
+        )
+        manifest_kwargs: dict[str, Any] = (
+            {EXAMPLE_MANIFEST_KEY: manifest} if manifest is not None else {}
+        )
 
         # #1939: the LOCAL write is unconditional — offline runs must produce a
         # syncable session. Only the REMOTE submission below is egress-gated.
@@ -2947,6 +3043,7 @@ class BackendSessionManager:
             trial_result=trial_result,
             score=score,
             metadata=trial_metadata,
+            **manifest_kwargs,
         )
 
         if self._egress_disabled() or not self._backend_client:
@@ -2967,6 +3064,7 @@ class BackendSessionManager:
             trial_result=trial_result,
             score=score,
             metadata=trial_metadata,
+            **manifest_kwargs,
         )
         if submission_outcome is not None and submission_outcome.optimization_complete:
             return submission_outcome
@@ -3029,6 +3127,7 @@ class BackendSessionManager:
         trial_result: TrialResult,
         score: float | None,
         metadata: dict[str, Any],
+        example_manifest: dict[str, Any] | None = None,
     ) -> None:
         """Record the trial locally before any remote breaker can short-circuit.
 
@@ -3061,6 +3160,9 @@ class BackendSessionManager:
         # A custom metric literally named like the reserved key keeps its value.
         if LOCAL_MARKER_KEY not in metadata_payload:
             metadata_payload[LOCAL_MARKER_KEY] = local_marker
+        # Stored for a later sync of this run; a metric of the same name wins.
+        if example_manifest is not None:
+            metadata_payload.setdefault(EXAMPLE_MANIFEST_KEY, example_manifest)
 
         if self._backend_client is not None and not self._egress_disabled():
             self._persist_trial_via_backend_client(
@@ -3361,6 +3463,7 @@ class BackendSessionManager:
         trial_result: TrialResult,
         score: float | None,
         metadata: dict[str, Any],
+        example_manifest: dict[str, Any] | None = None,
     ) -> BackendTrialSubmissionOutcome | None:
         """Submit trial metrics to backend when possible."""
 
@@ -3462,6 +3565,11 @@ class BackendSessionManager:
                 status=status,
                 error_message=trial_result.error_message,
                 metadata=metadata_payload,
+                **(
+                    {EXAMPLE_MANIFEST_KEY: example_manifest}
+                    if example_manifest is not None
+                    else {}
+                ),
             )
             submitted = (
                 await submitted_result

@@ -9,7 +9,6 @@ import copy
 import dataclasses
 import inspect
 import math
-import operator
 import statistics
 import sys
 import time
@@ -99,15 +98,13 @@ from traigent.core.metrics_aggregator import (
 from traigent.core.model_config_keys import is_model_config_key, is_model_suffix_key
 from traigent.core.objectives import ObjectiveDefinition, ObjectiveSchema
 from traigent.core.orchestrator_helpers import (
-    EFFECTIVE_SUBSET_ATTR,
     allocate_parallel_ceilings,
     constraint_requires_metrics,
-    effective_subset_indices,
     normalize_parallel_trials,
     pre_trial_validate_config,
     prepare_evaluation_config,
     prepare_objectives,
-    subset_indices_of_dataset,
+    trial_dataset,
     validate_constructor_arguments,
     validate_dataset,
 )
@@ -125,6 +122,7 @@ from traigent.core.result_selection import (
     resolve_weighted_selection_schema,
     select_best_configuration,
 )
+from traigent.core.run_snapshot_links import link_run_end, link_run_start
 from traigent.core.sample_budget import SampleBudgetManager
 from traigent.core.selection_receipt import build_selection_receipt
 from traigent.core.sigterm_cancellation import sigterm_as_cancellation
@@ -157,7 +155,7 @@ from traigent.utils.example_consistency import (
     summarize_example_outcomes,
     trial_example_outcomes,
 )
-from traigent.utils.example_id import LOCAL_MARKER_KEY
+from traigent.utils.example_manifest import is_held_out
 from traigent.utils.exceptions import (
     ConfigurationError,
     OptimizationError,
@@ -3435,7 +3433,7 @@ class OptimizationOrchestrator:
             tuple[dict[str, Any], dict[str, Any] | Any, Dataset, int | None]
         ] = []
 
-        for idx, cfg in enumerate(configs):
+        for cfg in configs:
             cfg_copy = dict(cfg) if isinstance(cfg, dict) else cfg
             optuna_id = (
                 cfg_copy.get("_optuna_trial_id") if isinstance(cfg_copy, dict) else None
@@ -3443,35 +3441,7 @@ class OptimizationOrchestrator:
 
             cfg_eval = prepare_evaluation_config(cfg_copy)
 
-            ds_for_trial = dataset
-            if isinstance(cfg_copy, dict) and "__subset_indices__" in cfg_copy:
-                try:
-                    kept = effective_subset_indices(
-                        cfg_copy.get("__subset_indices__"), len(dataset.examples)
-                    )
-                    examples = [dataset.examples[j] for j in kept]
-                    ds_for_trial = Dataset(
-                        examples=examples,
-                        name=f"{getattr(dataset, 'name', 'dataset')}_subset_{idx}",
-                        description=getattr(
-                            dataset,
-                            "description",
-                            "Traigent evaluation dataset",
-                        ),
-                    )
-                    # What was actually evaluated (same filtered list), kept on
-                    # the subset dataset object -- never on the config, which is
-                    # hashed and sent to callbacks/optimizers/the backend.
-                    setattr(
-                        ds_for_trial,
-                        EFFECTIVE_SUBSET_ATTR,
-                        [operator.index(j) for j in kept],
-                    )
-                except Exception as exc:
-                    logger.debug(
-                        "Subset indices provided but failed to build subset: %s",
-                        exc,
-                    )
+            ds_for_trial = trial_dataset(cfg_copy, dataset)
 
             trial_descriptors.append((cfg, cfg_eval, ds_for_trial, optuna_id))
 
@@ -3506,31 +3476,6 @@ class OptimizationOrchestrator:
         return cast(
             list[int | None], [len(desc[2].examples) for desc in trial_descriptors]
         )
-
-    @staticmethod
-    async def _run_trial_recording_subset(
-        run_trial: Callable[..., Awaitable[Any]],
-        subset: list[int] | None,
-        /,
-        *args: Any,
-        **kwargs: Any,
-    ) -> Any:
-        """Run a trial; stamp the rows its subset evaluated onto its RESULT.
-
-        Takes the trial callable and creates its coroutine here, so a wrapper that
-        is closed or cancelled before it starts leaves no never-awaited coroutine.
-        Indices only, set on ``trial_result.metadata`` under the reserved local
-        key after the result exists, so the trial config (hashed, submitted) is
-        never touched and no metric key can collide.
-        """
-        result = await run_trial(*args, **kwargs)
-        if subset is not None and isinstance(result, TrialResult):
-            local = result.metadata.get(LOCAL_MARKER_KEY)
-            if not isinstance(local, dict):
-                local = {}
-                result.metadata[LOCAL_MARKER_KEY] = local
-            local["subset_indices"] = list(subset)
-        return result
 
     async def _schedule_and_run_parallel_trials(
         self,
@@ -3577,9 +3522,7 @@ class OptimizationOrchestrator:
             tasks.append(
                 self._run_and_remember_trial(
                     trial_index,
-                    self._run_trial_recording_subset,
                     self._trial_lifecycle.run_trial,
-                    subset_indices_of_dataset(ds_for_trial),
                     func,
                     cfg,
                     ds_for_trial,
@@ -4413,6 +4356,9 @@ class OptimizationOrchestrator:
         self, func: Callable[..., Any], dataset: Dataset
     ) -> Any:
         """This run's content-identity snapshot, or ``None`` (no grant / failure)."""
+        # It lists the dataset's examples, which held-out test data never does.
+        if is_held_out(dataset):
+            return None
         try:
             from traigent.identity.run import prepare_content_identity_run
 
@@ -5993,6 +5939,29 @@ class OptimizationOrchestrator:
                     self._optimization_id,
                 )
 
+    #: This run's snapshot capture (``ExecutionOptions.snapshot_store``), if any.
+    snapshot_run: Any = None
+
+    async def _link_snapshot_start(self, session_id: str | None) -> None:
+        if self.snapshot_run is None:
+            return
+        began = time.time()
+        try:
+            manager = self.backend_session_manager
+            # The ID the start link is sent with, so that it finds the records.
+            server_run_id = (
+                manager.get_recorded_experiment_run_id(session_id)
+                if manager.snapshot_links_apply(session_id)
+                else None
+            )
+            self.snapshot_run.index_start(self._optimization_id, server_run_id)
+            await link_run_start(
+                self.snapshot_run, self.backend_session_manager, session_id
+            )
+        finally:
+            if self._start_time:  # the link does not use up the run's timeout
+                self._start_time += time.time() - began
+
     async def _finalize_optimization(
         self,
         result: OptimizationResult,
@@ -6050,6 +6019,12 @@ class OptimizationOrchestrator:
         if syncable_id is not None:
             result.sync_session_id = syncable_id
             result.metadata["local_session_id"] = syncable_id
+
+        # The end snapshot and its link must precede the backend finalize.
+        if self.snapshot_run is not None:
+            await link_run_end(
+                self.snapshot_run, self.backend_session_manager, session_id, result
+            )
 
         persistence_status = "skipped"
         if (
@@ -6492,6 +6467,8 @@ class OptimizationOrchestrator:
         self._apply_resume(dataset)
 
         try:
+            await self._link_snapshot_start(session_id)
+
             # Check for immediate timeout
             if self.timeout is not None and self.timeout == 0:
                 zero_timeout_result = self._cancel_for_zero_timeout()

@@ -1596,7 +1596,12 @@ def _validate_default_config_value(
         return
 
     if isinstance(param_values, tuple) and len(param_values) == 2:
-        _numeric_bounds_domain(param_name, value, *param_values)
+        _numeric_bounds_domain(
+            param_name,
+            value,
+            *param_values,
+            integer=all(isinstance(bound, int) for bound in param_values),
+        )
         return
 
     if isinstance(param_values, dict):

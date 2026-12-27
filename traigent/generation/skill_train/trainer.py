@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import inspect
 import json
@@ -15,6 +16,7 @@ from typing import Any, Literal, Protocol
 from traigent.evaluators.base import Dataset
 from traigent.generation.options import SkillTrainOptions
 from traigent.generation.validators import looks_like_injection
+from traigent.utils.example_manifest import SPLIT_TEST, declare_split, mark_derived
 from traigent.utils.logging import get_logger
 
 from .artifacts import write_artifacts
@@ -467,7 +469,7 @@ class SkillTrainer:
                 options.split_seed,
             )
             _validate_explicit_split_sizes(None, self._test_dataset)
-            return train, selection, self._test_dataset
+            return train, selection, _as_split(self._test_dataset, SPLIT_TEST)
 
         selection = self._selection_dataset
         held_out_ids = {
@@ -484,7 +486,12 @@ class SkillTrainer:
                 "explicit skill training splits leave no training examples"
             )
         _validate_explicit_split_sizes(selection, self._test_dataset)
-        return train, selection, self._test_dataset
+        declare_split(train, "train")
+        return (
+            train,
+            _as_split(selection, "selection"),
+            _as_split(self._test_dataset, SPLIT_TEST),
+        )
 
     def _evaluate_cached(
         self, document: SkillDocument, dataset: Dataset
@@ -519,12 +526,14 @@ class SkillTrainer:
     ) -> Dataset:
         count = min(self._options.rollout_batch, len(train.examples))
         indices = rng.sample(range(len(train.examples)), count)
-        return Dataset(
+        batch = Dataset(
             examples=[train.examples[i] for i in indices],
             name=f"{train.name}__epoch{epoch}__step{step}",
             description=train.description,
             metadata=dict(train.metadata or {}),
         )
+        mark_derived(batch, train, indices)
+        return batch
 
     def _partition_rollouts(
         self, rollouts: Sequence[RolloutRecord]
@@ -929,16 +938,28 @@ def _dataset_example_id(example: Any) -> str:
 def _dataset_without_ids(
     dataset: Dataset, excluded_ids: set[str], name: str
 ) -> Dataset:
-    return Dataset(
-        examples=[
-            example
-            for example in dataset.examples
-            if _dataset_example_id(example) not in excluded_ids
-        ],
+    kept = [
+        index
+        for index, example in enumerate(dataset.examples)
+        if _dataset_example_id(example) not in excluded_ids
+    ]
+    subset = Dataset(
+        examples=[dataset.examples[i] for i in kept],
         name=name,
         description=dataset.description,
         metadata=dict(dataset.metadata or {}),
     )
+    mark_derived(subset, dataset, kept)
+    return subset
+
+
+def _as_split[D: Dataset | None](dataset: D, split: str) -> D:
+    """A copy of a caller-supplied split, so the caller's object stays undeclared."""
+    if dataset is None:
+        return dataset
+    copied = copy.copy(dataset)
+    declare_split(copied, split)
+    return copied
 
 
 def _method_accepts_kwarg(method: Callable[..., Any], name: str) -> bool:

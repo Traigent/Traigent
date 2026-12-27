@@ -180,6 +180,9 @@ RESULT_RESET: frozenset[str] = frozenset(
         "snapshot_status",
         "snapshot_reasons",
         "client_evidence_path",
+        # Whether this run's snapshot links were recorded: local outcome only.
+        "snapshot_start_link_status",
+        "snapshot_end_link_status",
     }
 )
 

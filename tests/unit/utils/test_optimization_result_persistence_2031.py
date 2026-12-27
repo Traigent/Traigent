@@ -89,8 +89,8 @@ def test_manifest_covers_every_optimization_result_field() -> None:
         "A field cannot be both restored and reset; the manifest contradicts "
         f"itself for: {sorted(RESULT_RESTORE & RESULT_RESET)}"
     )
-    assert len(declared) == 37, (
-        f"OptimizationResult now declares {len(declared)} fields, not 37. If you "
+    assert len(declared) == 39, (
+        f"OptimizationResult now declares {len(declared)} fields, not 39. If you "
         f"added one, updating this number is the LAST step, not the first: a "
         f"restorable field also needs a _SENTINELS entry, a bumped "
         f"RESULT_SCHEMA_VERSION, a FIELD_INTRODUCED_IN entry at that bumped "
@@ -123,6 +123,9 @@ def test_reset_set_is_exactly_the_three_documented_non_durable_fields() -> None:
     same run-local snapshot handles.
     Machine-local handles that never reach Traigent and are meaningless (and
     sensitive) on another machine.
+
+    ``snapshot_start_link_status`` and ``snapshot_end_link_status``: whether this
+    run's snapshot links were recorded. A local outcome of the live run.
     """
     assert RESULT_RESET == frozenset(
         {
@@ -136,6 +139,8 @@ def test_reset_set_is_exactly_the_three_documented_non_durable_fields() -> None:
             "snapshot_status",
             "snapshot_reasons",
             "client_evidence_path",
+            "snapshot_start_link_status",
+            "snapshot_end_link_status",
         }
     )
 

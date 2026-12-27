@@ -67,3 +67,29 @@ def make_git_agent(tmp_path: Path, name: str = "snapagent") -> tuple[Path, Any]:
 
 def bound_agent() -> Any:
     return functools.partial(sample_agent)
+
+
+AGENT = """\
+from traigent.api.functions import with_usage
+
+HOOK = None
+
+
+def run(text):
+    if HOOK is not None:
+        HOOK()
+    return with_usage("YES", total_cost=0.0)
+"""
+SCORER = """\
+def scorer(output, expected):
+    return 1.0
+"""
+
+
+def load_module(repo: Path, name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, repo / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module

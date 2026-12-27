@@ -32,7 +32,12 @@ import os
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-__all__ = ["LocatorErrorCode", "SnapshotLocatorError", "open_store_from_locator"]
+__all__ = [
+    "LocatorErrorCode",
+    "SnapshotLocatorError",
+    "local_store_path",
+    "open_store_from_locator",
+]
 
 _GITHUB_API_URL_ENV = "TRAIGENT_GITHUB_API_URL"
 _SCHEMES = ("s3", "gs", "azblob", "github", "github+v2", "file")
@@ -99,6 +104,16 @@ def _split_locator(locator: str) -> tuple[str, str]:
         raise SnapshotLocatorError(LocatorErrorCode.UNKNOWN_SCHEME) from None
     _refuse_credential_syntax(scheme, rest, True)
     return scheme, rest
+
+
+def local_store_path(locator: str) -> str | None:
+    """The folder a local-directory locator names; ``None`` for any other store.
+
+    Opening such a store creates the folder, so a reader that must not do that
+    checks it first.
+    """
+    scheme, rest = _split_locator(locator)
+    return rest if scheme == "file" else None
 
 
 def open_store_from_locator(locator: str, *, allow_insecure_local: bool = False) -> Any:

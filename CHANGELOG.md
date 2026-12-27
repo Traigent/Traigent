@@ -16,10 +16,37 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - fix: a missing or foreign project is refused before sending, with a clear code; observability no longer loses or miscounts traces, including after a fork; TVL follows tvl-spec 2.0.0; security bumps (starlette, litellm, grpcio, urllib3, docutils).
 - other: security test hardening, Sonar refactors, live contract and CI updates.
 
+### Behaviour change: execution snapshots are on by default
+
+- Every run through `optimize()` now stores its execution snapshots, **with dataset rows, prompts and source in clear text**, in `<local storage path>/execution-snapshots` (by default `~/.traigent/execution-snapshots`). Before, a run was snapshotted only with `ExecutionOptions.snapshot_store`. Nothing is cleaned up automatically.
+- A run connected to Traigent therefore sends the snapshot links (snapshot ID, `complete`/`partial`, reason codes, and the parent run reference of a rerun) by default. The fields are unchanged and no content is sent.
+- Turn it off with `ExecutionOptions(snapshot_store=False)` for one function, or `TRAIGENT_SNAPSHOTS=off` (also `0`, `false`, `no`) everywhere. A store you pass is always used. `snapshot_store=True` is a validation error.
+- Turning `TRAIGENT_LOG_EXAMPLE_CONTENT` off also turns the default snapshots off (`TRAIGENT_SNAPSHOTS=on` does not override it).
+- A default folder that is itself a symbolic link is refused: the run goes on and `snapshot_status` is `unavailable`.
+- `traigent checkout` and `traigent snapshot-diff` no longer require `--store`; without it they search the default folder.
+- `LocalDirStore` creates every folder inside its root private to the user.
+
+### Changed: execution snapshots describe the run or say what is missing
+
+- Configuration spaces, configurations, dataset rows and stored options keep their types and order; `rebuild_config_space` and `rebuild_settings` read them back.
+- Scorer state (closures, partial arguments, defaults, attributes) is stored, or reported as `EVALUATOR_NOT_CAPTURED`.
+- Trials name the dataset rows they evaluated and the winner; settings record the algorithm that ran and environment limits; project install metadata is stored.
+- A change of settings, packages, lockfile, install metadata or git commit during a run is `INPUT_CHANGED_DURING_RUN`; a callback of your own is `SETTINGS_NOT_CAPTURED`.
+- `verify_snapshot` uses the same completeness rule as the result and returns its `reasons`.
+- Project Python files a run loaded are stored as they are, committed or not; `ExecutionOptions.snapshot_uncommitted_files=False` leaves uncommitted and untracked ones out. `UNCOMMITTED_CODE_NOT_CAPTURED` and `UNTRACKED_FILES_NOT_CAPTURED` now count only files that are not stored.
+- A run indexes its snapshots in your store; `traigent.snapshot.lookup_run(store, run_id)` finds them by run ID, offline and after the process has exited.
+
 ### Added
 
+- A trial's results carry `example_manifest` when the SDK can tell which dataset rows the trial was given and the report fits the size limit: the dataset rows the trial was given (after `max_examples` and subset selection) and whether each was `measured`, `failed` or `not_run`. It holds row numbers, fixed status words and the SDK's own example ids only. Rows are rows of the full dataset. It names the split (`train`, `selection` or `undeclared`); a run stopped before any result reports every row `not_run`. A dataset the SDK knows to be the held-out test split now sends only the status, configuration and aggregate metrics of a trial: no `measures`, row report, workflow or observability traces, per-example features or identity, or error text, live or on later sync. With Traigent observability on, spans from threads the agent starts itself are not covered. The caller's result stays complete. Metrics and `measures` are unchanged.
+- A run connected to Traigent with `ExecutionOptions.snapshot_store` now sends which snapshot IDs belong to it: the snapshot ID, `complete`/`partial` and reason codes, plus the parent run reference for a rerun (read from `traigent-checkout.json` in the working directory). The snapshot's content stays in your storage and offline runs send nothing. The end snapshot is now captured before the session is closed. The end status and reasons now include what was missing at the start. A link never fails a run and is waited for at most 10 seconds; `result.snapshot_start_link_status` and `snapshot_end_link_status` say what happened. With `snapshot_certificate=True` only the start link is sent.
+- `traigent checkout <run | snapshot id> --store <locator> --to <folder>` (and `traigent.snapshot.checkout.checkout_snapshot`) restores an execution snapshot from your own storage into an empty folder, verified against its ID, with a README on how to rerun. A run ID is found offline in your storage's run index and cross-checked with Traigent when it is configured. `traigent.snapshot.inputs.load_inputs` loads a restored folder back into decorator and `optimize()` arguments, and `traigent snapshot-diff` says which inputs of two snapshots or runs differ. Same inputs, not identical outputs. Nothing restored is run. Exit codes: 0 complete, 3 partial, 1 failed. See `docs/user-guide/execution-snapshot.md`.
 - `get_experiment_run_ref(project_id, run_id)` on the analytics clients, and the `analytics_get_experiment_run_ref` MCP tool, return the `experiment_run_ref` that the run report and decision brief take; a run without one raises `AnalyticsClientError`.
 - Execution snapshots hold what is needed to rerun: declared prompts and tool definitions, the agent build digest, evaluator helper files, Python/platform/SDK versions, installed packages, the lockfile, run settings and (after the run) the trials. `result.snapshot_start_ref`, `snapshot_status` and `snapshot_reasons` say what was captured. Parts holding a well-known credential format are not stored. Same inputs, not identical outputs. See `docs/user-guide/execution-snapshot.md`.
+
+### Changed
+
+- A next-trial reply says "whole dataset" as `selection_strategy: "full_dataset"` with an empty `indices`; any other strategy, or none, must list the rows, and a reply that does neither is refused. `full_dataset` means every row also when the reply lists rows beside it, so this version works with a service that still lists them.
 
 ### Breaking
 
@@ -30,7 +57,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   must be the same reference; bundle files written with a row id are refused. A
   project (configured, or that of the API key) is required.
 - A best-config fetch the backend refuses with HTTP 403 now raises `CloudBestConfigAccessDeniedError` (a `CloudPublishUnavailable` subclass, reason `key_lacks_access`) in every source mode. `repo_then_cloud` and `cloud_then_repo` no longer continue with another source or the default configuration when the API key has no access.
-- `ExecutionOptions.snapshot_store` alone now takes a plain, local execution snapshot: it never contacts Traigent, declares no certificate intent, writes no client-evidence file and never blocks or fails a run. The previous strict behaviour (refusals, readiness probe, evidence file) needs `snapshot_certificate=True`, and `snapshot_g1_deadline_days` now requires it. `tes1` manifests require a random `nonce` and the new environment, run-settings and trials parts, so snapshots written by earlier versions no longer load.
+- `ExecutionOptions.snapshot_store` alone now takes a plain, local execution snapshot: it declares no certificate intent, writes no client-evidence file and never blocks or fails a run. The previous strict behaviour (refusals, readiness probe, evidence file) needs `snapshot_certificate=True`, and `snapshot_g1_deadline_days` now requires it. `tes1` manifests require a random `nonce` and the new environment, run-settings and trials parts, so snapshots written by earlier versions no longer load.
 - Reads of one experiment group now use the project address `/api/v1/projects/{project_id}/experiment-groups/{group_id}`. `get_experiment_group` returns the group and its `column_manifest`, without source experiments; read them with the new `list_experiment_group_experiments` (`client.experiment_groups.experiments`). `list_experiment_group_configuration_runs` (`client.experiment_groups.configuration_runs`) takes `cursor` and `limit` (1..100, default 20) instead of `page` and `page_size`, and returns `items`, `column_manifest`, `limit`, `next_cursor` and `has_more`, with no totals. `browse_experiment_group_configuration_runs` is removed, `experiment_groups.table` accepts `page_size` up to 100, and `source_experiments` is gone from the group DTOs. The MCP configuration-runs tool gains optional `cursor` and `limit`. The group list address and paging are unchanged.
 - `list_experiment_groups` (`client.experiment_groups.list` and the `analytics_list_experiment_groups` MCP tool) now calls `/api/v1/projects/{project_id}/experiment-groups` with the project in the address. Query parameters and the answer are unchanged.
 - `scripts/verify_example_results.py` reads the experiments of one project, set with `TRAIGENT_PROJECT_ID`, and stops with a message when there is none.
@@ -62,6 +89,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A suggested list of dataset rows is now applied the same way when trials run one at a time as when they run together: exactly those rows are evaluated, no list or every row means the whole dataset, and a list naming a row the dataset does not have stops the run with an error instead of being dropped or ignored.
+- A numeric range such as `"depth": (1, 8)` was declared to a connected run as two choices, so a sampled value like 3 was refused and the run fell back to local. The declared domain now matches what the SDK samples for every form of a space entry, also after an offline run is synced. The legacy session contract now refuses continuous ranges instead of treating their bounds as two grid points. Random search now draws from categorical and fixed dict entries instead of returning the dict as the value.
 - Backend refusals about the project of an API key (`api_key_project_mismatch`,
   `project_forbidden`, `project_access_denied`, `project_not_found`,
   `api_key_project_required`) are shown with their code instead of `unknown`, and

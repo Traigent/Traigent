@@ -328,6 +328,11 @@ class RandomSearchOptimizer(BaseOptimizer):
                 return self._sample_range_int(param_name, param_def)
             return self._sample_range_float(param_name, param_def)
 
+        if isinstance(param_def, dict):
+            values = discrete_values_for_config_param(param_def)
+            if values is not None and values != (param_def,):
+                return self._random.choice(values)
+
         # Fixed parameter
         return param_def
 

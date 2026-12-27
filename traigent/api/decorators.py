@@ -406,19 +406,33 @@ class ExecutionOptions(BaseModel):
             ``TRAIGENT_REQUIRE_RUN_ID`` for this run. An explicit ``True`` or
             ``False`` always overrides the environment variable, including
             explicit ``False`` against an environment set to ``true``.
-        snapshot_store: Opt-in execution snapshots. A
-            :class:`~traigent.snapshot.SnapshotStore` in storage you own. When
-            set, the run captures its inputs into it before the first trial and
-            again after the run. Nothing is sent to Traigent, and a failed or
-            incomplete capture never blocks or fails the run: see
-            ``result.snapshot_status`` and ``result.snapshot_reasons``.
-            ``None`` (default) changes nothing: no snapshot code is imported.
+        snapshot_store: Where execution snapshots go. ``None`` (default) is the
+            folder ``execution-snapshots`` under the local storage path (by default
+            ``~/.traigent/execution-snapshots``), unless the ``TRAIGENT_SNAPSHOTS``
+            environment variable or a turned-off ``TRAIGENT_LOG_EXAMPLE_CONTENT``
+            turns the default off. ``False`` turns
+            snapshots off for this function. A
+            :class:`~traigent.snapshot.SnapshotStore` in storage you own is
+            always used. The run captures its inputs, including dataset rows,
+            prompts and source, in clear text before the first trial and again
+            after the last one. The content stays in that storage; a run
+            connected to Traigent sends only each snapshot ID with its status
+            and reason codes (and, for a rerun, the parent run reference), and
+            an offline run sends nothing. A failed or incomplete capture never
+            blocks or fails the run: see ``result.snapshot_status`` and
+            ``result.snapshot_reasons``. Nothing is deleted automatically.
+        snapshot_uncommitted_files: ``True`` (default) stores the project files
+            a run loaded exactly as they are, committed or not, in the snapshot
+            store. ``False`` leaves out every file git does not track or that
+            differs from the commit; the snapshot is then partial.
         snapshot_certificate: Also produce G1 client evidence from the
-            snapshots. Requires ``snapshot_store``. The run is then refused with
+            snapshots. Requires an explicit ``snapshot_store``. The run is then
+            refused with
             :class:`~traigent.utils.exceptions.SnapshotBindingError` before any
             trial if the dataset, evaluator or config space cannot be captured
-            or (online) the certificate service is not ready. Only blinded
-            commitments are ever sent to Traigent, and only when you later bind.
+            or (online) the certificate service is not ready. Besides the start
+            snapshot's link (see ``snapshot_store``), only blinded commitments
+            are sent to Traigent, and only when you later bind.
         snapshot_g1_deadline_days: Optional co-sign deadline for the G1
             certificate, an integer from 1 to 30 days (the Backend default is 7
             when unset). Requires ``snapshot_certificate=True``.
@@ -465,6 +479,7 @@ class ExecutionOptions(BaseModel):
     require_run_id: bool | None = None
     snapshot_store: Any = None
     snapshot_certificate: StrictBool = False
+    snapshot_uncommitted_files: StrictBool = True
     snapshot_g1_deadline_days: int | None = None
 
     @field_validator("max_total_examples", mode="before")
@@ -575,13 +590,13 @@ class ExecutionOptions(BaseModel):
     @field_validator("snapshot_store")
     @classmethod
     def _validate_snapshot_store(cls, v: Any) -> Any:
-        if v is None:
-            return None
+        if v is None or v is False:
+            return v
         if not all(
             callable(getattr(v, name, None))
             for name in ("create_if_absent", "read", "locator")
         ):
-            raise ValueError("snapshot_store must be a SnapshotStore")
+            raise ValueError("snapshot_store must be a SnapshotStore, False or None")
         return v
 
     @field_validator("snapshot_g1_deadline_days", mode="before")
@@ -597,7 +612,9 @@ class ExecutionOptions(BaseModel):
 
     @model_validator(mode="after")
     def _validate_snapshot_certificate_options(self) -> ExecutionOptions:
-        if self.snapshot_certificate and self.snapshot_store is None:
+        if self.snapshot_certificate and (
+            self.snapshot_store is None or self.snapshot_store is False
+        ):
             raise ValueError("snapshot_certificate requires snapshot_store")
         if self.snapshot_g1_deadline_days is not None and not self.snapshot_certificate:
             raise ValueError(
@@ -3204,7 +3221,9 @@ def _evaluation_bundle_extras(
     )
 
 
-def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any, Any]:
+def _execution_bundle_extras(
+    execution_bundle: Any,
+) -> tuple[Any, Any, Any, Any, Any]:
     """Bundle-only execution options (no direct ``@optimize`` kwarg exists).
 
     No direct @optimize(require_run_id=...) kwarg exists (execution-bundle-only
@@ -3217,12 +3236,13 @@ def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any, Any]
     TRAIGENT_REQUIRE_RUN_ID" downstream.
     """
     if execution_bundle is None:
-        return None, None, False, None
+        return None, None, False, None, True
     return (
         execution_bundle.require_run_id,
         execution_bundle.snapshot_store,
         execution_bundle.snapshot_certificate,
         execution_bundle.snapshot_g1_deadline_days,
+        execution_bundle.snapshot_uncommitted_files,
     )
 
 
@@ -3258,15 +3278,20 @@ def _hybrid_api_kwargs(hybrid_api_options: Any) -> dict[str, Any]:
 
 
 def _snapshot_kwargs(
-    snapshot_store: Any, snapshot_certificate: bool, snapshot_g1_deadline_days: Any
+    snapshot_store: Any,
+    snapshot_certificate: bool,
+    snapshot_g1_deadline_days: Any,
+    snapshot_uncommitted_files: bool,
 ) -> dict:
-    if snapshot_store is None:
-        return {}
-    kwargs: dict[str, Any] = {"snapshot_store": snapshot_store}
+    kwargs: dict[str, Any] = {}
+    if snapshot_store is not None:
+        kwargs["snapshot_store"] = snapshot_store
     if snapshot_certificate:
         kwargs["snapshot_certificate"] = True
     if snapshot_g1_deadline_days is not None:
         kwargs["snapshot_g1_deadline_days"] = snapshot_g1_deadline_days
+    if not snapshot_uncommitted_files:
+        kwargs["snapshot_uncommitted_files"] = False
     return kwargs
 
 
@@ -4050,6 +4075,7 @@ def optimize(  # NOSONAR(S107)
         snapshot_store_value,
         snapshot_certificate_value,
         snapshot_g1_deadline_value,
+        snapshot_uncommitted_value,
     ) = _execution_bundle_extras(execution_bundle)
     smart_pruning_config = _normalize_smart_pruning_options(smart_pruning_value)
     external_service_evaluator = _resolve_external_service_evaluator(
@@ -4132,10 +4158,13 @@ def optimize(  # NOSONAR(S107)
         "winner_stability_reps": winner_stability_reps_value,
         "example_timeout": example_timeout_value,
         "require_run_id": require_run_id_value,
+        # Only the default snapshot reads this: it stays off in privacy mode.
+        "privacy_requested": bool(legacy_execution_options.get("privacy_enabled")),
         **_snapshot_kwargs(
             snapshot_store_value,
             snapshot_certificate_value,
             snapshot_g1_deadline_value,
+            snapshot_uncommitted_value,
         ),
         "smart_pruning": smart_pruning_config,
         "custom_evaluator": custom_evaluator,

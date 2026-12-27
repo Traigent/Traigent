@@ -24,6 +24,10 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 # setdefault keeps an explicit opt-in (TRAIGENT_SKIP_DOTENV=0) available; the
 # dotenv-loading tests in tests/unit/utils/test_env_config.py clear it themselves.
 os.environ.setdefault("TRAIGENT_SKIP_DOTENV", "1")
+# A run is snapshotted by default into the local storage path, which for a test
+# that sets none is the developer's real home. Tests of that default turn it on
+# against a temporary folder.
+os.environ.setdefault("TRAIGENT_SNAPSHOTS", "off")
 # litellm ignores TRAIGENT_SKIP_DOTENV: while LITELLM_MODE is "DEV" (its default)
 # it calls a bare load_dotenv() on import. That searches upward from
 # site-packages, or from cwd when a tracer is active (coverage, a debugger) or

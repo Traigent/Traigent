@@ -22,6 +22,7 @@ from traigent.cloud.dataset_converter import (
 )
 from traigent.core.constants import DEFAULT_MODEL as _SDK_DEFAULT_MODEL
 from traigent.evaluators.base import Dataset
+from traigent.utils.discrete_domains import typed_ranges
 from traigent.utils.hashing import generate_benchmark_hash, generate_experiment_hash
 from traigent.utils.logging import get_logger
 from traigent.utils.wire_text import filter_wire_metadata
@@ -146,7 +147,7 @@ class SDKBackendBridge:
             "max_trials": request.max_trials,
             "target_cost_reduction": request.target_cost_reduction,
             "billing_tier": request.billing_tier,
-            "configuration_space": request.configuration_space,
+            "configuration_space": typed_ranges(request.configuration_space),
             "objectives": request.objectives,
         }
 
@@ -203,13 +204,6 @@ class SDKBackendBridge:
                     getattr(trial.dataset_subset, "estimated_representativeness", 0.0)
                     if hasattr(trial, "dataset_subset") and trial.dataset_subset
                     else 0.0
-                ),
-                "subset_size": (
-                    len(trial.dataset_subset.indices)
-                    if hasattr(trial, "dataset_subset")
-                    and trial.dataset_subset
-                    and hasattr(trial.dataset_subset, "indices")
-                    else 0
                 ),
             },
             # Trial execution metadata

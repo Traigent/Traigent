@@ -186,7 +186,7 @@ class _OutboundCapture:
                         "config": {},
                         "dataset_subset": {
                             "indices": [],
-                            "selection_strategy": "slot_only",
+                            "selection_strategy": "full_dataset",
                             "confidence_level": 1.0,
                             "estimated_representativeness": 1.0,
                             "metadata": {},
