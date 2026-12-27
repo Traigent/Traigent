@@ -22,7 +22,7 @@ from traigent.api.types import TrialResult
 from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.identity.agent_build import declare_agent_assets
 from traigent.security.redaction import contains_well_known_secret
-from traigent.snapshot import ExecutionSnapshot, load_snapshot
+from traigent.snapshot import ExecutionSnapshot, load_snapshot, lookup_run
 from traigent.snapshot.backends import LocalDirStore
 from traigent.snapshot.capture import EvaluatorInputs, build_execution_snapshot
 from traigent.snapshot.run_capture import (
@@ -33,6 +33,7 @@ from traigent.snapshot.run_capture import (
     snapshot_status,
 )
 from traigent.utils.api_key_formats import API_KEY_LENGTHS
+from traigent.utils.exceptions import SnapshotBindingError
 
 # Built by concatenation so that secret scanners do not flag this repository.
 _FAKE_KEY = "AK" + "IA" + "Q7" * 8
@@ -519,6 +520,60 @@ def test_a_failed_start_capture_has_an_unavailable_start_status(
         "unavailable",
         (),
     )
+
+
+class _FirstWriteFails(LocalDirStore):
+    failed = False
+
+    def create_if_absent(self, key: str, data: bytes) -> Any:
+        if not self.failed and not key.startswith("."):
+            self.failed = True
+            raise RuntimeError("STORE-DETAIL-CANARY")
+        return super().create_if_absent(key, data)
+
+
+def test_a_failed_start_capture_does_not_block_the_end(
+    project: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = _FirstWriteFails(tmp_path / "store")
+    with caplog.at_level(logging.WARNING):
+        result = _run(_optimized(project, store))
+    assert result.snapshot_start_status == "unavailable"
+    assert result.snapshot_start_ref is None
+    assert result.snapshot_ref is not None
+    assert (result.snapshot_status, result.snapshot_reasons) == (
+        "partial",
+        ("START_NOT_CAPTURED",),
+    )
+    # The record holds the end snapshot's own status; the code is local only.
+    found = lookup_run(store, result.optimization_id)
+    assert found.start is None
+    assert found.end is not None
+    assert found.end.snapshot_id == result.snapshot_ref.manifest_digest
+    assert (found.end.status, found.end.reasons) == ("complete", ())
+    for record in (tmp_path / "store" / "runs").rglob("*.json"):
+        assert b"START_NOT_CAPTURED" not in record.read_bytes()
+    warnings = [r for r in caplog.records if "Execution snapshot" in r.getMessage()]
+    assert len(warnings) == 1 and "STORE-DETAIL-CANARY" not in caplog.text
+
+
+def test_certificate_mode_still_refuses_a_failed_start(
+    project: Any, tmp_path: Path
+) -> None:
+    optimized = traigent.optimize(
+        eval_dataset=_dataset(),
+        objectives=["accuracy"],
+        configuration_space={"temperature": [0.1, 0.2]},
+        scoring_function=project.scorer,
+        execution={
+            "offline": True,
+            "snapshot_store": _FirstWriteFails(tmp_path / "store"),
+            "snapshot_certificate": True,
+        },
+    )(project.agent)
+    with pytest.raises(SnapshotBindingError):
+        _run(optimized)
+    assert not (tmp_path / "store" / "runs").exists()
 
 
 def test_a_builtin_evaluator_is_not_a_missing_evaluator(

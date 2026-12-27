@@ -359,6 +359,41 @@ def test_end_snapshot_content_equals_a_capture_of_the_returned_result(
 # ---- the run index carries the server ID
 
 
+def test_a_failed_start_still_links_and_indexes_the_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class _FirstWriteFails(LocalDirStore):
+        failed = False
+
+        def create_if_absent(self, key: str, data: bytes) -> Any:
+            if not self.failed:
+                self.failed = True
+                raise OSError("unreachable")
+            return super().create_if_absent(key, data)
+
+    store = _FirstWriteFails(tmp_path / "store")
+    backend = _Backend(monkeypatch)
+    result = _run(_agent(store))
+    assert [body["phase"] for body in backend.bodies] == ["end"]
+    assert backend.bodies[0]["snapshot_id"] == result.snapshot_ref.manifest_digest
+    assert result.snapshot_status == "partial"
+    assert "START_NOT_CAPTURED" in result.snapshot_reasons
+    own = [r for r in result.snapshot_reasons if r != "START_NOT_CAPTURED"]
+    assert backend.bodies[0]["reasons"] == own
+    assert backend.bodies[0]["status"] == ("partial" if own else "complete")
+    assert "START_NOT_CAPTURED" not in json.dumps(backend.bodies)
+    assert result.snapshot_start_link_status == "not_recorded"
+    assert result.snapshot_end_link_status == "recorded"
+    ids = (result.optimization_id, result.experiment_run_id)
+    assert all(ids)
+    for run_id in ids:
+        found = lookup_run(store, run_id)
+        assert found.start is None
+        assert found.end is not None
+        assert found.end.snapshot_id == result.snapshot_ref.manifest_digest
+        assert list(found.end.reasons) == own
+
+
 @pytest.mark.parametrize("certificate", [False, True])
 def test_every_id_of_a_connected_run_finds_records_with_its_server_id(
     monkeypatch: pytest.MonkeyPatch,
@@ -697,8 +732,9 @@ def test_a_failed_start_capture_never_ends_complete(
     monkeypatch.setattr("traigent.snapshot.run_capture.publish_snapshot", _fail_first)
     backend = _Backend(monkeypatch)
     result = _run(_agent(store))
-    assert result.snapshot_status == "unavailable"
-    assert backend.requests == []
+    assert result.snapshot_status == "partial"
+    assert "START_NOT_CAPTURED" in result.snapshot_reasons
+    assert [body["phase"] for body in backend.bodies] == ["end"]
 
 
 def test_failed_capture_sends_no_link(

@@ -18,7 +18,12 @@ __all__ = ["REASON_CODES", "REASON_PARTS", "snapshot_reasons", "status_of"]
 
 INPUT_CHANGED = "INPUT_CHANGED_DURING_RUN"
 
-#: Every code ``result.snapshot_reasons`` may hold. Closed list.
+#: ``result.snapshot_reasons`` only: the run has no start snapshot. Never stored
+#: and never sent, where the missing start record says the same.
+START_NOT_CAPTURED = "START_NOT_CAPTURED"
+
+#: The codes of a snapshot, a run record and a link. Closed list;
+#: ``result.snapshot_reasons`` may also hold :data:`START_NOT_CAPTURED`.
 REASON_CODES = frozenset(
     {
         "AGENT_SOURCE_UNAVAILABLE",

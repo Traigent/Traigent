@@ -201,7 +201,13 @@ here can still differ.
 they count only after the run. The end status and reasons include the start's: a
 gap before the first trial (for example a lockfile added during the run) stays
 one. A built-in evaluator is identified by the SDK
-version and the objectives, and is not a reason. The codes:
+version and the objectives, and is not a reason.
+
+A start snapshot that could not be captured or stored does not stop the end one.
+The end snapshot is stored, recorded and linked with its own status, and the
+result alone says `partial` with `START_NOT_CAPTURED`. That code is in no record
+and no link: the missing start says the same, and `traigent checkout` warns
+about it. (Certificate mode refuses to start instead.) The codes of a snapshot:
 
 | Code | Meaning |
 |------|---------|

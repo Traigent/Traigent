@@ -37,6 +37,7 @@ from traigent.snapshot.capture import (
 from traigent.snapshot.completeness import (
     INPUT_CHANGED,
     REASON_CODES,
+    START_NOT_CAPTURED,
     snapshot_reasons,
     status_of,
 )
@@ -517,7 +518,8 @@ class PlainSnapshotRun:
         default=("unavailable", ()), repr=False
     )
     _start_ref: SnapshotRef | None = field(default=None, repr=False)
-    _failed: bool = field(default=False, repr=False)
+    #: A warning about a failed capture was logged.
+    _warned: bool = field(default=False, repr=False)
     # The end capture, taken once before the session is finalized.
     _end: tuple[Any, SnapshotRef | None, str, tuple[str, ...]] | None = field(
         default=None, repr=False
@@ -554,22 +556,22 @@ class PlainSnapshotRun:
 
     def start_link(self) -> tuple[str, str, tuple[str, ...]] | None:
         """``(snapshot_id, status, reasons)`` of the start capture, if it worked."""
-        if self._failed or self._start_ref is None:
+        if self._start_ref is None:
             return None
         return (self._start_ref.manifest_digest, *self._start_status)
 
     def end_link(self, result: Any) -> tuple[str, str, tuple[str, ...]] | None:
         """Capture the end now; ``(snapshot_id, status, reasons)`` if it worked."""
         self.capture_end(result)
-        if self._end is None or self._failed or self._end[1] is None:
+        if self._end is None or self._end[1] is None:
             return None
         return (self._end[1].manifest_digest, self._end[2], self._end[3])
 
-    def _fail(self) -> None:
-        if not self._failed:
+    def _warn_unavailable(self) -> None:
+        if not self._warned:
             # Content-free on purpose: no exception text, type or traceback.
             logger.warning("Execution snapshot unavailable; the run continues.")
-        self._failed = True
+        self._warned = True
 
     def capture_s0(
         self,
@@ -585,7 +587,7 @@ class PlainSnapshotRun:
         """Capture before the first trial (``offline`` changes nothing here)."""
         del offline  # same call as the certificate run, which does use it
         if self.store is None:
-            self._fail()
+            self._warn_unavailable()
             return
         self._inputs = RunInputs(
             dataset,
@@ -598,12 +600,14 @@ class PlainSnapshotRun:
         )
         try:
             start = self._inputs.build()
-            self._start_ref = publish_snapshot(self.store, start)
+            ref = publish_snapshot(self.store, start)
             self._start_states = input_states(start)
             self._start_status = snapshot_status(start)
         except Exception:
-            self._fail()
+            # The end is captured and recorded all the same.
+            self._warn_unavailable()
         else:
+            self._start_ref = ref
             _announce(self.default_folder)
 
     def capture_end(self, result: Any) -> None:
@@ -641,9 +645,8 @@ class PlainSnapshotRun:
                 reasons = tuple(sorted({*reasons, INPUT_CHANGED}))
             status, reasons = with_start_gaps(self._start_status[1], (status, reasons))
         except Exception:
-            self._fail()
-        if self._failed:
-            status, reasons = "unavailable", ()
+            self._warn_unavailable()
+            end_ref, status, reasons = None, "unavailable", ()
         else:
             run_id = getattr(result, "optimization_id", None)
             self._end_indexed = index_run_snapshot(
@@ -668,6 +671,10 @@ class PlainSnapshotRun:
             start_status, self._start_indexed
         )
         result.snapshot_ref = end_ref
+        # Local only: the record and the link keep the end's own status.
+        if self._start_ref is None and end_ref is not None:
+            status = "partial"
+            reasons = tuple(sorted({*reasons, START_NOT_CAPTURED}))
         result.snapshot_status = status_as_indexed(
             status, self._start_indexed and self._end_indexed
         )
