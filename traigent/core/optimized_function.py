@@ -4354,6 +4354,24 @@ class OptimizedFunction[**P, R]:
             if message not in result.warnings:
                 result.warnings.append(message)
 
+    @staticmethod
+    def _cloud_optimizer_kwargs(
+        algorithm_kwargs: dict[str, Any],
+        max_trials: int | None,
+        objective_schema: ObjectiveSchema | None,
+    ) -> dict[str, Any]:
+        optimizer_kwargs = dict(algorithm_kwargs)
+        optimizer_kwargs.pop("cost_approved", None)
+        optimizer_kwargs.pop("invocations_per_example", None)
+        if max_trials:
+            optimizer_kwargs["max_trials"] = max_trials
+        # Forward the declared schema exactly as the local path does: from
+        # names alone the base optimizer cannot orient a custom objective
+        # and refuses to build (#2514).
+        if objective_schema is not None:
+            optimizer_kwargs["objective_schema"] = objective_schema
+        return optimizer_kwargs
+
     async def _try_cloud_execution(
         self,
         dataset: Dataset,
@@ -4399,16 +4417,9 @@ class OptimizedFunction[**P, R]:
                 no_egress=backend_egress_disabled(traigent_config),
             )
             remote_service = TraigentCloudRemoteGuidanceAdapter(cloud_client)
-            optimizer_kwargs = dict(algorithm_kwargs)
-            optimizer_kwargs.pop("cost_approved", None)
-            optimizer_kwargs.pop("invocations_per_example", None)
-            if max_trials:
-                optimizer_kwargs["max_trials"] = max_trials
-            # Forward the declared schema exactly as the local path does: from
-            # names alone the base optimizer cannot orient a custom objective
-            # and refuses to build (#2514).
-            if self.objective_schema is not None:
-                optimizer_kwargs["objective_schema"] = self.objective_schema
+            optimizer_kwargs = OptimizedFunction._cloud_optimizer_kwargs(
+                algorithm_kwargs, max_trials, self.objective_schema
+            )
 
             optimizer = InteractiveOptimizer(
                 effective_config_space,
