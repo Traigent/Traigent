@@ -38,6 +38,8 @@ from traigent.core.orchestrator_helpers import (
     extract_cost_from_results,
     extract_optuna_trial_id,
     prepare_evaluation_config,
+    subset_indices_of_dataset,
+    trial_dataset,
 )
 from traigent.core.sample_budget import LeaseClosure, SampleBudgetLease
 from traigent.core.trial_result_factory import (
@@ -49,6 +51,7 @@ from traigent.core.types import TrialResult, TrialStatus
 from traigent.evaluators.base import Dataset
 from traigent.optimizers.grid import GridSearchOptimizer
 from traigent.utils.error_handler import APIKeyError
+from traigent.utils.example_id import LOCAL_MARKER_KEY
 from traigent.utils.example_manifest import (
     TRIAL_OWED_ROWS_ATTR,
     dataset_rows,
@@ -299,6 +302,14 @@ CONSTRAINT_REJECTION_CAP_FACTOR = 100
 
 def _record_owed_rows(trial_result: Any, dataset: Dataset) -> None:
     """Keep on the result which dataset rows its trial was given (local)."""
+    subset = subset_indices_of_dataset(dataset)
+    if subset is not None and isinstance(trial_result, TrialResult):
+        # Under the reserved local key, so no metric key can collide.
+        local = trial_result.metadata.get(LOCAL_MARKER_KEY)
+        if not isinstance(local, dict):
+            local = {}
+            trial_result.metadata[LOCAL_MARKER_KEY] = local
+        local["subset_indices"] = subset
     try:
         mapping = dataset_rows(dataset)
         if mapping is not None:
@@ -409,6 +420,7 @@ class TrialLifecycle:
             )
 
         self._consecutive_constraint_rejections = 0
+        dataset_for_trial = trial_dataset(config_for_trial, dataset)
 
         # Phase 2.1: Acquire cost permit before sequential trial execution
         # This ensures sequential trials respect cost limits proactively
@@ -424,7 +436,7 @@ class TrialLifecycle:
             trial_result = await self.run_trial(
                 func,
                 config_for_trial,
-                dataset,
+                dataset_for_trial,
                 trial_count,
                 session_id,
                 optuna_trial_id=optuna_trial_id,

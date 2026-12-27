@@ -153,7 +153,8 @@ while True:
 
     metrics = run_local_evaluation(
         suggestion.config,
-        suggestion.dataset_subset.indices,
+        # empty means the whole dataset
+        suggestion.dataset_subset.indices or range(1000),
     )
     await optimizer.report_results(
         trial_id=suggestion.trial_id,

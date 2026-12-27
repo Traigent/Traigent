@@ -33,8 +33,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `traigent checkout <run | snapshot id> --store <locator> --to <folder>` (and `traigent.snapshot.checkout.checkout_snapshot`) restores an execution snapshot from your own storage into an empty folder, verified against its ID, with a README on how to rerun. A run ID is found offline in your storage's run index and cross-checked with Traigent when it is configured. `traigent.snapshot.inputs.load_inputs` loads a restored folder back into decorator and `optimize()` arguments, and `traigent snapshot-diff` says which inputs of two snapshots or runs differ. Same inputs, not identical outputs. Nothing restored is run. Exit codes: 0 complete, 3 partial, 1 failed. See `docs/user-guide/execution-snapshot.md`.
 - Execution snapshots hold what is needed to rerun: declared prompts and tool definitions, the agent build digest, evaluator helper files, Python/platform/SDK versions, installed packages, the lockfile, run settings and (after the run) the trials. `result.snapshot_start_ref`, `snapshot_status` and `snapshot_reasons` say what was captured. Parts holding a well-known credential format are not stored. Same inputs, not identical outputs. See `docs/user-guide/execution-snapshot.md`.
 
+### Changed
+
+- A next-trial reply says "whole dataset" as `selection_strategy: "full_dataset"` with an empty `indices`; any other strategy, or none, must list the rows, and a reply that does neither is refused. `full_dataset` means every row also when the reply lists rows beside it, so this version works with a service that still lists them.
+
 ### Fixed
 
+- A suggested list of dataset rows is now applied the same way when trials run one at a time as when they run together: exactly those rows are evaluated, no list or every row means the whole dataset, and a list naming a row the dataset does not have stops the run with an error instead of being dropped or ignored.
 - A numeric range such as `"depth": (1, 8)` was declared to a connected run as two choices, so a sampled value like 3 was refused and the run fell back to local. The declared domain now matches what the SDK samples for every form of a space entry, also after an offline run is synced. The legacy session contract now refuses continuous ranges instead of treating their bounds as two grid points. Random search now draws from categorical and fixed dict entries instead of returning the dict as the value.
 
 ### Breaking

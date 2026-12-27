@@ -77,7 +77,10 @@ class _Backend(BaseHTTPRequestHandler):
                     "session_id": self.path.split("/")[-2],
                     "trial_number": 1,
                     "config": {},
-                    "dataset_subset": {"indices": []},
+                    "dataset_subset": {
+                        "indices": [],
+                        "selection_strategy": "full_dataset",
+                    },
                     "exploration_type": "exploration",
                 },
                 "should_continue": True,

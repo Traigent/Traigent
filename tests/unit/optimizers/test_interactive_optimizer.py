@@ -572,6 +572,64 @@ class TestInteractiveOptimizer:
         assert optimizer.should_stop([])
 
 
+def _suggested(indices: list[int]) -> TrialSuggestion:
+    return TrialSuggestion(
+        trial_id="trial-1",
+        session_id="session-123",
+        trial_number=1,
+        config={"temperature": 0.5},
+        dataset_subset=DatasetSubsetIndices(
+            indices, "random" if indices else "full_dataset", 0.5, 0.5
+        ),
+        exploration_type="exploration",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_suggestion_run_from_its_config_is_not_kept(
+    optimizer, mock_remote_service
+):
+    """A failed or pruned trial is never reported here, so nothing may remain."""
+    optimizer.session_id = "session-123"
+    mock_remote_service.get_next_trial.return_value = NextTrialResponse(
+        suggestion=_suggested([1, 2]),
+        should_continue=True,
+        session_status=OptimizationSessionStatus.ACTIVE,
+    )
+    config = await optimizer.suggest_next_trial_async([])
+    assert config["__subset_indices__"] == [1, 2]
+    assert optimizer._pending_trials == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [TrialStatus.FAILED, TrialStatus.PRUNED])
+async def test_a_reported_unsuccessful_trial_is_released(optimizer, status):
+    optimizer.session_id = "session-123"
+    optimizer._pending_trials["trial-1"] = _suggested([1, 2])
+    await optimizer.report_results("trial-1", {}, 1.0, status=status)
+    assert optimizer._pending_trials == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("indices", "metadata", "evaluated"),
+    [
+        ([1, 2, 3], {"examples_attempted": 2}, 2),
+        ([1, 2, 3], {"examples_attempted": 0}, 0),
+        ([1, 2, 3], None, 3),
+        ([], None, 1000),
+    ],
+)
+async def test_reported_example_count_is_the_evaluated_count(
+    optimizer, mock_remote_service, indices, metadata, evaluated
+):
+    optimizer.session_id = "session-123"
+    optimizer._pending_trials["trial-1"] = _suggested(indices)
+    await optimizer.report_results("trial-1", {"accuracy": 0.5}, 1.0, metadata=metadata)
+    sent = mock_remote_service.submit_result.call_args[0][0]
+    assert sent.metadata["tvar_observation_v1"]["comparability"]["n"] == evaluated
+
+
 class TestMetricsComparison:
     """Test metrics comparison logic."""
 
