@@ -218,6 +218,8 @@ class _Parts:
         self.scans: ProjectScans = {}
         #: Part path -> the project file stored there whole.
         self.files: dict[str, Path] = {}
+        #: Further files whose bytes are stored once, under the same name.
+        self.duplicates: set[Path] = set()
         self._omitted: set[tuple[str, Path]] = set()
         self.present: dict[str, tuple[bytes, PartMediaType]] = {}
         self.unavailable: dict[str, UnavailableReason] = {}
@@ -568,6 +570,41 @@ def _agent_function(agent: Callable[..., Any]) -> Any:
     return source_object(innermost_callable(target))
 
 
+def _stored_sources(parts: _Parts, prefixes: tuple[str, ...]) -> set[Path]:
+    """The resolved paths of the source files stored under ``prefixes``."""
+    stored = {
+        path.resolve()
+        for member, path in parts.files.items()
+        if member in parts.present and member.startswith(prefixes)
+    }
+    if EVALUATOR_SOURCE_PREFIX in prefixes:
+        stored |= {path.resolve() for path in parts.duplicates}
+    return stored
+
+
+def _declared_is_stored(
+    name: str,
+    digest: str,
+    project_root: Path | None,
+    stored_digests: set[str],
+    stored_paths: set[Path],
+) -> bool:
+    """Whether a declared helper is stored.
+
+    Only its digest is known, unless its name is a file of the project: then
+    that file has to be stored, not merely one with the same bytes.
+    """
+    if digest not in stored_digests:
+        return False
+    if project_root is None:
+        return True
+    try:
+        named = project_root / name
+        return not named.is_file() or named.resolve() in stored_paths
+    except (OSError, ValueError):
+        return True
+
+
 def _capture_unstored_code(
     parts: _Parts, agent: Callable[..., Any], project_root: Path | None
 ) -> bool:
@@ -575,30 +612,35 @@ def _capture_unstored_code(
 
     Only digests are kept. Every declared ``helper_modules`` digest is listed,
     stored or not, so that the list changes only when the declaration does; a
-    loaded module outside the project is listed only when it is not stored.
+    loaded module outside the project is listed only when its file is not
+    stored.
     """
+    prefixes = (_AGENT_SOURCE_PREFIX, EVALUATOR_SOURCE_PREFIX)
     stored = {
         digest_of(data)
         for path, (data, _) in parts.present.items()
-        if path.startswith((_AGENT_SOURCE_PREFIX, EVALUATOR_SOURCE_PREFIX))
+        if path.startswith(prefixes)
     }
+    stored_paths = _stored_sources(parts, prefixes)
     declared = dict(sorted(declared_helper_digests(agent).items()))
     unseen = installed_package_modules(_agent_function(agent))
     if project_root is not None:
         unseen.update(loaded_outside_files(project_root))
     modules: dict[str, str | None] = {}
     for name, path in sorted(unseen.items()):
+        if path.resolve() in stored_paths:
+            continue
         try:
-            digest = _file_digest(path)
+            modules[name] = _file_digest(path)
         except OSError:
             modules[name] = None
-        else:
-            if digest not in stored:
-                modules[name] = digest
     if not declared and not modules:
         return False
     parts.add_json(UNSTORED_CODE_PATH, {"declared": declared, "modules": modules})
-    return bool(modules) or not stored.issuperset(declared.values())
+    return bool(modules) or not all(
+        _declared_is_stored(name, digest, project_root, stored, stored_paths)
+        for name, digest in declared.items()
+    )
 
 
 def _capture_missing_agent(parts: _Parts) -> None:
@@ -686,7 +728,9 @@ def _capture_helper(parts: _Parts, name: str, paths: list[Path]) -> None:
         except OSError:
             parts.unreadable(EVALUATOR_SOURCE_PREFIX, member, helper)
             continue
-        if data not in contents and parts.add_file(
+        if data in contents:
+            parts.duplicates.add(helper)
+        elif parts.add_file(
             EVALUATOR_SOURCE_PREFIX, member, helper, data, PartMediaType.PYTHON
         ):
             contents.append(data)
