@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import importlib.util
 import inspect
 import os
 import platform
@@ -58,6 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from traigent._import_time import IMPORTED_AT
 from traigent.identity.content_identity import (
     ContentIdentityError,
     compute_agent_build_digest,
@@ -81,6 +83,7 @@ __all__ = [
     "survey_agent_sources",
     "afp2_source_digest",
     "candidate_agent_version",
+    "changed_since_import",
     "collect_agent_build_base",
     "declare_agent_assets",
     "declared_asset_content",
@@ -751,6 +754,54 @@ def installed_package_modules(function: Any) -> dict[str, Path]:
         if belongs:
             found[name] = Path(path)
     return dict(sorted(found.items()))
+
+
+def _bytecode_matches(cached: Any, source: str, info: os.stat_result) -> bool:
+    """Whether the module's bytecode file was made from the source as it is now."""
+    if not isinstance(cached, str):
+        return False
+    try:
+        with open(cached, "rb") as handle:
+            header = handle.read(16)
+        if len(header) != 16 or header[:4] != importlib.util.MAGIC_NUMBER:
+            return False
+        if int.from_bytes(header[4:8], "little") & 1:  # made from a source hash
+            return header[8:] == importlib.util.source_hash(Path(source).read_bytes())
+    except (OSError, ValueError):
+        return False
+    mtime = int.from_bytes(header[8:12], "little")
+    size = int.from_bytes(header[12:], "little")
+    return (mtime, size) == (
+        int(info.st_mtime) & 0xFFFFFFFF,
+        info.st_size & 0xFFFFFFFF,
+    )
+
+
+def changed_since_import(files: set[Path]) -> set[Path]:
+    """Those of the loaded ``files`` that may no longer be the code that runs.
+
+    A file counts when it was modified after ``traigent`` was imported and the
+    module's bytecode file does not match it. ``files`` are resolved paths.
+    """
+    directories: dict[str, str] = {}
+    changed: set[Path] = set()
+    for module in sys.modules.copy().values():
+        filename = getattr(module, "__file__", None)
+        if not isinstance(filename, str) or not filename.endswith(".py"):
+            continue
+        try:
+            resolved = _resolved_file(filename, directories)
+            path = Path(resolved)
+            if path not in files:
+                continue
+            info = os.stat(resolved)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if info.st_mtime > IMPORTED_AT and not _bytecode_matches(
+            getattr(module, "__cached__", None), resolved, info
+        ):
+            changed.add(path)
+    return changed
 
 
 #: The scans of one capture, by project root, so that it scans each root once.

@@ -31,6 +31,7 @@ from traigent.identity.agent_build import (
     GitOutputTooLarge,
     ProjectScans,
     candidate_agent_version,
+    changed_since_import,
     collect_agent_build_base,
     declared_asset_content,
     declared_helper_digests,
@@ -123,6 +124,7 @@ SOURCE_GAPS = frozenset(
     {
         "agent_not_provided",
         "callable_source_unavailable",
+        "code_changed_since_import",
         "code_outside_snapshot",
         "entry_source_file_unknown",
         "helper_module_name_not_representable",
@@ -641,6 +643,19 @@ def _capture_unstored_code(
         _declared_is_stored(name, digest, project_root, stored, stored_paths)
         for name, digest in declared.items()
     )
+
+
+def _capture_edited_sources(parts: _Parts) -> bool:
+    """Mark stored source files that changed after import; whether the agent's did.
+
+    The new text is stored, but the old code may be what ran.
+    """
+    agent = _stored_sources(parts, (_AGENT_SOURCE_PREFIX,))
+    evaluator = _stored_sources(parts, (EVALUATOR_SOURCE_PREFIX,))
+    changed = changed_since_import(agent | evaluator)
+    if changed & evaluator:
+        parts.skip(EVALUATOR_SOURCE_GAP_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
+    return bool(changed & agent)
 
 
 def _capture_missing_agent(parts: _Parts) -> None:
@@ -1195,6 +1210,9 @@ def build_execution_snapshot(
         parts, agent, None if survey is None else survey.project_root
     ):
         coverage, gaps = "partial", tuple(sorted({*gaps, "code_outside_snapshot"}))
+    if _capture_edited_sources(parts):
+        coverage = "partial"
+        gaps = tuple(sorted({*gaps, "code_changed_since_import"}))
     _capture_environment(parts, None if survey is None else survey.project_root)
     # Last: it counts the project files that nothing above stored.
     if survey is not None:

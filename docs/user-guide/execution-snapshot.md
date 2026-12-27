@@ -270,7 +270,9 @@ A snapshot can be `complete` and the result still differ, because nothing sees:
 - module globals or class attributes changed while the run goes on;
 - environment variables your agent reads itself (only a fixed list of the SDK's
   limits is stored);
-- a change made and undone between the captures at the start and at the end.
+- a change made and undone between the captures at the start and at the end;
+- a source file edited before `traigent` was first imported but after your code
+  imported it, or edited and then compiled again by another process.
 
 Model and service behaviour, and data your agent reads from outside, are not part
 of a snapshot either.
@@ -285,6 +287,13 @@ store shared by a team then holds both.
 
 One part holds at most 256 MiB. A larger file or dataset is not stored and the
 snapshot is `partial`.
+
+A snapshot stores source files as they are on disk. A stored file modified
+after `traigent` was first imported, whose bytecode file (`__pycache__`) does not
+match it, may not be the code that runs: the snapshot is `partial`. Where Python
+writes no bytecode (`-B`, `PYTHONDONTWRITEBYTECODE`, a read-only folder), every
+file modified after that moment counts, even one imported after the change.
+An edit in the same second that keeps the file's size is not seen.
 
 Capturing does not run your objects' code. State that can only be read by running
 it (behind `__getattr__` or `__getattribute__`, or held in a container base
