@@ -135,6 +135,29 @@ def with_start_gaps(
     return ("partial" if merged else status), tuple(sorted(merged))
 
 
+def _is_input(path: str) -> bool:
+    if path == capture.GIT_DIFF_PATH:
+        return False
+    return path in (
+        capture.DATASET_PATH,
+        capture.CONFIG_SPACE_PATH,
+        capture.SETTINGS_PATH,
+        capture.PACKAGES_PATH,
+        capture.GIT_PATH,
+    ) or path.startswith(_INPUT_PREFIXES)
+
+
+def _unstored_code_states(path: str, found: Any) -> dict[str, tuple[str, str]]:
+    states: dict[str, tuple[str, str]] = {}
+    # Named as source files: one imported during the run is no change.
+    for name, digest in found["modules"].items():
+        states[f"{_SOURCE_PREFIXES[0]}{path}:{name}"] = ("present", str(digest))
+    # A declaration is the caller's: added, removed or edited is a change.
+    for name, digest in found["declared"].items():
+        states[f"{path}:{name}"] = ("present", str(digest))
+    return states
+
+
 def input_states(snapshot: ExecutionSnapshot) -> dict[str, tuple[str, str]]:
     """The state of every captured input that must not change during a run.
 
@@ -143,24 +166,10 @@ def input_states(snapshot: ExecutionSnapshot) -> dict[str, tuple[str, str]]:
     """
     states: dict[str, tuple[str, str]] = {}
     for path, entry in snapshot.manifest["parts"].items():
-        if path not in (
-            capture.DATASET_PATH,
-            capture.CONFIG_SPACE_PATH,
-            capture.SETTINGS_PATH,
-            capture.PACKAGES_PATH,
-            capture.GIT_PATH,
-        ) and not path.startswith(_INPUT_PREFIXES):
-            continue
-        if path == capture.GIT_DIFF_PATH:
+        if not _is_input(path):
             continue
         if path == capture.UNSTORED_CODE_PATH and "sha256" in entry:
-            found = json.loads(snapshot.parts[path])
-            # Named as source files: one imported during the run is no change.
-            for name, digest in found["modules"].items():
-                states[f"{_SOURCE_PREFIXES[0]}{path}:{name}"] = ("present", str(digest))
-            # A declaration is the caller's: added, removed or edited is a change.
-            for name, digest in found["declared"].items():
-                states[f"{path}:{name}"] = ("present", str(digest))
+            states.update(_unstored_code_states(path, json.loads(snapshot.parts[path])))
             continue
         if entry.get("status") == "unavailable":
             states[path] = ("unavailable", str(entry["reason"]))
