@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -37,8 +37,10 @@ from traigent.snapshot.restore import (
     RECORDS_FILE,
     RECORDS_FORMAT,
     CheckoutError,
+    CommittedFiles,
     check_part_paths,
     check_target,
+    committed_not_stored,
     escape_text,
     filesystem_merges,
     render_readme,
@@ -93,6 +95,8 @@ class CheckoutResult:
     link_disagrees: bool = False
     #: Where the snapshot ID came from; fixed text.
     notes: tuple[str, ...] = ()
+    #: Committed files to take from the commit. File names: not for logs.
+    committed: CommittedFiles | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -536,4 +540,5 @@ def checkout_snapshot(
         link_reasons=() if link is None else tuple(link["reasons"]),
         link_disagrees=disagrees,
         notes=found.notes,
+        committed=committed_not_stored(snapshot),
     )

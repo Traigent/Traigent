@@ -90,6 +90,20 @@ choose), and
 **anyone who can read that storage can read all of it**. A file holding a
 well-known credential format is left out; other private text is not detected.
 
+Other committed files, such as a prompt file your agent reads, are **not**
+stored. The commit pins them: the snapshot records their number, paths and git
+blob IDs in `agent/git.json` (up to 1000 names, then only the number; the file
+names stay in your storage) and stays `complete` while they match the commit.
+`traigent checkout` and the restored README say how many there are and which to
+take from the commit. **The commit must still be reachable**: a squashed or
+never-pushed commit can disappear, and those files with it. A changed or staged
+file that is not stored makes the snapshot `partial`, as does an untracked one
+git does not ignore, or having no commit at all.
+
+`traigent snapshot-diff` compares these files by blob ID when the two commits
+differ, and says `cannot tell` when it cannot (a cut list, or a snapshot without
+one).
+
 To leave out uncommitted work, set `snapshot_uncommitted_files` to `False`:
 
 ```python
@@ -521,8 +535,8 @@ Safety rules:
 - A snapshot whose file names could leave the folder (for example `..`,
   absolute paths, `:`, reserved Windows names, `.git`) is refused as a whole.
   So is one with names the filesystem of the target folder would merge, such as
-  names differing only in case there; where it keeps them apart they are
-  restored.
+  names differing only in case or Unicode form there; where it keeps them apart
+  they are restored.
 - Files are readable by you only and are not executable.
 - At most 1000 parts and 512 MiB; raise with `--max-parts` (a snapshot never
   holds more than 4096) and `--max-total-bytes`.
@@ -641,7 +655,7 @@ It compares the inputs of two snapshots (a run means its end snapshot;
 `--phase start` compares the ones taken before the first trial) and reports each
 group as `same`, `differs` or `cannot tell`: agent code, agent state, prompts,
 tools, dataset, configuration space, settings, evaluator, environment, install
-metadata and trials. It shows part, setting, parameter and package names, counts
+metadata, trials and the committed files that are not stored. It shows part, setting, parameter and package names, counts
 and dataset row positions, never content. A group with something that was not
 captured is `cannot tell`, never `same`. The manifest's nonce and capture time
 and the trial IDs never count. When Traigent answered for a run that was itself

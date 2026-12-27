@@ -78,6 +78,12 @@ from traigent.utils.static_read import static_attr, static_target
 __all__ = ["EvaluatorInputs", "build_execution_snapshot", "serialize_example"]
 
 MAX_DIRTY_DIFF_BYTES = 10 * 1024 * 1024
+#: The most committed files that are not stored whose names are recorded.
+MAX_LISTED_COMMITTED_FILES = 1000
+#: What ``traigent checkout`` leaves for a rerun to commit; no input of a run.
+_CHECKOUT_MARKER = "traigent-checkout.json"
+#: The member of ``agent/git.json`` that records them.
+COMMITTED_NOT_STORED = "committed_files_not_stored"
 #: The most one part may hold; a larger one is recorded as ``TOO_LARGE``.
 MAX_PART_BYTES = 256 * 1024 * 1024
 _ECD_ALGORITHM = "ecd1"
@@ -424,6 +430,34 @@ def _left_out(root: Path, stored: set[Path], *args: str) -> int | None:
     )
 
 
+def _committed_not_stored(root: Path, stored: set[Path]) -> dict[str, Any] | None:
+    """The files of the commit that are not stored; ``None`` if git fails.
+
+    ``count`` is all of them; ``files`` holds ``[path, blob ID]`` of each, up to
+    a limit. A name that holds a secret or is not UTF-8 is counted only.
+    """
+    listed = git_output(root, "ls-tree", "-r", "-z", "--full-tree", "HEAD", binary=True)
+    if not isinstance(listed, bytes):
+        return None
+    count = 0
+    files: list[list[str]] = []
+    for record in listed.split(b"\0"):
+        entry, tab, raw = record.partition(b"\t")
+        if not tab:
+            continue
+        name = raw.decode("utf-8", "surrogateescape")
+        if root / name in stored or name == _CHECKOUT_MARKER:
+            continue
+        count += 1
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if len(files) < MAX_LISTED_COMMITTED_FILES and not _holds_secret(name):
+            files.append([name, entry.split()[2].decode("ascii")])
+    return {"count": count, "files": files}
+
+
 def _capture_git(
     parts: _Parts,
     survey: Any,
@@ -442,6 +476,7 @@ def _capture_git(
             for member, path in parts.files.items()
             if member in parts.present
         }
+        stored |= {path.resolve() for path in parts.duplicates}
         entry = None
         if survey.entry_file is not None and (
             not parts.committed_only or survey.entry_file.resolve() in stored
@@ -463,6 +498,8 @@ def _capture_git(
                 "untracked_files_excluded": _left_out(
                     root, stored, "ls-files", "--others", "--exclude-standard"
                 ),
+                # Unchanged ones are pinned by the commit and not a gap.
+                COMMITTED_NOT_STORED: _committed_not_stored(root, stored),
             },
         )
     if not survey.dirty or root is None:
