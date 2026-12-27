@@ -6,20 +6,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.37.0] - 2026-12-25
+## [0.37.0] - 2026-12-27
 
 ### Summary of changes since 0.36.0
 
-0.36.0 was tagged but not published to PyPI. 50 non-merge commits since v0.36.0: 2 feat (1 breaking), 22 fix, 26 other (test, ci, docs, refactor, chore and untyped subjects).
+0.36.0 was tagged but not published to PyPI, so this list covers everything since v0.36.0.
 
-- feat: clients call the project addresses of the backend API (breaking, see below); plain run snapshots that are complete enough to rerun a run.
-- fix: a missing or foreign project is refused before sending, with a clear code; observability no longer loses or miscounts traces, including after a fork; TVL follows tvl-spec 2.0.0; security bumps (starlette, litellm, grpcio, urllib3, docutils).
+- feat: clients call the project addresses of the backend API (breaking, see below); execution snapshots are on by default, are complete enough to rerun a run, and can be restored and compared; a trial reports which dataset rows it was given.
+- fix: a numeric range is declared to a connected run as a range; suggested dataset rows are applied the same way in both run modes; a missing or foreign project is refused before sending, with a clear code; observability no longer loses or miscounts traces, including after a fork; TVL follows tvl-spec 2.0.0; security bumps (starlette, litellm, grpcio, urllib3, docutils).
 - other: security test hardening, Sonar refactors, live contract and CI updates.
 
 ### Behaviour change: execution snapshots are on by default
 
 - Every run through `optimize()` now stores its execution snapshots, **with dataset rows, prompts and source in clear text**, in `<local storage path>/execution-snapshots` (by default `~/.traigent/execution-snapshots`). Before, a run was snapshotted only with `ExecutionOptions.snapshot_store`. Nothing is cleaned up automatically.
-- A run connected to Traigent therefore sends the snapshot links (snapshot ID, `complete`/`partial`, reason codes, and the parent run reference of a rerun) by default. The fields are unchanged and no content is sent.
+- A run connected to Traigent sends which snapshot IDs belong to it, by default and with a store you pass: the snapshot ID, `complete`/`partial` and reason codes, plus the parent run reference for a rerun (read from `traigent-checkout.json` in the working directory). The snapshot's content stays in your storage and offline runs send nothing. The end snapshot is now captured before the session is closed. The end status and reasons now include what was missing at the start. A link never fails a run and is waited for at most 10 seconds, and a failure that is the same for both links of a run is logged once; `result.snapshot_start_link_status` and `snapshot_end_link_status` say what happened. With `snapshot_certificate=True` only the start link is sent.
 - Turn it off with `ExecutionOptions(snapshot_store=False)` for one function, or `TRAIGENT_SNAPSHOTS=off` (also `0`, `false`, `no`) everywhere. A store you pass is always used. `snapshot_store=True` is a validation error.
 - Turning `TRAIGENT_LOG_EXAMPLE_CONTENT` off also turns the default snapshots off (`TRAIGENT_SNAPSHOTS=on` does not override it).
 - A default folder that is itself a symbolic link is refused: the run goes on and `snapshot_status` is `unavailable`.
@@ -39,7 +39,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - A trial's results carry `example_manifest` when the SDK can tell which dataset rows the trial was given and the report fits the size limit: the dataset rows the trial was given (after `max_examples` and subset selection) and whether each was `measured`, `failed` or `not_run`. It holds row numbers, fixed status words and the SDK's own example ids only. Rows are rows of the full dataset. It names the split (`train`, `selection` or `undeclared`); a run stopped before any result reports every row `not_run`. A dataset the SDK knows to be the held-out test split now sends only the status, configuration and aggregate metrics of a trial: no `measures`, row report, workflow or observability traces, per-example features or identity, or error text, live or on later sync. With Traigent observability on, spans from threads the agent starts itself are not covered. The caller's result stays complete. Metrics and `measures` are unchanged.
-- A run connected to Traigent with `ExecutionOptions.snapshot_store` now sends which snapshot IDs belong to it: the snapshot ID, `complete`/`partial` and reason codes, plus the parent run reference for a rerun (read from `traigent-checkout.json` in the working directory). The snapshot's content stays in your storage and offline runs send nothing. The end snapshot is now captured before the session is closed. The end status and reasons now include what was missing at the start. A link never fails a run and is waited for at most 10 seconds, and a failure that is the same for both links of a run is logged once; `result.snapshot_start_link_status` and `snapshot_end_link_status` say what happened. With `snapshot_certificate=True` only the start link is sent.
 - `traigent checkout <run | snapshot id> --store <locator> --to <folder>` (and `traigent.snapshot.checkout.checkout_snapshot`) restores an execution snapshot from your own storage into an empty folder, verified against its ID, with a README on how to rerun. A run ID is found offline in your storage's run index and cross-checked with Traigent when it is configured. `traigent.snapshot.inputs.load_inputs` loads a restored folder back into decorator and `optimize()` arguments, and `traigent snapshot-diff` says which inputs of two snapshots or runs differ. Same inputs, not identical outputs. Nothing restored is run. Exit codes: 0 complete, 3 partial, 1 failed. See `docs/user-guide/execution-snapshot.md`.
 - `get_experiment_run_ref(project_id, run_id)` on the analytics clients, and the `analytics_get_experiment_run_ref` MCP tool, return the `experiment_run_ref` that the run report and decision brief take; a run without one raises `AnalyticsClientError`.
 - Execution snapshots hold what is needed to rerun: declared prompts and tool definitions, the agent build digest, evaluator helper files, Python/platform/SDK versions, installed packages, the lockfile, run settings and (after the run) the trials. `result.snapshot_start_ref`, `snapshot_status` and `snapshot_reasons` say what was captured. Parts holding a well-known credential format are not stored. Same inputs, not identical outputs. See `docs/user-guide/execution-snapshot.md`.
