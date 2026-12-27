@@ -882,6 +882,82 @@ def _own_name(function: Any, fallback: str) -> str:
     return name if type(name) is str else fallback
 
 
+def _evaluator_members(
+    evaluator: EvaluatorInputs, metric_functions: Mapping[str, Callable[..., Any]]
+) -> list[tuple[str, str, Callable[..., Any]]]:
+    """``(role, name, function)`` of everything that scores a run."""
+    members: list[tuple[str, str, Callable[..., Any]]] = []
+    if evaluator.custom_evaluator is not None:
+        members.append(
+            (
+                "custom_evaluator",
+                _own_name(evaluator.custom_evaluator, "evaluator"),
+                evaluator.custom_evaluator,
+            )
+        )
+    if evaluator.scoring_function is not None:
+        members.append(
+            (
+                "scoring_function",
+                _own_name(evaluator.scoring_function, "scorer"),
+                evaluator.scoring_function,
+            )
+        )
+    members.extend(
+        ("metric", name, fn) for name, fn in sorted(metric_functions.items())
+    )
+    return members
+
+
+def _capture_evaluator_state(
+    parts: _Parts, path: str, function: Callable[..., Any], allowed: bool
+) -> None:
+    """Store what a scorer holds beside its code, or why it is missing."""
+    state = callable_state(function)
+    if state and not allowed:
+        parts.skip(path, UnavailableReason.NOT_REQUESTED)
+    elif state is None:
+        parts.skip(path, UnavailableReason.BOUND_STATE_UNAVAILABLE)
+    elif state:
+        parts.add_json(path, state)
+
+
+def _capture_evaluator_member(
+    parts: _Parts,
+    position: int,
+    member: tuple[str, str, Callable[..., Any]],
+    taken: dict[str, set[str]],
+) -> None:
+    """Store the source and the state of one scorer under its role."""
+    role, name, function = member
+    # The raw name: cleaning and truncation below could hide the format.
+    if _holds_secret(str(name)):
+        parts.redact(f"evaluator/{role}/")
+        return
+    source, allowed, failed = "", True, False
+    try:
+        source, allowed = _function_source(
+            parts, EVALUATOR_SOURCE_PREFIX, source_object(function)
+        )
+    except (OSError, TypeError):
+        failed = True
+    # A metric's name is the run option's key. The other two are read from
+    # the code, so they are stored only with code that may be stored.
+    if parts.committed_only and role != "metric" and (failed or not allowed):
+        name = f"evaluator_{position}"
+    label = _safe_name(name, taken.setdefault(role, set()))
+    path = f"evaluator/{role}/{label}.py"
+    if failed:
+        parts.skip(path, UnavailableReason.SOURCE_UNAVAILABLE)
+    elif allowed:
+        parts.add(path, source.encode("utf-8"), PartMediaType.PYTHON)
+    else:
+        parts.skip(path, UnavailableReason.NOT_REQUESTED)
+    _capture_evaluator_state(
+        parts, f"evaluator/{role}/{label}.state.json", function, allowed
+    )
+
+
 def _capture_evaluator(
     parts: _Parts, evaluator: EvaluatorInputs | None
 ) -> tuple[str | None, dict[str, Any]]:
@@ -910,26 +986,7 @@ def _capture_evaluator(
         "algorithm": _ECD_ALGORITHM if identity.get("digest") else None,
     }
 
-    members: list[tuple[str, str, Callable[..., Any]]] = []
-    if evaluator.custom_evaluator is not None:
-        members.append(
-            (
-                "custom_evaluator",
-                _own_name(evaluator.custom_evaluator, "evaluator"),
-                evaluator.custom_evaluator,
-            )
-        )
-    if evaluator.scoring_function is not None:
-        members.append(
-            (
-                "scoring_function",
-                _own_name(evaluator.scoring_function, "scorer"),
-                evaluator.scoring_function,
-            )
-        )
-    members.extend(
-        ("metric", name, fn) for name, fn in sorted(metric_functions.items())
-    )
+    members = _evaluator_members(evaluator, metric_functions)
     if not members:
         reason = {
             "external": UnavailableReason.EXTERNAL_EVALUATOR,
@@ -938,38 +995,8 @@ def _capture_evaluator(
         parts.skip(EVALUATOR_UNAVAILABLE_PATH, reason)
         return fp1, code_identity
     taken: dict[str, set[str]] = {}
-    for position, (role, name, function) in enumerate(members, start=1):
-        # The raw name: cleaning and truncation below could hide the format.
-        if _holds_secret(str(name)):
-            parts.redact(f"evaluator/{role}/")
-            continue
-        source, allowed, failed = "", True, False
-        try:
-            source, allowed = _function_source(
-                parts, EVALUATOR_SOURCE_PREFIX, source_object(function)
-            )
-        except (OSError, TypeError):
-            failed = True
-        # A metric's name is the run option's key. The other two are read from
-        # the code, so they are stored only with code that may be stored.
-        if parts.committed_only and role != "metric" and (failed or not allowed):
-            name = f"evaluator_{position}"
-        label = _safe_name(name, taken.setdefault(role, set()))
-        path = f"evaluator/{role}/{label}.py"
-        if failed:
-            parts.skip(path, UnavailableReason.SOURCE_UNAVAILABLE)
-        elif allowed:
-            parts.add(path, source.encode("utf-8"), PartMediaType.PYTHON)
-        else:
-            parts.skip(path, UnavailableReason.NOT_REQUESTED)
-        state_path = f"evaluator/{role}/{label}.state.json"
-        state = callable_state(function)
-        if state and not allowed:
-            parts.skip(state_path, UnavailableReason.NOT_REQUESTED)
-        elif state is None:
-            parts.skip(state_path, UnavailableReason.BOUND_STATE_UNAVAILABLE)
-        elif state:
-            parts.add_json(state_path, state)
+    for position, member in enumerate(members, start=1):
+        _capture_evaluator_member(parts, position, member, taken)
     _capture_evaluator_sources(parts, [function for _, _, function in members])
     return fp1, code_identity
 
