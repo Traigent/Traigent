@@ -1048,6 +1048,15 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _check_declared_assets(declared_assets: Any) -> None:
+    if declared_assets is None:
+        return
+    if not isinstance(declared_assets, Mapping):
+        raise TypeError("declared_assets must be a mapping")
+    if set(declared_assets) - set(_DECLARED_KINDS):
+        raise ValueError("declared_assets keys must be 'prompts' or 'tool_definitions'")
+
+
 def build_execution_snapshot(
     *,
     dataset: Any = None,
@@ -1095,13 +1104,7 @@ def build_execution_snapshot(
             "capture_dirty_diff stores uncommitted changes; it cannot be combined "
             "with capture_uncommitted_files=False"
         )
-    if declared_assets is not None:
-        if not isinstance(declared_assets, Mapping):
-            raise TypeError("declared_assets must be a mapping")
-        if set(declared_assets) - set(_DECLARED_KINDS):
-            raise ValueError(
-                "declared_assets keys must be 'prompts' or 'tool_definitions'"
-            )
+    _check_declared_assets(declared_assets)
     if agent_id is not None and not isinstance(agent_id, str):
         raise TypeError("agent_id must be a string")
 
