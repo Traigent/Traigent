@@ -488,6 +488,23 @@ def _store_git_diff(parts: _Parts, diff: Any) -> None:
         parts.add(GIT_DIFF_PATH, diff, PartMediaType.PATCH)
 
 
+def _add_helper_files(parts: _Parts, survey: Any) -> list[str]:
+    """Store the helper modules the agent uses; the gaps of those left out."""
+    gaps: list[str] = []
+    for name, helper in survey.helper_files.items():
+        member = f"agent/source/{name}"
+        try:
+            data = _read_file(helper)
+        except _TooLarge:
+            parts.skip(member, UnavailableReason.TOO_LARGE)
+        except OSError:
+            parts.unreadable("agent/source/", member, helper)
+            gaps.append("helper_module_unreadable")
+        else:
+            parts.add_file("agent/source/", member, helper, data, PartMediaType.PYTHON)
+    return gaps
+
+
 def _capture_agent(
     parts: _Parts,
     agent: Callable[..., Any] | None,
@@ -506,17 +523,7 @@ def _capture_agent(
 
     survey = survey_agent_sources(agent, scans=parts.scans)
     gaps.extend(survey.gaps)
-    for name, helper in survey.helper_files.items():
-        member = f"agent/source/{name}"
-        try:
-            data = _read_file(helper)
-        except _TooLarge:
-            parts.skip(member, UnavailableReason.TOO_LARGE)
-        except OSError:
-            parts.unreadable("agent/source/", member, helper)
-            gaps.append("helper_module_unreadable")
-        else:
-            parts.add_file("agent/source/", member, helper, data, PartMediaType.PYTHON)
+    gaps.extend(_add_helper_files(parts, survey))
 
     _capture_agent_assets(parts, declared, gaps)
 
