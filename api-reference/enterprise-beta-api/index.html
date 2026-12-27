@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -51,7 +51,7 @@
       
     
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2457,10 +2457,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-dashboardsoptimization-overview" class="md-nav__link">
+  <a href="#get-optimization-overview" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /dashboards/optimization-overview
+        GET /optimization-overview
       
     </span>
   </a>
@@ -2468,10 +2468,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-dashboardsevaluator-quality" class="md-nav__link">
+  <a href="#get-evaluator-quality" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /dashboards/evaluator-quality
+        GET /evaluator-quality
       
     </span>
   </a>
@@ -2479,10 +2479,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-dashboardsproject-usage" class="md-nav__link">
+  <a href="#get-project-usage" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /dashboards/project-usage
+        GET /project-usage
       
     </span>
   </a>
@@ -2490,10 +2490,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-dashboardsobservability-summary" class="md-nav__link">
+  <a href="#get-observability-summary" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /dashboards/observability-summary
+        GET /observability-summary
       
     </span>
   </a>
@@ -2501,10 +2501,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-trendsrun-volume" class="md-nav__link">
+  <a href="#get-run-volume" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /trends/run-volume
+        GET /run-volume
       
     </span>
   </a>
@@ -2512,10 +2512,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-distributionsmeasuresmeasure_key" class="md-nav__link">
+  <a href="#get-measuresmeasure_key" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /distributions/measures/{measure_key}
+        GET /measures/{measure_key}
       
     </span>
   </a>
@@ -2540,10 +2540,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#get-exportsfine-tuningmanifest" class="md-nav__link">
+  <a href="#post-export-jobs-with-kind-fine_tuning_manifest" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /exports/fine-tuning.manifest
+        POST /export-jobs with {"kind": "fine_tuning_manifest"}
       
     </span>
   </a>
@@ -2628,123 +2628,6 @@
     <span class="md-ellipsis">
       
         PATCH /{project_id}/memberships/{membership_id}
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#rate-limit-policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Rate-limit policy
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Rate-limit policy">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#get-project_idpoliciesrate-limits" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        GET /{project_id}/policies/rate-limits
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#patch-project_idpoliciesrate-limits" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        PATCH /{project_id}/policies/rate-limits
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#retention-policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Retention policy
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Retention policy">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#get-project_idpoliciesretention" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        GET /{project_id}/policies/retention
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#patch-project_idpoliciesretention" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        PATCH /{project_id}/policies/retention
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#export-policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Export policy
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Export policy">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#get-project_idpoliciesexport" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        GET /{project_id}/policies/export
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#patch-project_idpoliciesexport" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        PATCH /{project_id}/policies/export
       
     </span>
   </a>
@@ -3878,10 +3761,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-dashboardsoptimization-overview" class="md-nav__link">
+  <a href="#get-optimization-overview" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /dashboards/optimization-overview
+        GET /optimization-overview
       
     </span>
   </a>
@@ -3889,10 +3772,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-dashboardsevaluator-quality" class="md-nav__link">
+  <a href="#get-evaluator-quality" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /dashboards/evaluator-quality
+        GET /evaluator-quality
       
     </span>
   </a>
@@ -3900,10 +3783,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-dashboardsproject-usage" class="md-nav__link">
+  <a href="#get-project-usage" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /dashboards/project-usage
+        GET /project-usage
       
     </span>
   </a>
@@ -3911,10 +3794,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-dashboardsobservability-summary" class="md-nav__link">
+  <a href="#get-observability-summary" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /dashboards/observability-summary
+        GET /observability-summary
       
     </span>
   </a>
@@ -3922,10 +3805,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-trendsrun-volume" class="md-nav__link">
+  <a href="#get-run-volume" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /trends/run-volume
+        GET /run-volume
       
     </span>
   </a>
@@ -3933,10 +3816,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#get-distributionsmeasuresmeasure_key" class="md-nav__link">
+  <a href="#get-measuresmeasure_key" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /distributions/measures/{measure_key}
+        GET /measures/{measure_key}
       
     </span>
   </a>
@@ -3961,10 +3844,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#get-exportsfine-tuningmanifest" class="md-nav__link">
+  <a href="#post-export-jobs-with-kind-fine_tuning_manifest" class="md-nav__link">
     <span class="md-ellipsis">
       
-        GET /exports/fine-tuning.manifest
+        POST /export-jobs with {"kind": "fine_tuning_manifest"}
       
     </span>
   </a>
@@ -4060,123 +3943,6 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#rate-limit-policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Rate-limit policy
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Rate-limit policy">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#get-project_idpoliciesrate-limits" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        GET /{project_id}/policies/rate-limits
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#patch-project_idpoliciesrate-limits" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        PATCH /{project_id}/policies/rate-limits
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#retention-policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Retention policy
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Retention policy">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#get-project_idpoliciesretention" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        GET /{project_id}/policies/retention
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#patch-project_idpoliciesretention" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        PATCH /{project_id}/policies/retention
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#export-policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Export policy
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Export policy">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#get-project_idpoliciesexport" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        GET /{project_id}/policies/export
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#patch-project_idpoliciesexport" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        PATCH /{project_id}/policies/export
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-        
       </ul>
     </nav>
   
@@ -4240,7 +4006,7 @@
 <ul>
 <li>project-scoped analytics dashboards</li>
 <li>pricing and export history</li>
-<li>project membership and governance policies</li>
+<li>project membership</li>
 </ul>
 <p>All endpoints documented here are <strong>project-scoped</strong> and assume the backend tenant/project enforcement kernel is active.</p>
 <h2 id="auth-and-scope">Auth and Scope<a class="headerlink" href="#auth-and-scope" title="Permanent link">&para;</a></h2>
@@ -4260,13 +4026,10 @@
 <p>Authorization rules:
 - <code>viewer</code>: read-only dashboards, summaries, export-job history
 - <code>editor</code>: export generation and other write-like operational actions
-- <code>admin</code>: membership and governance policy management</p>
+- <code>admin</code>: membership management</p>
 <h2 id="analytics-dashboards">Analytics Dashboards<a class="headerlink" href="#analytics-dashboards" title="Permanent link">&para;</a></h2>
-<p>Base path for <code>/summary</code>, <code>/pricing-catalog</code> and the four <code>/dashboards/*</code> routes:</p>
+<p>Base path for <code>/summary</code>, <code>/optimization-overview</code>, <code>/evaluator-quality</code>, <code>/project-usage</code>, <code>/observability-summary</code>, <code>/pricing-catalog</code>, <code>/run-volume</code>, <code>/measures/{measure_key}</code> and <code>/export-jobs</code>:</p>
 <div class="highlight"><pre><span></span><code>/api/v1/projects/{project_id}/analytics
-</code></pre></div>
-<p>Base path for <code>/trends/*</code>, <code>/distributions/*</code> and the export routes:</p>
-<div class="highlight"><pre><span></span><code>/api/v1beta/projects/{project_id}/analytics
 </code></pre></div>
 <h3 id="get-summary">GET <code>/summary</code><a class="headerlink" href="#get-summary" title="Permanent link">&para;</a></h3>
 <p>Returns aggregate-safe project analytics.</p>
@@ -4285,7 +4048,7 @@
 - <code>total_providers</code>
 - <code>total_models</code>
 - <code>providers[*].models[*]</code></p>
-<h3 id="get-dashboardsoptimization-overview">GET <code>/dashboards/optimization-overview</code><a class="headerlink" href="#get-dashboardsoptimization-overview" title="Permanent link">&para;</a></h3>
+<h3 id="get-optimization-overview">GET <code>/optimization-overview</code><a class="headerlink" href="#get-optimization-overview" title="Permanent link">&para;</a></h3>
 <p>Returns the optimization overview dashboard.</p>
 <p>Query params:
 - <code>days</code>
@@ -4294,7 +4057,7 @@
 - <code>summary_cards</code>
 - <code>cost_source_breakdown</code>
 - <code>recent_experiments</code></p>
-<h3 id="get-dashboardsevaluator-quality">GET <code>/dashboards/evaluator-quality</code><a class="headerlink" href="#get-dashboardsevaluator-quality" title="Permanent link">&para;</a></h3>
+<h3 id="get-evaluator-quality">GET <code>/evaluator-quality</code><a class="headerlink" href="#get-evaluator-quality" title="Permanent link">&para;</a></h3>
 <p>Returns evaluator quality and throughput trends.</p>
 <p>Query params:
 - <code>days</code>
@@ -4303,7 +4066,7 @@
 - <code>summary_cards</code>
 - <code>score_trend</code>
 - <code>top_evaluators</code></p>
-<h3 id="get-dashboardsproject-usage">GET <code>/dashboards/project-usage</code><a class="headerlink" href="#get-dashboardsproject-usage" title="Permanent link">&para;</a></h3>
+<h3 id="get-project-usage">GET <code>/project-usage</code><a class="headerlink" href="#get-project-usage" title="Permanent link">&para;</a></h3>
 <p>Returns project-level usage, cost, token, and latency summaries.</p>
 <p>Query params:
 - <code>days</code>
@@ -4312,7 +4075,7 @@
 - <code>summary_cards</code>
 - <code>run_volume_trend</code>
 - <code>top_experiments</code></p>
-<h3 id="get-dashboardsobservability-summary">GET <code>/dashboards/observability-summary</code><a class="headerlink" href="#get-dashboardsobservability-summary" title="Permanent link">&para;</a></h3>
+<h3 id="get-observability-summary">GET <code>/observability-summary</code><a class="headerlink" href="#get-observability-summary" title="Permanent link">&para;</a></h3>
 <p>Returns aggregate observability activity for the active project.</p>
 <p>Query params:
 - <code>days</code>
@@ -4321,20 +4084,20 @@
 - <code>summary_cards</code>
 - <code>trace_volume_trend</code>
 - <code>top_traces</code></p>
-<h3 id="get-trendsrun-volume">GET <code>/trends/run-volume</code><a class="headerlink" href="#get-trendsrun-volume" title="Permanent link">&para;</a></h3>
+<h3 id="get-run-volume">GET <code>/run-volume</code><a class="headerlink" href="#get-run-volume" title="Permanent link">&para;</a></h3>
 <p>Returns run-volume time series.</p>
 <p>Query params:
 - <code>days</code>
 - <code>bucket</code>
 - <code>experiment_id</code></p>
-<h3 id="get-distributionsmeasuresmeasure_key">GET <code>/distributions/measures/{measure_key}</code><a class="headerlink" href="#get-distributionsmeasuresmeasure_key" title="Permanent link">&para;</a></h3>
+<h3 id="get-measuresmeasure_key">GET <code>/measures/{measure_key}</code><a class="headerlink" href="#get-measuresmeasure_key" title="Permanent link">&para;</a></h3>
 <p>Returns a measure histogram/distribution.</p>
 <p>Query params:
 - <code>bins</code>
 - <code>experiment_id</code></p>
 <h2 id="export-apis">Export APIs<a class="headerlink" href="#export-apis" title="Permanent link">&para;</a></h2>
-<h3 id="get-exportsfine-tuningmanifest">GET <code>/exports/fine-tuning.manifest</code><a class="headerlink" href="#get-exportsfine-tuningmanifest" title="Permanent link">&para;</a></h3>
-<p>Generates a fine-tuning manifest export.</p>
+<h3 id="post-export-jobs-with-kind-fine_tuning_manifest">POST <code>/export-jobs</code> with <code>{"kind": "fine_tuning_manifest"}</code><a class="headerlink" href="#post-export-jobs-with-kind-fine_tuning_manifest" title="Permanent link">&para;</a></h3>
+<p>Creates a fine-tuning manifest export job; read the manifest with <code>GET /export-jobs/{job_id}/artifact</code>.</p>
 <p>Authorization:
 - requires project <code>editor</code></p>
 <p>Query params:
@@ -4398,36 +4161,6 @@
 - requires project <code>admin</code></p>
 <p>Notes:
 - the service prevents removal of the last effective project admin</p>
-<h3 id="rate-limit-policy">Rate-limit policy<a class="headerlink" href="#rate-limit-policy" title="Permanent link">&para;</a></h3>
-<h4 id="get-project_idpoliciesrate-limits">GET <code>/{project_id}/policies/rate-limits</code><a class="headerlink" href="#get-project_idpoliciesrate-limits" title="Permanent link">&para;</a></h4>
-<p>Returns the current beta rate-limit policy.</p>
-<p>Authorization:
-- requires project <code>admin</code></p>
-<h4 id="patch-project_idpoliciesrate-limits">PATCH <code>/{project_id}/policies/rate-limits</code><a class="headerlink" href="#patch-project_idpoliciesrate-limits" title="Permanent link">&para;</a></h4>
-<p>Updates the beta rate-limit policy.</p>
-<p>Authorization:
-- requires project <code>admin</code></p>
-<h3 id="retention-policy">Retention policy<a class="headerlink" href="#retention-policy" title="Permanent link">&para;</a></h3>
-<h4 id="get-project_idpoliciesretention">GET <code>/{project_id}/policies/retention</code><a class="headerlink" href="#get-project_idpoliciesretention" title="Permanent link">&para;</a></h4>
-<p>Returns the current retention policy.</p>
-<p>Authorization:
-- requires project <code>admin</code></p>
-<p>Beta retention categories:
-- <code>export_artifact</code>
-- <code>materialized_export</code></p>
-<h4 id="patch-project_idpoliciesretention">PATCH <code>/{project_id}/policies/retention</code><a class="headerlink" href="#patch-project_idpoliciesretention" title="Permanent link">&para;</a></h4>
-<p>Updates retention windows for the beta-supported categories.</p>
-<p>Authorization:
-- requires project <code>admin</code></p>
-<h3 id="export-policy">Export policy<a class="headerlink" href="#export-policy" title="Permanent link">&para;</a></h3>
-<h4 id="get-project_idpoliciesexport">GET <code>/{project_id}/policies/export</code><a class="headerlink" href="#get-project_idpoliciesexport" title="Permanent link">&para;</a></h4>
-<p>Returns export-policy settings for the project.</p>
-<p>Authorization:
-- requires project <code>admin</code></p>
-<h4 id="patch-project_idpoliciesexport">PATCH <code>/{project_id}/policies/export</code><a class="headerlink" href="#patch-project_idpoliciesexport" title="Permanent link">&para;</a></h4>
-<p>Updates export-policy settings, including materialized-export gating.</p>
-<p>Authorization:
-- requires project <code>admin</code></p>
 <h2 id="privacy-mode-expectations">Privacy Mode Expectations<a class="headerlink" href="#privacy-mode-expectations" title="Permanent link">&para;</a></h2>
 <p>All analytics and export APIs in beta must function correctly in privacy-safe mode.</p>
 <p>Expected behavior:

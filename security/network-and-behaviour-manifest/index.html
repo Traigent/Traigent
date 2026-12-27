@@ -17,7 +17,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -47,7 +47,7 @@
       
     
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -3559,6 +3559,25 @@ python<span class="w"> </span>scripts/security/behaviour_audit.py<span class="w"
 </tr>
 </tbody>
 </table>
+<p><strong>Which project the API key belongs to.</strong> With no project id configured, two
+callers ask <code>GET /api/v1/auth/context</code> on your Traigent backend
+(<code>traigent/cloud/key_project.py</code>) [S]: a connected <code>ObservabilityClient</code> (also
+the one <code>@observe</code> creates), and <code>EvaluationClient.create_typed_measure</code> /
+<code>update_typed_measure</code>.</p>
+<ul>
+<li><strong>What is sent:</strong> the headers that identify the caller, the same ones the
+  client's other requests carry: the API key or bearer token, the tenant id if
+  set, any <code>extra_headers</code> you configured, and the fixed <code>User-Agent</code> and
+  <code>Content-Type</code>. No request body, no query string and no trace content.</li>
+<li><strong>When:</strong> once per process and credential: by the observability client when it
+  is created, and again when traces are sent or read if it has not been answered
+  yet; for a typed measure, on the first such call. A failed request (network,
+  5xx, 429) is repeated; an answer, including 401 or 403, is not. The
+  observability client first checks an API key with <code>POST /api/v1/keys/validate</code>.</li>
+<li><strong>To avoid it:</strong> set the project id (<code>TRAIGENT_PROJECT_ID</code> or <code>project_id=</code>).
+  It is also not made in offline or mock mode or in optimization-only mode, and
+  the observability client does not make it with telemetry disabled.</li>
+</ul>
 <p><strong>Recommended environment for locked-down hosts</strong> (all four together gave zero
 third-party contact in every workload [R]):</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">LITELLM_LOCAL_MODEL_COST_MAP</span><span class="o">=</span>True
@@ -3659,6 +3678,12 @@ should drop this paragraph once that lands and the test above passes again.</p>
 <td>Connected run whose backend issued a content-identity grant (<code>traigent/core/orchestrator.py:3317</code>); no shell, fixed argv, timeout</td>
 </tr>
 <tr>
+<td><code>traigent/identity/agent_build.py</code> (git runner)</td>
+<td><code>git -C &lt;dir&gt; rev-parse</code> / <code>status</code> / <code>ls-files</code> / <code>cat-file</code> / <code>diff</code></td>
+<td>Record the commit and changed files in an execution snapshot</td>
+<td>Every <code>optimize()</code> run while snapshots are on (the default); turn off with <code>TRAIGENT_SNAPSHOTS=off</code>. No shell, fixed argv, timeout</td>
+</tr>
+<tr>
 <td><code>traigent/cli/onboard_commands.py:125</code></td>
 <td><code>traigent mcp register --help</code></td>
 <td>Check the MCP registration subcommand exists before offering it</td>
@@ -3704,6 +3729,11 @@ own audit.</p>
 <td><code>local_storage_path</code> (per function), else <code>TRAIGENT_RESULTS_FOLDER</code>, else <code>~/.traigent/</code></td>
 <td>The upgrade-hint path writes two files here, kept locally; nothing is sent: <code>incentive_state.json</code> (hint counters) and <code>cache/session_summary_index.json</code> (session summary index). <code>TRAIGENT_DISABLE_HINTS</code> set to <code>1</code>, <code>true</code>, <code>yes</code> or <code>on</code> (case-insensitive, surrounding spaces ignored) stops both. Any other value, including <code>0</code> and <code>false</code>, or no value, leaves both written after a local run. <code>traigent local list</code> and <code>traigent local show</code> write no new files</td>
 <td><code>traigent/utils/incentives.py</code>, <code>traigent/storage/local_storage.py</code></td>
+</tr>
+<tr>
+<td><code>&lt;local storage path&gt;/execution-snapshots/</code> (same path rule as the row above)</td>
+<td>Execution snapshots, <strong>on by default</strong> for every <code>optimize()</code> run: dataset rows, configuration, prompts and agent and evaluator source in clear text, with a <code>.gitignore</code> containing <code>*</code>. Nothing is deleted automatically. A connected run sends only snapshot IDs, status and reason codes. <code>TRAIGENT_SNAPSHOTS=off</code> or <code>ExecutionOptions(snapshot_store=False)</code> turns it off</td>
+<td><code>traigent/utils/snapshot_default.py</code>, <code>traigent/snapshot/run_capture.py</code></td>
 </tr>
 <tr>
 <td>System temp dir</td>
@@ -3779,7 +3809,8 @@ source is unavailable (frozen, obfuscated, or zipped apps) it fails with a
 <li>Seamless mode's in-memory AST rewrite + <code>compile</code> of user source: benign, but
    behaviour monitors that flag runtime code generation may notice it. The
    <code>context</code> injection mode avoids it.</li>
-<li><code>git</code> subprocess during connected runs with content identity; <code>pip install</code>
+<li><code>git</code> subprocess during connected runs with content identity and, by
+   default, during every run for its execution snapshot; <code>pip install</code>
    subprocess in examples (prompted).</li>
 <li><code>ctypes.memset</code> on an in-process buffer (credential wipe).</li>
 <li>Hybrid-API heartbeats every 30 s: periodic, but only to a service you configure.</li>

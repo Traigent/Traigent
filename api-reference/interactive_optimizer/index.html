@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -51,7 +51,7 @@
       
     
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -3872,7 +3872,8 @@ optimization is complete.</p>
 
     <span class="n">metrics</span> <span class="o">=</span> <span class="n">run_local_evaluation</span><span class="p">(</span>
         <span class="n">suggestion</span><span class="o">.</span><span class="n">config</span><span class="p">,</span>
-        <span class="n">suggestion</span><span class="o">.</span><span class="n">dataset_subset</span><span class="o">.</span><span class="n">indices</span><span class="p">,</span>
+        <span class="c1"># empty means the whole dataset</span>
+        <span class="n">suggestion</span><span class="o">.</span><span class="n">dataset_subset</span><span class="o">.</span><span class="n">indices</span> <span class="ow">or</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1000</span><span class="p">),</span>
     <span class="p">)</span>
     <span class="k">await</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">report_results</span><span class="p">(</span>
         <span class="n">trial_id</span><span class="o">=</span><span class="n">suggestion</span><span class="o">.</span><span class="n">trial_id</span><span class="p">,</span>

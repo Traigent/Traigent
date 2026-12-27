@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -51,7 +51,7 @@
       
     
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -4717,6 +4717,11 @@ responses (names, addresses, proprietary data) is stored <strong>verbatim</stron
 <p>or per-logger via <code>OptimizationLogger(..., log_example_content=False)</code>. With it
 disabled, trial jsonl retains <code>example_id</code>, <code>accuracy</code>, <code>cost_usd</code>, <code>latency_ms</code>
 and <code>error</code>, but <code>query</code> / <code>response</code> / <code>expected</code> are <code>null</code>.</p>
+<p>The environment variable also turns off the default
+<a href="../../user-guide/execution-snapshot/">execution snapshots</a>, which are otherwise
+written under the local storage path with dataset rows, prompts and source in
+clear text; <code>TRAIGENT_SNAPSHOTS=on</code> does not override it. A <code>snapshot_store</code> you
+pass is still used. The per-logger argument does not affect snapshots.</p>
 <p>Traigent writes a <code>.gitignore</code> (<code>*</code>) into the log root so this content is not
 accidentally committed, but you should still keep <code>.traigent/</code> out of version
 control and CI artifact collection in sensitive projects.</p>

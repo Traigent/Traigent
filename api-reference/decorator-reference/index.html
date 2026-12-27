@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -51,7 +51,7 @@
       
     
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2513,17 +2513,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#tvl_environment" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        tvl_environment
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#tvl" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3912,17 +3901,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#tvl_environment" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        tvl_environment
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#tvl" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4167,7 +4145,6 @@
 
     <span class="c1"># TVL integration</span>
     <span class="n">tvl_spec</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Path</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">tvl_environment</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">tvl</span><span class="p">:</span> <span class="n">TVLOptions</span> <span class="o">|</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 
     <span class="c1"># Grouped option bundles (preferred)</span>
@@ -4422,16 +4399,9 @@
 </ul>
 <div class="highlight"><pre><span></span><code><span class="nd">@traigent</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span>
     <span class="n">tvl_spec</span><span class="o">=</span><span class="s2">"specs/my_optimization.tvl"</span><span class="p">,</span>
-    <span class="n">tvl_environment</span><span class="o">=</span><span class="s2">"production"</span><span class="p">,</span>
     <span class="o">...</span>
 <span class="p">)</span>
 </code></pre></div>
-<h4 id="tvl_environment"><code>tvl_environment</code><a class="headerlink" href="#tvl_environment" title="Permanent link">&para;</a></h4>
-<ul>
-<li><strong>Type</strong>: <code>str | None</code></li>
-<li><strong>Default</strong>: <code>None</code></li>
-<li><strong>Description</strong>: Named environment overlay from the TVL spec</li>
-</ul>
 <h4 id="tvl"><code>tvl</code><a class="headerlink" href="#tvl" title="Permanent link">&para;</a></h4>
 <ul>
 <li><strong>Type</strong>: <code>TVLOptions | dict[str, Any] | None</code></li>
@@ -4443,7 +4413,6 @@
 <span class="nd">@traigent</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span>
     <span class="n">tvl</span><span class="o">=</span><span class="n">TVLOptions</span><span class="p">(</span>
         <span class="n">spec_path</span><span class="o">=</span><span class="s2">"specs/my_optimization.tvl"</span><span class="p">,</span>
-        <span class="n">environment</span><span class="o">=</span><span class="s2">"production"</span><span class="p">,</span>
         <span class="n">validate_constraints</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>        <span class="c1"># Compile and validate structural constraints</span>
         <span class="n">registry_resolver</span><span class="o">=</span><span class="n">my_resolver</span><span class="p">,</span>    <span class="c1"># Required if spec uses registry domains</span>
         <span class="n">apply_evaluation_set</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>        <span class="c1"># Wire evaluation_set.uri to evaluation settings</span>
@@ -4458,7 +4427,6 @@
 <p><strong>TVLOptions Fields</strong>:</p>
 <ul>
 <li><code>spec_path</code>: Path to the TVL specification file (required)</li>
-<li><code>environment</code>: Named environment overlay from the spec</li>
 <li><code>validate_constraints</code>: Whether to compile and validate structural constraints (default: <code>True</code>)</li>
 <li><code>registry_resolver</code>: Resolver for registry domains (required if spec uses <code>registry://</code> domains)</li>
 <li><code>apply_evaluation_set</code>: Wire TVL <code>evaluation_set.uri</code> to evaluation settings (default: <code>True</code>)</li>
