@@ -217,11 +217,22 @@ def _holds_secret(name: str) -> bool:
     return contains_well_known_secret(name.encode("utf-8", "surrogatepass"))
 
 
+def _part_limit(max_part_bytes: int | None) -> int:
+    """The smaller of :data:`MAX_PART_BYTES` and the store's limit, if it has one."""
+    if max_part_bytes is None:
+        return MAX_PART_BYTES
+    return min(MAX_PART_BYTES, max_part_bytes)
+
+
 class _Parts:
     """Accumulates present and unavailable parts."""
 
-    def __init__(self, *, committed_only: bool = False) -> None:
+    def __init__(
+        self, *, committed_only: bool = False, max_part_bytes: int | None = None
+    ) -> None:
         self.committed_only = committed_only
+        #: The most one part may hold here.
+        self.limit = _part_limit(max_part_bytes)
         #: The loaded-module scans of this capture, one per project root.
         self.scans: ProjectScans = {}
         #: Part path -> the project file stored there whole.
@@ -249,7 +260,7 @@ class _Parts:
     def add(self, path: str, data: bytes, media: PartMediaType) -> None:
         if self._redacted_name(path):
             return
-        if len(data) > MAX_PART_BYTES:
+        if len(data) > self.limit:
             self.unavailable[path] = UnavailableReason.TOO_LARGE
             return
         if contains_well_known_secret(data):
@@ -392,7 +403,7 @@ def _capture_dataset(parts: _Parts, dataset: Any) -> tuple[str | None, int | Non
         for example in examples:
             line = _json_bytes(encode_value(serialize_example(example))) + b"\n"
             size += len(line)
-            if size > MAX_PART_BYTES:
+            if size > parts.limit:
                 parts.skip(DATASET_PATH, UnavailableReason.TOO_LARGE)
                 return None, len(examples)
             lines.append(line)
@@ -984,7 +995,7 @@ def _capture_trials(
                 }
             )
             size += len(line) + 1
-            if size > MAX_PART_BYTES:
+            if size > parts.limit:
                 parts.skip(TRIALS_PATH, UnavailableReason.TOO_LARGE)
                 return
             lines.append(line + b"\n")
@@ -1164,17 +1175,29 @@ def _agent_build(
 
 
 def with_settings(
-    snapshot: ExecutionSnapshot, extra: Mapping[str, Any]
+    snapshot: ExecutionSnapshot,
+    extra: Mapping[str, Any],
+    *,
+    max_part_bytes: int | None = None,
 ) -> ExecutionSnapshot:
-    """``snapshot`` with ``extra`` added to its stored settings, if it has them."""
+    """``snapshot`` with ``extra`` added to its stored settings, if it has them.
+
+    Settings that no longer fit are recorded as ``TOO_LARGE``.
+    """
     if SETTINGS_PATH not in snapshot.parts:
         return snapshot
     data = _json_bytes({**json.loads(snapshot.parts[SETTINGS_PATH]), **extra})
     manifest = dict(snapshot.manifest)
-    manifest["parts"][SETTINGS_PATH].update(sha256=digest_of(data), size=len(data))
-    return ExecutionSnapshot(
-        canonical_manifest_bytes(manifest), {**snapshot.parts, SETTINGS_PATH: data}
-    )
+    parts = {**snapshot.parts, SETTINGS_PATH: data}
+    if len(data) > _part_limit(max_part_bytes):
+        del parts[SETTINGS_PATH]
+        manifest["parts"][SETTINGS_PATH] = {
+            "status": "unavailable",
+            "reason": UnavailableReason.TOO_LARGE.value,
+        }
+    else:
+        manifest["parts"][SETTINGS_PATH].update(sha256=digest_of(data), size=len(data))
+    return ExecutionSnapshot(canonical_manifest_bytes(manifest), parts)
 
 
 def _now() -> datetime:
@@ -1208,6 +1231,7 @@ def build_execution_snapshot(
     selected_trial_id: str | None = None,
     winner_expected: bool = False,
     clock: Callable[[], datetime] = _now,
+    max_part_bytes: int | None = None,
 ) -> ExecutionSnapshot:
     """Capture a snapshot of the given inputs, entirely locally.
 
@@ -1231,6 +1255,10 @@ def build_execution_snapshot(
     ``capture_dirty_diff`` is opt in: the diff of uncommitted changes can
     contain anything changed in the working tree. It cannot be combined with
     ``capture_uncommitted_files=False``.
+
+    ``max_part_bytes`` is the largest object your store accepts
+    (``store.max_object_bytes``): a larger part is recorded as ``TOO_LARGE``
+    instead of making the whole snapshot unstorable.
     """
     if capture_dirty_diff and not capture_uncommitted_files:
         raise ValueError(
@@ -1241,7 +1269,9 @@ def build_execution_snapshot(
     if agent_id is not None and not isinstance(agent_id, str):
         raise TypeError("agent_id must be a string")
 
-    parts = _Parts(committed_only=not capture_uncommitted_files)
+    parts = _Parts(
+        committed_only=not capture_uncommitted_files, max_part_bytes=max_part_bytes
+    )
     dataset_fp, dataset_size = _capture_dataset(parts, dataset)
     _capture_config(parts, config, config_space)
     coverage, gaps, survey = _capture_agent(parts, agent, declared_assets)

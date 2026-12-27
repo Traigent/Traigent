@@ -308,8 +308,10 @@ Every module of the project loaded in the process is captured. Two agents of one
 project that run in one process therefore appear in each other's snapshot, and a
 store shared by a team then holds both.
 
-One part holds at most 256 MiB. A larger file or dataset is not stored and the
-snapshot is `partial`.
+One part holds at most 256 MiB, or the store's `max_object_bytes` when that is
+less (50 MiB for GitHub). A larger file or dataset is recorded as `TOO_LARGE`,
+the rest of the snapshot is stored, and the snapshot is `partial`. Certificate
+mode refuses instead when a part exceeds the store's limit.
 
 A snapshot stores source files as they are on disk. A stored file modified
 after `traigent` was first imported, whose bytecode file (`__pycache__`) does not

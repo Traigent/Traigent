@@ -51,6 +51,7 @@ REASON_PARTS = (capture.GIT_PATH, capture.SETTINGS_PATH, capture.TRIALS_PATH)
 _UNAVAILABLE_CODES = {
     capture.CALLABLE_PATH: "AGENT_SOURCE_UNAVAILABLE",
     capture.BOUND_STATE_PATH: "AGENT_STATE_UNAVAILABLE",
+    capture.UNSTORED_CODE_PATH: "AGENT_SOURCE_UNAVAILABLE",
     "agent/assets/prompts.json": "PROMPTS_NOT_CAPTURED",
     "agent/assets/tool_definitions.json": "TOOLS_NOT_CAPTURED",
     capture.DATASET_PATH: "DATASET_NOT_CAPTURED",

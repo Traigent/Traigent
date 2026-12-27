@@ -371,6 +371,8 @@ class RunInputs:
     agent_key: str | None = field(default=None, repr=False)
     settings: dict[str, Any] | None = field(default=None, repr=False)
     capture_uncommitted_files: bool = True
+    #: The store's limit. ``None``: publishing refuses what does not fit.
+    max_part_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if self.settings is None:
@@ -416,6 +418,7 @@ class RunInputs:
             selected_trial_id=selected,
             winner_expected=config is not None,
             capture_uncommitted_files=self.capture_uncommitted_files,
+            max_part_bytes=self.max_part_bytes,
         )
 
 
@@ -599,6 +602,7 @@ class PlainSnapshotRun:
             self.capture_uncommitted_files,
         )
         try:
+            self._inputs.max_part_bytes = getattr(self.store, "max_object_bytes", None)
             start = self._inputs.build()
             ref = publish_snapshot(self.store, start)
             self._start_states = input_states(start)
@@ -635,7 +639,11 @@ class PlainSnapshotRun:
             if self._start_states is not None and inputs_changed(
                 self._start_states, input_states(end)
             ):
-                end = with_settings(end, {"input_changed_during_run": True})
+                end = with_settings(
+                    end,
+                    {"input_changed_during_run": True},
+                    max_part_bytes=self._inputs.max_part_bytes,
+                )
                 changed = True
             end_ref = publish_snapshot(self.store, end)
             status, reasons = snapshot_status(end)
