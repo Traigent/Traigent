@@ -4209,7 +4209,9 @@ class ObservabilityClient:
             )
         return self._parse_ingest_response(body)
 
-    def _ingest_http_error(self, exc: error.HTTPError) -> Exception:
+    def _ingest_http_error(
+        self, exc: error.HTTPError
+    ) -> AuthenticationError | ClientError:
         """The error to raise for a refused batch."""
         body = self._read_http_error_body(exc)
         oo_egress.note_response(exc.code, body, self._optimization_only_policy().scope)
