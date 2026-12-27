@@ -743,13 +743,24 @@ def _capture_project_metadata(parts: _Parts, project_root: Path) -> None:
             parts.add_file(_ENVIRONMENT_PREFIX, member, path, data, PartMediaType.TEXT)
 
 
+def _platform_text() -> str:
+    """System, release, machine and C library, without starting a program.
+
+    ``platform.platform()`` runs ``uname -p`` on Unix for a value it then drops.
+    """
+    known = (platform.system(), platform.release(), platform.machine())
+    text = "-".join(part for part in known if part)
+    libc = "".join(platform.libc_ver())
+    return f"{text}-with-{libc}" if libc else text
+
+
 def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
     parts.add_json(
         RUNTIME_PATH,
         {
             "python_version": platform.python_version(),
             "python_implementation": sys.implementation.name,
-            "platform": platform.platform(),
+            "platform": _platform_text(),
             "sdk_version": sdk_version(),
         },
     )

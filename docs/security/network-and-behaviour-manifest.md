@@ -96,18 +96,12 @@ was not measured.
 
 ## Child processes
 
-**Known finding, fix in flight:** a pinned `optimize_mock` / `optimize_seamless`
-/ `import_litellm_first` run spawns one `subprocess.Popen: uname` [R,
-`test_pinned_run_spawns_no_process_and_loads_no_foreign_library`, currently
-failing on this branch]. Root cause: `import mlflow`
-(`traigent/integrations/observability/mlflow.py:13`), eagerly imported via
-`traigent/integrations/__init__.py:77` — mlflow's own import shells out to
-`uname` on Linux/macOS. No other workload launched a process [R]. Being fixed
-on a separate branch, `fix/lazy-mlflow-import` (make the mlflow integration a
-lazy import so it is not paid by every `import traigent`); this document
-should drop this paragraph once that lands and the test above passes again.
+A run launches `git` for its execution snapshot, which is on by default, and
+nothing else [R, `test_pinned_run_spawns_only_git_and_loads_no_foreign_library`].
+With `TRAIGENT_SNAPSHOTS=off` it launches no process [R,
+`test_pinned_run_without_snapshots_spawns_no_process`].
 
-The SDK source can also launch these [S]:
+The SDK source can launch these [S]:
 
 | Call site | Command (argv[0]) | Why | Trigger |
 |---|---|---|---|
@@ -190,10 +184,8 @@ source is unavailable (frozen, obfuscated, or zipped apps) it fails with a
    the SDK's own pin cannot help, see "Residual risk — import order"), and
    (b) the documented opt-out `TRAIGENT_LITELLM_LIVE_PRICES=1`, which
    deliberately restores the `raw.githubusercontent.com` fetch on request.
-2. A pinned run spawns `subprocess.Popen: uname` via mlflow's own import
-   (`traigent/integrations/observability/mlflow.py:13`, eagerly imported
-   through `traigent/integrations/__init__.py:77`). Fix in flight on
-   `fix/lazy-mlflow-import` (lazy-import the mlflow integration).
+2. SDK 0.37.0 also launches `uname -p` once per snapshot, through Python's
+   `platform.platform()`; removed in the next version.
 3. Seamless mode's in-memory AST rewrite + `compile` of user source: benign, but
    behaviour monitors that flag runtime code generation may notice it. The
    `context` injection mode avoids it.
