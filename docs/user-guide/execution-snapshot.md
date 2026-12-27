@@ -61,6 +61,9 @@ which keeps example content off the disk, turns the default snapshots off too,
 with one `INFO` line. `TRAIGENT_SNAPSHOTS=on` does not override it; a store you
 pass is still used.
 
+`privacy_enabled=True` turns the default snapshots off too; a store you pass is
+still used.
+
 When off,
 nothing is captured, written or sent.
 
@@ -180,7 +183,7 @@ version and the objectives, and is not a reason. The codes:
 
 | Code | Meaning |
 |------|---------|
-| `AGENT_SOURCE_UNAVAILABLE` | The agent source or a project helper file could not be captured. |
+| `AGENT_SOURCE_UNAVAILABLE` | The agent source or a project helper file could not be captured, or code the agent uses is not stored: a declared `helper_modules` entry, or a loaded module outside the project that is not installed in `site-packages` (an editable install, an extra `sys.path` entry). Only digests of those are kept. |
 | `AGENT_STATE_UNAVAILABLE` | Partial arguments, closure cells, defaults or attributes cannot be stored as they are. |
 | `PROMPTS_NOT_CAPTURED` / `TOOLS_NOT_CAPTURED` | Not declared with `declare_agent_assets` (declare `{}` for none), declared only as a digest, or not JSON. |
 | `DATASET_NOT_CAPTURED`, `EVALUATOR_NOT_CAPTURED`, `CONFIG_SPACE_NOT_CAPTURED`, `TRIALS_NOT_CAPTURED`, `SETTINGS_NOT_CAPTURED` | That input could not be stored. `TRIALS_NOT_CAPTURED` also means a trial score is not a finite number. `EVALUATOR_NOT_CAPTURED` also covers the state of a scorer (below). `TRIALS_NOT_CAPTURED` also means the examples some trial evaluated, or which trial won, are not known. `SETTINGS_NOT_CAPTURED` also means the run used an option that is not stored, such as constraints, a promotion gate, a budget, a resume source, a surrogate evaluator, a callback of your own or custom model pricing from the environment, or that the algorithm that ran is not `grid` or `random` (a cloud-guided run), and covers the runtime, package and install-metadata parts. |
@@ -263,6 +266,15 @@ A snapshot can be `complete` and the result still differ, because nothing sees:
 
 Model and service behaviour, and data your agent reads from outside, are not part
 of a snapshot either.
+
+Files that git ignores are not seen: nothing reports that one is missing.
+
+Every module of the project loaded in the process is captured. Two agents of one
+project that run in one process therefore appear in each other's snapshot, and a
+store shared by a team then holds both.
+
+One part holds at most 256 MiB. A larger file or dataset is not stored and the
+snapshot is `partial`.
 
 Capturing does not run your objects' code. State that can only be read by running
 it (behind `__getattr__` or `__getattribute__`, or held in a container base
@@ -467,7 +479,9 @@ The folder holds the captured parts under their names in the snapshot, plus:
 - `traigent-manifest.json`: the snapshot's manifest as stored, which holds the
   digest of every restored file.
 - `traigent-reasons.json`: every reason code checkout knew about, including the
-  ones only the run's records name, for `load_inputs`.
+  ones only the run's records name, and whether the run's other snapshot is
+  unknown (`companion_unread`: it is damaged, or no start is recorded), for
+  `load_inputs`.
 
 **Review the code before you run it.** The command never installs, imports,
 evaluates or runs anything it restored, and never runs git.
@@ -495,7 +509,7 @@ Safety rules:
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | restored, complete |
-| 3 | restored, partial: not everything was captured, or the run's link is partial (for example an input changed during the run) |
+| 3 | restored, partial: not everything was captured, the run's link is partial (for example an input changed during the run), or the run's other snapshot is damaged or its start is not recorded |
 | 1 | failed, nothing written |
 | 2 | wrong usage |
 
@@ -523,6 +537,7 @@ the code:
 
 ```python
 import traigent
+from traigent.identity.agent_build import declare_agent_assets
 from traigent.snapshot.inputs import load_inputs
 
 inputs = load_inputs(".")
@@ -532,6 +547,8 @@ print(inputs.gaps)  # what the snapshot lacks and a rerun depends on
 
 from your_project import agent, scorer  # your own code
 
+if inputs.declared_assets:  # the prompts and tools the snapshot holds
+    declare_agent_assets(agent, **inputs.declared_assets)
 optimized = traigent.optimize(scoring_function=scorer, **inputs.decorator_kwargs())(agent)
 result = optimized.optimize_sync(**inputs.optimize_kwargs())
 ```
@@ -547,6 +564,11 @@ is stored only under a positional name such as `evaluator_1`, or the dataset is
 missing), `decorator_kwargs()` and `optimize_kwargs()` raise `InputsError` and
 name the gaps, so a rerun never silently uses something else. Supply them,
 check them, and pass `accept_gaps=True`.
+
+A run that was not local, prompts or tools that were declared but not stored,
+and a trial count the run did not state (when this SDK's default is another) are
+gaps too. A rerun states `max_trials` only when the run did, so the safety limit
+on unmeasured cost applies to it as it did to the run.
 
 The gaps include the blocking reasons that only the run index or Traigent's link
 recorded, and each environment limit of the run (by name) that is set
@@ -564,19 +586,19 @@ own folder, so files above it (such as the lockfile) would be missing and the
 rerun would look different. From the restored folder:
 
 ```sh
-mkdir ../rerun
-cp traigent-checkout.json ../rerun/
-cp -R evaluator/source/. ../rerun/
-cp -R agent/source/. ../rerun/
-cp -R environment/project/. ../rerun/
-cp -R environment/lock/. ../rerun/
-cd ../rerun
-git init
-git add -A
-git commit -m "restored from a snapshot"
+mkdir ../rerun &&
+cp traigent-checkout.json ../rerun/ &&
+cp -R evaluator/source/. ../rerun/ &&
+cp -R agent/source/. ../rerun/ &&
+cp -R environment/project/. ../rerun/ &&
+cp -R environment/lock/. ../rerun/ &&
+git -C ../rerun init &&
+git -C ../rerun add -A &&
+git -C ../rerun commit -m "restored from a snapshot"
 ```
 
-Leave out a line whose folder the snapshot does not have; the restored
+The lines are one chain: if `../rerun` already exists, or a step fails, nothing
+after it runs. Leave out a line whose folder the snapshot does not have; the restored
 `README.md` lists only the ones that apply. The agent's files are copied after
 the evaluator's, so its copy of a shared file wins. `traigent-checkout.json`
 names the run you restored from; committed with the rest, a connected rerun

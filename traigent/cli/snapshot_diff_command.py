@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import click
 
-from traigent.snapshot.checkout import CheckoutError, read_snapshot
+from traigent.snapshot.checkout import (
+    CheckoutError,
+    read_snapshot,
+    resolved_reasons,
+)
 from traigent.snapshot.diff import (
     compare_scores,
     compare_snapshots,
@@ -72,7 +76,12 @@ def snapshot_diff(
             )
             for target in (first, second)
         ]
-        groups = compare_snapshots(found[0].snapshot, found[1].snapshot)
+        groups = compare_snapshots(
+            found[0].snapshot,
+            found[1].snapshot,
+            reasons=(resolved_reasons(found[0])[1], resolved_reasons(found[1])[1]),
+            unread_companions=any(side.companion_unread for side in found),
+        )
         scores = compare_scores(
             found[0].snapshot, found[1].snapshot, all_metrics=all_metrics
         )

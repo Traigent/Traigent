@@ -44,7 +44,7 @@ from traigent.snapshot.restore import (
     write_folder,
 )
 from traigent.snapshot.run_capture import snapshot_status
-from traigent.snapshot.runs import SERVER_RUN_RE, lookup_run
+from traigent.snapshot.runs import SERVER_RUN_RE, read_phases
 from traigent.snapshot.store import (
     SnapshotStore,
     blob_key,
@@ -61,6 +61,7 @@ __all__ = [
     "ResolvedSnapshot",
     "checkout_snapshot",
     "read_snapshot",
+    "resolved_reasons",
 ]
 
 DEFAULT_MAX_PARTS = 1000
@@ -108,7 +109,29 @@ class ResolvedSnapshot:
     #: What the run's start was recorded as lacking; an end link carries it too.
     start_reasons: tuple[str, ...] = ()
     input_changed: bool = False
+    #: The run's other snapshot is damaged, or its start is recorded nowhere:
+    #: what it lacked is unknown.
+    companion_unread: bool = False
     notes: tuple[str, ...] = ()
+
+
+def resolved_reasons(
+    found: ResolvedSnapshot,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(own, all)`` reasons of a resolved snapshot.
+
+    ``all`` adds what the run index, the link and the start snapshot know. The
+    records can only add to what is missing, never take away.
+    """
+    _, own = snapshot_status(found.snapshot)
+    added = set(found.recorded_reasons)
+    if found.link is not None:
+        added.update(found.link["reasons"])
+    if found.input_changed:
+        added.add(INPUT_CHANGED)
+    # A gap at the start stays one; the start has no trials by nature.
+    added.update(set(found.start_reasons) - {"TRIALS_NOT_CAPTURED"})
+    return own, tuple(sorted({*own, *added}))
 
 
 def _ask_traigent(run: str, project_id: str | None) -> tuple[Any, str, str]:
@@ -154,8 +177,13 @@ def _resolve_run(
     store: Any, run: str, phase: str, project_id: str | None
 ) -> tuple[str, dict[str, Any]]:
     """The snapshot ID of a run's phase, from the local index and from Traigent."""
-    index = lookup_run(store, run)
+    index, damaged = read_phases(store, run)
+    if phase in damaged:
+        raise damaged[phase]
     local = getattr(index, phase)
+    companion = "start" if phase == "end" else "end"
+    other = getattr(index, companion)
+    unread = companion in damaged or (other is not None and other.integrity != "ok")
     records = [r for r in (index.start, index.end) if r is not None]
     claims = {r.server_run_id for r in records}
     # A server ID is asked about only as itself. Its form tells a run reference;
@@ -209,6 +237,19 @@ def _resolve_run(
             " Traigent does not know the ID you gave; it was asked about the server "
             "ID the run index records."
         )
+    notes: tuple[str, ...] = (note,)
+    if unread:
+        notes += (
+            f"WARNING: the {companion} snapshot of this run is missing or damaged "
+            "in this storage. What it lacked is not known, so this is not complete.",
+        )
+    # Every run has a start; a run need not have reached its end.
+    elif phase == "end" and other is None and (links is None or not links["start"]):
+        unread = True
+        notes += (
+            "WARNING: no start snapshot is recorded for this run. What it lacked "
+            "is not known, so this is not complete.",
+        )
     records_links = (
         [] if links is None else [links[n] for n in _PHASES if links[n] is not None]
     )
@@ -228,7 +269,8 @@ def _resolve_run(
         + (() if start_link is None else tuple(start_link["reasons"])),
         "input_changed": any(INPUT_CHANGED in r.reasons for r in records)
         or any(INPUT_CHANGED in r["reasons"] for r in records_links),
-        "notes": (note,),
+        "companion_unread": unread,
+        "notes": notes,
     }
 
 
@@ -425,17 +467,8 @@ def checkout_snapshot(
     snapshot_id = snapshot.manifest_digest
 
     try:
-        _, own_reasons = snapshot_status(snapshot)
-        # The records can only add to what is missing, never take away.
-        added = set(found.recorded_reasons)
-        if link is not None:
-            added.update(link["reasons"])
-        if found.input_changed:
-            added.add(INPUT_CHANGED)
-        # A gap at the start stays one; the start has no trials by nature.
-        added.update(set(found.start_reasons) - {"TRIALS_NOT_CAPTURED"})
-        reasons = tuple(sorted({*own_reasons, *added}))
-        status = "partial" if reasons else "complete"
+        own_reasons, reasons = resolved_reasons(found)
+        status = "partial" if reasons or found.companion_unread else "complete"
         # An end link may also carry what the start lacked, never less than
         # the snapshot itself shows.
         carried = {*found.start_reasons, INPUT_CHANGED}
@@ -460,6 +493,7 @@ def checkout_snapshot(
                 "format": RECORDS_FORMAT,
                 "snapshot_id": snapshot_id,
                 "reasons": list(reasons),
+                "companion_unread": found.companion_unread,
             }
         ).encode("ascii")
     except Exception:

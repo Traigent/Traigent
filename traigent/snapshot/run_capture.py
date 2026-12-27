@@ -47,6 +47,7 @@ from traigent.utils.env_config import (
     is_mock_llm,
     is_strict_cost_accounting,
     is_truthy,
+    strict_cost_accounting_origin,
 )
 from traigent.utils.snapshot_default import SNAPSHOTS_ENV, default_snapshot_folder
 
@@ -150,6 +151,15 @@ def input_states(snapshot: ExecutionSnapshot) -> dict[str, tuple[str, str]]:
         ) and not path.startswith(_INPUT_PREFIXES):
             continue
         if path == capture.GIT_DIFF_PATH:
+            continue
+        if path == capture.UNSTORED_CODE_PATH and "sha256" in entry:
+            found = json.loads(snapshot.parts[path])
+            # Named as source files: one imported during the run is no change.
+            for name, digest in found["modules"].items():
+                states[f"{_SOURCE_PREFIXES[0]}{path}:{name}"] = ("present", str(digest))
+            # A declaration is the caller's: added, removed or edited is a change.
+            for name, digest in found["declared"].items():
+                states[f"{path}:{name}"] = ("present", str(digest))
             continue
         if entry.get("status") == "unavailable":
             states[path] = ("unavailable", str(entry["reason"]))
@@ -257,6 +267,8 @@ def run_settings(raw: dict[str, Any] | None) -> dict[str, Any] | None:
     return {
         "algorithm": raw.get("algorithm"),
         "max_trials": raw.get("max_trials"),
+        # An explicit count waives the unknown-cost trial cap; a default does not.
+        "max_trials_explicit": bool(raw.get("max_trials_explicit")),
         "timeout": raw.get("timeout"),
         "objectives": objectives,
         "random_seed": seed if isinstance(seed, (int, str)) else None,
@@ -301,7 +313,11 @@ def _effective_limits() -> dict[str, Any] | None:
             "require_cost_tracking": is_truthy(
                 os.environ.get("TRAIGENT_REQUIRE_COST_TRACKING")
             ),
-            "strict_cost_accounting": is_strict_cost_accounting(),
+            # Only what the environment says (``None``: unset). The default a
+            # cost objective sets for the run follows from the objectives.
+            "strict_cost_accounting": is_strict_cost_accounting()
+            if strict_cost_accounting_origin() == "env"
+            else None,
             "strict_metrics_nulls": is_truthy(
                 os.environ.get("TRAIGENT_STRICT_METRICS_NULLS")
             ),
@@ -421,7 +437,13 @@ def index_run_snapshot(
             )
         except Exception:
             # Content-free on purpose; the snapshot itself is stored.
-            logger.warning("Execution snapshot not indexed; the run continues.")
+            logger.warning(  # no-echo-ok: a manifest digest
+                "Execution snapshot %s was not indexed; the run continues. "
+                "`traigent checkout %s` still works (add --store if it is not "
+                "in the default folder).",
+                ref.manifest_digest,
+                ref.manifest_digest,
+            )
 
 
 def usable_server_run_id(value: Any) -> str | None:

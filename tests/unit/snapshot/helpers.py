@@ -6,10 +6,14 @@ import functools
 import importlib.util
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from tests._git_isolation import scrubbed_git_env
+from traigent.identity.agent_build import loaded_outside_files
+
+_REPOSITORY = Path(__file__).resolve().parents[3]
 
 FIXED_CLOCK_ARGS = (2026, 10, 27, 12, 30, 45)
 
@@ -32,6 +36,24 @@ def custom(*args: Any, **kwargs: Any) -> dict[str, float]:
 
 def sample_agent(question: str) -> str:
     return question.upper()
+
+
+def scan_from_now_on() -> Callable[[Path], dict[str, Path]]:
+    """``loaded_outside_files`` without what other tests of this process loaded.
+
+    That is code of this repository, and every module already loaded now, wherever
+    it is: other tests leave modules of their temporary folders behind.
+    """
+    before = loaded_outside_files(_REPOSITORY)
+
+    def scan(project_root: Path) -> dict[str, Path]:
+        return {
+            name: path
+            for name, path in loaded_outside_files(project_root).items()
+            if not path.is_relative_to(_REPOSITORY) and before.get(name) != path
+        }
+
+    return scan
 
 
 def git(cwd: Path, *args: str) -> str:

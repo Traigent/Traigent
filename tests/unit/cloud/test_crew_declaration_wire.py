@@ -97,6 +97,8 @@ async def _accept_key(self, api_key):  # noqa: ARG001 - backend validation bound
 def _hermetic(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in [n for n in os.environ if n.startswith("TRAIGENT_")]:
         monkeypatch.delenv(name, raising=False)
+    # A default snapshot stores this file, which spells the canary out.
+    monkeypatch.setenv("TRAIGENT_SNAPSHOTS", "off")
 
 
 @pytest.fixture

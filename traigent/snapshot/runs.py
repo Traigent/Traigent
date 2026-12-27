@@ -161,6 +161,27 @@ def _phase(store: SnapshotStore, run_id: str, phase: str) -> RunSnapshot | None:
     return RunSnapshot(snapshot_id, status, reasons, checked.integrity, server, under)
 
 
+def read_phases(
+    store: SnapshotStore, run_id: str
+) -> tuple[RunSnapshots, dict[str, SnapshotStoreError]]:
+    """Like :func:`lookup_run`, but a damaged phase does not hide the other.
+
+    A phase whose record or snapshot is damaged or missing is ``None`` here,
+    with its error under its name.
+    """
+    found: dict[str, RunSnapshot | None] = {}
+    damaged: dict[str, SnapshotStoreError] = {}
+    for phase in _PHASES:
+        try:
+            found[phase] = _phase(store, run_id, phase)
+        except SnapshotStoreError as exc:
+            if exc.code not in (SnapshotErrorCode.CORRUPT, SnapshotErrorCode.NOT_FOUND):
+                raise
+            found[phase] = None
+            damaged[phase] = exc
+    return RunSnapshots(found["start"], found["end"]), damaged
+
+
 def lookup_run(store: SnapshotStore, run_id: str) -> RunSnapshots:
     """The snapshots ``store`` indexes for ``run_id``.
 
@@ -172,4 +193,7 @@ def lookup_run(store: SnapshotStore, run_id: str) -> RunSnapshots:
     are unsigned and a snapshot does not name its run. If you need more, keep
     the snapshot ID (``result.snapshot_ref``) yourself.
     """
-    return RunSnapshots(_phase(store, run_id, "start"), _phase(store, run_id, "end"))
+    found, damaged = read_phases(store, run_id)
+    for error in damaged.values():
+        raise error
+    return found

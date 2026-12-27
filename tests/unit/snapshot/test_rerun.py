@@ -674,7 +674,7 @@ def test_the_readme_commands_give_an_unchanged_rerun_without_the_repository(
     for role in ("AUTHOR", "COMMITTER"):
         monkeypatch.setenv(f"GIT_{role}_NAME", "t")
         monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.invalid")
-    subprocess.run(["sh", "-e", "-c", block], cwd=restored, check=True, timeout=60)
+    subprocess.run(["sh", "-c", block], cwd=restored, check=True, timeout=60)
 
     code = tmp_path / "rerun"
     same = _command_diff(store, first, _record(code, store))

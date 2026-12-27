@@ -11,7 +11,17 @@ import pytest
 
 from tests.unit.snapshot import helpers
 from traigent.identity.agent_build import declare_agent_assets
+from traigent.snapshot import capture
 from traigent.snapshot.backends import LocalDirStore
+
+
+# Package scope: set up before the module fixtures that run an optimization, and
+# again whenever tests of other packages ran in between in the same process.
+@pytest.fixture(autouse=True, scope="package")
+def _without_the_test_harness() -> Any:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(capture, "loaded_outside_files", helpers.scan_from_now_on())
+        yield
 
 
 @pytest.fixture

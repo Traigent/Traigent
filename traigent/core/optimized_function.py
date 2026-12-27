@@ -1648,6 +1648,9 @@ class OptimizedFunction[**P, R]:
         else:
             self.require_run_id = bool(require_run_id_raw)
             kwargs["require_run_id"] = self.require_run_id
+        # The caller asked for ``privacy_enabled`` through the public options.
+        self._privacy_requested = bool(kwargs.pop("privacy_requested", False))
+
         # Execution snapshot store: ``None`` (the default) is the default local
         # folder, ``False`` is off (no snapshot code is imported or run).
         # ``snapshot_certificate`` adds G1 client evidence. Not runtime overrides
@@ -2716,7 +2719,12 @@ class OptimizedFunction[**P, R]:
 
             return SnapshotRun(store, self.snapshot_uncommitted_files)
         if store is None:
-            if not default_snapshots_enabled():
+            # Privacy mode keeps content off the disk unless a store is given.
+            if (
+                getattr(self, "privacy_enabled", False)
+                or getattr(self, "_privacy_requested", False)
+                or not default_snapshots_enabled()
+            ):
                 return None
             from traigent.snapshot.run_capture import default_snapshot_run
 
@@ -5011,6 +5019,8 @@ Remediation:
                 settings={
                     "algorithm": algorithm,
                     "max_trials": max_trials,
+                    "max_trials_explicit": requested_max_trials is not None
+                    or not getattr(self, "_max_trials_uses_sdk_default", True),
                     "timeout": timeout,
                     "objectives": self.objectives,
                     "objective_schema": self.objective_schema,

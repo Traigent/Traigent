@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import email
 import functools
+import hashlib
 import inspect
 import json
 import math
@@ -32,11 +33,13 @@ from traigent.identity.agent_build import (
     candidate_agent_version,
     collect_agent_build_base,
     declared_asset_content,
+    declared_helper_digests,
     dependency_lock_file,
     git_output,
     git_output_bounded,
     innermost_callable,
     is_bytecode_cache,
+    loaded_outside_files,
     sdk_version,
     survey_agent_sources,
 )
@@ -73,6 +76,8 @@ from traigent.utils.static_read import static_attr, static_target
 __all__ = ["EvaluatorInputs", "build_execution_snapshot", "serialize_example"]
 
 MAX_DIRTY_DIFF_BYTES = 10 * 1024 * 1024
+#: The most one part may hold; a larger one is recorded as ``TOO_LARGE``.
+MAX_PART_BYTES = 256 * 1024 * 1024
 _ECD_ALGORITHM = "ecd1"
 _DECLARED_KINDS = ("prompts", "tool_definitions")
 _NAME_CLEAN_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -84,6 +89,9 @@ CONFIG_SPACE_PATH = "config/config_space.json"
 CALLABLE_PATH = "agent/callable.py"
 BOUND_STATE_PATH = "agent/bound_state.json"
 GIT_PATH = "agent/git.json"
+#: Digests of the declared ``helper_modules``, and of loaded modules outside the
+#: project whose bytes are not stored.
+UNSTORED_CODE_PATH = "agent/unstored_code.json"
 GIT_DIFF_PATH = "agent/git_diff.patch"
 EVALUATOR_UNAVAILABLE_PATH = "evaluator/source"
 EVALUATOR_SOURCE_PREFIX = "evaluator/source/"
@@ -112,6 +120,7 @@ SOURCE_GAPS = frozenset(
     {
         "agent_not_provided",
         "callable_source_unavailable",
+        "code_outside_snapshot",
         "entry_source_file_unknown",
         "helper_module_name_not_representable",
         "helper_module_unreadable",
@@ -143,6 +152,21 @@ def _json_bytes(value: Any) -> bytes:
         ensure_ascii=False,
         allow_nan=False,
     ).encode("utf-8")
+
+
+class _TooLarge(OSError):
+    """A file larger than :data:`MAX_PART_BYTES`; it is not read."""
+
+
+def _read_file(path: Path) -> bytes:
+    """The bytes of ``path``, refused by size before they are read."""
+    if path.stat().st_size > MAX_PART_BYTES:
+        raise _TooLarge
+    with path.open("rb") as handle:
+        data = handle.read(MAX_PART_BYTES + 1)
+    if len(data) > MAX_PART_BYTES:  # it grew meanwhile
+        raise _TooLarge
+    return data
 
 
 def serialize_example(example: Any) -> dict[str, Any]:
@@ -211,6 +235,9 @@ class _Parts:
 
     def add(self, path: str, data: bytes, media: PartMediaType) -> None:
         if self._redacted_name(path):
+            return
+        if len(data) > MAX_PART_BYTES:
+            self.unavailable[path] = UnavailableReason.TOO_LARGE
             return
         if contains_well_known_secret(data):
             # Never stored, and neither the value nor its position is reported.
@@ -315,7 +342,7 @@ def _function_source(parts: _Parts, prefix: str, function: Any) -> tuple[str, bo
         target = static_attr(target, "__func__")
     try:
         path = Path(str(inspect.getsourcefile(target))).resolve()
-        data = path.read_bytes()
+        data = _read_file(path)
     except (OSError, TypeError):
         parts.omit(prefix, Path("<unknown>"), OMITTED_UNCOMMITTED)
         return "", False
@@ -347,21 +374,24 @@ def _capture_dataset(parts: _Parts, dataset: Any) -> tuple[str | None, int | Non
         return None, None
     original_fp: str | None = None
     try:
-        rows = [serialize_example(example) for example in examples]
-        data = b"".join(_json_bytes(encode_value(row)) + b"\n" for row in rows)
+        lines: list[bytes] = []
+        size = 0
+        for example in examples:
+            line = _json_bytes(encode_value(serialize_example(example))) + b"\n"
+            size += len(line)
+            if size > MAX_PART_BYTES:
+                parts.skip(DATASET_PATH, UnavailableReason.TOO_LARGE)
+                return None, len(examples)
+            lines.append(line)
         # Only now: fingerprinting other values could run their own code.
         original_fp = compute_dataset_fingerprint(dataset)
-        decoded = [
-            decode_value(json.loads(line))
-            for line in data.decode("utf-8").split("\n")
-            if line
-        ]
+        decoded = [decode_value(json.loads(line)) for line in lines]
         if compute_dataset_fingerprint(decoded) != original_fp:
             raise ValueError("dataset does not round-trip")
     except (TypeError, ValueError, AttributeError, RecursionError):
         parts.skip(DATASET_PATH, UnavailableReason.NOT_SERIALIZABLE)
         return original_fp, len(examples)
-    parts.add(DATASET_PATH, data, PartMediaType.JSONL)
+    parts.add(DATASET_PATH, b"".join(lines), PartMediaType.JSONL)
     return original_fp, len(examples)
 
 
@@ -479,7 +509,9 @@ def _capture_agent(
     for name, helper in survey.helper_files.items():
         member = f"agent/source/{name}"
         try:
-            data = helper.read_bytes()
+            data = _read_file(helper)
+        except _TooLarge:
+            parts.skip(member, UnavailableReason.TOO_LARGE)
         except OSError:
             parts.unreadable("agent/source/", member, helper)
             gaps.append("helper_module_unreadable")
@@ -509,6 +541,43 @@ def _capture_agent(
     ]
     coverage = "complete" if stored_all and not gaps else "partial"
     return coverage, tuple(sorted(set(gaps))), survey
+
+
+def _file_digest(path: Path) -> str:
+    """The digest of ``path``, read in pieces."""
+    with path.open("rb") as handle:
+        return f"sha256:{hashlib.file_digest(handle, 'sha256').hexdigest()}"
+
+
+def _capture_unstored_code(
+    parts: _Parts, agent: Callable[..., Any], project_root: Path | None
+) -> bool:
+    """Record code the agent uses that is in no stored file; whether there is any.
+
+    Only digests are kept. Every declared ``helper_modules`` digest is listed,
+    stored or not, so that the list changes only when the declaration does; a
+    loaded module outside the project is listed only when it is not stored.
+    """
+    stored = {
+        digest_of(data)
+        for path, (data, _) in parts.present.items()
+        if path.startswith(("agent/source/", EVALUATOR_SOURCE_PREFIX))
+    }
+    declared = dict(sorted(declared_helper_digests(agent).items()))
+    modules: dict[str, str | None] = {}
+    if project_root is not None:
+        for name, path in loaded_outside_files(project_root).items():
+            try:
+                digest = _file_digest(path)
+            except OSError:
+                modules[name] = None
+            else:
+                if digest not in stored:
+                    modules[name] = digest
+    if not declared and not modules:
+        return False
+    parts.add_json(UNSTORED_CODE_PATH, {"declared": declared, "modules": modules})
+    return bool(modules) or not stored.issuperset(declared.values())
 
 
 def _capture_missing_agent(parts: _Parts) -> None:
@@ -589,7 +658,10 @@ def _capture_helper(parts: _Parts, name: str, paths: list[Path]) -> None:
         root = f"@root{len(contents) + 1}/" if contents else ""
         member = f"{EVALUATOR_SOURCE_PREFIX}{root}{name}"
         try:
-            data = helper.read_bytes()
+            data = _read_file(helper)
+        except _TooLarge:
+            parts.skip(member, UnavailableReason.TOO_LARGE)
+            continue
         except OSError:
             parts.unreadable(EVALUATOR_SOURCE_PREFIX, member, helper)
             continue
@@ -629,21 +701,26 @@ def _capture_project_metadata(parts: _Parts, project_root: Path) -> None:
     for pattern in _PROJECT_GLOBS:
         found.extend(sorted(project_root.glob(pattern)))
     for index, path in enumerate(found):
+        data, oversized = None, False
         try:
             if not path.is_file():
                 continue
             # A link must not bring a file from outside the project into it.
             if not path.resolve().is_relative_to(project_root.resolve()):
                 raise OSError("outside the project")
-            data = path.read_bytes()
+            data = _read_file(path)
+        except _TooLarge:
+            oversized = True
         except OSError:
-            data = None
+            pass
         member = PROJECT_PREFIX + path.relative_to(project_root).as_posix()
         try:
             validate_part_path(member)
         except ValueError:
             member = f"{PROJECT_PREFIX}unnamed-{index}"
-        if data is None:
+        if oversized:
+            parts.skip(member, UnavailableReason.TOO_LARGE)
+        elif data is None:
             parts.unreadable("environment/", member, path)
         else:
             parts.add_file("environment/", member, path, data, PartMediaType.TEXT)
@@ -667,7 +744,9 @@ def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
         parts.skip(LOCK_PATH, UnavailableReason.NO_LOCKFILE)
         return
     try:
-        data = lock.read_bytes()
+        data = _read_file(lock)
+    except _TooLarge:
+        parts.skip(f"{LOCK_PATH}/{lock.name}", UnavailableReason.TOO_LARGE)
     except OSError:
         parts.skip(LOCK_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
     else:
@@ -991,6 +1070,11 @@ def build_execution_snapshot(
     _capture_config(parts, config, config_space)
     coverage, gaps, survey = _capture_agent(parts, agent, declared_assets)
     evaluator_fp1, code_identity = _capture_evaluator(parts, evaluator)
+    # After the evaluator: its stored files count as stored.
+    if agent is not None and _capture_unstored_code(
+        parts, agent, None if survey is None else survey.project_root
+    ):
+        coverage, gaps = "partial", tuple(sorted({*gaps, "code_outside_snapshot"}))
     _capture_environment(parts, None if survey is None else survey.project_root)
     # Last: it counts the project files that nothing above stored.
     if survey is not None:

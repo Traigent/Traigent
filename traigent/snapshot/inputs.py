@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from traigent.defaults import DEFAULT_MAX_TRIALS
 from traigent.snapshot import capture
 from traigent.snapshot.completeness import REASON_CODES, snapshot_reasons
 from traigent.snapshot.manifest import (
@@ -84,8 +85,9 @@ _CALL_OPTIONS = (
 
 
 #: Completeness codes under which a rerun could use something else than the run
-#: did. Prompts and tools are not passed by these arguments, and a missing seed,
-#: lockfile or git information changes none of the values handed out.
+#: did. Prompts and tools count only when declared and not stored (see
+#: :func:`_gaps`); a missing seed, lockfile or git information changes none of
+#: the values handed out.
 _BLOCKING_CODES = frozenset(
     {
         "AGENT_SOURCE_UNAVAILABLE",
@@ -181,7 +183,10 @@ class RestoredInputs:
         parallel = self.settings.get("parallel") or {}
         found: dict[str, Any] = {
             "algorithm": self.algorithm,
-            "max_trials": self.max_trials,
+            # Passing a count the run did not state would waive the trial cap.
+            "max_trials": self.max_trials
+            if self.settings.get("max_trials_explicit")
+            else None,
             "timeout": self.timeout,
             "random_seed": self.random_seed,
         }
@@ -240,16 +245,40 @@ def _gaps(manifest: dict[str, Any], parts: dict[str, bytes]) -> list[str]:
         and entry["reason"] != "BUILTIN_EVALUATOR"
         and path.startswith(("agent/callable.py", "agent/source/", "evaluator/"))
     ]
+    # Declared, but not stored; nothing declared is not a gap of a rerun.
+    found += [
+        path
+        for path in (_PROMPTS_PATH, _TOOLS_PATH)
+        if manifest["parts"].get(path, {}).get("reason") not in (None, "NOT_PROVIDED")
+    ]
+    return found
+
+
+def _settings_gaps(settings: dict[str, Any]) -> list[str]:
+    """What the arguments handed out cannot repeat of the run's settings."""
+    if not settings:
+        return []
+    found = []
+    mode = settings.get("options", {}).get("execution_mode")
+    if mode not in (None, "local"):
+        found.append("execution mode: the run's was not local")
+    if (
+        not settings.get("max_trials_explicit")
+        and settings.get("max_trials") != DEFAULT_MAX_TRIALS
+    ):
+        found.append("max_trials: this SDK's default is not the run's count")
     return found
 
 
 def _recorded_gaps(folder: Path, snapshot_id: str) -> list[str]:
-    """The blocking codes of :data:`RECORDS_FILE`; an unreadable file is a gap."""
+    """The gaps :data:`RECORDS_FILE` records; an unreadable file is a gap."""
     try:
         record = json.loads(_read(folder, RECORDS_FILE) or b"")
         reasons = record["reasons"]
+        unread = record["companion_unread"]
         if (
-            set(record) != {"format", "snapshot_id", "reasons"}
+            set(record) != {"format", "snapshot_id", "reasons", "companion_unread"}
+            or type(unread) is not bool
             or record["format"] != RECORDS_FORMAT
             or record["snapshot_id"] != snapshot_id
             or type(reasons) is not list
@@ -258,7 +287,10 @@ def _recorded_gaps(folder: Path, snapshot_id: str) -> list[str]:
             raise ValueError("record")
     except (ValueError, KeyError, TypeError, RecursionError):
         return [f"{RECORDS_FILE} is missing or not as checkout wrote it"]
-    return sorted(_BLOCKING_CODES.intersection(reasons))
+    found = sorted(_BLOCKING_CODES.intersection(reasons))
+    if unread:
+        found.append("the run's other snapshot could not be read")
+    return found
 
 
 def _limit_gaps(stored: Any) -> list[str]:
@@ -447,6 +479,7 @@ def load_inputs(folder: str | os.PathLike[str] = ".") -> RestoredInputs:
                 _gaps(manifest, parts)
                 + _recorded_gaps(root, held.manifest_digest)
                 + _limit_gaps(settings.get("limits"))
+                + _settings_gaps(settings)
                 + lost
             )
         ),
