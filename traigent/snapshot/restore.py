@@ -14,7 +14,8 @@ import re
 import shutil
 import tempfile
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ __all__ = [
     "check_part_paths",
     "check_target",
     "escape_text",
+    "filesystem_merges",
     "render_readme",
     "unsafe_path_reason",
     "write_folder",
@@ -148,16 +150,45 @@ def _collision_key(path: str) -> str:
     return unicodedata.normalize("NFC", folded)
 
 
-def check_part_paths(paths: Iterable[str]) -> None:
+def filesystem_merges(folder: Path) -> Callable[[str, str], bool]:
+    """Whether the filesystem of ``folder`` treats two relative names as one.
+
+    Asked by trying, in a temporary folder there. A probe that fails counts as
+    merging.
+    """
+
+    def merges(first: str, second: str) -> bool:
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix=".traigent-probe-", dir=folder
+            ) as probe:
+                Path(probe, *first.split("/")).mkdir(parents=True)
+                return os.path.lexists(Path(probe, *second.split("/")))
+        except OSError:
+            return True
+
+    return merges
+
+
+def _always(_first: str, _second: str) -> bool:
+    return True
+
+
+def check_part_paths(
+    paths: Iterable[str], merges: Callable[[str, str], bool] = _always
+) -> None:
     """Refuse the whole set when one path is hostile or two names collide.
 
-    Names collide when a filesystem that ignores case or Unicode normalisation
-    would treat them as one, including a file that is also used as a folder and
-    the files this module adds itself.
+    Names collide when they are the same, including a file that is also used as
+    a folder and the files this module adds itself. Names that differ only by
+    case or Unicode normalisation collide when ``merges`` says the destination
+    treats them as one; by default they always do.
     """
     reserved = (README_FILE, CHECKOUT_FILE, MANIFEST_FILE, RECORDS_FILE)
-    seen = {_collision_key(name): name for name in reserved}
-    files = set(seen)
+    # By exact parent folder: names in folders kept apart cannot meet.
+    seen = {("", _collision_key(name)): {name} for name in reserved}
+    files = set(reserved)
+    asked = cache(merges)
     for path in paths:
         reason = unsafe_path_reason(path)
         if reason is not None:
@@ -165,17 +196,22 @@ def check_part_paths(paths: Iterable[str]) -> None:
                 f"the snapshot holds an unsafe file name ({reason}); nothing was written"
             )
         segments = path.split("/")
-        for length in range(1, len(segments) + 1):
+        for length, name in enumerate(segments, 1):
+            parent = "/".join(segments[: length - 1])
             prefix = "/".join(segments[:length])
-            key = _collision_key(prefix)
             is_file = length == len(segments)
-            if key in seen and (seen[key] != prefix or is_file or key in files):
+            spellings = seen.setdefault((parent, _collision_key(name)), set())
+            if name in spellings:
+                collides = is_file or prefix in files
+            else:
+                collides = any(asked(other, name) for other in spellings)
+                spellings.add(name)
+            if collides:
                 raise CheckoutError(
                     "the snapshot holds colliding file names; nothing was written"
                 )
-            seen[key] = prefix
             if is_file:
-                files.add(key)
+                files.add(prefix)
 
 
 # -- the target folder -------------------------------------------------------

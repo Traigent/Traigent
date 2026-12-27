@@ -518,9 +518,11 @@ Safety rules:
   refused.
 - Size limits are checked after an object is read from the store, so an oversized
   one is held in memory once before it is refused.
-- A snapshot whose file names could leave the folder or collide on some
-  filesystem (for example `..`, absolute paths, `:`, reserved Windows names,
-  names differing only in case, `.git`) is refused as a whole.
+- A snapshot whose file names could leave the folder (for example `..`,
+  absolute paths, `:`, reserved Windows names, `.git`) is refused as a whole.
+  So is one with names the filesystem of the target folder would merge, such as
+  names differing only in case there; where it keeps them apart they are
+  restored.
 - Files are readable by you only and are not executable.
 - At most 1000 parts and 512 MiB; raise with `--max-parts` (a snapshot never
   holds more than 4096) and `--max-total-bytes`.

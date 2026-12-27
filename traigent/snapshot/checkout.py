@@ -40,6 +40,7 @@ from traigent.snapshot.restore import (
     check_part_paths,
     check_target,
     escape_text,
+    filesystem_merges,
     render_readme,
     write_folder,
 )
@@ -306,7 +307,11 @@ class _BoundedStore:
 
 
 def _load(
-    opened: Any, snapshot_id: str, max_parts: int, max_total_bytes: int
+    opened: Any,
+    snapshot_id: str,
+    max_parts: int,
+    max_total_bytes: int,
+    folder: Path | None,
 ) -> ExecutionSnapshot:
     """Check names and limits from the manifest, then read and verify every part."""
     store = _BoundedStore(opened, max_total_bytes)
@@ -323,11 +328,14 @@ def _load(
         for path, entry in parse_manifest(data)["parts"].items()
         if entry.get("status") != "unavailable"
     }
-    check_part_paths(parts)
+    # Before the names are looked at: each may cost a question to the filesystem.
     if len(parts) > max_parts:
         raise CheckoutError(  # no-echo-ok: the caller's own integer limit
             f"the snapshot has more than {max_parts} parts; raise --max-parts"
         )
+    # Only a folder that will be written to can merge two names.
+    merges = (lambda *_: False) if folder is None else filesystem_merges(folder)
+    check_part_paths(parts, merges)
     if sum(entry["size"] for entry in parts.values()) > max_total_bytes:
         raise CheckoutError(  # no-echo-ok: the caller's own integer limit
             f"the snapshot is larger than {max_total_bytes} bytes; "
@@ -371,10 +379,13 @@ def read_snapshot(
     project_id: str | None = None,
     max_parts: int = DEFAULT_MAX_PARTS,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
+    write_folder_parent: Path | None = None,
 ) -> ResolvedSnapshot:
     """The verified snapshot that a snapshot ID or a run names.
 
     ``store`` is a locator; ``None`` is the default snapshot folder.
+    ``write_folder_parent`` is the folder the files will be written below, when
+    they will be: names its filesystem merges are then refused.
 
     Raises:
         CheckoutError: it could not be read and verified.
@@ -390,6 +401,7 @@ def read_snapshot(
                 project_id=project_id,
                 max_parts=max_parts,
                 max_total_bytes=max_total_bytes,
+                write_folder_parent=write_folder_parent,
             )
         except CheckoutError as exc:
             raise CheckoutError(  # no-echo-ok: fixed text and the user's own folder
@@ -409,7 +421,9 @@ def read_snapshot(
             snapshot_id, records = _resolve_run(
                 bounded, target, phase or "end", project_id
             )
-        snapshot = _load(opened, snapshot_id, max_parts, max_total_bytes)
+        snapshot = _load(
+            opened, snapshot_id, max_parts, max_total_bytes, write_folder_parent
+        )
     except (SnapshotLocatorError, SnapshotStoreError) as exc:
         # Both carry closed codes only.
         raise CheckoutError(
@@ -462,6 +476,7 @@ def checkout_snapshot(
         project_id=project_id,
         max_parts=max_parts,
         max_total_bytes=max_total_bytes,
+        write_folder_parent=destination.parent,
     )
     snapshot, link, run_ref = found.snapshot, found.link, found.run_ref
     snapshot_id = snapshot.manifest_digest
