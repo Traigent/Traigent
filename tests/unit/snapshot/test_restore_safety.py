@@ -6,6 +6,7 @@ import json
 import logging
 import subprocess
 import sys
+import types
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -230,6 +231,23 @@ def test_a_module_imported_during_the_run_is_not_a_change(
     result = _grid(project, store, max_trials=2)
 
     assert result.snapshot_reasons == ("AGENT_SOURCE_UNAVAILABLE",)
+
+
+def test_a_repository_script_another_test_loaded_does_not_count(
+    project: Any, store: LocalDirStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        Path(__file__).resolve().parents[3] / "scripts" / "verify_example_results.py"
+    )
+    module = types.ModuleType("sidelib_repository_script")
+    module.__file__ = str(script)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    # The rule itself reports it; only the harness of these tests leaves it out.
+    assert module.__name__ in loaded_outside_files(project.repo)
+
+    result = _grid(project, store, max_trials=2)
+
+    assert (result.snapshot_status, result.snapshot_reasons) == ("complete", ())
 
 
 def test_installed_zipped_and_namespace_modules_are_not_outside_code(
