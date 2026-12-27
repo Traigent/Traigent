@@ -95,6 +95,8 @@ UNSTORED_CODE_PATH = "agent/unstored_code.json"
 GIT_DIFF_PATH = "agent/git_diff.patch"
 EVALUATOR_UNAVAILABLE_PATH = "evaluator/source"
 EVALUATOR_SOURCE_PREFIX = "evaluator/source/"
+_AGENT_SOURCE_PREFIX = "agent/source/"
+_ENVIRONMENT_PREFIX = "environment/"
 #: Declared unavailable when the evaluator's helper files could not all be listed.
 EVALUATOR_SOURCE_GAP_PATH = "evaluator/source/.incomplete"
 RUNTIME_PATH = "environment/runtime.json"
@@ -192,7 +194,7 @@ def serialize_example(example: Any) -> dict[str, Any]:
 
 #: Part paths built from customer names (files, metrics, evaluator functions).
 _NAMED_PREFIXES = (
-    "agent/source/",
+    _AGENT_SOURCE_PREFIX,
     EVALUATOR_SOURCE_PREFIX,
     "evaluator/custom_evaluator/",
     "evaluator/scoring_function/",
@@ -498,10 +500,12 @@ def _add_helper_files(parts: _Parts, survey: Any) -> list[str]:
         except _TooLarge:
             parts.skip(member, UnavailableReason.TOO_LARGE)
         except OSError:
-            parts.unreadable("agent/source/", member, helper)
+            parts.unreadable(_AGENT_SOURCE_PREFIX, member, helper)
             gaps.append("helper_module_unreadable")
         else:
-            parts.add_file("agent/source/", member, helper, data, PartMediaType.PYTHON)
+            parts.add_file(
+                _AGENT_SOURCE_PREFIX, member, helper, data, PartMediaType.PYTHON
+            )
     return gaps
 
 
@@ -568,7 +572,7 @@ def _capture_unstored_code(
     stored = {
         digest_of(data)
         for path, (data, _) in parts.present.items()
-        if path.startswith(("agent/source/", EVALUATOR_SOURCE_PREFIX))
+        if path.startswith((_AGENT_SOURCE_PREFIX, EVALUATOR_SOURCE_PREFIX))
     }
     declared = dict(sorted(declared_helper_digests(agent).items()))
     modules: dict[str, str | None] = {}
@@ -601,7 +605,7 @@ def _capture_callable(
     target = static_attr(agent, "func") if partial else agent
     try:
         source, allowed = _function_source(
-            parts, "agent/source/", innermost_callable(target)
+            parts, _AGENT_SOURCE_PREFIX, innermost_callable(target)
         )
     except (OSError, TypeError):
         source, allowed = None, True
@@ -734,9 +738,9 @@ def _capture_project_metadata(parts: _Parts, project_root: Path) -> None:
         if oversized:
             parts.skip(member, UnavailableReason.TOO_LARGE)
         elif data is None:
-            parts.unreadable("environment/", member, path)
+            parts.unreadable(_ENVIRONMENT_PREFIX, member, path)
         else:
-            parts.add_file("environment/", member, path, data, PartMediaType.TEXT)
+            parts.add_file(_ENVIRONMENT_PREFIX, member, path, data, PartMediaType.TEXT)
 
 
 def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
@@ -764,7 +768,9 @@ def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
         parts.skip(LOCK_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
     else:
         member = f"{LOCK_PATH}/{lock.name}"
-        if not parts.add_file("environment/", member, lock, data, PartMediaType.TEXT):
+        if not parts.add_file(
+            _ENVIRONMENT_PREFIX, member, lock, data, PartMediaType.TEXT
+        ):
             parts.skip(LOCK_PATH, UnavailableReason.NOT_REQUESTED)
 
 
