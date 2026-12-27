@@ -38,6 +38,7 @@ from traigent.identity.agent_build import (
     git_output,
     git_output_bounded,
     innermost_callable,
+    installed_package_modules,
     is_bytecode_cache,
     loaded_outside_files,
     sdk_version,
@@ -560,6 +561,13 @@ def _file_digest(path: Path) -> str:
         return f"sha256:{hashlib.file_digest(handle, 'sha256').hexdigest()}"
 
 
+def _agent_function(agent: Callable[..., Any]) -> Any:
+    """The function or class that holds the agent's source."""
+    partial = issubclass(type(agent), functools.partial)
+    target = static_attr(agent, "func") if partial else agent
+    return source_object(innermost_callable(target))
+
+
 def _capture_unstored_code(
     parts: _Parts, agent: Callable[..., Any], project_root: Path | None
 ) -> bool:
@@ -575,16 +583,18 @@ def _capture_unstored_code(
         if path.startswith((_AGENT_SOURCE_PREFIX, EVALUATOR_SOURCE_PREFIX))
     }
     declared = dict(sorted(declared_helper_digests(agent).items()))
-    modules: dict[str, str | None] = {}
+    unseen = installed_package_modules(_agent_function(agent))
     if project_root is not None:
-        for name, path in loaded_outside_files(project_root).items():
-            try:
-                digest = _file_digest(path)
-            except OSError:
-                modules[name] = None
-            else:
-                if digest not in stored:
-                    modules[name] = digest
+        unseen.update(loaded_outside_files(project_root))
+    modules: dict[str, str | None] = {}
+    for name, path in sorted(unseen.items()):
+        try:
+            digest = _file_digest(path)
+        except OSError:
+            modules[name] = None
+        else:
+            if digest not in stored:
+                modules[name] = digest
     if not declared and not modules:
         return False
     parts.add_json(UNSTORED_CODE_PATH, {"declared": declared, "modules": modules})
@@ -1016,7 +1026,11 @@ def _capture_evaluator(
     taken: dict[str, set[str]] = {}
     for position, member in enumerate(members, start=1):
         _capture_evaluator_member(parts, position, member, taken)
-    _capture_evaluator_sources(parts, [function for _, _, function in members])
+    functions = [function for _, _, function in members]
+    _capture_evaluator_sources(parts, functions)
+    if any(installed_package_modules(source_object(f)) for f in functions):
+        # Only the functions' own text is stored, not their package.
+        parts.skip(EVALUATOR_SOURCE_GAP_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
     return fp1, code_identity
 
 

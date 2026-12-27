@@ -86,6 +86,7 @@ __all__ = [
     "declared_asset_content",
     "declared_helper_digests",
     "dependency_lock_file",
+    "installed_package_modules",
     "is_bytecode_cache",
     "innermost_callable",
     "loaded_outside_files",
@@ -703,6 +704,52 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
         ):
             continue
         found[name] = Path(resolved)
+    return dict(sorted(found.items()))
+
+
+def installed_package_modules(function: Any) -> dict[str, Path]:
+    """``module name -> path`` of the loaded modules of an installed function.
+
+    When ``function`` (a function or class) comes from an installed package,
+    that package is the user's code, which neither the project scan nor
+    :func:`loaded_outside_files` sees. Empty for any other function. Other
+    installed packages are dependencies and are not listed.
+    """
+    filename = _source_file(function)
+    if not filename:
+        return {}
+    try:
+        entry = str(Path(filename).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    parts = entry.split(os.sep)
+    installed = "site-packages" in parts or "dist-packages" in parts
+    if _is_sdk(entry) or not (installed or _is_below(entry, _install_locations()[0])):
+        return {}
+    folder = Path(entry).parent
+    # A module installed on its own is its own package.
+    single = folder.name in ("site-packages", "dist-packages")
+    nested = (folder / "__init__.py").is_file()
+    while nested and (folder.parent / "__init__.py").is_file():
+        folder = folder.parent
+    directories: dict[str, str] = {}
+    found: dict[str, Path] = {}
+    for name, module in sys.modules.copy().items():
+        loaded = getattr(module, "__file__", None)
+        if not isinstance(loaded, str) or not loaded.endswith(".py"):
+            continue
+        try:
+            path = _resolved_file(loaded, directories)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if single:
+            belongs = path == entry
+        elif nested:
+            belongs = _relative_text(path, str(folder)) is not None
+        else:  # a namespace folder: several packages may share what is below it
+            belongs = os.path.dirname(path) == str(folder)
+        if belongs:
+            found[name] = Path(path)
     return dict(sorted(found.items()))
 
 
