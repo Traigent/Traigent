@@ -736,6 +736,33 @@ def test_wrapping_again_keeps_privacy_off_the_disk(folder: Path) -> None:
     assert not folder.exists()
 
 
+@pytest.mark.parametrize("value", ["1", "true", "YES", " on "])
+def test_privacy_mode_turns_the_default_off(
+    monkeypatch: pytest.MonkeyPatch, folder: Path, value: str
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", value)
+    result = _run()
+    _succeeded(result)
+    assert result.snapshot_status is None
+    assert not folder.exists()
+
+
+def test_privacy_mode_keeps_a_given_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", "true")
+    store = LocalDirStore(tmp_path / "given")
+    assert _run(snapshot_store=store).snapshot_ref.locator == store.locator()
+
+
+def test_privacy_mode_off_leaves_the_default_on(
+    monkeypatch: pytest.MonkeyPatch, folder: Path
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", "false")
+    assert _run().snapshot_ref is not None
+    assert folder.exists()
+
+
 # ---- privacy asked for on an outer layer, and certificate settings
 
 
@@ -834,3 +861,30 @@ def test_outer_privacy_wins_over_an_inherited_certificate(
     outer = _again(_certified(tmp_path), privacy_enabled=True)
     assert outer._new_snapshot_run() is None
     assert _warnings(caplog, "certificate") == 1
+
+
+@pytest.mark.parametrize("value", ["ture", "enabled", "2", "offf"])
+def test_an_unclear_privacy_mode_turns_the_default_off(
+    monkeypatch: pytest.MonkeyPatch,
+    folder: Path,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", value)
+    caplog.set_level(logging.DEBUG)
+    assert _run().snapshot_status is None
+    assert not folder.exists()
+    assert not snapshot_default.default_snapshots_enabled()
+    assert not [
+        record
+        for record in caplog.records
+        if value in record.getMessage() and "PRIVACY" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("value", ["", "0", " False ", "NO", "off"])
+def test_a_clearly_off_privacy_mode_leaves_the_default_on(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", value)
+    assert snapshot_default.default_snapshots_enabled()

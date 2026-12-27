@@ -61,8 +61,9 @@ which keeps example content off the disk, turns the default snapshots off too,
 with one `INFO` line. `TRAIGENT_SNAPSHOTS=on` does not override it; a store you
 pass is still used.
 
-`privacy_enabled=True` turns the default snapshots off too; a store you pass is
-still used.
+`privacy_enabled=True` turns the default snapshots off too, and so does the
+`TRAIGENT_PRIVACY_MODE` environment variable set to anything but `0`, `false`,
+`no`, `off` or empty (any case); a store you pass is still used.
 
 When off,
 nothing is captured, written or sent.
