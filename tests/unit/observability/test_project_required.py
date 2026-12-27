@@ -8,6 +8,8 @@ from unittest import mock
 
 import pytest
 
+from traigent.cloud.key_project import reset_answers
+from traigent.observability import client as client_mod
 from traigent.observability.client import ObservabilityClient
 from traigent.observability.config import ObservabilityConfig
 from traigent.utils.exceptions import ClientError, ProjectRequiredError
@@ -75,20 +77,48 @@ def test_project_required_error_is_a_client_error_and_not_retried():
     assert RetryHandler(CLOUD_API_RETRY_CONFIG)._should_retry(err, 1) is False
 
 
-def test_ingest_without_project_sends_no_body():
+def _key_without_project(monkeypatch, client) -> None:
+    """The backend answers that the API key is not tied to one project."""
+    monkeypatch.setenv("TRAIGENT_MOCK_LLM", "false")
+    monkeypatch.setattr(
+        client_mod.oo_egress, "_trace_egress_decision", lambda *a, **k: True
+    )
+    answer = mock.MagicMock()
+    answer.__enter__.return_value.status = 200
+    answer.__enter__.return_value.read.return_value = json.dumps(
+        {"data": {"credential": {"bound_project_id": None}}}
+    ).encode()
+    client._http_opener.open.return_value = answer
+    reset_answers()
+
+
+def _sent(client) -> list[tuple[str, object]]:
+    return [
+        (call.args[0].full_url, call.args[0].data)
+        for call in client._http_opener.open.call_args_list
+    ]
+
+
+QUESTION_ONLY = [(f"{ORIGIN}/api/v1/auth/context", None)]
+
+
+def test_ingest_without_project_sends_no_body(monkeypatch):
     client = _client(project_id=None)
-    with pytest.raises(ProjectRequiredError):
-        client._post_batch_sync([{"trace_id": "t1"}])
-    assert client._http_opener.open.call_count == 0
+    _key_without_project(monkeypatch, client)
+    result = client._post_batch_sync([{"trace_id": "t1"}])
+    assert result.reason == "project_id_required"
+    assert _sent(client) == QUESTION_ONLY
 
 
 def test_flush_without_project_reports_failure_and_sends_nothing(monkeypatch):
     client = _client(project_id=None)
+    _key_without_project(monkeypatch, client)
     trace_id = client.start_trace("t", trace_id="trace_np_1")
     client.end_trace(trace_id)
     result = client.flush()
-    assert client._http_opener.open.call_count == 0
+    assert _sent(client) == QUESTION_ONLY
     assert result.success is False
+    assert result.items_sent == 0
 
 
 def test_request_with_project_uses_exact_project_address():

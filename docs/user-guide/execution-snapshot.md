@@ -157,8 +157,9 @@ Some cases send less than both links:
   afterwards.
 
 A link that fails never changes the run: it is tried at most twice, with the same
-body, for at most 10 seconds in total, then one warning is logged. The outcome is
-kept on the result, locally:
+body, for at most 10 seconds in total, then one warning is logged. When both links
+of a run fail in the same way, the warning is logged once for the run. The outcome
+is kept on the result, locally:
 
 ```python
 result.snapshot_start_link_status  # "recorded", "conflict", "unknown",

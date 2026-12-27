@@ -1257,7 +1257,7 @@ class ReactiveClient:
         }
         doc = self._call(
             "POST",
-            self._path(f"/attempts/{attempt_ref}/reservations"),
+            self._path(f"/attempts/{attempt_ref}/reserve"),
             _PARSERS["reservation"],
             ok=(201,),
             body=body,
@@ -1323,7 +1323,7 @@ class ReactiveClient:
         body.update(extra)
         doc: dict[str, Any] = self._call(
             "POST",
-            self._path(f"/attempts/{reservation.attempt_ref}/results"),
+            self._path(f"/attempts/{reservation.attempt_ref}/report-result"),
             _PARSERS["outcome_receipt"],
             body=body,
         )

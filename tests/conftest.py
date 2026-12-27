@@ -290,13 +290,11 @@ def jwt_development_mode(monkeypatch, request):
     # kill switch — see each branch.
     _live_gates = (
         "TRAIGENT_LIVE_SYNC_E2E",
-        "TRAIGENT_HYBRID_LIVE",
         "TRAIGENT_BACKEND_LIVE",
         "TRAIGENT_CTD_LIVE",
     )
     _live_test_paths = (
         "tests/cloud/test_sync_live_contract.py",
-        "tests/integration/backend/test_hybrid_session_live.py",
         "tests/integration/test_ctd_execution_modes_live.py",
     )
     _node_path = _test_path(request.node)
@@ -517,22 +515,6 @@ def cloud_session_cleanup(monkeypatch):
 
             monkeypatch.setattr(
                 BackendIntegratedClient, "create_session", wrapped_create_session
-            )
-
-        if hasattr(BackendIntegratedClient, "create_hybrid_session"):
-            original_create_hybrid = BackendIntegratedClient.create_hybrid_session
-
-            @functools.wraps(original_create_hybrid)
-            async def wrapped_create_hybrid(self, *args, **kwargs):
-                result = await original_create_hybrid(self, *args, **kwargs)
-                if isinstance(result, tuple) and result:
-                    register_session(self, result[0])
-                return result
-
-            monkeypatch.setattr(
-                BackendIntegratedClient,
-                "create_hybrid_session",
-                wrapped_create_hybrid,
             )
 
         if hasattr(BackendIntegratedClient, "_create_traigent_session_via_api"):

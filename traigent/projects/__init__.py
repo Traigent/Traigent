@@ -6,20 +6,12 @@ from traigent.projects.dtos import (
     PaginationInfo,
     ProjectDTO,
     ProjectListResponse,
-    ProjectRateLimitPolicyDTO,
-    ProjectRateLimitPolicySettingsDTO,
-    ProjectRetentionPolicyDTO,
-    ProjectRetentionPolicySettingsDTO,
 )
 
 __all__ = [
     "PaginationInfo",
     "ProjectDTO",
     "ProjectListResponse",
-    "ProjectRateLimitPolicyDTO",
-    "ProjectRateLimitPolicySettingsDTO",
-    "ProjectRetentionPolicyDTO",
-    "ProjectRetentionPolicySettingsDTO",
     "ProjectManagementClient",
     "ProjectManagementConfig",
 ]

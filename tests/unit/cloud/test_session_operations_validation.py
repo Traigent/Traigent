@@ -151,15 +151,6 @@ def test_create_session_omits_default_config_when_none():
 
 
 @pytest.mark.asyncio
-async def test_create_hybrid_session_validates_problem_statement():
-    client = FakeClient()
-    ops = SessionOperations(client)
-
-    with pytest.raises(ValidationException):
-        await ops.create_hybrid_session("", {"param": [1]}, {"max_trials": 10})
-
-
-@pytest.mark.asyncio
 async def test_finalize_session_uses_lock(monkeypatch):
     lock = TrackingLock()
     client = FakeClient(lock)

@@ -6,6 +6,7 @@ import contextvars
 import functools
 import inspect
 import itertools
+import os
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -171,12 +172,28 @@ def _build_observe_enrichment_metadata() -> dict[str, Any]:
     return enriched
 
 
+class _DefaultObservabilityClient(ObservabilityClient):
+    """The client ``observe`` creates itself: tracing must not fail the caller."""
+
+    _raises_for_unusable_key = False
+
+
+def _reset_lock_in_forked_child() -> None:
+    # A lock held at fork time stays locked in the child.
+    global _default_client_lock
+    _default_client_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_lock_in_forked_child)
+
+
 def get_default_observability_client() -> ObservabilityClient:
     global _default_client
     if _default_client is None:
         with _default_client_lock:
             if _default_client is None:
-                _default_client = ObservabilityClient()
+                _default_client = _DefaultObservabilityClient()
     return _default_client
 
 

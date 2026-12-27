@@ -629,7 +629,7 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
     directories: dict[str, str] = {}
     root = str(project_root)
     found: dict[str, Path] = {}
-    for name, module in list(sys.modules.items()):
+    for name, module in sys.modules.copy().items():
         filename = getattr(module, "__file__", None)
         if not isinstance(filename, str) or not filename.endswith(".py"):
             continue

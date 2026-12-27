@@ -33,6 +33,7 @@ from traigent.certification.client_evidence import COMMITMENT_SCHEME, ClientEvid
 from traigent.certification.client_keys import ALGORITHM, ClientKey, ClientKeyError
 from traigent.certification.pins import Pins
 from traigent.certification.transport import G1RequestError, G1Transport
+from traigent.utils.build_session_ref import BUILD_SESSION_REF_RE
 from traigent.utils.exception_pickling import PicklableExceptionMixin
 
 __all__ = [
@@ -187,7 +188,10 @@ def bind_g1(
         None,
     )
     session_ref = issued.get("build_session_ref")
-    if type(session_ref) is not str or _BSN_RE.fullmatch(session_ref) is None:
+    if (
+        type(session_ref) is not str
+        or BUILD_SESSION_REF_RE.fullmatch(session_ref) is None
+    ):
         raise BindError("SESSION_REFUSED")
     base = f"{SESSIONS_PATH}/{session_ref}"
     _post(
@@ -276,7 +280,6 @@ def bind_g1(
 
 
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,100}")
-_BSN_RE = re.compile(r"bsn:[A-Za-z0-9_-]{43}")
 
 
 def abandon_run(transport: G1Transport, run_id: str) -> None:
@@ -301,7 +304,7 @@ def abandon_session(transport: G1Transport, build_session_ref: str) -> None:
 
     The reference is validated locally so it can never alter the request path.
     """
-    if _BSN_RE.fullmatch(build_session_ref) is None:
+    if BUILD_SESSION_REF_RE.fullmatch(build_session_ref) is None:
         raise BindError("ABANDON_REFUSED")
     _post(
         transport,

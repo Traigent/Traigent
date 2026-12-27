@@ -120,7 +120,6 @@
         "summary": "Publish the approved configuration version to the environment's agent head",
         "description": "Publishes best_config_id at version to the agent head of the environment bound to the approval, under the deploy idempotency key in the path; the stored result is readable through the GET beside it. Body is DeployPublishRequest. Tenant and project come from the authenticated request context only (X-Tenant-Id, query strings and unknown body fields are never consulted or are refused). Dark behind PRODUCTION_REQUIREMENTS_ENABLED: while off the route answers the closed 404 {\"success\":false,\"error\":\"reference_not_found\",\"error_code\":\"reference_not_found\",\"message\":\"Reference not found.\"} before authentication and body processing, indistinguishable from a missing or inaccessible reference. Every error body is the closed envelope ../optimization/tvl_reactive_common_schema.json#/definitions/Refusal except 429.",
         "operationId": "publishTvlDeployResult",
-        "x-asserted-against-backend": false,
         "parameters": [
           {
             "name": "agent_ref",
@@ -261,7 +260,6 @@
         "summary": "Finalize an ambiguous deploy publish under the head lock",
         "description": "Locks the agent head only (publisher lock order is best-config row then head; finalization never takes the best-config row afterward) WITHOUT satisfying an expected-generation precondition, then returns the stored success or commits a cancellation tombstone; a tombstoned publication cannot commit (publish answers 409 publication_cancelled). Unavailable or timed-out finalization means HOLD. Tenant and project come from the authenticated request context only (X-Tenant-Id, query strings and unknown body fields are never consulted or are refused). Dark behind PRODUCTION_REQUIREMENTS_ENABLED: while off the route answers the closed 404 {\"success\":false,\"error\":\"reference_not_found\",\"error_code\":\"reference_not_found\",\"message\":\"Reference not found.\"} before authentication and body processing, indistinguishable from a missing or inaccessible reference. Every error body is the closed envelope ../optimization/tvl_reactive_common_schema.json#/definitions/Refusal except 429.",
         "operationId": "finalizeTvlDeployPublishResult",
-        "x-asserted-against-backend": false,
         "parameters": [
           {
             "name": "agent_ref",

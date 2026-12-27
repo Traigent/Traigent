@@ -493,190 +493,6 @@ class TestOptimizeValidation:
                     )
 
 
-class TestOptimizeHybrid:
-    """Tests for hybrid mode optimization."""
-
-    @pytest.fixture
-    def mock_client(self) -> TraigentClient:
-        """Create a mock TraigentClient in hybrid mode."""
-        with patch("traigent.traigent_client.BackendIntegratedClient"):
-            with patch("traigent.config.backend_config.BackendConfig") as mock_config:
-                mock_config.get_api_key.return_value = "key"
-                mock_config.get_backend_url.return_value = "https://url"
-                mock_builder = Mock()
-                return TraigentClient(
-                    execution_mode="hybrid", agent_builder=mock_builder
-                )
-
-    @pytest.mark.asyncio
-    async def test_optimize_hybrid_success(self, mock_client: TraigentClient) -> None:
-        """Test successful hybrid optimization."""
-
-        def test_func() -> str:
-            return "test"
-
-        dataset = {"examples": [{"input": "test"}]}
-        config_space = {"model": ["gpt-3.5-turbo"]}
-        objectives = ["accuracy"]
-
-        # Mock backend client
-        mock_client.backend_client.__aenter__ = AsyncMock(
-            return_value=mock_client.backend_client
-        )
-        mock_client.backend_client.__aexit__ = AsyncMock(return_value=None)
-        mock_client.backend_client.create_hybrid_session = AsyncMock(
-            return_value=("session_123", "token_abc", "https://optimizer.url")
-        )
-        mock_client.backend_client.finalize_hybrid_session = AsyncMock(
-            return_value={"best_configuration": None, "status": "completed"}
-        )
-
-        # Mock optimizer client
-        mock_optimizer = AsyncMock()
-        mock_optimizer.__aenter__ = AsyncMock(return_value=mock_optimizer)
-        mock_optimizer.__aexit__ = AsyncMock(return_value=None)
-        mock_optimizer.get_next_configuration = AsyncMock(
-            side_effect=[
-                {
-                    "has_next": True,
-                    "configuration": {"model": "gpt-3.5-turbo"},
-                    "trial_id": "trial_1",
-                },
-                {"has_next": False},
-            ]
-        )
-        mock_optimizer.submit_metrics = AsyncMock()
-
-        with patch(
-            "traigent.traigent_client.OptimizerDirectClient",
-            return_value=mock_optimizer,
-        ):
-            with patch(
-                "traigent.traigent_client.LocalExecutionAdapter"
-            ) as mock_adapter_class:
-                mock_adapter = AsyncMock()
-                mock_adapter.execute_configuration = AsyncMock(
-                    return_value={
-                        "metrics": {"accuracy": 0.85},
-                        "execution_time": 1.5,
-                        "metadata": {},
-                    }
-                )
-                mock_adapter_class.return_value = mock_adapter
-
-                result = await mock_client.optimize(
-                    test_func, dataset, config_space, objectives, max_trials=5
-                )
-
-                assert result["execution_mode"] == "hybrid"
-                assert result["completed_trials"] == 1
-
-    @pytest.mark.asyncio
-    async def test_optimize_hybrid_no_agent_builder_raises(
-        self, mock_client: TraigentClient
-    ) -> None:
-        """Test hybrid optimization raises error without agent builder."""
-        mock_client.agent_builder = None
-
-        def test_func() -> str:
-            return "test"
-
-        dataset = {"examples": []}
-        config_space = {"model": ["gpt-3.5-turbo"]}
-        objectives = ["accuracy"]
-
-        mock_client.backend_client.__aenter__ = AsyncMock(
-            return_value=mock_client.backend_client
-        )
-        mock_client.backend_client.__aexit__ = AsyncMock(return_value=None)
-        mock_client.backend_client.create_hybrid_session = AsyncMock(
-            return_value=("session_123", "token_abc", "https://optimizer.url")
-        )
-
-        mock_optimizer = AsyncMock()
-        mock_optimizer.__aenter__ = AsyncMock(return_value=mock_optimizer)
-        mock_optimizer.__aexit__ = AsyncMock(return_value=None)
-
-        with patch(
-            "traigent.traigent_client.OptimizerDirectClient",
-            return_value=mock_optimizer,
-        ):
-            with pytest.raises(ValueError, match="Agent builder required"):
-                await mock_client.optimize(
-                    test_func, dataset, config_space, objectives, max_trials=5
-                )
-
-    @pytest.mark.asyncio
-    async def test_optimize_hybrid_trial_failure_continues(
-        self, mock_client: TraigentClient
-    ) -> None:
-        """Test hybrid optimization continues after trial failure."""
-
-        def test_func() -> str:
-            return "test"
-
-        dataset = {"examples": []}
-        config_space = {"model": ["gpt-3.5-turbo"]}
-        objectives = ["accuracy"]
-
-        mock_client.backend_client.__aenter__ = AsyncMock(
-            return_value=mock_client.backend_client
-        )
-        mock_client.backend_client.__aexit__ = AsyncMock(return_value=None)
-        mock_client.backend_client.create_hybrid_session = AsyncMock(
-            return_value=("session_123", "token_abc", "https://optimizer.url")
-        )
-        mock_client.backend_client.finalize_hybrid_session = AsyncMock(
-            return_value={"status": "completed"}
-        )
-
-        mock_optimizer = AsyncMock()
-        mock_optimizer.__aenter__ = AsyncMock(return_value=mock_optimizer)
-        mock_optimizer.__aexit__ = AsyncMock(return_value=None)
-        mock_optimizer.get_next_configuration = AsyncMock(
-            side_effect=[
-                {
-                    "has_next": True,
-                    "configuration": {"model": "gpt-3.5-turbo"},
-                    "trial_id": "trial_1",
-                },
-                {
-                    "has_next": True,
-                    "configuration": {"model": "gpt-3.5-turbo"},
-                    "trial_id": "trial_2",
-                },
-                {"has_next": False},
-            ]
-        )
-        mock_optimizer.submit_metrics = AsyncMock()
-
-        with patch(
-            "traigent.traigent_client.OptimizerDirectClient",
-            return_value=mock_optimizer,
-        ):
-            with patch(
-                "traigent.traigent_client.LocalExecutionAdapter"
-            ) as mock_adapter_class:
-                mock_adapter = AsyncMock()
-                mock_adapter.execute_configuration = AsyncMock(
-                    side_effect=[
-                        Exception("Trial failed"),
-                        {
-                            "metrics": {"accuracy": 0.9},
-                            "execution_time": 1.0,
-                            "metadata": {},
-                        },
-                    ]
-                )
-                mock_adapter_class.return_value = mock_adapter
-
-                result = await mock_client.optimize(
-                    test_func, dataset, config_space, objectives, max_trials=5
-                )
-
-                assert result["completed_trials"] == 1
-
-
 @pytest.mark.skip(
     reason="cloud mode not yet supported — re-enable when mode is implemented"
 )
@@ -1162,3 +978,24 @@ class TestOptimizeLocal:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestOptimizeHybridFailsClosed:
+    @pytest.mark.asyncio
+    async def test_hybrid_mode_raises_before_any_request(self):
+        """Hybrid sessions are gone: optimize raises and the backend client is never used."""
+        from traigent.utils.exceptions import PlatformCapabilityError
+
+        with patch("traigent.traigent_client.BackendIntegratedClient") as backend_cls:
+            client = TraigentClient(
+                api_key="test-key", execution_mode="hybrid", agent_builder=Mock()
+            )
+            backend_cls.reset_mock()
+            with pytest.raises(PlatformCapabilityError):
+                await client.optimize(
+                    function=lambda x: x,
+                    dataset={"examples": []},
+                    configuration_space={"model": ["a"]},
+                    objectives=["accuracy"],
+                )
+            assert client.backend_client is None or not client.backend_client.mock_calls

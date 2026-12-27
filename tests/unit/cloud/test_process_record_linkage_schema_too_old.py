@@ -20,7 +20,7 @@ from traigent.cloud.process_record_linkage import (
     finalize_process_record,
 )
 
-SESSION = "bsess_" + "0" * 32
+SESSION = "bsn:" + "0" * 43
 MODULE = "traigent_schema.certification.commitment_linkage"
 
 
@@ -52,7 +52,7 @@ def test_old_schema_yields_closed_code_and_sends_nothing(
         finalize_process_record(
             transport,
             SESSION,
-            {"project_ref": "p"},
+            {"project_ref": "p", "build_session_ref": SESSION},
             link_commitments=True,
             bundle_path=bundle,
         )
@@ -70,7 +70,7 @@ def test_cli_prints_closed_code_and_exits_nonzero(
     transport = _Transport()
     monkeypatch.setattr(cc, "_make_backend_client", lambda: transport)
     request = tmp_path / "req.json"
-    request.write_text(json.dumps({"project_ref": "p"}))
+    request.write_text(json.dumps({"project_ref": "p", "build_session_ref": SESSION}))
     result = CliRunner().invoke(
         certify,
         [

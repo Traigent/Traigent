@@ -257,7 +257,11 @@ def test_upload_example_features_retries_transient_503_then_succeeds(
     mock_sleep,
 ):
     client = BackendIntegratedClient(
-        api_key=FAKE_TRAIGENT_API_KEY, base_url="https://api.test"
+        api_key=FAKE_TRAIGENT_API_KEY,
+        base_url="https://api.test",
+    )
+    client._active_sessions["sess_1"] = MagicMock(
+        metadata={"experiment_run_id": "run_123", "project_id": "proj_1"}
     )
     mock_post.side_effect = [
         _response(503, text="temporarily unavailable"),
@@ -284,7 +288,11 @@ def test_upload_example_features_retries_transient_503_then_succeeds(
 @patch("requests.post")
 def test_upload_example_features_does_not_retry_422(mock_post, mock_sleep):
     client = BackendIntegratedClient(
-        api_key=FAKE_TRAIGENT_API_KEY, base_url="https://api.test"
+        api_key=FAKE_TRAIGENT_API_KEY,
+        base_url="https://api.test",
+    )
+    client._active_sessions["sess_1"] = MagicMock(
+        metadata={"experiment_run_id": "run_123", "project_id": "proj_1"}
     )
     mock_post.return_value = _response(422, text="invalid features")
 

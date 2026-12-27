@@ -13,10 +13,15 @@ from traigent.egress.log import RelayLog
 from traigent.egress.relay import EgressRelay
 
 
+class _UpstreamServer(http.server.ThreadingHTTPServer):
+    # as long as the relay's own queue, so the fake upstream is never the short one
+    request_queue_size = 128
+
+
 @pytest.fixture
 def upstream():
     state = FakeUpstream()
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(state))
+    server = _UpstreamServer(("127.0.0.1", 0), _make_handler(state))
     server.daemon_threads = True
     state.port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)

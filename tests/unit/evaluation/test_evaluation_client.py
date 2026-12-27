@@ -20,7 +20,11 @@ from traigent.evaluation import (
     ScoreRecordDTO,
     TypedMeasureDTO,
 )
-from traigent.utils.exceptions import AuthenticationError, TraigentConnectionError
+from traigent.utils.exceptions import (
+    AuthenticationError,
+    ProjectRequiredError,
+    TraigentConnectionError,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -176,16 +180,16 @@ def test_evaluation_client_lists_and_mutates_evaluators():
         None,
     )
     assert calls[1][0] == "POST"
-    assert calls[1][1] == "/api/v1beta/projects/project_alpha/evaluators"
+    assert calls[1][1] == "/api/v1/projects/project_alpha/evaluators"
     assert calls[1][2]["judge_config"]["parameters"]["model_id"] == "gpt-4.1-mini"
     assert calls[2] == (
         "GET",
-        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1",
+        "/api/v1/projects/project_alpha/evaluators/evaluator_1",
         None,
     )
     assert calls[3] == (
         "PATCH",
-        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1",
+        "/api/v1/projects/project_alpha/evaluators/evaluator_1",
         {"description": "Updated judge", "sampling_rate": 0.5, "is_active": False},
     )
     assert listed.items[0].target_type == EvaluationTargetType.OBSERVABILITY_TRACE
@@ -200,7 +204,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if path == "/api/v1beta/projects/project_alpha/evaluators/evaluator_1/execute":
+        if path == "/api/v1/projects/project_alpha/evaluators/evaluator_1/execute":
             return {
                 "data": {
                     "id": "evalrun_1",
@@ -362,7 +366,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
     assert listed_scores.items[0].categories == ["pass", "needs_review", "fail"]
     assert calls[0] == (
         "POST",
-        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1/execute",
+        "/api/v1/projects/project_alpha/evaluators/evaluator_1/execute",
         {"target_type": "observability_trace", "target_id": "trace_1"},
     )
 
@@ -405,10 +409,9 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
         },
     )
 
-    assert measure_calls[0][1] == "/api/v1beta/projects/project_alpha/measures"
+    assert measure_calls[0][1] == "/api/v1/projects/project_alpha/measures"
     assert (
-        measure_calls[1][1]
-        == "/api/v1beta/projects/project_alpha/measures/measure_quality"
+        measure_calls[1][1] == "/api/v1/projects/project_alpha/measures/measure_quality"
     )
     assert created_measure.value_type == "categorical"
     assert updated_measure.value_type == "boolean"
@@ -445,7 +448,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if path == "/api/v1beta/projects/project_alpha/evaluators/evaluator_1/backfill":
+        if path == "/api/v1/projects/project_alpha/evaluators/evaluator_1/backfill":
             return {
                 "data": {
                     "evaluator_id": "evaluator_1",
@@ -623,7 +626,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
             }
         if (
             path
-            == "/api/v1beta/projects/project_alpha/annotation-queues/items/queueitem_1"
+            == "/api/v1beta/projects/project_alpha/annotation-queues/queue_1/items/queueitem_1"
         ):
             return {
                 "data": {
@@ -641,7 +644,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
             }
         if (
             path
-            == "/api/v1beta/projects/project_alpha/annotation-queues/items/queueitem_1/complete"
+            == "/api/v1beta/projects/project_alpha/annotation-queues/queue_1/items/queueitem_1/complete"
         ):
             return {
                 "data": {
@@ -706,11 +709,13 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
     )
     next_item = client.get_next_annotation_queue_item("queue_1")
     updated_item = client.update_annotation_queue_item(
+        "queue_1",
         "queueitem_1",
         status=AnnotationQueueItemStatus.IN_PROGRESS,
         note="Investigating",
     )
     completed = client.complete_annotation_queue_item(
+        "queue_1",
         "queueitem_1",
         scores=[{"measure_id": "quality_score", "categorical_value": "pass"}],
         note="Complete + next",
@@ -733,7 +738,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
 
     assert calls[0] == (
         "POST",
-        "/api/v1beta/projects/project_alpha/evaluators/evaluator_1/backfill",
+        "/api/v1/projects/project_alpha/evaluators/evaluator_1/backfill",
         {
             "filters": {"search": "trace"},
             "limit": 25,
@@ -790,7 +795,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
             "lineage": {"source_trace_id": "trace_001"},
             "recommended_evaluator_plan": recommended_plan,
         }
-        if path.endswith("/examples/from-trace"):
+        if path.endswith("/examples"):
             data["example_id"] = "example_001"
         return {"data": data}
 
@@ -823,7 +828,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
     )
     assert calls[1] == (
         "POST",
-        "/api/v1beta/projects/project_alpha/evaluation-datasets/eval_dataset_001/examples/from-trace",
+        "/api/v1beta/projects/project_alpha/evaluation-datasets/eval_dataset_001/examples",
         {
             "source_trace_id": "trace_001",
             "input_text": "What is the release gate?",
@@ -983,6 +988,7 @@ def test_complete_annotation_queue_item_returns_typed_dto():
         request_sender=request_sender,
     )
     result = client.complete_annotation_queue_item(
+        "q_abc",
         "item_1",
         scores=[{"measure_id": "quality_score", "numeric_value": 0.9}],
     )
@@ -1532,12 +1538,30 @@ def test_annotation_queue_calls_need_a_valid_project_id_before_any_request(proje
         lambda: client.add_annotation_queue_items("q", targets=[]),
         lambda: client.list_annotation_queue_items("q"),
         lambda: client.get_next_annotation_queue_item("q"),
-        lambda: client.update_annotation_queue_item("i", status="skipped"),
-        lambda: client.complete_annotation_queue_item("i", scores=[]),
+        lambda: client.update_annotation_queue_item("q", "i", status="skipped"),
+        lambda: client.complete_annotation_queue_item("q", "i", scores=[]),
     ]
+    missing = not (project_id or "").strip()
+    expected = ProjectRequiredError if missing else ValueError
     for call in cases:
-        with pytest.raises(ValueError, match="project id"):
+        with pytest.raises(
+            expected, match="needs a project" if missing else "project id"
+        ):
             call()
+    assert calls == []
+
+
+def test_queue_item_calls_require_the_queue_id_before_any_request():
+    """A call that names only an item is refused by the signature: nothing is sent."""
+    calls: list[str] = []
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=lambda method, path, payload: calls.append(path),
+    )
+    with pytest.raises(TypeError, match="item_id"):
+        client.update_annotation_queue_item("queueitem_1", status="skipped")
+    with pytest.raises(TypeError, match="item_id"):
+        client.complete_annotation_queue_item("queueitem_1", scores=[])
     assert calls == []
 
 
@@ -1557,8 +1581,11 @@ def _queue_call_paths(config):
     return calls
 
 
-def test_annotation_queue_address_uses_the_validated_project_id_not_api_path():
-    config = EvaluationConfig(project_id="alpha", api_path="/api/v1beta/projects/beta")
+def test_annotation_queue_address_uses_the_configured_project_not_the_env(
+    monkeypatch,
+):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "beta")
+    config = EvaluationConfig(project_id="alpha")
     calls = _queue_call_paths(config)
     assert calls and calls[0].startswith("/api/v1beta/projects/alpha/annotation-queues")
 

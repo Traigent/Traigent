@@ -84,7 +84,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                self._project_analytics_path("dashboards/optimization-overview"),
+                self._project_analytics_path("optimization-overview"),
                 days=days,
                 limit=limit,
             ),
@@ -102,7 +102,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                self._project_analytics_path("dashboards/evaluator-quality"),
+                self._project_analytics_path("evaluator-quality"),
                 days=days,
                 limit=limit,
             ),
@@ -120,7 +120,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                self._project_analytics_path("dashboards/project-usage"),
+                self._project_analytics_path("project-usage"),
                 days=days,
                 limit=limit,
             ),
@@ -138,7 +138,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                self._project_analytics_path("dashboards/observability-summary"),
+                self._project_analytics_path("observability-summary"),
                 days=days,
                 limit=limit,
             ),
@@ -157,7 +157,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                self._project_analytics_path("trends/run-volume"),
+                self._project_analytics_path("run-volume"),
                 experiment_id=experiment_id,
                 days=days,
                 bucket=bucket,
@@ -177,9 +177,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                self._project_analytics_path(
-                    f"distributions/measures/{quote(measure_key, safe='')}"
-                ),
+                self._project_analytics_path(f"measures/{quote(measure_key, safe='')}"),
                 experiment_id=experiment_id,
                 bins=bins,
             ),
@@ -206,13 +204,14 @@ class CoreMetricsClient:
         experiment_run_id: str | None = None,
         limit: int = 1000,
     ) -> FineTuningExportDTO:
-        path = self._build_query_path(
-            self._project_scoped_path("/core-exports/fine-tuning.jsonl"),
-            experiment_id=experiment_id,
-            experiment_run_id=experiment_run_id,
-            limit=limit,
+        body, headers = self._run_export_job(
+            {
+                "kind": "fine_tuning_jsonl",
+                "experiment_id": experiment_id,
+                "experiment_run_id": experiment_run_id,
+                "limit": limit,
+            }
         )
-        body, headers = self._request_text("GET", path)
         return FineTuningExportDTO(
             content=body,
             filename=self._parse_filename(
@@ -231,18 +230,42 @@ class CoreMetricsClient:
         limit: int = 1000,
         include_content: bool = False,
     ) -> FineTuningManifestDTO:
-        payload = self._request_json(
-            "GET",
-            self._build_query_path(
-                self._project_analytics_path("exports/fine-tuning.manifest"),
-                experiment_id=experiment_id,
-                experiment_run_id=experiment_run_id,
-                limit=limit,
-                include_content=str(include_content).lower(),
-            ),
+        body, _headers = self._run_export_job(
+            {
+                "kind": "fine_tuning_manifest",
+                "experiment_id": experiment_id,
+                "experiment_run_id": experiment_run_id,
+                "limit": limit,
+                "include_content": include_content,
+            }
         )
-        return FineTuningManifestDTO.from_dict(
-            self._unwrap_data(payload, "fine-tuning manifest")
+        try:
+            manifest = json.loads(body)
+        except ValueError as exc:
+            raise ClientError(
+                "Unexpected response structure for fine-tuning manifest"
+            ) from exc
+        if not isinstance(manifest, dict):
+            raise ClientError("Unexpected response structure for fine-tuning manifest")
+        return FineTuningManifestDTO.from_dict(manifest)
+
+    def _run_export_job(self, body: dict[str, Any]) -> tuple[str, dict[str, str]]:
+        """Create one export job, then read its stored artifact."""
+        create_path = self._project_analytics_path("export-jobs")
+        created = self._request_json(
+            "POST",
+            create_path,
+            {key: value for key, value in body.items() if value is not None},
+        )
+        job = self._unwrap_data(created, "export job").get("job")
+        job_id = job.get("job_id") if isinstance(job, dict) else None
+        if not isinstance(job_id, str) or not job_id:
+            raise ClientError("Unexpected response structure for export job")
+        return self._request_text(
+            "GET",
+            self._project_analytics_path(
+                f"export-jobs/{quote(job_id, safe='')}/artifact"
+            ),
         )
 
     def list_export_jobs(
@@ -420,9 +443,7 @@ class CoreMetricsClient:
         return f"/api/v1beta/projects/{quote(project_id, safe='')}{suffix}"
 
     def _build_url(self, path: str) -> str:
-        if path.startswith("/api/"):
-            return f"{self.config.backend_origin}{path}"
-        return f"{self.config.backend_origin}{self.config.api_path}{path}"
+        return f"{self.config.backend_origin}{path}"
 
     @staticmethod
     def _unwrap_data(payload: dict[str, Any], label: str) -> dict[str, Any]:

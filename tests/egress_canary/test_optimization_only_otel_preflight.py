@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 import traigent.observability.otel as otel
+from traigent.observability import client as client_module
 from traigent.utils import optimization_only_egress as oo
 
 from .harness import capture_egress
@@ -194,7 +195,8 @@ def test_legacy_observability_client_sends_nothing() -> None:
         client = ObservabilityClient(
             ObservabilityConfig(backend_origin=BACKEND_URL, api_key=FAKE_API_KEY)
         )
-        assert client._post_batch_sync([{"trace_id": "t"}]) is None
+        outcome = client._post_batch_sync([{"trace_id": "t"}])
+        assert outcome is client_module._BATCH_SUPPRESSED
     _assert_no_trace_egress(cap)
 
 
@@ -533,7 +535,8 @@ def test_bearer_only_config_fails_closed_with_warning(
 ) -> None:
     with capture_egress() as cap, caplog.at_level("WARNING"):
         client = _legacy_client(api_key=None, jwt_token="header.payload.sig")
-        assert client._post_batch_sync([{"trace_id": "t"}]) is None
+        outcome = client._post_batch_sync([{"trace_id": "t"}])
+        assert outcome.reason == "credential_not_cleared"
     assert [r for r in cap.requests if _is_trace(r)] == []
     assert (
         "Bearer" in caplog.text

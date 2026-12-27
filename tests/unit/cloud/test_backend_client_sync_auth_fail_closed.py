@@ -24,6 +24,7 @@ After round 5:
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -36,6 +37,13 @@ from traigent.cloud.client import CloudServiceError
 pytestmark = pytest.mark.backend_online
 
 _VALID_LOOKING_KEY = "tg_" + "x" * 61
+
+
+def _track_run(client, run_id):
+    """Give the run a backend project, so only auth can stop the upload."""
+    client._active_sessions["sess"] = SimpleNamespace(
+        metadata={"experiment_run_id": run_id, "project_id": "proj_1"}
+    )
 
 
 def _force_backend_reject():
@@ -73,12 +81,13 @@ async def test_upload_example_features_does_not_post_when_backend_rejects():
     """
     client = BackendIntegratedClient(api_key=_VALID_LOOKING_KEY)
     fake_post = MagicMock()
+    _track_run(client, "run-123")
 
     try:
         with _force_backend_reject(), patch("requests.post", new=fake_post):
             result = client.upload_example_features(
                 experiment_run_id="run-123",
-                feature_kind="task_complexity",
+                feature_kind="simhash_v1",
                 features=[{"example_id": "ex1", "value": 0.5}],
             )
 
@@ -195,6 +204,7 @@ async def test_upload_example_features_skips_post_on_unexpected_failure():
     """
     client = BackendIntegratedClient(api_key=_VALID_LOOKING_KEY)
     fake_post = MagicMock()
+    _track_run(client, "run-456")
 
     async def _boom(*args, **kwargs):  # noqa: ARG001
         raise RuntimeError("simulated header failure")
@@ -206,7 +216,7 @@ async def test_upload_example_features_skips_post_on_unexpected_failure():
         ):
             result = client.upload_example_features(
                 experiment_run_id="run-456",
-                feature_kind="task_complexity",
+                feature_kind="simhash_v1",
                 features=[{"example_id": "ex1", "value": 0.5}],
             )
 

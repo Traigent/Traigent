@@ -58,24 +58,21 @@ def test_litellm_specifier_admits_later_1x_minor():
     """
     raw_spec = _get_litellm_specifier_from_pyproject()
     spec_set = SpecifierSet(raw_spec)
-    assert spec_set.contains("1.114.1"), (
-        f"litellm specifier '{raw_spec}' does NOT admit 1.114.1. "
+    assert spec_set.contains("1.114.2"), (
+        f"litellm specifier '{raw_spec}' does NOT admit 1.114.2. "
         "Keep a range ('>=<floor>,<2') rather than an exact pin (see GitHub issue #1418)."
     )
 
 
-def test_litellm_specifier_admits_security_floor_1_114_0():
-    """The floor is the GHSA-qrcj-4j5h-p4h3 / GHSA-4433-x472-8jp4 floor: 1.114.0 in, 1.113.x and 1.112.2 out."""
+def test_litellm_specifier_admits_security_floor_1_114_1():
+    """The floor is the GHSA-6g5v-v6mm-qqfv security floor: 1.114.1 in, 1.114.0 out."""
     raw_spec = _get_litellm_specifier_from_pyproject()
     spec_set = SpecifierSet(raw_spec)
-    assert spec_set.contains("1.114.0"), (
-        f"litellm specifier '{raw_spec}' does NOT admit 1.114.0, the patched security floor."
+    assert spec_set.contains("1.114.1"), (
+        f"litellm specifier '{raw_spec}' does NOT admit 1.114.1, the patched security floor."
     )
-    assert not spec_set.contains("1.113.0"), (
-        f"litellm specifier '{raw_spec}' admits 1.113.0, which predates the security floor."
-    )
-    assert not spec_set.contains("1.112.2"), (
-        f"litellm specifier '{raw_spec}' admits 1.112.2, which predates the security floor."
+    assert not spec_set.contains("1.114.0"), (
+        f"litellm specifier '{raw_spec}' admits 1.114.0, which predates the security floor."
     )
 
 
@@ -107,7 +104,7 @@ def test_quickstart_install_hint_uses_range():
     assert "litellm==1.87.1" not in source, (
         "traigent/examples/quickstart/__main__.py still hardcodes 'litellm==1.87.1' "
         "in the install hint. Update it to match the pyproject.toml range "
-        "(e.g. 'litellm>=1.114.0,<2'). See GitHub issue #1418."
+        "(e.g. 'litellm>=1.114.1,<2'). See GitHub issue #1418."
     )
 
 
@@ -116,6 +113,6 @@ def test_requirements_txt_not_exact_litellm_pin():
     requirements_text = REQUIREMENTS_CORE_PATH.read_text()
     assert "litellm==1.87.1" not in requirements_text, (
         "requirements/requirements.txt still has 'litellm==1.87.1'. "
-        "Update it to match the pyproject.toml range (e.g. 'litellm>=1.114.0,<2'). "
+        "Update it to match the pyproject.toml range (e.g. 'litellm>=1.114.1,<2'). "
         "See GitHub issue #1418."
     )

@@ -82,6 +82,9 @@ def _assert_failure_context(
     assert "secret-host" not in rendered
 
 
+_RUN_REF = "experiment_run_" + "0123456789abcdef" * 2
+
+
 class TestRunReportTool:
     @pytest.mark.asyncio
     async def test_calls_client_and_wraps_payload(self, monkeypatch) -> None:
@@ -91,11 +94,11 @@ class TestRunReportTool:
         reader.get_run_report.return_value = {"run_id": "run_123"}
         _install_fake_client(monkeypatch, reader)
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is True
         assert result["run_report"] == {"run_id": "run_123"}
-        reader.get_run_report.assert_awaited_once_with("proj_abc", "run_123")
+        reader.get_run_report.assert_awaited_once_with("proj_abc", _RUN_REF)
 
     @pytest.mark.asyncio
     async def test_missing_project_id_rejected_without_call(self, monkeypatch) -> None:
@@ -104,7 +107,7 @@ class TestRunReportTool:
         reader = AsyncMock()
         _install_fake_client(monkeypatch, reader)
 
-        result = await analytics_get_run_report_tool("", "run_123")
+        result = await analytics_get_run_report_tool("", _RUN_REF)
 
         assert result["ok"] is False
         assert "project_id" in result["message"]
@@ -123,7 +126,7 @@ class TestRunReportTool:
         )
         _install_fake_client(monkeypatch, reader)
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == "backend_unavailable"
@@ -140,7 +143,7 @@ class TestRunReportTool:
         reader.get_run_report.side_effect = AnalyticsClientError("bad shape")
         _install_fake_client(monkeypatch, reader)
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == "malformed_response"
@@ -161,7 +164,7 @@ class TestRunReportTool:
             tools_mod, "_new_analytics_client", _raise_invalid_credentials
         )
 
-        result = await tools_mod.analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await tools_mod.analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == "authentication_failed"
@@ -222,7 +225,7 @@ class TestBackendErrorTaxonomy:
             backend_url=_backend_url_with_userinfo(),
         )
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == expected_code
@@ -252,7 +255,7 @@ class TestBackendErrorTaxonomy:
             backend_url=_backend_url_with_userinfo(),
         )
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == "backend_unavailable"
@@ -315,13 +318,15 @@ class TestDecisionBriefTool:
         _install_fake_client(monkeypatch, reader)
 
         result = await analytics_get_run_decision_brief_tool(
-            "proj_abc", "run_123", intent="deploy"
+            "proj_abc",
+            _RUN_REF,
+            intent="deploy",
         )
 
         assert result["ok"] is True
         assert result["decision_brief"] == {"run_id": "run_123"}
         reader.get_run_decision_brief.assert_awaited_once_with(
-            "proj_abc", "run_123", "deploy"
+            "proj_abc", _RUN_REF, "deploy"
         )
 
     @pytest.mark.asyncio
@@ -332,7 +337,7 @@ class TestDecisionBriefTool:
         reader.get_run_decision_brief.return_value = {"run_id": "run_123"}
         _install_fake_client(monkeypatch, reader)
 
-        await analytics_get_run_decision_brief_tool("proj_abc", "run_123")
+        await analytics_get_run_decision_brief_tool("proj_abc", _RUN_REF)
 
         args = reader.get_run_decision_brief.await_args.args
         assert args[2] == "iterate"
@@ -347,7 +352,9 @@ class TestDecisionBriefTool:
         _install_fake_client(monkeypatch, reader)
 
         result = await analytics_get_run_decision_brief_tool(
-            "proj_abc", "run_123", intent="promote"
+            "proj_abc",
+            _RUN_REF,
+            intent="promote",
         )
 
         assert result["ok"] is False
@@ -664,7 +671,7 @@ class TestExperimentGroupTools:
         _install_fake_client(monkeypatch, reader)
 
         result = await analytics_list_experiment_group_configuration_runs_tool(
-            "proj_abc", "group_123"
+            "proj_abc", "group_123", cursor="cur_1", limit=10
         )
 
         assert result["ok"] is True
@@ -672,8 +679,27 @@ class TestExperimentGroupTools:
             "items": [{"configuration_run_id": "cfg_run_123"}]
         }
         reader.list_experiment_group_configuration_runs.assert_awaited_once_with(
-            "group_123", "proj_abc"
+            "group_123", "proj_abc", cursor="cur_1", limit=10
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kwargs", [{"limit": 0}, {"limit": 101}, {"cursor": ""}])
+    async def test_configuration_runs_tool_refuses_bad_page(
+        self, monkeypatch, kwargs
+    ) -> None:
+        from traigent.analytics_mcp.tools import (
+            analytics_list_experiment_group_configuration_runs_tool,
+        )
+
+        reader = AsyncMock()
+        _install_fake_client(monkeypatch, reader)
+
+        result = await analytics_list_experiment_group_configuration_runs_tool(
+            "proj_abc", "group_123", **kwargs
+        )
+
+        assert result["ok"] is False
+        reader.list_experiment_group_configuration_runs.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_missing_required_ids_rejected_without_call(
@@ -1017,6 +1043,7 @@ class TestNoTenantArgument:
         from traigent.analytics_mcp import tools as tools_mod
 
         tool_callables = [
+            tools_mod.analytics_get_experiment_run_ref_tool,
             tools_mod.analytics_get_run_report_tool,
             tools_mod.analytics_get_project_overview_tool,
             tools_mod.analytics_compare_runs_tool,
@@ -1042,8 +1069,9 @@ def _make_analytics_client():
     from traigent.cloud.analytics_client import BackendAnalyticsClient
 
     return BackendAnalyticsClient(
-        backend_url="http://localhost:5000", api_key="uk_test_key"
-    )  # pragma: allowlist secret
+        backend_url="http://localhost:5000",
+        api_key="uk_test_key",  # pragma: allowlist secret
+    )
 
 
 def _mock_client_http(client, payload: dict):
@@ -1227,3 +1255,74 @@ class TestServerToolParity:
         registered = {tool.name for tool in await server.list_tools()}
         missing = set(ANALYTICS_TOOL_NAMES) - registered
         assert not missing, f"tools declared but not registered: {sorted(missing)}"
+
+
+class TestRunRefRejectedBeforeAnyRequest:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", [None, "", "run_123", "internal-uuid-1"])
+    async def test_report_and_decision_tools_refuse_non_refs(
+        self, monkeypatch, bad
+    ) -> None:
+        from traigent.analytics_mcp.tools import (
+            analytics_get_run_decision_brief_tool,
+            analytics_get_run_report_tool,
+        )
+
+        reader = AsyncMock()
+        _install_fake_client(monkeypatch, reader)
+
+        for result in (
+            await analytics_get_run_report_tool("proj_abc", bad),
+            await analytics_get_run_decision_brief_tool("proj_abc", bad),
+        ):
+            assert result["ok"] is False
+            assert "experiment_run_ref" in result["message"]
+        reader.get_run_report.assert_not_called()
+        reader.get_run_decision_brief.assert_not_called()
+
+
+class TestGetExperimentRunRefTool:
+    @pytest.mark.asyncio
+    async def test_returns_the_ref(self, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_get_experiment_run_ref_tool
+
+        reader = AsyncMock()
+        reader.get_experiment_run_ref.return_value = _RUN_REF
+        _install_fake_client(monkeypatch, reader)
+
+        result = await analytics_get_experiment_run_ref_tool("proj_abc", "run-1")
+
+        assert result == {"ok": True, "experiment_run_ref": _RUN_REF}
+        reader.get_experiment_run_ref.assert_awaited_once_with("proj_abc", "run-1")
+
+    @pytest.mark.asyncio
+    async def test_refusal_text_reaches_the_assistant(self, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_get_experiment_run_ref_tool
+        from traigent.cloud.analytics_client import AnalyticsClientError
+
+        reader = AsyncMock()
+        reader.get_experiment_run_ref.side_effect = AnalyticsClientError(
+            "This run has no experiment_run_ref: it predates run references."
+        )
+        _install_fake_client(monkeypatch, reader)
+
+        result = await analytics_get_experiment_run_ref_tool("proj_abc", "run-secret-1")
+
+        assert result["ok"] is False
+        assert "predates run references" in result["message"]
+        assert "run-secret-1" not in str(result)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("project_id", "run_id"), [("", "run-1"), ("p", " ")])
+    async def test_blank_ids_send_nothing(
+        self, monkeypatch, project_id: str, run_id: str
+    ) -> None:
+        from traigent.analytics_mcp.tools import analytics_get_experiment_run_ref_tool
+
+        reader = AsyncMock()
+        _install_fake_client(monkeypatch, reader)
+
+        result = await analytics_get_experiment_run_ref_tool(project_id, run_id)
+
+        assert result["ok"] is False
+        reader.get_experiment_run_ref.assert_not_called()

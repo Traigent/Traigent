@@ -24,11 +24,15 @@ from traigent.cloud.process_record_linkage import (  # noqa: E402
     generate_openings,
 )
 
-SESSION = "bsess_" + "0" * 32
+SESSION = "bsn:" + "0" * 43
 FP = "sha256:" + "ab" * 32
 RECORD = {"unsigned_manifest": {"project_ref": "p"}}
 LINKAGE = {"schema_version": "traigent.commitment_linkage.v1"}
-PAYLOAD = {"project_ref": "p", "base_certificate_v0": {}}
+PAYLOAD = {
+    "project_ref": "p",
+    "build_session_ref": SESSION,
+    "base_certificate_v0": {},
+}
 
 
 class FakeClient:
@@ -331,6 +335,7 @@ def test_backend_client_transport_posts_finalize_and_keeps_errors_content_free(
     monkeypatch.setattr(requests, "request", fake_request)
     client = bc.BackendIntegratedClient.__new__(bc.BackendIntegratedClient)
     client.api_base_url = "https://api.example.test/api/v1"
+    client.project_id = "proj_1"
     client.timeout = 30.0
     monkeypatch.setattr(
         client,
@@ -345,17 +350,20 @@ def test_backend_client_transport_posts_finalize_and_keeps_errors_content_free(
         raising=False,
     )
 
-    body = client.finalize_process_record_sync(SESSION, {"openings": {"dataset": "AA"}})
+    body = client.finalize_process_record_sync(
+        SESSION, {"build_session_ref": SESSION, "openings": {"dataset": "AA"}}
+    )
     assert body["commitment_linkage"] == LINKAGE
     assert calls[0]["method"] == "POST"
     assert (
         calls[0]["url"]
-        == f"https://api.example.test/api/v1/certification/process-records/{SESSION}/finalize"
+        == "https://api.example.test/api/v1/projects/proj_1/process-records/"
+        f"{SESSION}/finalize"
     )
     assert calls[0]["allow_redirects"] is False
 
     with pytest.raises(ProcessRecordRequestError) as err:
-        client.finalize_process_record_sync(SESSION, {})
+        client.finalize_process_record_sync(SESSION, {"build_session_ref": SESSION})
     assert err.value.status_code == 409 and err.value.error_code == "DUPLICATE_ISSUANCE"
     assert "SECRET-BODY" not in str(err.value)
 
@@ -590,7 +598,7 @@ def test_leftover_temp_file_is_never_picked_up_as_a_bundle(tmp_path: Path) -> No
         json.dumps(
             {
                 "schema": BUNDLE_SCHEMA,
-                "build_session_row_id": SESSION,
+                "build_session_ref": SESSION,
                 "openings": {"dataset": "LEFTOVER", "config_space": "LEFTOVER"},
             }
         )
@@ -641,7 +649,7 @@ def test_bundle_with_bad_opening_value_has_clean_chain(tmp_path: Path) -> None:
         json.dumps(
             {
                 "schema": BUNDLE_SCHEMA,
-                "build_session_row_id": SESSION,
+                "build_session_ref": SESSION,
                 "openings": {"dataset": "OPENING-SECRET-DDDD!!"},
             }
         )
@@ -654,9 +662,9 @@ def test_bundle_with_bad_opening_value_has_clean_chain(tmp_path: Path) -> None:
 
 
 def _transport_client(monkeypatch: pytest.MonkeyPatch, adapter_exc: Exception) -> Any:
-    from traigent.cloud import backend_client as bc
-
     import requests
+
+    from traigent.cloud import backend_client as bc
 
     def failing_request(method: str, url: str, **kw: Any) -> Any:
         raise adapter_exc
@@ -664,6 +672,7 @@ def _transport_client(monkeypatch: pytest.MonkeyPatch, adapter_exc: Exception) -
     monkeypatch.setattr(requests, "request", failing_request)
     client = bc.BackendIntegratedClient.__new__(bc.BackendIntegratedClient)
     client.api_base_url = "https://api.example.test/api/v1"
+    client.project_id = "proj_1"
     client.timeout = 30.0
     monkeypatch.setattr(
         client,
@@ -686,9 +695,9 @@ def test_transport_failing_adapter_leaks_no_openings_or_api_key(
     import requests
 
     # Built from parts so the literal is not in any traceback source line.
-    secret = "OPEN" + "ING-SECRET-EEEE"
-    api_key = "KEY-" + "SECRET-ZZZZ"
-    body = {"openings": {"dataset": secret}}
+    secret = "OPEN" + "ING-SECRET-EEEE"  # pragma: allowlist secret
+    api_key = "KEY-" + "SECRET-ZZZZ"  # pragma: allowlist secret
+    body = {"build_session_ref": SESSION, "openings": {"dataset": secret}}
     prepared = requests.Request(
         "POST",
         "https://api.example.test/x",
@@ -713,9 +722,9 @@ def test_transport_failing_adapter_leaks_no_openings_or_api_key(
 def test_transport_malformed_response_has_clean_chain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from traigent.cloud import backend_client as bc
-
     import requests
+
+    from traigent.cloud import backend_client as bc
 
     class Resp:
         status_code = 201
@@ -726,6 +735,7 @@ def test_transport_malformed_response_has_clean_chain(
     monkeypatch.setattr(requests, "request", lambda *a, **k: Resp())
     client = bc.BackendIntegratedClient.__new__(bc.BackendIntegratedClient)
     client.api_base_url = "https://api.example.test/api/v1"
+    client.project_id = "proj_1"
     client.timeout = 30.0
     monkeypatch.setattr(
         client,
@@ -765,6 +775,6 @@ def test_transport_gate_refusal_passes_through_and_nothing_is_sent(
     monkeypatch.setattr(bc, "preflight_requests", refusing_preflight)
 
     with pytest.raises(TransportGateRefusal) as err:
-        client.finalize_process_record_sync(SESSION, {})
+        client.finalize_process_record_sync(SESSION, {"build_session_ref": SESSION})
     assert not isinstance(err.value, ProcessRecordRequestError)
     assert sent == []

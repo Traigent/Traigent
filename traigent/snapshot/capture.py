@@ -95,6 +95,8 @@ UNSTORED_CODE_PATH = "agent/unstored_code.json"
 GIT_DIFF_PATH = "agent/git_diff.patch"
 EVALUATOR_UNAVAILABLE_PATH = "evaluator/source"
 EVALUATOR_SOURCE_PREFIX = "evaluator/source/"
+_AGENT_SOURCE_PREFIX = "agent/source/"
+_ENVIRONMENT_PREFIX = "environment/"
 #: Declared unavailable when the evaluator's helper files could not all be listed.
 EVALUATOR_SOURCE_GAP_PATH = "evaluator/source/.incomplete"
 RUNTIME_PATH = "environment/runtime.json"
@@ -192,7 +194,7 @@ def serialize_example(example: Any) -> dict[str, Any]:
 
 #: Part paths built from customer names (files, metrics, evaluator functions).
 _NAMED_PREFIXES = (
-    "agent/source/",
+    _AGENT_SOURCE_PREFIX,
     EVALUATOR_SOURCE_PREFIX,
     "evaluator/custom_evaluator/",
     "evaluator/scoring_function/",
@@ -488,6 +490,25 @@ def _store_git_diff(parts: _Parts, diff: Any) -> None:
         parts.add(GIT_DIFF_PATH, diff, PartMediaType.PATCH)
 
 
+def _add_helper_files(parts: _Parts, survey: Any) -> list[str]:
+    """Store the helper modules the agent uses; the gaps of those left out."""
+    gaps: list[str] = []
+    for name, helper in survey.helper_files.items():
+        member = f"agent/source/{name}"
+        try:
+            data = _read_file(helper)
+        except _TooLarge:
+            parts.skip(member, UnavailableReason.TOO_LARGE)
+        except OSError:
+            parts.unreadable(_AGENT_SOURCE_PREFIX, member, helper)
+            gaps.append("helper_module_unreadable")
+        else:
+            parts.add_file(
+                _AGENT_SOURCE_PREFIX, member, helper, data, PartMediaType.PYTHON
+            )
+    return gaps
+
+
 def _capture_agent(
     parts: _Parts,
     agent: Callable[..., Any] | None,
@@ -506,17 +527,7 @@ def _capture_agent(
 
     survey = survey_agent_sources(agent, scans=parts.scans)
     gaps.extend(survey.gaps)
-    for name, helper in survey.helper_files.items():
-        member = f"agent/source/{name}"
-        try:
-            data = _read_file(helper)
-        except _TooLarge:
-            parts.skip(member, UnavailableReason.TOO_LARGE)
-        except OSError:
-            parts.unreadable("agent/source/", member, helper)
-            gaps.append("helper_module_unreadable")
-        else:
-            parts.add_file("agent/source/", member, helper, data, PartMediaType.PYTHON)
+    gaps.extend(_add_helper_files(parts, survey))
 
     _capture_agent_assets(parts, declared, gaps)
 
@@ -561,7 +572,7 @@ def _capture_unstored_code(
     stored = {
         digest_of(data)
         for path, (data, _) in parts.present.items()
-        if path.startswith(("agent/source/", EVALUATOR_SOURCE_PREFIX))
+        if path.startswith((_AGENT_SOURCE_PREFIX, EVALUATOR_SOURCE_PREFIX))
     }
     declared = dict(sorted(declared_helper_digests(agent).items()))
     modules: dict[str, str | None] = {}
@@ -594,7 +605,7 @@ def _capture_callable(
     target = static_attr(agent, "func") if partial else agent
     try:
         source, allowed = _function_source(
-            parts, "agent/source/", innermost_callable(target)
+            parts, _AGENT_SOURCE_PREFIX, innermost_callable(target)
         )
     except (OSError, TypeError):
         source, allowed = None, True
@@ -695,6 +706,16 @@ def _installed_packages() -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
+def _project_member(path: Path, project_root: Path, index: int) -> str:
+    """The part name of a project file; a number when its own cannot be one."""
+    member = PROJECT_PREFIX + path.relative_to(project_root).as_posix()
+    try:
+        validate_part_path(member)
+    except ValueError:
+        return f"{PROJECT_PREFIX}unnamed-{index}"
+    return member
+
+
 def _capture_project_metadata(parts: _Parts, project_root: Path) -> None:
     """``pyproject.toml``, ``setup.cfg``, ``setup.py`` and requirements files."""
     found = [project_root / name for name in _PROJECT_FILES]
@@ -713,17 +734,13 @@ def _capture_project_metadata(parts: _Parts, project_root: Path) -> None:
             oversized = True
         except OSError:
             pass
-        member = PROJECT_PREFIX + path.relative_to(project_root).as_posix()
-        try:
-            validate_part_path(member)
-        except ValueError:
-            member = f"{PROJECT_PREFIX}unnamed-{index}"
+        member = _project_member(path, project_root, index)
         if oversized:
             parts.skip(member, UnavailableReason.TOO_LARGE)
         elif data is None:
-            parts.unreadable("environment/", member, path)
+            parts.unreadable(_ENVIRONMENT_PREFIX, member, path)
         else:
-            parts.add_file("environment/", member, path, data, PartMediaType.TEXT)
+            parts.add_file(_ENVIRONMENT_PREFIX, member, path, data, PartMediaType.TEXT)
 
 
 def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
@@ -751,7 +768,9 @@ def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
         parts.skip(LOCK_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
     else:
         member = f"{LOCK_PATH}/{lock.name}"
-        if not parts.add_file("environment/", member, lock, data, PartMediaType.TEXT):
+        if not parts.add_file(
+            _ENVIRONMENT_PREFIX, member, lock, data, PartMediaType.TEXT
+        ):
             parts.skip(LOCK_PATH, UnavailableReason.NOT_REQUESTED)
 
 
@@ -777,7 +796,9 @@ def _trial_examples(trial: Any, size: int | None) -> list[int] | None:
         if rows != "unordered":
             return list(rows)
     # Without row provenance, only a trial that attempted every row is known.
-    whole = subset if subset is not None else None if size is None else range(size)
+    whole = subset
+    if whole is None and size is not None:
+        whole = range(size)
     attempted = (getattr(trial, "metrics", None) or {}).get("examples_attempted")
     if (
         whole is not None
@@ -869,6 +890,82 @@ def _own_name(function: Any, fallback: str) -> str:
     return name if type(name) is str else fallback
 
 
+def _evaluator_members(
+    evaluator: EvaluatorInputs, metric_functions: Mapping[str, Callable[..., Any]]
+) -> list[tuple[str, str, Callable[..., Any]]]:
+    """``(role, name, function)`` of everything that scores a run."""
+    members: list[tuple[str, str, Callable[..., Any]]] = []
+    if evaluator.custom_evaluator is not None:
+        members.append(
+            (
+                "custom_evaluator",
+                _own_name(evaluator.custom_evaluator, "evaluator"),
+                evaluator.custom_evaluator,
+            )
+        )
+    if evaluator.scoring_function is not None:
+        members.append(
+            (
+                "scoring_function",
+                _own_name(evaluator.scoring_function, "scorer"),
+                evaluator.scoring_function,
+            )
+        )
+    members.extend(
+        ("metric", name, fn) for name, fn in sorted(metric_functions.items())
+    )
+    return members
+
+
+def _capture_evaluator_state(
+    parts: _Parts, path: str, function: Callable[..., Any], allowed: bool
+) -> None:
+    """Store what a scorer holds beside its code, or why it is missing."""
+    state = callable_state(function)
+    if state and not allowed:
+        parts.skip(path, UnavailableReason.NOT_REQUESTED)
+    elif state is None:
+        parts.skip(path, UnavailableReason.BOUND_STATE_UNAVAILABLE)
+    elif state:
+        parts.add_json(path, state)
+
+
+def _capture_evaluator_member(
+    parts: _Parts,
+    position: int,
+    member: tuple[str, str, Callable[..., Any]],
+    taken: dict[str, set[str]],
+) -> None:
+    """Store the source and the state of one scorer under its role."""
+    role, name, function = member
+    # The raw name: cleaning and truncation below could hide the format.
+    if _holds_secret(str(name)):
+        parts.redact(f"evaluator/{role}/")
+        return
+    source, allowed, failed = "", True, False
+    try:
+        source, allowed = _function_source(
+            parts, EVALUATOR_SOURCE_PREFIX, source_object(function)
+        )
+    except (OSError, TypeError):
+        failed = True
+    # A metric's name is the run option's key. The other two are read from
+    # the code, so they are stored only with code that may be stored.
+    if parts.committed_only and role != "metric" and (failed or not allowed):
+        name = f"evaluator_{position}"
+    label = _safe_name(name, taken.setdefault(role, set()))
+    path = f"evaluator/{role}/{label}.py"
+    if failed:
+        parts.skip(path, UnavailableReason.SOURCE_UNAVAILABLE)
+    elif allowed:
+        parts.add(path, source.encode("utf-8"), PartMediaType.PYTHON)
+    else:
+        parts.skip(path, UnavailableReason.NOT_REQUESTED)
+    _capture_evaluator_state(
+        parts, f"evaluator/{role}/{label}.state.json", function, allowed
+    )
+
+
 def _capture_evaluator(
     parts: _Parts, evaluator: EvaluatorInputs | None
 ) -> tuple[str | None, dict[str, Any]]:
@@ -897,26 +994,7 @@ def _capture_evaluator(
         "algorithm": _ECD_ALGORITHM if identity.get("digest") else None,
     }
 
-    members: list[tuple[str, str, Callable[..., Any]]] = []
-    if evaluator.custom_evaluator is not None:
-        members.append(
-            (
-                "custom_evaluator",
-                _own_name(evaluator.custom_evaluator, "evaluator"),
-                evaluator.custom_evaluator,
-            )
-        )
-    if evaluator.scoring_function is not None:
-        members.append(
-            (
-                "scoring_function",
-                _own_name(evaluator.scoring_function, "scorer"),
-                evaluator.scoring_function,
-            )
-        )
-    members.extend(
-        ("metric", name, fn) for name, fn in sorted(metric_functions.items())
-    )
+    members = _evaluator_members(evaluator, metric_functions)
     if not members:
         reason = {
             "external": UnavailableReason.EXTERNAL_EVALUATOR,
@@ -925,38 +1003,8 @@ def _capture_evaluator(
         parts.skip(EVALUATOR_UNAVAILABLE_PATH, reason)
         return fp1, code_identity
     taken: dict[str, set[str]] = {}
-    for position, (role, name, function) in enumerate(members, start=1):
-        # The raw name: cleaning and truncation below could hide the format.
-        if _holds_secret(str(name)):
-            parts.redact(f"evaluator/{role}/")
-            continue
-        source, allowed, failed = "", True, False
-        try:
-            source, allowed = _function_source(
-                parts, EVALUATOR_SOURCE_PREFIX, source_object(function)
-            )
-        except (OSError, TypeError):
-            failed = True
-        # A metric's name is the run option's key. The other two are read from
-        # the code, so they are stored only with code that may be stored.
-        if parts.committed_only and role != "metric" and (failed or not allowed):
-            name = f"evaluator_{position}"
-        label = _safe_name(name, taken.setdefault(role, set()))
-        path = f"evaluator/{role}/{label}.py"
-        if failed:
-            parts.skip(path, UnavailableReason.SOURCE_UNAVAILABLE)
-        elif allowed:
-            parts.add(path, source.encode("utf-8"), PartMediaType.PYTHON)
-        else:
-            parts.skip(path, UnavailableReason.NOT_REQUESTED)
-        state_path = f"evaluator/{role}/{label}.state.json"
-        state = callable_state(function)
-        if state and not allowed:
-            parts.skip(state_path, UnavailableReason.NOT_REQUESTED)
-        elif state is None:
-            parts.skip(state_path, UnavailableReason.BOUND_STATE_UNAVAILABLE)
-        elif state:
-            parts.add_json(state_path, state)
+    for position, member in enumerate(members, start=1):
+        _capture_evaluator_member(parts, position, member, taken)
     _capture_evaluator_sources(parts, [function for _, _, function in members])
     return fp1, code_identity
 
@@ -1008,6 +1056,15 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _check_declared_assets(declared_assets: Any) -> None:
+    if declared_assets is None:
+        return
+    if not isinstance(declared_assets, Mapping):
+        raise TypeError("declared_assets must be a mapping")
+    if set(declared_assets) - set(_DECLARED_KINDS):
+        raise ValueError("declared_assets keys must be 'prompts' or 'tool_definitions'")
+
+
 def build_execution_snapshot(
     *,
     dataset: Any = None,
@@ -1055,13 +1112,7 @@ def build_execution_snapshot(
             "capture_dirty_diff stores uncommitted changes; it cannot be combined "
             "with capture_uncommitted_files=False"
         )
-    if declared_assets is not None:
-        if not isinstance(declared_assets, Mapping):
-            raise TypeError("declared_assets must be a mapping")
-        if set(declared_assets) - set(_DECLARED_KINDS):
-            raise ValueError(
-                "declared_assets keys must be 'prompts' or 'tool_definitions'"
-            )
+    _check_declared_assets(declared_assets)
     if agent_id is not None and not isinstance(agent_id, str):
         raise TypeError("agent_id must be a string")
 

@@ -41,6 +41,9 @@ CONFLICT = "conflict"
 UNKNOWN = "unknown"
 NOT_RECORDED = "not_recorded"
 
+#: What became of a link: the outcome and the HTTP status of the last answer.
+_Settled = tuple[str | None, int | None]
+
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     if len({key for key, _ in pairs}) != len(pairs):
@@ -104,28 +107,33 @@ def _body(phase: str, link: tuple[str, str, tuple[str, ...]]) -> dict[str, Any]:
 
 def _deliver(
     manager: Any, session_id: str | None, body: dict[str, Any]
-) -> tuple[Future[str | None], float]:
+) -> tuple[Future[_Settled], float]:
     """Start one delivery off the event loop; returns it with its deadline.
 
     A dedicated daemon thread, not the loop's executor: the executor is joined
     when the loop closes, which would undo the limit.
     """
-    future: Future[str | None] = Future()
+    future: Future[_Settled] = Future()
     future.set_running_or_notify_cancel()  # the waiting side cannot cancel it
     context = contextvars.copy_context()
 
     def _run() -> None:
+        answers: list[int] = []
+        outcome: str | None
         try:
-            future.set_result(context.run(manager.send_snapshot_link, session_id, body))
+            outcome = context.run(
+                manager.send_snapshot_link, session_id, body, answers.append
+            )
         except BaseException:  # the waiting side reports it
-            future.set_result(UNKNOWN)
+            outcome = UNKNOWN
+        future.set_result((outcome, answers[-1] if answers else None))
 
     deadline = time.monotonic() + SNAPSHOT_LINK_TOTAL_SECONDS
     threading.Thread(target=_run, name="traigent-snapshot-link", daemon=True).start()
     return future, deadline
 
 
-async def _outcome(delivery: tuple[Future[str | None], float]) -> str | None:
+async def _outcome(delivery: tuple[Future[_Settled], float]) -> _Settled:
     """The delivery's outcome, or ``"unknown"`` once its limit has passed.
 
     Cancelling the waiting task raises here at once; the request is left alone.
@@ -135,11 +143,18 @@ async def _outcome(delivery: tuple[Future[str | None], float]) -> str | None:
         {asyncio.wrap_future(future)},
         timeout=max(0.0, deadline - time.monotonic()),
     )
-    return done.pop().result() if done else UNKNOWN
+    return done.pop().result() if done else (UNKNOWN, None)
 
 
-def _warn(outcome: str | None) -> None:
-    """One content-free warning for a link that is not known to be recorded."""
+def _warn(settled: _Settled, already: _Settled | None = None) -> None:
+    """One content-free warning for a link that is not known to be recorded.
+
+    ``already`` is how the run's other link ended: the same failure is said once
+    per run, another one (also with the same text) is said again.
+    """
+    outcome = settled[0]
+    if settled == already:
+        return
     if outcome == CONFLICT:
         logger.warning(
             "Snapshot link conflict: a different link is already recorded or the "
@@ -155,6 +170,8 @@ async def link_run_start(
     snapshot_run: Any, manager: Any, session_id: str | None
 ) -> None:
     """Send the start link; the outcome is kept on ``snapshot_run``."""
+    answer: int | None = None
+    snapshot_run.start_link_settled = None
     try:
         snapshot_run.start_link_status = None
         snapshot_run.reset_end()
@@ -165,17 +182,19 @@ async def link_run_start(
         if link is not None:
             delivery = _deliver(manager, session_id, _body("start", link))
             snapshot_run.start_link_status = UNKNOWN  # may be on its way
-            snapshot_run.start_link_status = await _outcome(delivery)
+            snapshot_run.start_link_status, answer = await _outcome(delivery)
     except Exception:
         # Content-free on purpose: a link never fails a run.
         logger.debug("Preparing the start snapshot link failed")
-    _warn(snapshot_run.start_link_status)
+    snapshot_run.start_link_settled = (snapshot_run.start_link_status, answer)
+    _warn(snapshot_run.start_link_settled)
 
 
 async def link_run_end(
     snapshot_run: Any, manager: Any, session_id: str | None, result: Any
 ) -> None:
     """Capture the end snapshot, send its link and record both outcomes on ``result``."""
+    answer: int | None = None
     try:
         result.snapshot_start_link_status = snapshot_run.start_link_status
         applies = snapshot_run.sends_end_link and manager.snapshot_links_apply(
@@ -193,7 +212,7 @@ async def link_run_end(
                 pending = (body, _deliver(manager, session_id, body))
                 snapshot_run.end_delivery = pending
             result.snapshot_end_link_status = UNKNOWN  # may be on its way
-            result.snapshot_end_link_status = await _outcome(pending[1])
+            result.snapshot_end_link_status, answer = await _outcome(pending[1])
     except Exception:
         logger.debug("Preparing the end snapshot link failed")
-    _warn(result.snapshot_end_link_status)
+    _warn((result.snapshot_end_link_status, answer), snapshot_run.start_link_settled)

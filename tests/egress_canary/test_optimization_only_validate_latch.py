@@ -23,7 +23,7 @@ from .test_optimization_only_latch_guards import REFUSING_SITES
 pytestmark = pytest.mark.backend_online
 
 OTHER_KEY = "uk_" + "z" * 43
-SITES = ("hybrid_create", "dataset_upload", "workflow_traces", "hosted_optimization")
+SITES = ("dataset_upload", "workflow_traces", "hosted_optimization")
 
 
 @pytest.fixture(autouse=True)

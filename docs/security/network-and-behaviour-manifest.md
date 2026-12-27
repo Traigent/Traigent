@@ -28,6 +28,25 @@ python scripts/security/behaviour_audit.py run optimize_mock token_count_llama -
 | LLM provider endpoints (OpenAI, Anthropic, …) | 443 | Yes, for real runs | Only when your own code calls a model; mock mode sends nothing [R] | n/a (your provider choice) |
 | Optional integrations: Langfuse (`cloud.langfuse.com`, `LANGFUSE_HOST`), a hybrid-API agent service you configure | 443 | Only if you enable them | `traigent/integrations/langfuse/client.py:269`; hybrid heartbeats every 30 s to *your* service when it advertises keep-alive (`traigent/evaluators/hybrid_api.py:437-441`) [S] | Do not configure them |
 
+**Which project the API key belongs to.** With no project id configured, two
+callers ask `GET /api/v1/auth/context` on your Traigent backend
+(`traigent/cloud/key_project.py`) [S]: a connected `ObservabilityClient` (also
+the one `@observe` creates), and `EvaluationClient.create_typed_measure` /
+`update_typed_measure`.
+
+- **What is sent:** the headers that identify the caller, the same ones the
+  client's other requests carry: the API key or bearer token, the tenant id if
+  set, any `extra_headers` you configured, and the fixed `User-Agent` and
+  `Content-Type`. No request body, no query string and no trace content.
+- **When:** once per process and credential: by the observability client when it
+  is created, and again when traces are sent or read if it has not been answered
+  yet; for a typed measure, on the first such call. A failed request (network,
+  5xx, 429) is repeated; an answer, including 401 or 403, is not. The
+  observability client first checks an API key with `POST /api/v1/keys/validate`.
+- **To avoid it:** set the project id (`TRAIGENT_PROJECT_ID` or `project_id=`).
+  It is also not made in offline or mock mode or in optimization-only mode, and
+  the observability client does not make it with telemetry disabled.
+
 **Recommended environment for locked-down hosts** (all four together gave zero
 third-party contact in every workload [R]):
 

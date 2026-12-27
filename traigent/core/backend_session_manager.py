@@ -63,6 +63,8 @@ from traigent.core.objectives import ObjectiveSchema
 from traigent.core.selection_receipt import sanitize_selection_receipt
 from traigent.core.session_context import SessionContext
 from traigent.core.session_types import (
+    API_KEY_PROJECT_MISMATCH_CODE,
+    API_KEY_PROJECT_MISMATCH_MESSAGE,
     SessionCreationFailureClassification,
     SessionCreationFailureDetail,
     SessionCreationFailureReason,
@@ -721,6 +723,9 @@ def _untracked_remedy_line(
     result: SessionCreationResult,
     classification: SessionCreationFailureClassification,
 ) -> str:
+    detail = result.failure_response
+    if detail and detail.safe_error_code == API_KEY_PROJECT_MISMATCH_CODE:
+        return f"Remedy: {API_KEY_PROJECT_MISMATCH_MESSAGE}"
     if classification == SessionCreationFailureClassification.INVALID_OR_REVOKED_KEY:
         raw = (result.failure_detail or "").lower()
         if "invalid api key format" in raw or "invalid_api_key_format" in raw:
@@ -1165,13 +1170,16 @@ class BackendSessionManager:
         return isinstance(run_ref, str) and bool(run_ref)
 
     def send_snapshot_link(
-        self, session_id: str | None, body: dict[str, Any]
+        self,
+        session_id: str | None,
+        body: dict[str, Any],
+        note_answer: Callable[[int], None] | None = None,
     ) -> str | None:
         """Send one snapshot link of a connected run.
 
         ``None``: nothing was sent (offline, untracked, no run id). Otherwise
         ``"recorded"``, ``"conflict"``, ``"unknown"`` or ``"not_recorded"``.
-        Never raises.
+        ``note_answer`` is given the HTTP status of every answer. Never raises.
         """
         client = self._backend_client
         if (
@@ -1196,7 +1204,11 @@ class BackendSessionManager:
                 or not _SNAPSHOT_LINK_RUN_REF.fullmatch(run_ref)
             ):
                 return "not_recorded"
-            return str(client.record_run_snapshot_link(project.strip(), run_ref, body))
+            return str(
+                client.record_run_snapshot_link(
+                    project.strip(), run_ref, body, note_answer
+                )
+            )
         except Exception as exc:  # noqa: BLE001 - a link never fails a run
             logger.debug(  # no-echo-ok: the exception class name only
                 "Snapshot link request failed (%s)", type(exc).__name__

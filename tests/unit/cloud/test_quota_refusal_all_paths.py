@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from tests.unit.cloud.test_session_operations_validation import FakeClient
 from traigent.cloud.api_operations import ApiOperations
 from traigent.cloud.client import (
     CloudServiceError,
@@ -16,7 +17,6 @@ from traigent.cloud.client import (
 )
 from traigent.cloud.session_operations import SessionOperations
 from traigent.cloud.session_types import SessionCreationFailureDetail
-from tests.unit.cloud.test_session_operations_validation import FakeClient
 
 QUOTA_BODY = '{"error_code": "quota_exceeded", "message": "customer text here"}'
 
@@ -68,31 +68,6 @@ def _hybrid_ops(status: int, body: str) -> SessionOperations:
     ops = SessionOperations(client)
     ops._reset_client_session = AsyncMock()
     return ops
-
-
-@pytest.mark.backend_online
-class TestHybridPath:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", [429, 402])
-    async def test_quota_is_typed_and_sanitized(self, status):
-        ops = _hybrid_ops(status, QUOTA_BODY)
-        with patch("traigent.cloud.session_operations.AIOHTTP_AVAILABLE", True):
-            with pytest.raises(SessionQuotaRefusedError) as info:
-                await ops.create_hybrid_session("p", {"a": [1]}, {"max_trials": 1})
-        _assert_clean(str(info.value))
-        assert info.value.error_code == "quota_exceeded"
-        assert info.value.session_creation_failure.message is None
-        assert info.value.session_creation_failure.raw_body is None
-
-    @pytest.mark.asyncio
-    async def test_other_error_does_not_embed_body(self):
-        ops = _hybrid_ops(503, "customer text here")
-        with patch("traigent.cloud.session_operations.AIOHTTP_AVAILABLE", True):
-            with pytest.raises(CloudServiceError) as info:
-                await ops.create_hybrid_session("p", {"a": [1]}, {"max_trials": 1})
-        assert not isinstance(info.value, SessionQuotaRefusedError)
-        _assert_clean(str(info.value))
-        assert "503" in str(info.value)
 
 
 @pytest.mark.backend_online
@@ -444,27 +419,6 @@ class TestClosedRefusalNormalPath:
         _assert_clean(str(info.value))
         assert info.value.session_creation_failure.raw_body is None
         assert info.value.session_creation_failure.message is None
-
-
-@pytest.mark.backend_online
-class TestClosedRefusalHybrid:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "body",
-        [
-            _body("typed_storage_mapping_unavailable"),
-            _nested_body("director_tokens_required"),
-        ],
-    )
-    async def test_code_preserved_and_sanitized(self, body):
-        ops = _hybrid_ops(503, body)
-        with patch("traigent.cloud.session_operations.AIOHTTP_AVAILABLE", True):
-            with pytest.raises(SessionBackendRefusedError) as info:
-                await ops.create_hybrid_session("p", {"a": [1]}, {"max_trials": 1})
-        assert not isinstance(info.value, SessionQuotaRefusedError)
-        assert info.value.error_code in CLOSED_CODES
-        assert info.value.session_creation_failure.error_code == info.value.error_code
-        _assert_clean(str(info.value))
 
 
 @pytest.mark.backend_online

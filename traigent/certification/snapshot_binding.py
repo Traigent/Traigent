@@ -114,6 +114,10 @@ class SnapshotRun:
     #: later sync registers with G1 intent after the readiness check.
     g1_pending: bool = field(default=False, repr=False)
     start_link_status: str | None = field(default=None, repr=False)
+    #: That outcome with the answer's HTTP status: the same failure is said once.
+    start_link_settled: tuple[str | None, int | None] | None = field(
+        default=None, repr=False
+    )
     _server_run_id: str | None = field(default=None, repr=False)
     #: Strict mode takes S1 only on the returned result, so it sends no end link.
     sends_end_link: ClassVar[bool] = False
@@ -141,6 +145,7 @@ class SnapshotRun:
 
     def end_link(self, result: Any) -> None:
         """No end link: S1 and its refusals stay where they are, after the run."""
+        del result  # same call as the plain run, which does use it
         return None
 
     def capture_s0(

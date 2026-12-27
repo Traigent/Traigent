@@ -33,6 +33,7 @@ from traigent.analytics_mcp.tools import (
     analytics_get_correlation_matrix_tool,
     analytics_get_example_insights_tool,
     analytics_get_experiment_group_tool,
+    analytics_get_experiment_run_ref_tool,
     analytics_get_parameter_insights_tool,
     analytics_get_project_overview_tool,
     analytics_get_run_decision_brief_tool,
@@ -119,12 +120,28 @@ def create_server() -> Any:
 
     @server.tool(
         description=(
-            "Fetch the backend's full analytics report for one optimization "
-            "run. Requires explicit project_id and run_id and backend auth."
+            "Get a run's public experiment_run_ref from its run id; the run "
+            "report and decision brief tools take only that reference. Requires "
+            "explicit project_id and run_id and backend auth."
         )
     )
-    async def analytics_get_run_report(project_id: str, run_id: str) -> dict[str, Any]:
-        return await analytics_get_run_report_tool(project_id, run_id)
+    async def analytics_get_experiment_run_ref(
+        project_id: str, run_id: str
+    ) -> dict[str, Any]:
+        return await analytics_get_experiment_run_ref_tool(project_id, run_id)
+
+    @server.tool(
+        description=(
+            "Fetch the backend's full analytics report for one optimization "
+            "run. Requires explicit project_id and the run's public "
+            "experiment_run_ref (experiment_run_ + 32 hex; see "
+            "analytics_get_experiment_run_ref) and backend auth."
+        )
+    )
+    async def analytics_get_run_report(
+        project_id: str, experiment_run_ref: str
+    ) -> dict[str, Any]:
+        return await analytics_get_run_report_tool(project_id, experiment_run_ref)
 
     @server.tool(
         description=(
@@ -150,17 +167,20 @@ def create_server() -> Any:
         description=(
             "Fetch the backend's decision brief (decision_payload v0) for a "
             "run: a headline, confidence, recommended action, and evidence. "
-            "Requires explicit project_id and run_id; optional intent "
+            "Requires explicit project_id and the run's public experiment_run_ref "
+            "(see analytics_get_experiment_run_ref); optional intent "
             f"({', '.join(SUPPORTED_DECISION_INTENTS)}, default iterate). "
             "Backend auth required."
         )
     )
     async def analytics_get_run_decision_brief(
         project_id: str,
-        run_id: str,
+        experiment_run_ref: str,
         intent: str = "iterate",
     ) -> dict[str, Any]:
-        return await analytics_get_run_decision_brief_tool(project_id, run_id, intent)
+        return await analytics_get_run_decision_brief_tool(
+            project_id, experiment_run_ref, intent
+        )
 
     @server.tool(
         description=(
@@ -310,8 +330,8 @@ def create_server() -> Any:
 
     @server.tool(
         description=(
-            "Fetch one experiment group's summary (counts, status rollup, and "
-            "source experiments) by group_id. The group is a source-preserving "
+            "Fetch one experiment group's summary (counts and status rollup) "
+            "and its column manifest by group_id. The group is a source-preserving "
             "cohort keyed by (agent_id + dataset_id); join on source ids, "
             "never on config hash. Backend auth required."
         )
@@ -329,16 +349,22 @@ def create_server() -> Any:
             "configuration, measures, status, trial_number, and the source "
             "ids (experiment_run_id, configuration_run_id, experiment_id). "
             "Rows remain individual source runs — grouped, not merged or "
-            "deduped by config hash. Backend auth required."
+            "deduped by config hash. Returns one page of limit (1..100, "
+            "default 20) rows; while has_more is true, pass next_cursor back "
+            "unchanged as cursor. Backend auth required."
         )
     )
     async def analytics_list_experiment_group_configuration_runs(
         project_id: str,
         group_id: str,
+        cursor: str | None = None,
+        limit: int = 20,
     ) -> dict[str, Any]:
         return await analytics_list_experiment_group_configuration_runs_tool(
             project_id,
             group_id,
+            cursor,
+            limit,
         )
 
     @server.tool(
