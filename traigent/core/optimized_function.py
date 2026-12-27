@@ -4817,6 +4817,20 @@ Remediation:
             resume_from, allow_unverified_resume=allow_unverified_resume
         )
 
+    def _runtime_routing(
+        self, algorithm: str | None
+    ) -> tuple[ResolvedExecutionPolicy | None, bool]:
+        """The policy for this call's algorithm, and whether a service evaluates."""
+        stored_policy = getattr(self, "execution_policy", None)
+        if not isinstance(stored_policy, ResolvedExecutionPolicy):
+            stored_policy = None
+        policy = self._policy_for_runtime_algorithm(stored_policy, algorithm)
+        external_evaluator = (
+            getattr(self, "external_service_evaluator", None) is not None
+            or self.execution_mode == ExecutionMode.HYBRID_API.value
+        )
+        return policy, external_evaluator
+
     def _resolve_runtime_execution_mode(self, algorithm: str | None) -> ExecutionMode:
         """Re-derive the effective ``ExecutionMode`` for THIS call (Traigent#2352).
 
@@ -4839,14 +4853,7 @@ Remediation:
         the same per-call policy re-derivation (``_policy_for_runtime_algorithm``)
         ``_execute_optimization`` already performs for cloud-vs-local routing.
         """
-        stored_policy = getattr(self, "execution_policy", None)
-        if not isinstance(stored_policy, ResolvedExecutionPolicy):
-            stored_policy = None
-        resolved_policy = self._policy_for_runtime_algorithm(stored_policy, algorithm)
-        external_evaluator = (
-            getattr(self, "external_service_evaluator", None) is not None
-            or self.execution_mode == ExecutionMode.HYBRID_API.value
-        )
+        resolved_policy, external_evaluator = self._runtime_routing(algorithm)
         if external_evaluator:
             return ExecutionMode.HYBRID_API
         if (
@@ -4934,18 +4941,11 @@ Remediation:
             used_implicit_default_max_trials,
         )
 
-        stored_policy = getattr(self, "execution_policy", None)
-        if not isinstance(stored_policy, ResolvedExecutionPolicy):
-            stored_policy = None
         # Re-derive cloud-vs-local routing from the *resolved runtime* algorithm
         # so a runtime override such as optimize(algorithm="grid") stays local
         # and exhaustive even when the construction-time policy was a
         # cloud-capable ``auto`` (issue #1421).
-        execution_policy = self._policy_for_runtime_algorithm(stored_policy, algorithm)
-        external_evaluator = (
-            getattr(self, "external_service_evaluator", None) is not None
-            or self.execution_mode == ExecutionMode.HYBRID_API.value
-        )
+        execution_policy, external_evaluator = self._runtime_routing(algorithm)
         result_source = initial_result_source(
             execution_policy,
             external_evaluator=external_evaluator,
@@ -5048,9 +5048,11 @@ Remediation:
             )
 
         # G1 intent for run registration: online run whose readiness probe passed.
-        g1_required = snapshot_run is not None and snapshot_run.g1_required
         # Offline capture: mark the local session so a later sync keeps the intent.
-        g1_pending = snapshot_run is not None and snapshot_run.g1_pending
+        g1_required, g1_pending = OptimizedFunction._g1_intent(snapshot_run)
+        snapshot_argument = (
+            {} if snapshot_run is None else {"snapshot_run": snapshot_run}
+        )
 
         # Phase 5: Try cloud execution if applicable
         cloud_result = await self._try_cloud_execution(
@@ -5071,17 +5073,14 @@ Remediation:
             custom_evaluator=custom_evaluator,
             snapshot_g1_required=g1_required,
             seed_configs=validated_seed_configs,
-            **({} if snapshot_run is None else {"snapshot_run": snapshot_run}),
+            **snapshot_argument,
         )
         if cloud_result is not None:
             return cloud_result
 
-        if (
-            traigent_config.result_source
-            in {SOURCE_LOCAL_FALLBACK, SOURCE_OFFLINE, SOURCE_EXPLICIT_LOCAL}
-            and algorithm == "auto"
-        ):
-            algorithm = "random"
+        algorithm = OptimizedFunction._local_algorithm(
+            algorithm, traigent_config.result_source
+        )
 
         # Phase 5.5: Pop legacy cost-estimation param before optimizer creation.
         # It is not consumed by orchestrator and should not leak into optimizer kwargs.
@@ -5132,7 +5131,7 @@ Remediation:
             execution_budget=execution_budget,
             snapshot_g1_required=g1_required,
             snapshot_g1_pending=g1_pending,
-            **({} if snapshot_run is None else {"snapshot_run": snapshot_run}),
+            **snapshot_argument,
         )
 
         if validated_seed_configs:
@@ -5156,6 +5155,24 @@ Remediation:
             hybrid_discovery_state,
             evaluator,
         )
+
+    @staticmethod
+    def _g1_intent(snapshot_run: Any) -> tuple[bool, bool]:
+        """``(required, pending)`` of the run's snapshot; neither without one."""
+        if snapshot_run is None:
+            return False, False
+        return snapshot_run.g1_required, snapshot_run.g1_pending
+
+    @staticmethod
+    def _local_algorithm(algorithm: str, result_source: str | None) -> str:
+        """The algorithm of a run without the service, which alone knows "auto"."""
+        if (
+            result_source
+            in {SOURCE_LOCAL_FALLBACK, SOURCE_OFFLINE, SOURCE_EXPLICIT_LOCAL}
+            and algorithm == "auto"
+        ):
+            return "random"
+        return algorithm
 
     def _local_optimizer_kwargs(
         self, algorithm_kwargs: dict[str, Any], max_trials: int | None

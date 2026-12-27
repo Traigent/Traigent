@@ -33,7 +33,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 
@@ -214,7 +214,7 @@ def snapshot_backend(label: str) -> Path:
 
     snapshot = {
         "label": label,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "experiments": experiments,
         "sessions": sessions,
         "experiment_count": len(experiments),
@@ -299,9 +299,9 @@ def diff_snapshots(before_label: str, after_label: str) -> dict:
     write_snapshot_json(diff_path, result)
 
     # Print summary
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f"  Backend Diff: {before_label} → {after_label}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
     print(f"  New experiments:     {result['new_experiments']}")
     print(f"  Changed experiments: {result['changed_experiments']}")
     print(
@@ -309,7 +309,7 @@ def diff_snapshots(before_label: str, after_label: str) -> dict:
     )
 
     if new_experiments:
-        print(f"\n  New experiments:")
+        print("\n  New experiments:")
         for e in result["new"]:
             status_icon = "✓" if e["status"] == "COMPLETED" else "✗"
             print(
@@ -317,7 +317,7 @@ def diff_snapshots(before_label: str, after_label: str) -> dict:
             )
 
     if changed:
-        print(f"\n  Changed experiments:")
+        print("\n  Changed experiments:")
         for c in changed:
             print(
                 f"    {c['name']}: {c['status_before']}→{c['status_after']} "

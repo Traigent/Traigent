@@ -15,7 +15,7 @@ import logging
 import math
 import os
 import stat
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -113,6 +113,7 @@ _STORED_OPTIONS = frozenset(
 _EXACT_OPTIONS = ("default_config", "seed_configs")
 #: Text under a key named like this is never stored (nor is any URL).
 _UNSTORED_KEY_WORDS = ("url", "uri", "header", "endpoint")
+_UNSTORABLE = "unstorable setting"
 
 
 def snapshot_status(snapshot: ExecutionSnapshot) -> tuple[str, tuple[str, ...]]:
@@ -190,12 +191,32 @@ def inputs_changed(
     )
 
 
+def _checked_items(value: Mapping[Any, Any]) -> Iterator[tuple[str, Any]]:
+    """The items of a mapping; refuses text under a sensitive key name."""
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise TypeError(_UNSTORABLE)  # no-echo-ok: fixed text
+        named = is_credential_key_name(key) or any(
+            word in key.lower() for word in _UNSTORED_KEY_WORDS
+        )
+        if named and not isinstance(item, (bool, int, float, type(None))):
+            raise ValueError(_UNSTORABLE)  # no-echo-ok: fixed text
+        yield key, item
+
+
+def _marked(stored: dict[str, Any]) -> dict[str, Any]:
+    """``stored``, wrapped when it looks like the form of a tuple or a wrapper."""
+    if len(stored) == 1 and ("__tuple__" in stored or "__dict__" in stored):
+        return {"__dict__": stored}
+    return stored
+
+
 def _storable(value: Any) -> Any:
     """``value`` as plain JSON; ``TypeError``/``ValueError`` when it must not be."""
     # By type alone first: a user's own class would run its code when read.
     module = str(type(value).__module__).split(".")[0]
     if module not in ("builtins", "traigent"):
-        raise TypeError("unstorable setting")
+        raise TypeError(_UNSTORABLE)  # no-echo-ok: fixed text
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, float) and math.isfinite(value):
@@ -207,24 +228,31 @@ def _storable(value: Any) -> Any:
     if isinstance(value, tuple):
         return {"__tuple__": [_storable(item) for item in value]}
     if isinstance(value, Mapping):
-        stored = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise TypeError("unstorable setting")
-            named = is_credential_key_name(key) or any(
-                word in key.lower() for word in _UNSTORED_KEY_WORDS
-            )
-            if named and not isinstance(item, (bool, int, float, type(None))):
-                raise ValueError("unstorable setting")
-            stored[key] = _storable(item)
-        if len(stored) == 1 and ("__tuple__" in stored or "__dict__" in stored):
-            return {"__dict__": stored}
-        return stored
+        return _marked({key: _storable(item) for key, item in _checked_items(value)})
     if is_dataclass(value) and not isinstance(value, type):
         return _storable(asdict(value))
     if hasattr(value, "model_dump"):
         return _storable(value.model_dump())
-    raise TypeError("unstorable setting")
+    raise TypeError(_UNSTORABLE)  # no-echo-ok: fixed text
+
+
+def _stored_options(used: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """The options that can be stored, and whether any other was left out."""
+    options: dict[str, Any] = {}
+    omitted = False
+    for name, value in used.items():
+        if value is None:
+            continue
+        if name not in _STORED_OPTIONS:
+            omitted = True
+            continue
+        try:
+            options[name] = _storable(value)
+            if name in _EXACT_OPTIONS:
+                encode_value(value)  # refuses what would be converted
+        except (TypeError, ValueError, RecursionError):
+            omitted = True
+    return options, omitted
 
 
 def run_settings(raw: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -239,23 +267,12 @@ def run_settings(raw: dict[str, Any] | None) -> dict[str, Any] | None:
     seed = kwargs.pop("random_seed", None)
     alias = kwargs.pop("seed", None)
     seed = alias if seed is None else seed
-    omitted = seed is not None and not isinstance(seed, (int, str))
+    seed_omitted = seed is not None and not isinstance(seed, (int, str))
 
     used = dict(raw.get("options") or {})
     used.update({name: v for name, v in kwargs.items() if v is not None})
-    options: dict[str, Any] = {}
-    for name, value in used.items():
-        if value is None:
-            continue
-        if name not in _STORED_OPTIONS:
-            omitted = True
-            continue
-        try:
-            options[name] = _storable(value)
-            if name in _EXACT_OPTIONS:
-                encode_value(value)  # refuses what would be converted
-        except (TypeError, ValueError, RecursionError):
-            omitted = True
+    options, options_omitted = _stored_options(used)
+    omitted = seed_omitted or options_omitted
 
     objectives: list[Any] = list(raw.get("objectives") or ())
     schema = getattr(raw.get("objective_schema"), "objectives", None)
@@ -533,6 +550,7 @@ class PlainSnapshotRun:
         settings: dict[str, Any] | None = None,
     ) -> None:
         """Capture before the first trial (``offline`` changes nothing here)."""
+        del offline  # same call as the certificate run, which does use it
         if self.store is None:
             self._fail()
             return

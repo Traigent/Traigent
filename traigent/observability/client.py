@@ -2324,6 +2324,8 @@ _clients: weakref.WeakSet[ObservabilityClient] = weakref.WeakSet()
 
 
 def _reset_clients_in_forked_child() -> None:
+    # Copied first to keep the read short: a thread started by an earlier fork
+    # handler may create a client, and a set that grows cannot be iterated.
     for client in list(_clients):
         client._reset_after_fork()
 
@@ -4191,6 +4193,33 @@ class ObservabilityClient:
             or oo_egress.is_active(self._optimization_only_policy())
         ) and not self._has_custom_trace_sender
 
+    def _read_ingest_answer(self, response: Any) -> dict[str, Any] | None:
+        status_code = getattr(response, "status", 200)
+        body = response.read().decode("utf-8") if response else ""
+        if status_code >= 400:
+            raise self._client_error_with_retry_after(  # no-echo-ok: HTTP status only
+                f"Observability ingest failed with status {status_code}",
+                status_code=status_code,
+                details={"body": body},
+                headers=getattr(response, "headers", None),
+            )
+        return self._parse_ingest_response(body)
+
+    def _ingest_http_error(self, exc: error.HTTPError) -> Exception:
+        """The error to raise for a refused batch."""
+        body = self._read_http_error_body(exc)
+        oo_egress.note_response(exc.code, body, self._optimization_only_policy().scope)
+        if exc.code in {401, 403}:
+            return AuthenticationError(
+                f"Observability ingest rejected with status {exc.code}"
+            )
+        return self._client_error_with_retry_after(
+            f"Observability ingest failed with status {exc.code}",
+            status_code=exc.code,
+            details={"body": body},
+            headers=getattr(exc, "headers", None),
+        )
+
     def _post_batch_sync(
         self, traces: list[dict[str, Any]]
     ) -> dict[str, Any] | _SuppressedBatch | _BatchUndeliverable | None:
@@ -4238,31 +4267,9 @@ class ObservabilityClient:
                 http_request,
                 timeout=timeout,
             ) as response:
-                status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
-                if status_code >= 400:
-                    raise self._client_error_with_retry_after(
-                        f"Observability ingest failed with status {status_code}",
-                        status_code=status_code,
-                        details={"body": body},
-                        headers=getattr(response, "headers", None),
-                    )
-                return self._parse_ingest_response(body)
+                return self._read_ingest_answer(response)
         except error.HTTPError as exc:
-            body = self._read_http_error_body(exc)
-            oo_egress.note_response(
-                exc.code, body, self._optimization_only_policy().scope
-            )
-            if exc.code in {401, 403}:
-                raise AuthenticationError(
-                    f"Observability ingest rejected with status {exc.code}"
-                ) from exc
-            raise self._client_error_with_retry_after(
-                f"Observability ingest failed with status {exc.code}",
-                status_code=exc.code,
-                details={"body": body},
-                headers=getattr(exc, "headers", None),
-            ) from exc
+            raise self._ingest_http_error(exc) from exc  # no-echo-ok: HTTP status only
         except error.URLError as exc:
             raise TraigentConnectionError(
                 f"Failed to connect to observability backend at {ingest_url}"  # no-echo-ok: configured backend address

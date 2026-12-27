@@ -2722,6 +2722,24 @@ def ensure_trace_egress_allowed(
     return _trace_egress_decision(api_key, endpoint, headers=headers) is True
 
 
+def _store_trace_decision(
+    key: tuple[str, str], status: str, *, allowed: bool, definitive: bool
+) -> None:
+    """Cache a finished validation, and whether the key itself was refused."""
+    with _trace_gate_lock:
+        _trace_decisions[key] = (allowed, definitive, _trace_clock())
+        _trace_decisions.move_to_end(key)
+        while len(_trace_decisions) > _MAX_TRACE_DECISIONS:
+            _trace_decisions.popitem(last=False)
+        if status == "refused":
+            _trace_refused[key] = None
+            _trace_refused.move_to_end(key)
+            while len(_trace_refused) > _MAX_REFUSED_KEYS:
+                _trace_refused.popitem(last=False)
+        elif status != "failed":
+            _trace_refused.pop(key, None)
+
+
 def _trace_egress_decision(
     api_key: str | None,
     endpoint: Any,
@@ -2760,18 +2778,7 @@ def _trace_egress_decision(
     latched = _credential_latched(origins, key_text)
     allowed = status == "ok" and not latched
     definitive = allowed or status == "restricted" or latched
-    with _trace_gate_lock:
-        _trace_decisions[key] = (allowed, definitive, _trace_clock())
-        _trace_decisions.move_to_end(key)
-        while len(_trace_decisions) > _MAX_TRACE_DECISIONS:
-            _trace_decisions.popitem(last=False)
-        if status == "refused":
-            _trace_refused[key] = None
-            _trace_refused.move_to_end(key)
-            while len(_trace_refused) > _MAX_REFUSED_KEYS:
-                _trace_refused.popitem(last=False)
-        elif status != "failed":
-            _trace_refused.pop(key, None)
+    _store_trace_decision(key, status, allowed=allowed, definitive=definitive)
     return allowed
 
 

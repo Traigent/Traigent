@@ -545,6 +545,27 @@ def _run_sync_backend_request_with_retry(
     raise CloudServiceError(f"{operation} failed ({type(error).__name__})") from None
 
 
+def _require_requests() -> None:
+    try:
+        import requests  # noqa: F401
+    except ImportError as exc:  # pragma: no cover - requests is required
+        raise CloudServiceError(
+            REQUESTS_IS_UNAVAILABLE
+        ) from exc  # no-echo-ok: fixed SDK text
+
+
+def _add_if_none_match(headers: dict[str, str], etag: str | None) -> None:
+    if etag:
+        headers["If-None-Match"] = etag
+
+
+def _raise_if_best_config_access_denied(status_code: int, summary: str) -> None:
+    if status_code == 403 and not summary.endswith(oo_egress.OPTIMIZATION_ONLY_CODE):
+        from traigent.core.best_config_runtime import best_config_access_denied
+
+        raise best_config_access_denied(summary)  # no-echo-ok: status and closed code
+
+
 def _refuse_redirect_response(response: Any, operation: str) -> None:
     """Fail closed on a 3xx answer to a credential-bearing backend call.
 
@@ -1022,37 +1043,18 @@ class ExperimentGroupsNamespace:
         carrying only the HTTP status, never request or response content.
         """
         from traigent.cloud.analytics_client import AnalyticsClientError
-        from traigent.cloud.run_group_table import RunGroupTable, build_run_group_row
+        from traigent.cloud.run_group_table import RunGroupTable
 
         project_id = _require_project_id(project_id)
         if not isinstance(group_id, str) or not group_id.strip():
             raise ValueError("group_id must be a non-empty string")
         if not 1 <= page_size <= 100 or max_rows < 1:
             raise ValueError("page_size must be 1..100 and max_rows positive")
-        rows: list[Any] = []
-        truncated = False
-        cursor: str | None = None
-        seen: set[str] = set()
         try:
             async with await self._new_read_client() as reader:
-                while True:
-                    page = await reader.list_experiment_group_configuration_runs(
-                        group_id, project_id, cursor=cursor, limit=page_size
-                    )
-                    cursor = page.next_cursor if page.has_more else None
-                    if cursor in seen:
-                        raise AnalyticsClientError(
-                            "run group table: the server repeated a page cursor"
-                        )
-                    if cursor is not None:
-                        seen.add(cursor)
-                    rows.extend(build_run_group_row(r) for r in page.items)
-                    if len(rows) >= max_rows:
-                        truncated = cursor is not None or len(rows) > max_rows
-                        rows = rows[:max_rows]
-                        break
-                    if cursor is None:
-                        break
+                rows, truncated = await _read_run_group_rows(
+                    reader, group_id, project_id, page_size, max_rows
+                )
         except AnalyticsClientError:
             raise
         except Exception as exc:
@@ -1062,6 +1064,34 @@ class ExperimentGroupsNamespace:
                 status_code=status if isinstance(status, int) else None,
             ) from None
         return RunGroupTable(group_id=group_id, rows=rows, truncated=truncated)
+
+
+async def _read_run_group_rows(
+    reader: Any, group_id: str, project_id: str, page_size: int, max_rows: int
+) -> tuple[list[Any], bool]:
+    """Up to ``max_rows`` rows of a run group, and whether more were left out."""
+    from traigent.cloud.analytics_client import AnalyticsClientError
+    from traigent.cloud.run_group_table import build_run_group_row
+
+    rows: list[Any] = []
+    cursor: str | None = None
+    seen: set[str] = set()
+    while True:
+        page = await reader.list_experiment_group_configuration_runs(
+            group_id, project_id, cursor=cursor, limit=page_size
+        )
+        cursor = page.next_cursor if page.has_more else None
+        if cursor in seen:
+            raise AnalyticsClientError(
+                "run group table: the server repeated a page cursor"
+            )
+        if cursor is not None:
+            seen.add(cursor)
+        rows.extend(build_run_group_row(r) for r in page.items)
+        if len(rows) >= max_rows:
+            return rows[:max_rows], cursor is not None or len(rows) > max_rows
+        if cursor is None:
+            return rows, False
 
 
 # Backwards compatibility: expose shared bridge instance at this module scope so
@@ -3328,10 +3358,8 @@ class BackendIntegratedClient:
             function_ref,
             explicit=oo_egress.policy_of(self),
         )
-        try:
-            import requests
-        except ImportError as exc:  # pragma: no cover - requests is required
-            raise CloudServiceError(REQUESTS_IS_UNAVAILABLE) from exc
+        _require_requests()
+        import requests
 
         url = self._build_best_config_url(config_id)
         if not url:
@@ -3340,8 +3368,7 @@ class BackendIntegratedClient:
         project_header = self._best_config_project_header()
         headers = self._get_sync_auth_headers(target="backend")
         headers.update(project_header)
-        if etag:
-            headers["If-None-Match"] = etag
+        _add_if_none_match(headers, etag)
         oo_egress.assert_closed_ids(
             "best_config_fetch",
             config_id,
@@ -3415,14 +3442,7 @@ class BackendIntegratedClient:
         self._raise_if_project_context_required(response)
         if response.status_code >= 400:
             summary = safe_http_error_summary(response.status_code, response.text)
-            if response.status_code == 403 and not summary.endswith(
-                oo_egress.OPTIMIZATION_ONLY_CODE
-            ):
-                from traigent.core.best_config_runtime import best_config_access_denied
-
-                raise best_config_access_denied(
-                    summary
-                )  # no-echo-ok: status and closed code
+            _raise_if_best_config_access_denied(response.status_code, summary)
             rejected = CloudServiceError(f"Best-config fetch rejected: {summary}")
             _with_fetch_reason(rejected, summary)
             raise rejected  # no-echo-ok: status and closed code
