@@ -534,6 +534,16 @@ def _no_repository_step(snapshot: ExecutionSnapshot) -> list[str]:
         "git -C ../rerun add -A",
         'git -C ../rerun commit -m "restored from a snapshot"',
     ]
+    if capture.DATASET_PATH in snapshot.parts:
+        # Ignored by git: it is data of the run, not code of the project.
+        commands[-3:-3] = ["mkdir ../rerun/restored-dataset"]
+        commands += [
+            f"cp {capture.DATASET_PATH} ../rerun/restored-dataset/",
+        ]
+        commands.insert(
+            commands.index("git -C ../rerun init") + 1,
+            "echo /restored-dataset/ >> ../rerun/.git/info/exclude",
+        )
     chain = " &&\n".join(commands).split("\n")
     block = "\n".join(f"    {line}" for line in ("```sh", *chain, "```"))
     found = committed_not_stored(snapshot)
@@ -548,6 +558,13 @@ def _no_repository_step(snapshot: ExecutionSnapshot) -> list[str]:
         "files and commit them there before you rerun: without git the SDK "
         "records only the agent's own folder, so the rerun would look different. "
         f"From this folder:\n\n{block}\n"
+        + (
+            "\nThe dataset is then in `../rerun/restored-dataset/`, which git "
+            "ignores: point your script at it, or load it from this folder with "
+            "`load_inputs`.\n"
+            if capture.DATASET_PATH in snapshot.parts
+            else ""
+        )
     ]
 
 

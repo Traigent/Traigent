@@ -630,10 +630,18 @@ cp -R evaluator/source/. ../rerun/ &&
 cp -R agent/source/. ../rerun/ &&
 cp -R environment/project/. ../rerun/ &&
 cp -R environment/lock/. ../rerun/ &&
+mkdir ../rerun/restored-dataset &&
 git -C ../rerun init &&
+echo /restored-dataset/ >> ../rerun/.git/info/exclude &&
 git -C ../rerun add -A &&
-git -C ../rerun commit -m "restored from a snapshot"
+git -C ../rerun commit -m "restored from a snapshot" &&
+cp dataset/examples.jsonl ../rerun/restored-dataset/
 ```
+
+The dataset is then in `../rerun/restored-dataset/`, which git ignores because
+it is data of the run and not code: point your script at it, or load it from the
+restored folder with `load_inputs`. Leave out those three lines when the snapshot
+has no dataset.
 
 The lines are one chain: if `../rerun` already exists, or a step fails, nothing
 after it runs. Leave out a line whose folder the snapshot does not have; the restored
