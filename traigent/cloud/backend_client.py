@@ -578,6 +578,42 @@ def _refuse_redirect_response(response: Any, operation: str) -> None:
         raise CloudServiceError(f"{operation} refused HTTP redirect (status {status})")
 
 
+def _snapshot_link_url(base_url: str, project_id: str, run_ref: str) -> str | None:
+    """The address of a run's snapshot links; ``None`` when it cannot be built."""
+    parsed = urlparse(base_url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+        or project_id in {"", ".", ".."}
+    ):
+        return None
+    path = (
+        f"{parsed.path.rstrip('/')}/projects/{quote(project_id, safe='')}"
+        f"/experiment-runs/{quote(run_ref, safe='')}/snapshot-links"
+    )
+    return urlunparse(parsed._replace(path=path))
+
+
+def _raise_for_unusable_link_answer(response: Any, link: Mapping[str, Any]) -> None:
+    """Raise what may be retried: a passing refusal or an answer without the link."""
+    _raise_for_transient_backend_response(response, _OP_RECORD_SNAPSHOT_LINK)
+    if response.status_code == 200 and not _confirms_snapshot_link(response, link):
+        raise _SyncBackendTransientError("unreadable link answer")
+
+
+def _snapshot_link_outcome(status: int, maybe_stored: bool) -> str:
+    if status == 409:
+        return "conflict"
+    if status == 200:
+        return "recorded"
+    return "unknown" if maybe_stored else "not_recorded"
+
+
 def _confirms_snapshot_link(response: Any, link: Mapping[str, Any]) -> bool:
     """True when a 200 carries the success envelope naming the link just sent."""
     try:
@@ -3676,23 +3712,9 @@ class BackendIntegratedClient:
         deadline = time.monotonic() + SNAPSHOT_LINK_TOTAL_SECONDS
         self._raise_if_backend_egress_disabled(_OP_RECORD_SNAPSHOT_LINK)
         link = oo_egress.project_run_snapshot_link(body)
-        parsed = urlparse(self.api_base_url)
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.netloc
-            or parsed.username
-            or parsed.password
-            or parsed.params
-            or parsed.query
-            or parsed.fragment
-            or project_id in {"", ".", ".."}
-        ):
+        url = _snapshot_link_url(self.api_base_url, project_id, experiment_run_ref)
+        if url is None:
             return "not_recorded"
-        path = (
-            f"{parsed.path.rstrip('/')}/projects/{quote(project_id, safe='')}"
-            f"/experiment-runs/{quote(experiment_run_ref, safe='')}/snapshot-links"
-        )
-        url = urlunparse(parsed._replace(path=path))
         headers = self._get_sync_auth_headers(target="backend")
         maybe_stored = False
 
@@ -3732,9 +3754,7 @@ class BackendIntegratedClient:
             # A gateway answering for the service may follow a stored write.
             maybe_stored = maybe_stored or status in {200, 502, 504}
             observe_requests_response(response)
-            _raise_for_transient_backend_response(response, _OP_RECORD_SNAPSHOT_LINK)
-            if status == 200 and not _confirms_snapshot_link(response, link):
-                raise _SyncBackendTransientError("unreadable link answer")
+            _raise_for_unusable_link_answer(response, link)
             return response
 
         try:
@@ -3745,12 +3765,7 @@ class BackendIntegratedClient:
             if maybe_stored:  # whatever stopped the retry, it may be stored
                 return "unknown"
             raise
-        status = int(response.status_code)
-        if status == 409:
-            return "conflict"
-        if status == 200:
-            return "recorded"
-        return "unknown" if maybe_stored else "not_recorded"
+        return _snapshot_link_outcome(int(response.status_code), maybe_stored)
 
     def upload_example_features(
         self,
