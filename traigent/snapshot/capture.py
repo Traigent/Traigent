@@ -702,6 +702,16 @@ def _installed_packages() -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
+def _project_member(path: Path, project_root: Path, index: int) -> str:
+    """The part name of a project file; a number when its own cannot be one."""
+    member = PROJECT_PREFIX + path.relative_to(project_root).as_posix()
+    try:
+        validate_part_path(member)
+    except ValueError:
+        return f"{PROJECT_PREFIX}unnamed-{index}"
+    return member
+
+
 def _capture_project_metadata(parts: _Parts, project_root: Path) -> None:
     """``pyproject.toml``, ``setup.cfg``, ``setup.py`` and requirements files."""
     found = [project_root / name for name in _PROJECT_FILES]
@@ -720,11 +730,7 @@ def _capture_project_metadata(parts: _Parts, project_root: Path) -> None:
             oversized = True
         except OSError:
             pass
-        member = PROJECT_PREFIX + path.relative_to(project_root).as_posix()
-        try:
-            validate_part_path(member)
-        except ValueError:
-            member = f"{PROJECT_PREFIX}unnamed-{index}"
+        member = _project_member(path, project_root, index)
         if oversized:
             parts.skip(member, UnavailableReason.TOO_LARGE)
         elif data is None:
