@@ -23,6 +23,8 @@ from uuid import uuid4
 
 import psutil
 
+from traigent.utils.discrete_domains import typed_ranges
+
 from ..api.types import OptimizationStatus
 from ..utils.exceptions import TraigentStorageError
 from ..utils.file_lock import storage_lock
@@ -272,6 +274,20 @@ def _dataclass_kwargs(cls: type, data: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in data.items() if key in allowed}
 
 
+def resolve_local_storage_path(custom_path: str | None = None) -> Path:
+    """``custom_path``, else ``TRAIGENT_RESULTS_FOLDER``, else ``~/.traigent``."""
+    if custom_path:
+        return Path(custom_path).expanduser().resolve()
+
+    # Check environment variable (like DeepEval's DEEPEVAL_RESULTS_FOLDER)
+    env_path = os.getenv("TRAIGENT_RESULTS_FOLDER")
+    if env_path:
+        return Path(env_path).expanduser().resolve()
+
+    # Default to ~/.traigent/
+    return Path.home() / ".traigent"
+
+
 class LocalStorageManager:
     """
     Manages local storage for Traigent optimization sessions.
@@ -295,16 +311,7 @@ class LocalStorageManager:
 
     def _get_storage_path(self, custom_path: str | None) -> Path:
         """Get storage path from custom path, env var, or default."""
-        if custom_path:
-            return Path(custom_path).expanduser().resolve()
-
-        # Check environment variable (like DeepEval's DEEPEVAL_RESULTS_FOLDER)
-        env_path = os.getenv("TRAIGENT_RESULTS_FOLDER")
-        if env_path:
-            return Path(env_path).expanduser().resolve()
-
-        # Default to ~/.traigent/
-        return Path.home() / ".traigent"
+        return resolve_local_storage_path(custom_path)
 
     def _ensure_directories(self) -> None:
         """Create necessary directories if they don't exist."""
@@ -440,6 +447,13 @@ class LocalStorageManager:
         Returns:
             session_id: Unique identifier for the session
         """
+        if optimization_config and "search_space" in optimization_config:
+            # JSON would turn a range tuple into a list, which syncs as choices.
+            optimization_config = {
+                **optimization_config,
+                "search_space": typed_ranges(optimization_config["search_space"]),
+            }
+
         timestamp = datetime.now(UTC)
         if session_id is not None:
             existing = self.load_session(session_id)

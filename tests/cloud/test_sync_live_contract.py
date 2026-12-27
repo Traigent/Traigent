@@ -105,7 +105,10 @@ def test_edge_analytics_sync_lands_cost_in_configuration_run():
         # 2) Read the cost back through the API and assert it landed in measures.
         headers = {"x-api-key": _KEY}
         runs = requests.get(
-            _api(f"/experiment-runs/{experiment_id}/runs"), headers=headers, timeout=10
+            _api(f"/projects/{_PROJECT}/experiment-runs"),
+            params={"experiment_id": experiment_id},
+            headers=headers,
+            timeout=10,
         )
         assert runs.status_code == 200, runs.text
         runs_body = runs.json()
@@ -124,7 +127,7 @@ def test_edge_analytics_sync_lands_cost_in_configuration_run():
         assert run_id, runs.text
 
         configs = requests.get(
-            _api(f"/configuration-runs/runs/{run_id}/configurations"),
+            _api(f"/projects/{_PROJECT}/experiment-runs/{run_id}/configuration-runs"),
             headers=headers,
             timeout=10,
         )

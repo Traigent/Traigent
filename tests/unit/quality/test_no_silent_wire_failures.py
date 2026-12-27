@@ -518,7 +518,7 @@ def test_mutation_suppress_without_call_is_not_flagged() -> None:
     """``with suppress(CancelledError): await task`` (no Call) is not flagged.
 
     This is the real pattern used for asyncio task-cancellation cleanup in
-    this repo (``traigent/cloud/billing.py``, ``traigent/cloud/optimizer_client.py``)
+    this repo (``traigent/cloud/billing.py``)
     and is not a wire/cost swallow.
     """
     synthetic = """

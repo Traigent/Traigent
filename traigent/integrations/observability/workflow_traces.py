@@ -851,6 +851,48 @@ class WorkflowTracesClient:
             headers["X-API-Key"] = self.auth_token
         return headers
 
+    @staticmethod
+    def _build_ingest_payload(
+        graph: WorkflowGraphPayload | None,
+        spans: list[SpanPayload] | None,
+        trace_id: str | None,
+        configuration_run_id: str | None,
+    ) -> dict[str, Any]:
+        """Build the ingestion request body from the graph and/or spans."""
+        request_payload: dict[str, Any] = {}
+
+        if graph:
+            request_payload["graph"] = graph.to_dict()
+
+        if spans and trace_id and configuration_run_id:
+            request_payload["spans"] = {
+                "trace_id": trace_id,
+                "configuration_run_id": configuration_run_id,
+                "spans": [s.to_dict() for s in spans],
+            }
+        return request_payload
+
+    def _rejected_ingest_status(self, status: int) -> TraceIngestionResponse | None:
+        """Return a failure response for a redirect or auth status, else None."""
+        if 300 <= status < 400:
+            return TraceIngestionResponse(
+                success=False,
+                error=f"Redirect refused ({status})",
+            )
+        # Auth failures: instance-scoped dedup at DEBUG
+        if status in (401, 403):
+            if not self._auth_ingestion_error_logged:
+                logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                    "Trace ingestion auth rejected (%s)",
+                    status,
+                )
+                self._auth_ingestion_error_logged = True
+            return TraceIngestionResponse(
+                success=False,
+                error=f"Auth failed ({status})",
+            )
+        return None
+
     def ingest_traces(
         self,
         graph: WorkflowGraphPayload | None = None,
@@ -901,17 +943,9 @@ class WorkflowTracesClient:
                 "Install with: pip install requests"
             )
 
-        request_payload: dict[str, Any] = {}
-
-        if graph:
-            request_payload["graph"] = graph.to_dict()
-
-        if spans and trace_id and configuration_run_id:
-            request_payload["spans"] = {
-                "trace_id": trace_id,
-                "configuration_run_id": configuration_run_id,
-                "spans": [s.to_dict() for s in spans],
-            }
+        request_payload = self._build_ingest_payload(
+            graph, spans, trace_id, configuration_run_id
+        )
 
         if not request_payload:
             return TraceIngestionResponse(
@@ -942,23 +976,9 @@ class WorkflowTracesClient:
             if response is None:
                 return TraceIngestionResponse(success=False, error="offline")
             observe_requests_response(response)
-            if 300 <= response.status_code < 400:
-                return TraceIngestionResponse(
-                    success=False,
-                    error=f"Redirect refused ({response.status_code})",
-                )
-            # Auth failures: instance-scoped dedup at DEBUG
-            if response.status_code in (401, 403):
-                if not self._auth_ingestion_error_logged:
-                    logger.debug(
-                        "Trace ingestion auth rejected (%s)",
-                        response.status_code,
-                    )
-                    self._auth_ingestion_error_logged = True
-                return TraceIngestionResponse(
-                    success=False,
-                    error=f"Auth failed ({response.status_code})",
-                )
+            rejected = self._rejected_ingest_status(response.status_code)
+            if rejected is not None:
+                return rejected
             response.raise_for_status()
             return TraceIngestionResponse.from_dict(response.json())
         except requests.exceptions.RequestException as e:
@@ -1018,17 +1038,9 @@ class WorkflowTracesClient:
                 "Install with: pip install aiohttp"
             )
 
-        request_payload: dict[str, Any] = {}
-
-        if graph:
-            request_payload["graph"] = graph.to_dict()
-
-        if spans and trace_id and configuration_run_id:
-            request_payload["spans"] = {
-                "trace_id": trace_id,
-                "configuration_run_id": configuration_run_id,
-                "spans": [s.to_dict() for s in spans],
-            }
+        request_payload = self._build_ingest_payload(
+            graph, spans, trace_id, configuration_run_id
+        )
 
         if not request_payload:
             return TraceIngestionResponse(
@@ -1050,23 +1062,9 @@ class WorkflowTracesClient:
                     allow_redirects=False,
                 ) as response:
                     # never follow a redirect: the Location is not a validated origin
-                    if 300 <= response.status < 400:
-                        return TraceIngestionResponse(
-                            success=False,
-                            error=f"Redirect refused ({response.status})",
-                        )
-                    # Auth failures: instance-scoped dedup at DEBUG
-                    if response.status in (401, 403):
-                        if not self._auth_ingestion_error_logged:
-                            logger.debug(
-                                "Trace ingestion auth rejected (%s)",
-                                response.status,
-                            )
-                            self._auth_ingestion_error_logged = True
-                        return TraceIngestionResponse(
-                            success=False,
-                            error=f"Auth failed ({response.status})",
-                        )
+                    rejected = self._rejected_ingest_status(response.status)
+                    if rejected is not None:
+                        return rejected
                     response.raise_for_status()
                     data = await response.json()
                     return TraceIngestionResponse.from_dict(data)

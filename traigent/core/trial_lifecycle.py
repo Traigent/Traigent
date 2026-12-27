@@ -18,10 +18,15 @@ import math
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from traigent.config.context import TrialContext, WorkflowTraceContext
+from traigent.config.context import (
+    TrialContext,
+    WorkflowTraceContext,
+    in_held_out_trial,
+)
 from traigent.core.execution_budget import BudgetDebitExceeded
 from traigent.core.optimization_pipeline import (
     build_surrogate_descriptor,
@@ -33,6 +38,8 @@ from traigent.core.orchestrator_helpers import (
     extract_cost_from_results,
     extract_optuna_trial_id,
     prepare_evaluation_config,
+    subset_indices_of_dataset,
+    trial_dataset,
 )
 from traigent.core.sample_budget import LeaseClosure, SampleBudgetLease
 from traigent.core.trial_result_factory import (
@@ -44,6 +51,13 @@ from traigent.core.types import TrialResult, TrialStatus
 from traigent.evaluators.base import Dataset
 from traigent.optimizers.grid import GridSearchOptimizer
 from traigent.utils.error_handler import APIKeyError
+from traigent.utils.example_id import LOCAL_MARKER_KEY
+from traigent.utils.example_manifest import (
+    TRIAL_OWED_ROWS_ATTR,
+    dataset_rows,
+    dataset_split,
+    is_held_out,
+)
 from traigent.utils.exceptions import (
     InsufficientFundsError,
     OptimizationError,
@@ -286,6 +300,27 @@ def _store_surrogate_aggregate(eval_result: Any, scored: list[float]) -> None:
 CONSTRAINT_REJECTION_CAP_FACTOR = 100
 
 
+def _record_owed_rows(trial_result: Any, dataset: Dataset) -> None:
+    """Keep on the result which dataset rows its trial was given (local)."""
+    subset = subset_indices_of_dataset(dataset)
+    if subset is not None and isinstance(trial_result, TrialResult):
+        # Under the reserved local key, so no metric key can collide.
+        local = trial_result.metadata.get(LOCAL_MARKER_KEY)
+        if not isinstance(local, dict):
+            local = {}
+            trial_result.metadata[LOCAL_MARKER_KEY] = local
+        local["subset_indices"] = subset
+    try:
+        mapping = dataset_rows(dataset)
+        if mapping is not None:
+            owed = (*mapping, dataset_split(dataset))
+            setattr(trial_result, TRIAL_OWED_ROWS_ATTR, owed)
+    except Exception as exc:  # the trial's results matter more than the report
+        logger.debug(
+            "Owed rows not recorded (%s)", type(exc).__name__
+        )  # no-echo-ok: exception class name only
+
+
 def rejection_cap_applies(optimizer: Any) -> bool:
     """Whether consecutive constraint rejections need an explicit cap.
 
@@ -385,6 +420,7 @@ class TrialLifecycle:
             )
 
         self._consecutive_constraint_rejections = 0
+        dataset_for_trial = trial_dataset(config_for_trial, dataset)
 
         # Phase 2.1: Acquire cost permit before sequential trial execution
         # This ensures sequential trials respect cost limits proactively
@@ -400,7 +436,7 @@ class TrialLifecycle:
             trial_result = await self.run_trial(
                 func,
                 config_for_trial,
-                dataset,
+                dataset_for_trial,
                 trial_count,
                 session_id,
                 optuna_trial_id=optuna_trial_id,
@@ -697,22 +733,30 @@ class TrialLifecycle:
 
         # Wrap trial execution in tracing span
         with trial_span(trial_id, trial_number, evaluation_config) as span:
-            return await self._execute_trial_with_tracing(
-                func=func,
-                dataset=dataset,
-                trial_id=trial_id,
-                backend_trial_id=(
-                    backend_trial_id if isinstance(backend_trial_id, str) else None
-                ),
-                evaluation_config=evaluation_config,
-                start_time=start_time,
-                optuna_trial_id=optuna_trial_id,
-                progress_callback=progress_callback,
-                progress_state=progress_state,
-                lease=lease,
-                span=span,
-                on_evaluation_dispatch=on_evaluation_dispatch,
-            )
+            # Also covers the span collected after the evaluation returns.
+            with (
+                WorkflowTraceContext({"held_out": True})
+                if is_held_out(dataset)
+                else nullcontext()
+            ):
+                result = await self._execute_trial_with_tracing(
+                    func=func,
+                    dataset=dataset,
+                    trial_id=trial_id,
+                    backend_trial_id=(
+                        backend_trial_id if isinstance(backend_trial_id, str) else None
+                    ),
+                    evaluation_config=evaluation_config,
+                    start_time=start_time,
+                    optuna_trial_id=optuna_trial_id,
+                    progress_callback=progress_callback,
+                    progress_state=progress_state,
+                    lease=lease,
+                    span=span,
+                    on_evaluation_dispatch=on_evaluation_dispatch,
+                )
+        _record_owed_rows(result, dataset)
+        return result
 
     async def _execute_trial_with_tracing(
         self,
@@ -760,9 +804,12 @@ class TrialLifecycle:
                     {
                         "configuration_run_id": trial_id,
                         "workflow_trace_id": orchestrator._optimization_id,
-                        "workflow_trace_manager": getattr(
-                            orchestrator, "_workflow_trace_manager", None
-                        ),
+                        # Held-out test data: the agent's spans are one per
+                        # row, so none are collected.
+                        "workflow_trace_manager": None
+                        if is_held_out(dataset)
+                        else getattr(orchestrator, "_workflow_trace_manager", None),
+                        "held_out": is_held_out(dataset),
                     }
                 ),
             ):
@@ -1337,6 +1384,9 @@ class TrialLifecycle:
         should_report = getattr(manager, "should_report_intermediate_progress", None)
         if not callable(should_report) or not should_report(session_id):
             return None, None
+        # A running score after one row is that row's score.
+        if is_held_out(dataset):
+            return None, None
 
         try:
             total_examples = len(dataset)
@@ -1744,7 +1794,7 @@ class TrialLifecycle:
 
         # Only collect if tracker is configured (use getattr for mock compatibility)
         tracker = getattr(orchestrator, "_workflow_traces_tracker", None)
-        if tracker is None:
+        if tracker is None or in_held_out_trial():
             return
 
         try:

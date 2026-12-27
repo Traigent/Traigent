@@ -28,6 +28,25 @@ python scripts/security/behaviour_audit.py run optimize_mock token_count_llama -
 | LLM provider endpoints (OpenAI, Anthropic, …) | 443 | Yes, for real runs | Only when your own code calls a model; mock mode sends nothing [R] | n/a (your provider choice) |
 | Optional integrations: Langfuse (`cloud.langfuse.com`, `LANGFUSE_HOST`), a hybrid-API agent service you configure | 443 | Only if you enable them | `traigent/integrations/langfuse/client.py:269`; hybrid heartbeats every 30 s to *your* service when it advertises keep-alive (`traigent/evaluators/hybrid_api.py:437-441`) [S] | Do not configure them |
 
+**Which project the API key belongs to.** With no project id configured, two
+callers ask `GET /api/v1/auth/context` on your Traigent backend
+(`traigent/cloud/key_project.py`) [S]: a connected `ObservabilityClient` (also
+the one `@observe` creates), and `EvaluationClient.create_typed_measure` /
+`update_typed_measure`.
+
+- **What is sent:** the headers that identify the caller, the same ones the
+  client's other requests carry: the API key or bearer token, the tenant id if
+  set, any `extra_headers` you configured, and the fixed `User-Agent` and
+  `Content-Type`. No request body, no query string and no trace content.
+- **When:** once per process and credential: by the observability client when it
+  is created, and again when traces are sent or read if it has not been answered
+  yet; for a typed measure, on the first such call. A failed request (network,
+  5xx, 429) is repeated; an answer, including 401 or 403, is not. The
+  observability client first checks an API key with `POST /api/v1/keys/validate`.
+- **To avoid it:** set the project id (`TRAIGENT_PROJECT_ID` or `project_id=`).
+  It is also not made in offline or mock mode or in optimization-only mode, and
+  the observability client does not make it with telemetry disabled.
+
 **Recommended environment for locked-down hosts** (all four together gave zero
 third-party contact in every workload [R]):
 
@@ -93,6 +112,7 @@ The SDK source can also launch these [S]:
 | Call site | Command (argv[0]) | Why | Trigger |
 |---|---|---|---|
 | `traigent/identity/agent_build.py:316` | `git -C <dir> rev-parse` / `status --porcelain` | Record the code revision of the optimized function for content identity | Connected run whose backend issued a content-identity grant (`traigent/core/orchestrator.py:3317`); no shell, fixed argv, timeout |
+| `traigent/identity/agent_build.py` (git runner) | `git -C <dir> rev-parse` / `status` / `ls-files` / `cat-file` / `diff` | Record the commit and changed files in an execution snapshot | Every `optimize()` run while snapshots are on (the default); turn off with `TRAIGENT_SNAPSHOTS=off`. No shell, fixed argv, timeout |
 | `traigent/cli/onboard_commands.py:125` | `traigent mcp register --help` | Check the MCP registration subcommand exists before offering it | `traigent onboard` CLI only |
 | `traigent/cli/onboard_commands.py:138` | `traigent mcp register --agent <name>` | Register the MCP server with a coding agent (offered only when the probe above succeeds) | `traigent onboard` CLI, after the user confirms |
 | `traigent/examples/providers/_bootstrap.py:98` | `python -m pip install <pkg>` | Install a missing example dependency | Packaged provider examples only, after an interactive `[y/N]` prompt |
@@ -107,6 +127,7 @@ own audit.
 | `./.traigent/optimization_logs/…` (cwd) | Run logs: `.json`, `.jsonl`, `.txt`, a `.gitignore`; atomic `*.json.tmp` + rename | `traigent/utils/optimization_logger.py:507,642,665-667,681,870` |
 | `~/.traigent/` | Usage records and local session storage, atomic write + rename | `traigent/cloud/billing.py:212`, `traigent/storage/local_storage.py:256,944`, `traigent/utils/secure_path.py:212` |
 | `local_storage_path` (per function), else `TRAIGENT_RESULTS_FOLDER`, else `~/.traigent/` | The upgrade-hint path writes two files here, kept locally; nothing is sent: `incentive_state.json` (hint counters) and `cache/session_summary_index.json` (session summary index). `TRAIGENT_DISABLE_HINTS` set to `1`, `true`, `yes` or `on` (case-insensitive, surrounding spaces ignored) stops both. Any other value, including `0` and `false`, or no value, leaves both written after a local run. `traigent local list` and `traigent local show` write no new files | `traigent/utils/incentives.py`, `traigent/storage/local_storage.py` |
+| `<local storage path>/execution-snapshots/` (same path rule as the row above) | Execution snapshots, **on by default** for every `optimize()` run: dataset rows, configuration, prompts and agent and evaluator source in clear text, with a `.gitignore` containing `*`. Nothing is deleted automatically. A connected run sends only snapshot IDs, status and reason codes. `TRAIGENT_SNAPSHOTS=off` or `ExecutionOptions(snapshot_store=False)` turns it off | `traigent/utils/snapshot_default.py`, `traigent/snapshot/run_capture.py` |
 | System temp dir | A lock/staging dir created through `huggingface_hub`'s `filelock` when counting Llama tokens, also with `HF_HUB_OFFLINE=1` | via `traigent/utils/cost_calculator.py:397` |
 | `site-packages/…/__pycache__` | Ordinary Python bytecode cache on first import | the import system |
 
@@ -176,7 +197,8 @@ source is unavailable (frozen, obfuscated, or zipped apps) it fails with a
 3. Seamless mode's in-memory AST rewrite + `compile` of user source: benign, but
    behaviour monitors that flag runtime code generation may notice it. The
    `context` injection mode avoids it.
-4. `git` subprocess during connected runs with content identity; `pip install`
+4. `git` subprocess during connected runs with content identity and, by
+   default, during every run for its execution snapshot; `pip install`
    subprocess in examples (prompted).
 5. `ctypes.memset` on an in-process buffer (credential wipe).
 6. Hybrid-API heartbeats every 30 s: periodic, but only to a service you configure.

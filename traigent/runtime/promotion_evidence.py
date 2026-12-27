@@ -104,8 +104,10 @@ def latency_counts(
     """Counts of an evaluation set against a latency threshold.
 
     ``n`` resolved units, ``k`` of them above ``threshold_ms``, ``u`` unresolved (no
-    usable latency).  Unresolved units make the verdict UNKNOWN in the reference
-    evaluator; they are never counted as met.
+    usable latency) and ``pl`` placement-late units (always 0: the SDK places every
+    unit it measured).  TVL 2.0 requires all four counts and defaults none of them.
+    Unresolved units make the verdict UNKNOWN in the reference evaluator; they are
+    never counted as met.
     """
     resolved = [
         v
@@ -116,6 +118,7 @@ def latency_counts(
         "n": len(resolved),
         "k": sum(1 for v in resolved if v > threshold_ms),
         "u": len(latencies_ms) - len(resolved),
+        "pl": 0,
     }
 
 

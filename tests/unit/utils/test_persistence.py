@@ -405,7 +405,14 @@ def test_save_load_resets_every_field_in_the_reset_manifest(tmp_path) -> None:
     result.sync_session_id = "20260727_005247_744918_answer_b1960eba"
     result.promotion_decisions = {"cfg-hash-1": "promote"}  # live per-run evidence
     result.snapshot_ref = {"digest": "sha256:local"}  # machine-local G1 handle
+    result.snapshot_start_ref = {"digest": "sha256:local-start"}
+    result.snapshot_start_status = "partial"
+    result.snapshot_start_reasons = ("NO_SEED",)
+    result.snapshot_status = "partial"
+    result.snapshot_reasons = ("NO_SEED",)
     result.client_evidence_path = "/local/only/evidence.json"
+    result.snapshot_start_link_status = "recorded"
+    result.snapshot_end_link_status = "unknown"
     assert result.experiment_stats is not None  # populate the memo cache
 
     persistence.save_result(result, "reset-fields")
@@ -417,12 +424,26 @@ def test_save_load_resets_every_field_in_the_reset_manifest(tmp_path) -> None:
             "_experiment_stats",
             "promotion_decisions",
             "snapshot_ref",
+            "snapshot_start_ref",
+            "snapshot_start_status",
+            "snapshot_start_reasons",
+            "snapshot_status",
+            "snapshot_reasons",
             "client_evidence_path",
+            "snapshot_start_link_status",
+            "snapshot_end_link_status",
         }
     )
     assert loaded.sync_session_id is None
     assert loaded.snapshot_ref is None
+    assert loaded.snapshot_start_ref is None
+    assert loaded.snapshot_start_status is None
+    assert loaded.snapshot_start_reasons == ()
+    assert loaded.snapshot_status is None
+    assert loaded.snapshot_reasons == ()
     assert loaded.client_evidence_path is None
+    assert loaded.snapshot_start_link_status is None
+    assert loaded.snapshot_end_link_status is None
     assert loaded.promotion_decisions == {}
     assert loaded._experiment_stats is None
     # … and the cache recomputes to the same value from the restored trials.

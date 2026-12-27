@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 import click
 
+from traigent.utils.build_session_ref import BUILD_SESSION_REF_RE
+
 if TYPE_CHECKING:
     from traigent_schema.certification import (
         AgentQualityVerificationContext,
@@ -841,10 +843,13 @@ def _load_commitments_payload(
     error_cls: Any,
     bundle_schema: Any,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    from traigent.cloud.process_record_linkage import refuse_old_bundle
+
     refused: str | None = None
     payload: dict[str, Any] = {}
     try:
         payload = read_private_json(commitments_path)
+        refuse_old_bundle(payload)
     except error_cls as err:
         refused = err.code
     if refused is not None:
@@ -922,7 +927,7 @@ def _make_backend_client() -> Any:
 
 
 @certify.command()
-@click.argument("build_session_id")
+@click.argument("build_session_ref")
 @click.option(
     "--request",
     "request_path",
@@ -957,13 +962,16 @@ def _make_backend_client() -> Any:
     help="Locally known fp1 digest for dataset or config_space (stored in the bundle).",
 )
 def finalize(
-    build_session_id: str,
+    build_session_ref: str,
     request_path: Path,
     bundle_path: Path,
     link_commitments: bool,
     fp_digest: tuple[str, ...],
 ) -> None:
-    """Finalize BUILD_SESSION_ID's process record on the backend (opt-in client).
+    """Finalize the process record of a certificate build session (opt-in client).
+
+    BUILD_SESSION_REF is the build session's reference (bsn:...). A run without
+    a build session cannot get a process record.
 
     POSIX-only for now: every invocation writes a client bundle, so on other
     platforms it refuses with LINKAGE_UNSUPPORTED_PLATFORM before doing any work.
@@ -971,11 +979,16 @@ def finalize(
     # finalize always writes a client bundle (--bundle is mandatory), so the
     # POSIX guard applies to every invocation, not only --link-commitments.
     from traigent.cloud.process_record_linkage import (
+        ERROR_TEXT,
         CommitmentLinkageClientError,
         finalize_process_record,
         require_posix_platform,
     )
 
+    if not BUILD_SESSION_REF_RE.fullmatch(build_session_ref):
+        click.echo("FINALIZE_REFUSED BUILD_SESSION_REFERENCE_REQUIRED", err=True)
+        click.echo(ERROR_TEXT["BUILD_SESSION_REFERENCE_REQUIRED"], err=True)
+        raise click.exceptions.Exit(1)  # no-echo-ok: exit status only
     try:
         require_posix_platform()
     except CommitmentLinkageClientError as err:
@@ -991,7 +1004,7 @@ def finalize(
     try:
         outcome = finalize_process_record(
             _make_backend_client(),
-            build_session_id,
+            build_session_ref,
             payload,
             link_commitments=link_commitments,
             bundle_path=bundle_path,
@@ -999,7 +1012,7 @@ def finalize(
         )
     except CommitmentLinkageClientError as err:
         click.echo(f"FINALIZE_REFUSED {err.code}", err=True)
-        if err.code == "SCHEMA_PACKAGE_TOO_OLD":
+        if err.code in {"SCHEMA_PACKAGE_TOO_OLD", "PROJECT_REQUIRED"}:
             click.echo(str(err), err=True)
         raise click.exceptions.Exit(1) from None
     click.echo("FINALIZED")

@@ -59,7 +59,8 @@ The service intelligently suggests which subset of your data to use for each tri
 ```python
 suggestion = await optimizer.get_next_suggestion(dataset_size=1000)
 # suggestion.dataset_subset.indices = [5, 23, 67, 89, 156, ...]
-# Use only these indices from your local dataset
+# Use only these indices from your local dataset.
+# selection_strategy "full_dataset" comes with no indices: use every row.
 ```
 
 ### 3. Smart Configuration Suggestions
@@ -146,7 +147,9 @@ async def run_optimization():
             break
 
         # Extract suggested subset
-        subset = [my_dataset[i] for i in suggestion.dataset_subset.indices]
+        # (no indices means the whole dataset: selection_strategy "full_dataset")
+        rows = suggestion.dataset_subset.indices
+        subset = [my_dataset[i] for i in rows] if rows else my_dataset
 
         # Execute with suggested configuration
         metrics = await evaluate_function(

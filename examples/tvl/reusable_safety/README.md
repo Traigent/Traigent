@@ -53,14 +53,14 @@ Each constraint is validated against 50 examples using LLM-as-a-judge evaluators
 While both agents share safety requirements, they have different optimization objectives:
 
 **Q&A Agent (accuracy-focused):**
-- Accuracy: weight 3.0 (primary)
-- Latency P95: weight 1.0 (secondary)
+- Accuracy (primary)
+- Latency P95 (secondary)
 
 **Support Agent (balanced efficiency):**
-- Latency P50: weight 2.0
-- Cost per Request: weight 2.0
-- Resolution Accuracy: weight 1.0
-- Customer Satisfaction: weight 1.5
+- Latency P50
+- Cost per Request
+- Resolution Accuracy
+- Customer Satisfaction
 
 ### 4. Reusable Datasets and Evaluators
 

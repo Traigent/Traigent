@@ -45,7 +45,7 @@ def test_list_and_tuple_dispatch(calls):
     _run(1, "abc")
     assert calls == [
         ("choice", ("p", 1, [1, 2]), {}),
-        ("bounds", ("p", 1, 0, 3), {}),
+        ("bounds", ("p", 1, 0, 3), {"integer": True}),
     ]
 
 

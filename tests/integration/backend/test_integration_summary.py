@@ -4,7 +4,6 @@
 from traigent.cloud.dtos import (
     create_local_configuration_run,
     create_local_experiment,
-    create_local_experiment_run,
 )
 
 
@@ -58,22 +57,6 @@ def print_integration_summary():
         "   Optional fields: ['agent_id', 'benchmark_id', 'evaluation_set_id', 'model_parameters_id', 'status']"
     )
 
-    run = create_local_experiment_run(
-        run_id="demo_run",
-        experiment_id="demo_exp",
-        function_name="test_func",
-        configuration_space={"param": [1, 2, 3]},
-        objectives=["maximize"],
-        max_trials=5,
-        dataset_size=50,
-    )
-
-    run_dict = run.to_dict()
-    print("\n2. ExperimentRunDTO structure:")
-    print(
-        f"   Required fields: {[k for k in run_dict.keys() if not k.startswith('generator') and not k.startswith('evaluator')]}"
-    )
-
     config = create_local_configuration_run(
         config_id="demo_config",
         experiment_run_id="demo_run",
@@ -83,18 +66,16 @@ def print_integration_summary():
     )
 
     config_dict = config.to_dict()
-    print("\n3. ConfigurationRunDTO structure:")
+    print("\n2. ConfigurationRunDTO structure:")
     print(f"   Required fields: {list(config_dict.keys())}")
 
     print("\n🔄 API FLOW:")
     print("-" * 60)
-    print("1. Local Mode Execution:")
-    print("   SDK → Create DTO → Validate (optional) → to_dict() → HTTP POST → Backend")
-    print("\n2. Backend receives:")
+    print("1. Backend receives:")
     print("   - Metadata only (no sensitive data)")
     print("   - Privacy flags indicating local execution")
     print("   - Nullable fields excluded from JSON")
-    print("\n3. Result submission:")
+    print("\n2. Result submission:")
     print("   - Only metrics submitted (score, cost, latency)")
     print("   - No actual data or model outputs")
     print("   - Measures converted to backend format")
@@ -102,7 +83,6 @@ def print_integration_summary():
     print("\n📊 BACKEND ENDPOINTS USED:")
     print("-" * 60)
     print("POST /experiments - Create experiment with privacy metadata")
-    print("POST /experiment-runs/{id}/runs - Create experiment run")
     print("POST /experiment-runs/runs/{id}/configurations - Create config run")
     print("PUT /configuration-runs/{id}/status - Update run status")
     print("PUT /configuration-runs/{id}/measures - Submit metrics")

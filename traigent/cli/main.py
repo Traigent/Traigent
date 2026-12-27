@@ -22,10 +22,12 @@ from traigent import get_version_info
 from traigent.api.types import PresetSelection
 from traigent.cli.auth_commands import auth
 from traigent.cli.certify_commands import certify
+from traigent.cli.checkout_command import checkout
 from traigent.cli.egress_commands import register_egress_commands
 from traigent.cli.hooks_commands import hooks
 from traigent.cli.local_commands import register_local_commands
 from traigent.cli.regression_commands import register_regression_commands
+from traigent.cli.snapshot_diff_command import snapshot_diff
 from traigent.cli.sync_commands import register_sync_command
 from traigent.cli.validation_types import ValidationResult
 from traigent.config.types import accepted_algorithm_values
@@ -131,7 +133,6 @@ def _build_optimize_kwargs(
     samples_include_pruned: bool,
     max_total_examples: int | None,
     tvl_spec: str | None,
-    tvl_environment: str | None,
 ) -> dict[str, Any]:
     """Build keyword arguments for the optimize call."""
     optimize_kwargs: dict[str, Any] = {
@@ -144,8 +145,6 @@ def _build_optimize_kwargs(
         optimize_kwargs["max_total_examples"] = max_total_examples
     if tvl_spec:
         optimize_kwargs["tvl_spec"] = tvl_spec
-    if tvl_environment:
-        optimize_kwargs["tvl_environment"] = tvl_environment
     return optimize_kwargs
 
 
@@ -988,7 +987,6 @@ async def _run_optimizations(
     type=click.Path(exists=True),
     help="Load configuration from a TVL spec",
 )
-@click.option("--tvl-environment", help="TVL environment overlay to apply")
 def optimize(
     file_path: str,
     algorithm: str,
@@ -1000,7 +998,6 @@ def optimize(
     output_dir: str,
     verbose: bool,
     tvl_spec: str | None,
-    tvl_environment: str | None,
 ) -> None:
     """Optimize a Python file containing @traigent.optimize decorators.
 
@@ -1056,7 +1053,6 @@ def optimize(
             samples_include_pruned,
             max_total_examples,
             tvl_spec,
-            tvl_environment,
         )
         persistence = PersistenceManager(str(output_dir_resolved))
 
@@ -3238,6 +3234,8 @@ register_egress_commands(cli)
 
 cli.add_command(auth)
 cli.add_command(certify)
+cli.add_command(checkout)
+cli.add_command(snapshot_diff)
 cli.add_command(hooks)
 from traigent.cli.detect_tvars_command import detect_tvars  # noqa: E402
 

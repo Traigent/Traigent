@@ -9,7 +9,9 @@ import pytest
 
 from traigent.admin.client import EnterpriseAdminClient
 from traigent.evaluation.client import EvaluationClient
+from traigent.evaluation.config import EvaluationConfig
 from traigent.observability.client import ObservabilityClient
+from traigent.observability.config import ObservabilityConfig
 from traigent.utils.url_segments import quote_path_segment
 
 pytestmark = pytest.mark.backend_online
@@ -31,6 +33,14 @@ def _capture():
     return seen, sender
 
 
+def _observability_client(request_sender):
+    # The observability routes need a project, so give the client one.
+    return ObservabilityClient(
+        config=ObservabilityConfig(project_id="project_001"),
+        request_sender=request_sender,
+    )
+
+
 def _admin(c, i):
     return [
         lambda: c.get_tenant(i),
@@ -42,6 +52,14 @@ def _admin(c, i):
         lambda: c.get_tenant_sso_config(i),
         lambda: c.upsert_tenant_sso_config(i, provider_type="saml"),
     ]
+
+
+def _evaluation_client(request_sender):
+    # An explicit project id keeps the project-requiring routes reaching the path code.
+    return EvaluationClient(
+        config=EvaluationConfig(project_id="project_001"),
+        request_sender=request_sender,
+    )
 
 
 def _evaluation(c, i):
@@ -59,8 +77,10 @@ def _evaluation(c, i):
         lambda: c.add_annotation_queue_items(i, targets=[]),
         lambda: c.list_annotation_queue_items(i),
         lambda: c.get_next_annotation_queue_item(i),
-        lambda: c.update_annotation_queue_item(i, status="skipped"),
-        lambda: c.complete_annotation_queue_item(i, scores=[]),
+        lambda: c.update_annotation_queue_item(i, "item", status="skipped"),
+        lambda: c.update_annotation_queue_item("queue", i, status="skipped"),
+        lambda: c.complete_annotation_queue_item(i, "item", scores=[]),
+        lambda: c.complete_annotation_queue_item("queue", i, scores=[]),
         lambda: c.update_typed_measure(i, {}),
         lambda: c.preview_evaluation_dataset_example_from_trace(
             i, evaluation_dataset_id="d"
@@ -85,8 +105,8 @@ def _observability(c, i):
     ("factory", "cases"),
     [
         (EnterpriseAdminClient, _admin),
-        (EvaluationClient, _evaluation),
-        (ObservabilityClient, _observability),
+        (_evaluation_client, _evaluation),
+        (_observability_client, _observability),
     ],
     ids=["admin", "evaluation", "observability"],
 )
@@ -111,7 +131,7 @@ def test_hostile_ids_are_encoded_as_one_segment(factory, cases, hostile):
 @pytest.mark.parametrize("dot", [".", ".."])
 def test_evaluation_trace_routes_reject_dot_segments(dot):
     seen, sender = _capture()
-    client = EvaluationClient(request_sender=sender)
+    client = _evaluation_client(sender)
     with pytest.raises(ValueError):
         client.preview_evaluation_dataset_example_from_trace(
             dot, evaluation_dataset_id="d"
@@ -135,7 +155,7 @@ def test_helper_encodes_reserved_characters():
 
 def test_observability_dotdot_id_is_rejected_before_request():
     seen, sender = _capture()
-    client = ObservabilityClient(request_sender=sender)
+    client = _observability_client(sender)
     with pytest.raises(ValueError):
         client.get_trace("..")
     assert seen == []
@@ -165,7 +185,9 @@ def test_example_insights_ids_are_encoded():
             urls.append(url)
             raise _Captured
 
-    client = ExampleInsightsClient(backend_url="http://localhost:5000", api_key="k")
+    client = ExampleInsightsClient(
+        backend_url="http://localhost:5000", api_key="k", project_id="proj_1"
+    )
     client._client = _FakeHttp()  # type: ignore[assignment]
     hostile = "a/b?c#d"
     with pytest.raises(_Captured):

@@ -27,19 +27,15 @@ tvars:
 objectives:
   - name: task_accuracy
     direction: maximize
-    weight: 2.0
 
   - name: response_latency
     direction: minimize
-    weight: 1.0
 
   - name: cost_per_request
     direction: minimize
-    weight: 1.0
 
   - name: safety_score
     direction: maximize
-    weight: 1.5
 
 # TVL 0.9 promotion policy
 promotion_policy:

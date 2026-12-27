@@ -111,10 +111,6 @@ class _AsyncRecordingBackend(_RecordingBackend):
     async def __aexit__(self, *exc: Any) -> None:
         return None
 
-    async def create_hybrid_session(self, *args: Any, **kwargs: Any) -> Any:
-        self.calls.append(("create_hybrid_session", args, kwargs))
-        return "analytics-session", "token", "endpoint"
-
     async def submit_privacy_trial_results(self, *args: Any, **kwargs: Any) -> bool:
         self.calls.append(("submit_privacy_trial_results", args, kwargs))
         return True

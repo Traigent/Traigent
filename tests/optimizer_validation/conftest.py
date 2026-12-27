@@ -826,7 +826,6 @@ def scenario_runner(
                 execution={"execution_mode": scenario.execution_mode},
                 evaluation={"eval_dataset": dataset_path, **evaluator_kwargs},
                 tvl_spec=scenario.tvl_spec_path,
-                tvl_environment=scenario.tvl_environment,
             )(test_func)
         except Exception as e:
             return None, e

@@ -22,7 +22,17 @@ def _error(code: SnapshotErrorCode) -> SnapshotStoreError:
     return SnapshotStoreError(code, backend=_BACKEND)
 
 
+def _private_mkdir(directory: Path) -> None:
+    """Create ``directory`` and any missing parents, each private to the user."""
+    if directory.is_dir():
+        return
+    _private_mkdir(directory.parent)
+    directory.mkdir(exist_ok=True, mode=0o700)
+
+
 def _fsync_dir(directory: Path) -> None:
+    if os.name == "nt":  # Windows cannot open a directory to flush it
+        return
     fd = os.open(directory, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -80,7 +90,8 @@ class LocalDirStore:
     def create_if_absent(self, key: str, data: bytes) -> CreateResult:
         dest = self._path(key)
         try:
-            dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # mkdir(parents=True) would give the parents the umask's mode.
+            _private_mkdir(dest.parent)
             return self._create(dest, bytes(data))
         except SnapshotStoreError:
             raise
@@ -89,9 +100,21 @@ class LocalDirStore:
         except OSError:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
 
+    def _compare(self, dest: Path, data: bytes) -> CreateResult:
+        if dest.read_bytes() == data:
+            return CreateResult.EXISTED_IDENTICAL
+        raise _error(SnapshotErrorCode.CONFLICT) from None  # no-echo-ok: fixed code
+
     def _create(self, dest: Path, data: bytes) -> CreateResult:
+        try:
+            # An object already there needs no write, so no flush to disk.
+            return self._compare(dest, data)
+        except FileNotFoundError:
+            pass
         tmp = dest.parent / f".tmp-{uuid.uuid4().hex}"
-        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        # O_BINARY: the bytes must never get Windows newline translation.
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
@@ -99,10 +122,8 @@ class LocalDirStore:
                 os.fsync(handle.fileno())
             try:
                 os.link(tmp, dest)
-            except FileExistsError:
-                if dest.read_bytes() == data:
-                    return CreateResult.EXISTED_IDENTICAL
-                raise _error(SnapshotErrorCode.CONFLICT) from None
+            except FileExistsError:  # another writer was first
+                return self._compare(dest, data)
             except OSError as error:
                 if error.errno in _UNSUPPORTED_LINK_ERRNOS:
                     raise _error(SnapshotErrorCode.UNSUPPORTED_BACKEND) from None

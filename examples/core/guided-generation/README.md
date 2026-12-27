@@ -52,7 +52,10 @@ def my_llm(prompt: str) -> str:
     return openai_client.responses.create(model="gpt-5.2", input=prompt).output_text
 
 # 2. A provider bound to your Traigent session (async client bridged to sync)
-provider = BackendGuidanceProvider.from_async_post(session_id, my_authed_post)
+# project_id is the project that owns the session (or set TRAIGENT_PROJECT_ID).
+provider = BackendGuidanceProvider.from_async_post(
+    session_id, my_authed_post, project_id=project_id
+)
 
 # Then, on any @traigent.optimize-decorated function:
 best = my_agent.optimize_with_guidance(

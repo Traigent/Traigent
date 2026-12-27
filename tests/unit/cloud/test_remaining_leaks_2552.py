@@ -11,8 +11,6 @@ import pytest
 
 from traigent.cloud.backend_client import BackendIntegratedClient
 from traigent.cloud.benchmark_client import BenchmarkClient, BenchmarkClientConfig
-from traigent.cloud.client import CloudServiceError
-from traigent.cloud.session_operations import SessionOperations
 from traigent.cloud.trial_operations import TrialOperations, TrialSubmissionResult
 from traigent.core.backend_session_manager import _format_untracked_warning_block
 from traigent.core.session_types import (
@@ -60,19 +58,6 @@ def _client(status: int):
     client.backend_config.api_base_url = "https://api.example.com"
     client.auth_manager.auth.get_headers = AsyncMock(return_value={})
     return client
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "method", ["get_hybrid_session_status", "finalize_hybrid_session"]
-)
-async def test_hybrid_status_and_finalize_exclude_body(method, caplog):
-    ops = SessionOperations(_client(500))
-    ops._raise_if_backend_egress_disabled = Mock()
-    with caplog.at_level(logging.DEBUG), pytest.raises(CloudServiceError) as info:
-        await getattr(ops, method)("s1")
-    assert CANARY not in _blob(caplog, info.value)
-    assert "500" in str(info.value)
 
 
 @pytest.mark.parametrize("body", [BODY, CANARY, json.dumps({"error": CANARY})])

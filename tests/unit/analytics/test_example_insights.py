@@ -22,6 +22,10 @@ except ImportError:
 
 # Import module to test (handles missing httpx)
 from traigent.analytics import example_insights as ei_module
+from traigent.cloud import key_project as key_project_module
+from traigent.cloud.key_project import KeyProject
+from traigent.utils.error_handler import OfflineModeError
+from traigent.utils.exceptions import AuthenticationError, ProjectRequiredError
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +35,10 @@ def _online_backend(jwt_development_mode, monkeypatch):
     mocked, so no real egress occurs; depends on jwt_development_mode so this
     override runs after it."""
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
+
+
+def _no_bound_project(*_args):
+    return KeyProject()
 
 
 class TestExampleInsightsClientInit:
@@ -229,14 +237,14 @@ class TestComputeScores:
         """Test successful compute_scores call."""
         from traigent.analytics.example_insights import ExampleInsightsClient
 
-        client = ExampleInsightsClient(api_key="test")
+        client = ExampleInsightsClient(api_key="test", project_id="proj_1")
 
         # Use MagicMock for response since httpx Response.json() is synchronous
         mock_response = MagicMock()
         mock_response.json.return_value = {
             "status": "accepted",
             "job_id": "job_123",
-            "poll_url": "/jobs/job_123",
+            "poll_url": "/api/v1/projects/proj_1/example-scoring/jobs/job_123",
         }
         mock_response.raise_for_status = MagicMock()
 
@@ -249,9 +257,79 @@ class TestComputeScores:
         assert result["status"] == "accepted"
         assert result["job_id"] == "job_123"
         mock_http.post.assert_called_once_with(
-            "/analytics/example-scoring/run_123/compute",
+            "/api/v1/projects/proj_1/example-scoring/run_123/compute",
             json={},
         )
+
+
+def _wrapped(data) -> dict:
+    """The backend's success wrapper."""
+    return {"success": True, "message": "Success", "data": data}
+
+
+_SCORE = {
+    "example_id": "example_1",
+    "experiment_run_id": "run_123",
+    "sample_count": 5,
+    "algorithm_version": "1.0.0",
+    "scored": True,
+    "created_at": None,
+    "updated_at": None,
+}
+_SCORES = _wrapped(
+    {"experiment_run_id": "run_123", "count": 1, "scores": {"example_1": _SCORE}}
+)
+_QUALITY = {
+    "experiment_run_id": "run_123",
+    "algorithm_version": "1.0.0",
+    "scored": True,
+    "created_at": None,
+    "updated_at": None,
+}
+_IN_PROGRESS = (
+    202,
+    {
+        "error": "Scoring in progress",
+        "message": "Scoring job is still running",
+        "job_id": "score_run_123_1",
+    },
+)
+_NOT_COMPUTED = (404, {"error": "Scores not yet computed", "message": "call compute"})
+_QUALITY_NOT_COMPUTED = (
+    404,
+    {"error": "Quality scores not yet computed", "message": "call compute"},
+)
+_FINAL_404_BODIES = [
+    {"error": "Experiment run not found"},
+    {"code": "not_found", "status": 404, "title": "Not Found"},
+    {"error": {"message": "Scores not yet computed"}},
+    ["Scores not yet computed"],
+    None,
+]
+
+
+def _client_replying(*replies, seen: list | None = None, timeout: float = 5.0):
+    """A client whose transport answers with ``replies``; the last one repeats."""
+    from traigent.analytics.example_insights import ExampleInsightsClient
+
+    queue = list(replies)
+
+    def handler(request):
+        if seen is not None:
+            seen.append(request)
+        status, body = queue.pop(0) if len(queue) > 1 else queue[0]
+        return httpx.Response(status, json=body)
+
+    client = ExampleInsightsClient(
+        backend_url="http://localhost:5000",
+        api_key="k",
+        project_id="proj_1",
+        timeout=timeout,
+    )
+    client._client = httpx.AsyncClient(
+        base_url=client.backend_url, transport=httpx.MockTransport(handler)
+    )
+    return client
 
 
 @pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
@@ -259,185 +337,133 @@ class TestGetExampleScores:
     """Tests for get_example_scores method."""
 
     @pytest.mark.asyncio
-    async def test_get_example_scores_immediate_success(self) -> None:
-        """Test get_example_scores when scores are immediately available."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
-
-        client = ExampleInsightsClient(api_key="test")
-
-        # Use MagicMock for response since httpx Response.json() is synchronous
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "example_1": {"example_id": "example_1", "sample_count": 5, "scored": True},
-            "example_2": {"example_id": "example_2", "sample_count": 5, "scored": True},
-        }
-        mock_response.raise_for_status = MagicMock()
-
-        mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
-        client._client = mock_http
-
-        result = await client.get_example_scores(experiment_run_id="run_123")
-
-        assert "example_1" in result
-        assert "example_2" in result
-        assert result["example_1"]["scored"] is True
-        mock_http.get.assert_called_once()
+    async def test_returns_the_scores_mapping(self) -> None:
+        async with _client_replying((200, _SCORES)) as client:
+            result = await client.get_example_scores("run_123")
+        assert result == {"example_1": _SCORE}
 
     @pytest.mark.asyncio
-    async def test_get_example_scores_unwraps_success_envelope(self) -> None:
-        """The Backend success envelope exposes the mapping under data.scores."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
-
-        client = ExampleInsightsClient(api_key="example_key")
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "success": True,
-            "message": "Example scores retrieved successfully",
-            "data": {
-                "scores": {
-                    "example_1": {
-                        "example_id": "example_1",
-                        "sample_count": 5,
-                        "scored": True,
-                    }
-                }
-            },
-        }
-        mock_response.raise_for_status = MagicMock()
-        mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
-        client._client = mock_http
-
-        result = await client.get_example_scores(experiment_run_id="run_123")
-
-        assert result == {
-            "example_1": {
-                "example_id": "example_1",
-                "sample_count": 5,
-                "scored": True,
-            }
-        }
-
-    @pytest.mark.asyncio
-    async def test_get_example_scores_with_filter(self) -> None:
-        """Test get_example_scores with example_ids filter."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
-
-        client = ExampleInsightsClient(api_key="test")
-
-        # Use MagicMock for response since httpx Response.json() is synchronous
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "example_1": {"example_id": "example_1", "scored": True},
-        }
-        mock_response.raise_for_status = MagicMock()
-
-        mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
-        client._client = mock_http
-
-        result = await client.get_example_scores(
-            experiment_run_id="run_123",
-            example_ids=["example_1"],
-        )
-
-        assert "example_1" in result
-        # Check that params were passed
-        call_kwargs = mock_http.get.call_args.kwargs
-        assert call_kwargs["params"]["example_ids"] == ["example_1"]
-
-    @pytest.mark.asyncio
-    async def test_get_example_scores_polling(self) -> None:
-        """Test get_example_scores polls on 404."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
-
-        client = ExampleInsightsClient(api_key="test")
-
-        # First call returns 404, second returns success
-        mock_error_response = MagicMock()
-        mock_error_response.status_code = 404
-
-        # Use MagicMock for response since httpx Response.json() is synchronous
-        mock_success_response = MagicMock()
-        mock_success_response.json.return_value = {"example_1": {"scored": True}}
-        mock_success_response.raise_for_status = MagicMock()
-
-        # Use side_effect to simulate 404 then success
-        call_count = 0
-
-        async def mock_get(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                error = httpx.HTTPStatusError(
-                    "Not Found", request=MagicMock(), response=mock_error_response
-                )
-                raise error
-            return mock_success_response
-
-        mock_http = AsyncMock()
-        mock_http.get.side_effect = mock_get
-        client._client = mock_http
-
-        client.timeout = 5.0
-        result = await client.get_example_scores(
-            experiment_run_id="run_123",
-            poll_interval=0.01,  # Fast polling for test
-        )
-
-        assert "example_1" in result
-        assert call_count == 2
-
-    @pytest.mark.asyncio
-    async def test_get_example_scores_timeout(self) -> None:
-        """Test get_example_scores raises TimeoutError after timeout."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
-
-        client = ExampleInsightsClient(api_key="test")
-
-        mock_error_response = MagicMock()
-        mock_error_response.status_code = 404
-
-        async def mock_get(*args, **kwargs):
-            error = httpx.HTTPStatusError(
-                "Not Found", request=MagicMock(), response=mock_error_response
-            )
-            raise error
-
-        mock_http = AsyncMock()
-        mock_http.get.side_effect = mock_get
-        client._client = mock_http
-
-        client.timeout = 0.05  # Very short timeout
-        with pytest.raises(TimeoutError, match="Scores not ready"):
+    async def test_filter_is_one_comma_separated_value(self) -> None:
+        seen: list = []
+        async with _client_replying((200, _SCORES), seen=seen) as client:
             await client.get_example_scores(
-                experiment_run_id="run_123",
-                poll_interval=0.01,
+                "run_123", example_ids=["example_1", "example_2"]
             )
+        assert seen[0].url.params.get_list("example_ids") == ["example_1,example_2"]
 
     @pytest.mark.asyncio
-    async def test_get_example_scores_reraises_non_404_error(self) -> None:
-        """Test get_example_scores re-raises non-404 HTTP errors."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
+    @pytest.mark.parametrize("not_ready", [_NOT_COMPUTED, _IN_PROGRESS])
+    async def test_polls_until_ready(self, not_ready) -> None:
+        seen: list = []
+        async with _client_replying(not_ready, (200, _SCORES), seen=seen) as client:
+            result = await client.get_example_scores("run_123", poll_interval=0.01)
+        assert result == {"example_1": _SCORE}
+        assert len(seen) == 2
 
-        client = ExampleInsightsClient(api_key="test")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("not_ready", [_NOT_COMPUTED, _IN_PROGRESS])
+    async def test_timeout(self, not_ready) -> None:
+        async with _client_replying(not_ready, timeout=0.05) as client:
+            with pytest.raises(TimeoutError, match="Scores not ready"):
+                await client.get_example_scores("run_123", poll_interval=0.01)
 
-        mock_error_response = MagicMock()
-        mock_error_response.status_code = 500
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", _FINAL_404_BODIES)
+    async def test_other_404_is_raised_at_once(self, body) -> None:
+        seen: list = []
+        async with _client_replying((404, body), seen=seen, timeout=0.05) as client:
+            with pytest.raises(httpx.HTTPStatusError):
+                await client.get_example_scores("run_123", poll_interval=0.01)
+        assert len(seen) == 1
 
-        async def mock_get(*args, **kwargs):
-            error = httpx.HTTPStatusError(
-                "Server Error", request=MagicMock(), response=mock_error_response
+    @pytest.mark.asyncio
+    async def test_404_without_json_is_raised_at_once(self) -> None:
+        async with _client_replying((200, _SCORES), timeout=0.05) as client:
+            client._client = httpx.AsyncClient(
+                base_url=client.backend_url,
+                transport=httpx.MockTransport(
+                    lambda request: httpx.Response(404, text="Not Found")
+                ),
             )
-            raise error
+            with pytest.raises(httpx.HTTPStatusError):
+                await client.get_example_scores("run_123", poll_interval=0.01)
 
-        mock_http = AsyncMock()
-        mock_http.get.side_effect = mock_get
-        client._client = mock_http
+    @pytest.mark.asyncio
+    async def test_reraises_non_404_error(self) -> None:
+        async with _client_replying((500, {"error": "boom"})) as client:
+            with pytest.raises(httpx.HTTPStatusError):
+                await client.get_example_scores("run_123")
 
-        with pytest.raises(httpx.HTTPStatusError):
-            await client.get_example_scores(experiment_run_id="run_123")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body", [{"example_1": _SCORE}, _wrapped({"count": 0}), _wrapped(None)]
+    )
+    async def test_unexpected_shape_raises_fixed_text(self, body) -> None:
+        async with _client_replying((200, body)) as client:
+            with pytest.raises(ValueError) as caught:
+                await client.get_example_scores("run_123")
+        assert "example_1" not in str(caught.value)
+
+
+def _page(start: int, size: int, count: int) -> tuple[int, dict]:
+    scores = {f"example_{i}": _SCORE for i in range(start, start + size)}
+    return 200, _wrapped({"count": count, "scores": scores})
+
+
+@pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
+class TestGetExampleScoresPages:
+    """get_example_scores returns all scores."""
+
+    @pytest.mark.asyncio
+    async def test_reads_every_page(self) -> None:
+        seen: list = []
+        pages = (_page(0, 2, 5), _page(2, 2, 5), _page(4, 1, 5))
+        async with _client_replying(*pages, seen=seen) as client:
+            result = await client.get_example_scores("run_123", example_ids=["a", "b"])
+        assert sorted(result) == [f"example_{i}" for i in range(5)]
+        assert [dict(r.url.params) for r in seen] == [
+            {"example_ids": "a,b", "limit": "1000", "offset": offset}
+            for offset in ("0", "2", "4")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_one_page_is_one_request(self) -> None:
+        seen: list = []
+        async with _client_replying(_page(0, 2, 2), seen=seen) as client:
+            result = await client.get_example_scores("run_123")
+        assert len(result) == 2
+        assert [dict(r.url.params) for r in seen] == [{"limit": "1000", "offset": "0"}]
+
+    @pytest.mark.asyncio
+    async def test_empty_page_stops(self) -> None:
+        seen: list = []
+        pages = (_page(0, 2, 5), _page(2, 0, 5))
+        async with _client_replying(*pages, seen=seen) as client:
+            result = await client.get_example_scores("run_123")
+        assert len(result) == 2
+        assert len(seen) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("later", "error"),
+        [(_NOT_COMPUTED, httpx.HTTPStatusError), (_IN_PROGRESS, ValueError)],
+    )
+    async def test_later_page_error_is_raised_at_once(self, later, error) -> None:
+        seen: list = []
+        async with _client_replying(_page(0, 2, 5), later, seen=seen) as client:
+            with pytest.raises(error):
+                await client.get_example_scores("run_123", poll_interval=0.01)
+        assert len(seen) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("count", [None, "5", True, 2.0])
+    async def test_count_must_be_an_integer(self, count) -> None:
+        async with _client_replying(_page(0, 1, count)) as client:
+            with pytest.raises(ValueError) as caught:
+                await client.get_example_scores("run_123")
+        assert str(caught.value) == (
+            "Unexpected response from the backend: no score count"
+        )
 
 
 @pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
@@ -445,97 +471,36 @@ class TestGetDatasetQuality:
     """Tests for get_dataset_quality method."""
 
     @pytest.mark.asyncio
-    async def test_get_dataset_quality_success(self) -> None:
-        """Test successful get_dataset_quality call."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
-
-        client = ExampleInsightsClient(api_key="test")
-
-        # Use MagicMock for response since httpx Response.json() is synchronous
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "experiment_run_id": "run_123",
-            "algorithm_version": "1.0.0",
-            "scored": True,
-        }
-        mock_response.raise_for_status = MagicMock()
-
-        mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
-        client._client = mock_http
-
-        result = await client.get_dataset_quality(experiment_run_id="run_123")
-
-        assert result["scored"] is True
-        assert result["algorithm_version"] == "1.0.0"
-        mock_http.get.assert_called_once()
+    async def test_returns_the_data_object(self) -> None:
+        async with _client_replying((200, _wrapped(_QUALITY))) as client:
+            result = await client.get_dataset_quality("run_123")
+        assert result == _QUALITY
 
     @pytest.mark.asyncio
-    async def test_get_dataset_quality_polling(self) -> None:
-        """Test get_dataset_quality polls on 404."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
-
-        client = ExampleInsightsClient(api_key="test")
-
-        mock_error_response = MagicMock()
-        mock_error_response.status_code = 404
-
-        # Use MagicMock for response since httpx Response.json() is synchronous
-        mock_success_response = MagicMock()
-        mock_success_response.json.return_value = {"scored": True}
-        mock_success_response.raise_for_status = MagicMock()
-
-        call_count = 0
-
-        async def mock_get(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                error = httpx.HTTPStatusError(
-                    "Not Found", request=MagicMock(), response=mock_error_response
-                )
-                raise error
-            return mock_success_response
-
-        mock_http = AsyncMock()
-        mock_http.get.side_effect = mock_get
-        client._client = mock_http
-
-        client.timeout = 5.0
-        result = await client.get_dataset_quality(
-            experiment_run_id="run_123",
-            poll_interval=0.01,
-        )
-
-        assert result["scored"] is True
-        assert call_count == 2
+    @pytest.mark.parametrize("not_ready", [_QUALITY_NOT_COMPUTED, _IN_PROGRESS])
+    async def test_polls_until_ready(self, not_ready) -> None:
+        seen: list = []
+        async with _client_replying(
+            not_ready, (200, _wrapped(_QUALITY)), seen=seen
+        ) as client:
+            result = await client.get_dataset_quality("run_123", poll_interval=0.01)
+        assert result == _QUALITY
+        assert len(seen) == 2
 
     @pytest.mark.asyncio
-    async def test_get_dataset_quality_timeout(self) -> None:
-        """Test get_dataset_quality raises TimeoutError after timeout."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
+    async def test_timeout(self) -> None:
+        async with _client_replying(_QUALITY_NOT_COMPUTED, timeout=0.05) as client:
+            with pytest.raises(TimeoutError, match="Quality metrics not ready"):
+                await client.get_dataset_quality("run_123", poll_interval=0.01)
 
-        client = ExampleInsightsClient(api_key="test")
-
-        mock_error_response = MagicMock()
-        mock_error_response.status_code = 404
-
-        async def mock_get(*args, **kwargs):
-            error = httpx.HTTPStatusError(
-                "Not Found", request=MagicMock(), response=mock_error_response
-            )
-            raise error
-
-        mock_http = AsyncMock()
-        mock_http.get.side_effect = mock_get
-        client._client = mock_http
-
-        client.timeout = 0.05  # Very short timeout
-        with pytest.raises(TimeoutError, match="Quality metrics not ready"):
-            await client.get_dataset_quality(
-                experiment_run_id="run_123",
-                poll_interval=0.01,
-            )
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", _FINAL_404_BODIES)
+    async def test_other_404_is_raised_at_once(self, body) -> None:
+        seen: list = []
+        async with _client_replying((404, body), seen=seen, timeout=0.05) as client:
+            with pytest.raises(httpx.HTTPStatusError):
+                await client.get_dataset_quality("run_123", poll_interval=0.01)
+        assert len(seen) == 1
 
 
 @pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
@@ -543,75 +508,185 @@ class TestGetJobStatus:
     """Tests for get_job_status method."""
 
     @pytest.mark.asyncio
-    async def test_get_job_status_pending(self) -> None:
-        """Test get_job_status for pending job."""
-        from traigent.analytics.example_insights import ExampleInsightsClient
-
-        client = ExampleInsightsClient(api_key="test")
-
-        # Use MagicMock for response since httpx Response.json() is synchronous
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "status": "pending",
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"status": "pending"},
+            {"status": "completed", "result": {"experiment_run_id": "run_123"}},
+            {"status": "failed", "error": "Scoring job failed"},
+        ],
+    )
+    async def test_returns_the_data_object(self, data) -> None:
+        job = {
+            "job_id": "score_run_123_1",
+            "progress": 0,
+            "started_at": None,
+            "completed_at": None,
+            **data,
         }
-        mock_response.raise_for_status = MagicMock()
-
-        mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
-        client._client = mock_http
-
-        result = await client.get_job_status(job_id="job_123")
-
-        assert result["status"] == "pending"
-        mock_http.get.assert_called_once_with("/jobs/job_123")
+        async with _client_replying((200, _wrapped(job))) as client:
+            result = await client.get_job_status("score_run_123_1")
+        assert result == job
+        assert result["status"] == data["status"]
 
     @pytest.mark.asyncio
-    async def test_get_job_status_completed(self) -> None:
-        """Test get_job_status for completed job."""
+    @pytest.mark.parametrize(
+        "body",
+        [{"status": "server-text"}, _wrapped("server-text"), ["server-text"]],
+    )
+    async def test_unexpected_shape_raises_fixed_text(self, body) -> None:
+        async with _client_replying((200, body)) as client:
+            with pytest.raises(ValueError) as caught:
+                await client.get_job_status("job_1")
+        assert str(caught.value) == (
+            "Unexpected response from the backend: no data object"
+        )
+
+
+@pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
+class TestProjectScopedAddresses:
+    """Full address, method and body of every call, through a real transport."""
+
+    @staticmethod
+    def _client(seen: list, project_id: str | None = "proj_1"):
         from traigent.analytics.example_insights import ExampleInsightsClient
 
-        client = ExampleInsightsClient(api_key="test")
+        def handler(request):
+            seen.append((request.method, str(request.url), request.content))
+            data = (
+                {"count": 0, "scores": {}}
+                if request.url.path.endswith("/scores")
+                else {}
+            )
+            return httpx.Response(200, json=_wrapped(data))
 
-        # Use MagicMock for response since httpx Response.json() is synchronous
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "status": "completed",
-            "result": {"scores_computed": 100},
-        }
-        mock_response.raise_for_status = MagicMock()
-
-        mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
-        client._client = mock_http
-
-        result = await client.get_job_status(job_id="job_123")
-
-        assert result["status"] == "completed"
-        assert result["result"]["scores_computed"] == 100
+        client = ExampleInsightsClient(
+            backend_url="http://localhost:5000", api_key="k", project_id=project_id
+        )
+        client._client = httpx.AsyncClient(
+            base_url=client.backend_url, transport=httpx.MockTransport(handler)
+        )
+        return client
 
     @pytest.mark.asyncio
-    async def test_get_job_status_failed(self) -> None:
-        """Test get_job_status for failed job."""
+    @pytest.mark.parametrize(
+        ("name", "argument", "method", "tail", "body"),
+        [
+            ("compute_scores", "run_1", "POST", "run_1/compute", b"{}"),
+            ("get_example_scores", "run_1", "GET", "run_1/scores", b""),
+            ("get_dataset_quality", "run_1", "GET", "run_1/dataset-quality", b""),
+            ("get_job_status", "job_1", "GET", "jobs/job_1", b""),
+        ],
+    )
+    async def test_exact_request(self, name, argument, method, tail, body) -> None:
+        seen: list = []
+        async with self._client(seen) as client:
+            await getattr(client, name)(argument)
+        url = f"http://localhost:5000/api/v1/projects/proj_1/example-scoring/{tail}"
+        if name == "get_example_scores":
+            url += "?limit=1000&offset=0"
+        assert seen == [(method, url, body)]
+
+    @pytest.mark.asyncio
+    async def test_project_from_env_is_one_segment(self, monkeypatch) -> None:
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", "p 1?x")
+        seen: list = []
+        async with self._client(seen, project_id=None) as client:
+            await client.get_job_status("job_1")
+        assert seen[0][1] == (
+            "http://localhost:5000/api/v1/projects/p%201%3Fx/example-scoring/jobs/job_1"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("project_id", [None, "", "  "])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "compute_scores",
+            "get_example_scores",
+            "get_dataset_quality",
+            "get_job_status",
+        ],
+    )
+    async def test_no_project_sends_nothing(
+        self, monkeypatch, project_id, name
+    ) -> None:
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        monkeypatch.setattr(key_project_module, "ask_key_project", _no_bound_project)
+        seen: list = []
+        async with self._client(seen, project_id=project_id) as client:
+            with pytest.raises(ProjectRequiredError, match="project id is required"):
+                await getattr(client, name)("run_1")
+        assert seen == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("project_id", [".", "..", "a/b"])
+    async def test_bad_project_id_sends_nothing(self, project_id) -> None:
+        seen: list = []
+        async with self._client(seen, project_id=project_id) as client:
+            with pytest.raises(ValueError, match="not a valid identifier"):
+                await client.compute_scores("run_1")
+        assert seen == []
+
+    @pytest.mark.asyncio
+    async def test_project_of_the_api_key_is_used(self, monkeypatch) -> None:
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        monkeypatch.setenv("TRAIGENT_MOCK_LLM", "false")
+        asked: list = []
+
+        def bound(origin, headers, _open_request):
+            asked.append((origin, headers))
+            return KeyProject(project_id="proj_key")
+
+        monkeypatch.setattr(key_project_module, "ask_key_project", bound)
+        seen: list = []
+        async with self._client(seen, project_id=None) as client:
+            await client.get_job_status("job_1")
+        assert asked == [("http://localhost:5000", {"X-API-Key": "k"})]
+        assert seen == [
+            (
+                "GET",
+                "http://localhost:5000/api/v1/projects/proj_key/example-scoring/jobs/job_1",
+                b"",
+            )
+        ]
+
+    @pytest.mark.asyncio
+    async def test_refused_key_sends_no_scoring_request(self, monkeypatch) -> None:
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        monkeypatch.setenv("TRAIGENT_MOCK_LLM", "false")
+        monkeypatch.setattr(
+            key_project_module,
+            "ask_key_project",
+            lambda *_args: KeyProject(refused=True),
+        )
+        seen: list = []
+        async with self._client(seen, project_id=None) as client:
+            with pytest.raises(AuthenticationError):
+                await client.compute_scores("run_1")
+        assert seen == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("variable", ["TRAIGENT_OFFLINE_MODE", "TRAIGENT_MOCK_LLM"])
+    async def test_key_is_not_asked_when_nothing_may_be_sent(
+        self, monkeypatch, variable
+    ) -> None:
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        monkeypatch.setattr(key_project_module, "ask_key_project", pytest.fail)
+        seen: list = []
+        async with self._client(seen, project_id=None) as client:
+            monkeypatch.setenv(variable, "true")
+            with pytest.raises((ProjectRequiredError, OfflineModeError)):
+                await client.get_example_scores("run_1")
+        assert seen == []
+
+    def test_backend_url_with_a_path_is_rejected(self) -> None:
         from traigent.analytics.example_insights import ExampleInsightsClient
 
-        client = ExampleInsightsClient(api_key="test")
-
-        # Use MagicMock for response since httpx Response.json() is synchronous
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "status": "failed",
-            "error": "Insufficient data for scoring",
-        }
-        mock_response.raise_for_status = MagicMock()
-
-        mock_http = AsyncMock()
-        mock_http.get.return_value = mock_response
-        client._client = mock_http
-
-        result = await client.get_job_status(job_id="job_123")
-
-        assert result["status"] == "failed"
-        assert result["error"] == "Insufficient data for scoring"
+        with pytest.raises(ValueError, match="without a path"):
+            ExampleInsightsClient(
+                backend_url="http://localhost:5000/api/v1", api_key="k"
+            )
 
 
 class TestExampleInsightsModuleFlags:

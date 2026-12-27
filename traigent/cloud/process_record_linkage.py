@@ -35,7 +35,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from traigent.utils.build_session_ref import BUILD_SESSION_REF_RE
 from traigent.utils.exception_pickling import PicklableExceptionMixin
+from traigent.utils.exceptions import ProjectRequiredError
 
 BUNDLE_SCHEMA = "traigent.commitment_bundle.v1"
 
@@ -50,7 +52,6 @@ DISCLOSURE_LINE = (
 
 _OPENING_BYTES = 32
 _SHA256_RE = re.compile(r"^sha256:[a-f0-9]{64}$")
-_SESSION_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}_[0-9a-f]{32}$")
 
 #: Closed client-side codes -> fixed, value-free text.
 ERROR_TEXT: dict[str, str] = {
@@ -75,7 +76,21 @@ ERROR_TEXT: dict[str, str] = {
         "on this platform yet"
     ),
     "REQUEST_HAS_OPENINGS": "the request payload must not carry openings",
-    "BAD_SESSION_ID": "the build session id is not a well-formed row id",
+    "BUILD_SESSION_REFERENCE_REQUIRED": (
+        "Process records are issued for a certificate build session. Pass its "
+        "reference (bsn:...). A run without a build session cannot get one."
+    ),
+    "BUILD_SESSION_REF_MISMATCH": (
+        "the request body names a different build session than the one given; "
+        "nothing was sent"
+    ),
+    "BUNDLE_OLD_FORMAT": (
+        "the bundle file names a run row id, which is no longer accepted"
+    ),
+    "PROJECT_REQUIRED": (
+        "no project: set TRAIGENT_PROJECT_ID or use a key tied to a project; "
+        "nothing was sent"
+    ),
     "LINKAGE_ABSENT": "the backend returned a record without a commitment linkage",
     "EGRESS_DISABLED": "backend egress is disabled",
     "BAD_FP_DIGEST": "fp digests must be dataset or config_space as sha256:<64 hex>",
@@ -122,10 +137,10 @@ class ProcessRecordTransport(Protocol):
     """What ``BackendIntegratedClient`` provides (mockable in tests)."""
 
     def finalize_process_record_sync(
-        self, build_session_row_id: str, payload: dict[str, Any]
+        self, build_session_ref: str, payload: dict[str, Any]
     ) -> dict[str, Any]: ...
 
-    def get_process_record_sync(self, build_session_row_id: str) -> dict[str, Any]: ...
+    def get_process_record_sync(self, build_session_ref: str) -> dict[str, Any]: ...
 
 
 def _is_posix() -> bool:
@@ -195,8 +210,8 @@ class CommitmentBundle:
     __str__ = __repr__
 
     @property
-    def build_session_row_id(self) -> str:
-        return str(self._data["build_session_row_id"])
+    def build_session_ref(self) -> str:
+        return str(self._data["build_session_ref"])
 
     @property
     def openings(self) -> dict[str, bytes]:
@@ -256,7 +271,7 @@ class CommitmentBundle:
 
     @classmethod
     def create(
-        cls, path: Path, build_session_row_id: str, *, with_openings: bool
+        cls, path: Path, build_session_ref: str, *, with_openings: bool
     ) -> CommitmentBundle:
         """Create the bundle EXCLUSIVELY; raises ``BUNDLE_EXISTS`` if one is already there.
 
@@ -266,7 +281,7 @@ class CommitmentBundle:
         """
         data: dict[str, Any] = {
             "schema": BUNDLE_SCHEMA,
-            "build_session_row_id": build_session_row_id,
+            "build_session_ref": build_session_ref,
         }
         if with_openings:
             data["openings"] = {
@@ -278,13 +293,20 @@ class CommitmentBundle:
     @classmethod
     def load(cls, path: Path) -> CommitmentBundle:
         data = read_private_json(path)
+        refuse_old_bundle(data)
         if data.get("schema") != BUNDLE_SCHEMA or not isinstance(
-            data.get("build_session_row_id"), str
+            data.get("build_session_ref"), str
         ):
             raise CommitmentLinkageClientError("BUNDLE_CORRUPT")
         bundle = cls(path, data)
         bundle.openings  # noqa: B018 - validate shape eagerly; value is never kept in a message
         return bundle
+
+
+def refuse_old_bundle(data: Mapping[str, Any]) -> None:
+    """Refuse a bundle that names a run row id instead of a build session."""
+    if "build_session_row_id" in data:
+        raise CommitmentLinkageClientError("BUNDLE_OLD_FORMAT")
 
 
 def read_private_json(path: Path) -> dict[str, Any]:
@@ -369,7 +391,7 @@ def _closed_error(exc: ProcessRecordRequestError) -> CommitmentLinkageClientErro
 
 def finalize_process_record(
     client: ProcessRecordTransport,
-    build_session_row_id: str,
+    build_session_ref: str,
     request_payload: Mapping[str, Any],
     *,
     link_commitments: bool = False,
@@ -387,28 +409,26 @@ def finalize_process_record(
     before anything is sent.
     """
     _validate_finalize_request(
-        build_session_row_id, request_payload, link_commitments, bundle_path
+        build_session_ref, request_payload, link_commitments, bundle_path
     )
     if bundle_path is None:
         if link_commitments:
             raise CommitmentLinkageClientError("BUNDLE_REQUIRED")
-        return _send(
-            client, build_session_row_id, dict(request_payload), None, link=False
-        )
+        return _send(client, build_session_ref, dict(request_payload), None, link=False)
 
     path = Path(bundle_path)
     bundle: CommitmentBundle | None = None
     if not path.exists():
         try:
             bundle = CommitmentBundle.create(
-                path, build_session_row_id, with_openings=link_commitments
+                path, build_session_ref, with_openings=link_commitments
             )
         except CommitmentLinkageClientError as err:
             if err.code != "BUNDLE_EXISTS":
                 raise
             # Lost the creation race: fall through and reuse the winner's bundle.
     if bundle is None:
-        bundle = _load_finalize_bundle(path, build_session_row_id, link_commitments)
+        bundle = _load_finalize_bundle(path, build_session_ref, link_commitments)
     if fp_digests:
         bundle.set_fp_digests(fp_digests)
 
@@ -424,7 +444,7 @@ def finalize_process_record(
     bundle.ensure_durable()
     return _send(
         client,
-        build_session_row_id,
+        build_session_ref,
         dict(request_payload),
         bundle,
         link=link_commitments,
@@ -432,7 +452,7 @@ def finalize_process_record(
 
 
 def _validate_finalize_request(
-    build_session_row_id: str,
+    build_session_ref: str,
     request_payload: Mapping[str, Any],
     link_commitments: bool,
     bundle_path: str | os.PathLike[str] | None,
@@ -440,17 +460,19 @@ def _validate_finalize_request(
     if link_commitments or bundle_path is not None:
         # A bundle is written for either flag; refuse off POSIX before any work.
         require_posix_platform()
-    if not _SESSION_ID_RE.fullmatch(build_session_row_id):
-        raise CommitmentLinkageClientError("BAD_SESSION_ID")
+    if not BUILD_SESSION_REF_RE.fullmatch(build_session_ref):
+        raise CommitmentLinkageClientError("BUILD_SESSION_REFERENCE_REQUIRED")
     if "openings" in request_payload:
         raise CommitmentLinkageClientError("REQUEST_HAS_OPENINGS")
+    if request_payload.get("build_session_ref") != build_session_ref:
+        raise CommitmentLinkageClientError("BUILD_SESSION_REF_MISMATCH")
 
 
 def _load_finalize_bundle(
-    path: Path, build_session_row_id: str, link_commitments: bool
+    path: Path, build_session_ref: str, link_commitments: bool
 ) -> CommitmentBundle:
     bundle = CommitmentBundle.load(path)
-    if bundle.build_session_row_id != build_session_row_id:
+    if bundle.build_session_ref != build_session_ref:
         raise CommitmentLinkageClientError("BUNDLE_SESSION_MISMATCH")
     if link_commitments and set(bundle.openings) != set(OPENING_ROLES):
         raise CommitmentLinkageClientError("BUNDLE_CORRUPT")
@@ -459,7 +481,7 @@ def _load_finalize_bundle(
 
 def _send(
     client: ProcessRecordTransport,
-    build_session_row_id: str,
+    build_session_ref: str,
     payload: dict[str, Any],
     bundle: CommitmentBundle | None,
     *,
@@ -467,11 +489,11 @@ def _send(
 ) -> dict[str, Any]:
     if link and bundle is not None:
         payload["openings"] = {role: _b64(o) for role, o in bundle.openings.items()}
-    failure, body = _finalize_with_closed_failure(client, build_session_row_id, payload)
+    failure, body = _finalize_with_closed_failure(client, build_session_ref, payload)
     if failure == "DUPLICATE_ISSUANCE" and link:
         # A row already exists: an earlier attempt may have committed. GET it,
         # never re-mint; the bundle's openings are the ones that attempt used.
-        body, failure = _get(client, build_session_row_id)
+        body, failure = _get(client, build_session_ref)
     if failure is not None:
         raise CommitmentLinkageClientError(failure)
     return _record_result(body, bundle, link=link)
@@ -479,7 +501,7 @@ def _send(
 
 def _finalize_with_closed_failure(
     client: ProcessRecordTransport,
-    build_session_row_id: str,
+    build_session_ref: str,
     payload: dict[str, Any],
 ) -> tuple[str | None, dict[str, Any]]:
     """Send the finalize request; return ``(closed failure code or None, body)``.
@@ -491,9 +513,11 @@ def _finalize_with_closed_failure(
     failure: str | None = None
     body: dict[str, Any] = {}
     try:
-        body = client.finalize_process_record_sync(build_session_row_id, payload)
+        body = client.finalize_process_record_sync(build_session_ref, payload)
     except ProcessRecordRequestError as exc:
         failure = _closed_error(exc).code
+    except ProjectRequiredError:
+        failure = "PROJECT_REQUIRED"
     except Exception:  # noqa: BLE001 - never let a request/response value escape
         failure = "TRANSPORT_ERROR"
     finally:
@@ -519,12 +543,14 @@ def _record_result(
 
 
 def _get(
-    client: ProcessRecordTransport, build_session_row_id: str
+    client: ProcessRecordTransport, build_session_ref: str
 ) -> tuple[dict[str, Any], str | None]:
     try:
-        return client.get_process_record_sync(build_session_row_id), None
+        return client.get_process_record_sync(build_session_ref), None
     except ProcessRecordRequestError as exc:
         return {}, _closed_error(exc).code
+    except ProjectRequiredError:
+        return {}, "PROJECT_REQUIRED"
     except Exception:  # noqa: BLE001
         return {}, "TRANSPORT_ERROR"
 

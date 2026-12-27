@@ -77,3 +77,46 @@ def test_query_backend_disallows_redirects(monkeypatch, capsys) -> None:
         "Backend query failed (experiments): HTTP Error 302: Found"
         in capsys.readouterr().err
     )
+
+
+@pytest.mark.parametrize(
+    "api_url", ["http://localhost:5000/api/v1", "http://localhost:5000"]
+)
+def test_fetch_experiments_reads_the_project_address(monkeypatch, api_url) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def fake_query(endpoint, base, api_key):
+        calls.append(
+            (verify_example_results.build_backend_url(base, endpoint), api_key)
+        )
+        return {"success": True, "data": {"items": [{"experiment_id": "e1"}]}}
+
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj a/b")
+    monkeypatch.setattr(verify_example_results, "query_backend", fake_query)
+
+    items = verify_example_results.fetch_experiments(api_url, "test-api-key")
+
+    assert items == [{"experiment_id": "e1"}]
+    assert calls == [
+        (
+            "http://localhost:5000/api/v1beta/projects/proj%20a%2Fb/experiments",
+            "test-api-key",
+        )
+    ]
+
+
+def test_fetch_experiments_without_project_stops_before_any_request(
+    monkeypatch,
+) -> None:
+    calls: list[object] = []
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    monkeypatch.setattr(
+        verify_example_results, "query_backend", lambda *a: calls.append(a)
+    )
+
+    with pytest.raises(SystemExit, match="TRAIGENT_PROJECT_ID"):
+        verify_example_results.fetch_experiments(
+            "http://localhost:5000/api/v1", "test-api-key"
+        )
+
+    assert calls == []

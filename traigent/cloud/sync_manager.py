@@ -38,6 +38,10 @@ from traigent.core.session_types import (
 )
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.example_manifest import (
+    EXAMPLE_MANIFEST_KEY,
+    closed_example_manifest,
+)
 
 try:
     import aiohttp  # noqa: F401 - Import check only
@@ -735,6 +739,13 @@ class SyncManager:
             )
             if example_measures:
                 configuration_run["example_measures"] = example_measures
+            manifest = (
+                self._synced_example_manifest(result.get("metadata"))
+                if include_example_measures
+                else None
+            )
+            if manifest is not None:
+                configuration_run[EXAMPLE_MANIFEST_KEY] = manifest
             configuration_runs.append(configuration_run)
 
         return configuration_runs
@@ -772,6 +783,23 @@ class SyncManager:
                 measures[key] = value
 
         return measures
+
+    @classmethod
+    def _synced_example_manifest(cls, metadata: Any) -> dict[str, Any] | None:
+        """The recorded row report, with the example ids sync sends.
+
+        :meth:`_content_free_example_measures` re-mints every id as
+        ``example_<index>``; the report must name the same ids.
+        """
+        if not isinstance(metadata, Mapping):
+            return None
+        manifest = closed_example_manifest(metadata.get(EXAMPLE_MANIFEST_KEY))
+        if manifest is None:
+            return None
+        for entry in manifest["entries"]:
+            index = cls._dataset_example_index(entry["example_id"])
+            entry["example_id"] = None if index is None else f"example_{index}"
+        return closed_example_manifest(manifest)
 
     @classmethod
     def _content_free_example_measures(cls, metadata: Any) -> list[dict[str, Any]]:
@@ -1822,6 +1850,10 @@ class SyncManager:
         if configuration_run.get("example_measures"):
             # Same top-level ``measures`` list the live path submits.
             result_payload["measures"] = configuration_run["example_measures"]
+        if configuration_run.get(EXAMPLE_MANIFEST_KEY):
+            result_payload[EXAMPLE_MANIFEST_KEY] = configuration_run[
+                EXAMPLE_MANIFEST_KEY
+            ]
         return result_payload
 
     @staticmethod

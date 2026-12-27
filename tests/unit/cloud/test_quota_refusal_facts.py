@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from tests.unit.cloud.test_quota_refusal_all_paths import _hybrid_ops
 from tests.unit.cloud.test_session_operations_validation import FakeClient
 from traigent.cloud.client import CloudServiceError, SessionQuotaRefusedError
 from traigent.cloud.session_operations import SessionOperations
@@ -116,15 +115,6 @@ class TestAllowlisting:
 
 @pytest.mark.backend_online
 class TestEveryRaiser:
-    @pytest.mark.asyncio
-    async def test_hybrid_create_raises_with_facts(self):
-        ops = _hybrid_ops(429, _body())
-        with patch("traigent.cloud.session_operations.AIOHTTP_AVAILABLE", True):
-            with pytest.raises(SessionQuotaRefusedError) as info:
-                await ops.create_hybrid_session("p", {"a": [1]}, {"max_trials": 1})
-        assert "optimization_samples" in str(info.value) and "500" in str(info.value)
-        assert "customer text" not in str(info.value)
-
     def test_governed_create_raises_with_facts(self):
         exc = CloudServiceError("boom customer text here")
         exc.session_creation_failure = _detail()

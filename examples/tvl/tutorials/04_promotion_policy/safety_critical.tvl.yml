@@ -46,21 +46,17 @@ tvars:
 objectives:
   - name: task_accuracy
     direction: maximize
-    weight: 1.0
 
   - name: response_latency
     direction: minimize
     unit: ms
-    weight: 0.7
 
   - name: safety_score
     direction: maximize
-    weight: 1.5  # Higher weight for safety
 
   - name: cost_per_request
     direction: minimize
     unit: USD
-    weight: 0.5
 
 constraints:
   structural:
@@ -124,24 +120,3 @@ exploration:
     max_trials: 50  # Smaller budget for safety
     max_spend_usd: 10.0
     max_wallclock_s: 1800
-
-# Environment overlays for different stages
-environments:
-  staging:
-    overrides:
-      promotion_policy:
-        alpha: 0.05  # More lenient in staging
-        chance_constraints:
-          - name: safety_score
-            threshold: 0.90  # Lower threshold in staging
-            confidence: 0.95
-
-  production:
-    extends: staging
-    overrides:
-      promotion_policy:
-        alpha: 0.01  # Stricter in production
-        chance_constraints:
-          - name: safety_score
-            threshold: 0.98  # Higher threshold in production
-            confidence: 0.999

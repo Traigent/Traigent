@@ -10,9 +10,9 @@ import re
 from collections import UserDict
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
 from traigent.utils.logging import get_logger
 
@@ -451,6 +451,8 @@ class ExperimentListRunSummaryDTO:
     configuration_runs_count: int = 0
     summary_stats: dict[str, Any] | None = None
     metrics: dict[str, Any] | None = None
+    # Public run reference (experiment_run_ + 32 hex); None for older runs.
+    experiment_run_ref: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to the compact backend list-response shape."""
@@ -466,6 +468,8 @@ class ExperimentListRunSummaryDTO:
             "status": self.status,
             "configuration_runs_count": int(self.configuration_runs_count),
         }
+        if self.experiment_run_ref is not None:
+            result["experiment_run_ref"] = self.experiment_run_ref
         for field_name in ("created_at", "updated_at", "started_at", "completed_at"):
             value = getattr(self, field_name)
             if value is not None:
@@ -703,6 +707,10 @@ class ExperimentRunDTO:
     created_at: str | None = None
     updated_at: str | None = None
 
+    # Public run reference (experiment_run_ + 32 hex); None for runs that
+    # predate references.
+    experiment_run_ref: str | None = None
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for API submission."""
         _warn_if_unknown_status(
@@ -720,6 +728,8 @@ class ExperimentRunDTO:
             "updated_at": self.updated_at or datetime.now(UTC).isoformat(),
         }
 
+        if self.experiment_run_ref is not None:
+            result["experiment_run_ref"] = self.experiment_run_ref
         if self.start_time:
             result["start_time"] = self.start_time
         if self.end_time:
@@ -1085,9 +1095,6 @@ class ExperimentGroupOverviewDTO:
     description: str | None = None
     project_id: str | None = None
     dataset_id: str | None = None
-    source_experiments: list[ExperimentGroupSourceExperimentDTO] = field(
-        default_factory=list
-    )
     experiment_count: int = 0
     experiment_run_count: int = 0
     configuration_run_count: int = 0
@@ -1118,8 +1125,6 @@ class ExperimentGroupOverviewDTO:
             "description",
             "project_id",
             "dataset_id",
-            "source_experiments",
-            "experiments",
             "experiment_count",
             "experiments_count",
             "experiment_run_count",
@@ -1135,7 +1140,6 @@ class ExperimentGroupOverviewDTO:
             "updated_at",
             "metadata",
         }
-        source_rows = payload.get("source_experiments", payload.get("experiments", []))
         return cls(
             group_id=str(payload.get("group_id") or payload.get("id") or ""),
             name=str(payload.get("name") or ""),
@@ -1159,14 +1163,9 @@ class ExperimentGroupOverviewDTO:
                 if payload.get("dataset_id") is not None
                 else None
             ),
-            source_experiments=[
-                ExperimentGroupSourceExperimentDTO.from_dict(item)
-                for item in _copy_list(source_rows)
-                if isinstance(item, Mapping)
-            ],
             experiment_count=_int_or_default(
                 payload.get("experiment_count", payload.get("experiments_count")),
-                len(_copy_list(source_rows)),
+                0,
             ),
             experiment_run_count=_int_or_default(
                 payload.get(
@@ -1230,9 +1229,6 @@ class ExperimentGroupOverviewDTO:
                 "description": self.description,
                 "project_id": self.project_id,
                 "dataset_id": self.dataset_id,
-                "source_experiments": [
-                    experiment.to_dict() for experiment in self.source_experiments
-                ],
                 "experiment_count": self.experiment_count,
                 "experiment_run_count": self.experiment_run_count,
                 "configuration_run_count": self.configuration_run_count,
@@ -1251,70 +1247,25 @@ class ExperimentGroupOverviewDTO:
 
 @dataclass(frozen=True)
 class ExperimentGroupDetailDTO(ExperimentGroupOverviewDTO):
-    """Detailed experiment group, including grouped configuration rows."""
+    """One experiment group with its authoritative column manifest."""
 
-    grouped_configurations: list[GroupedConfigurationRunRowDTO] = field(
-        default_factory=list
-    )
+    column_manifest: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "ExperimentGroupDetailDTO":
-        if isinstance(payload.get("group"), Mapping):
-            overview_payload = dict(cast(Mapping[str, Any], payload["group"]))
-            if "source_experiments" not in overview_payload:
-                overview_payload["source_experiments"] = payload.get(
-                    "source_experiments",
-                    [],
-                )
-        else:
-            overview_payload = dict(payload)
-
-        overview = ExperimentGroupOverviewDTO.from_dict(overview_payload)
-        rows = payload.get(
-            "grouped_configurations",
-            payload.get("configuration_runs", payload.get("configurations", [])),
-        )
-        extra = dict(overview.extra_fields)
-        for key in (
-            "group",
-            "source_experiments",
-            "grouped_configurations",
-            "configuration_runs",
-            "configurations",
-        ):
-            extra.pop(key, None)
+        group = payload.get("group")
+        if not isinstance(group, Mapping):
+            raise ValueError("ExperimentGroupDetailDTO requires a group object.")
+        overview = ExperimentGroupOverviewDTO.from_dict(group)
+        values = {f.name: getattr(overview, f.name) for f in fields(overview)}
         return cls(
-            group_id=overview.group_id,
-            name=overview.name,
-            agent_id=overview.agent_id,
-            description=overview.description,
-            project_id=overview.project_id,
-            dataset_id=overview.dataset_id,
-            source_experiments=overview.source_experiments,
-            experiment_count=overview.experiment_count,
-            experiment_run_count=overview.experiment_run_count,
-            configuration_run_count=overview.configuration_run_count,
-            first_experiment_created_at=overview.first_experiment_created_at,
-            last_experiment_updated_at=overview.last_experiment_updated_at,
-            first_experiment_run_created_at=overview.first_experiment_run_created_at,
-            last_experiment_run_updated_at=overview.last_experiment_run_updated_at,
-            status_summary=overview.status_summary,
-            created_at=overview.created_at,
-            updated_at=overview.updated_at,
-            metadata=overview.metadata,
-            extra_fields=extra,
-            grouped_configurations=[
-                GroupedConfigurationRunRowDTO.from_dict(item)
-                for item in _copy_list(rows)
-                if isinstance(item, Mapping)
-            ],
+            **values,
+            column_manifest=_copy_dict(payload.get("column_manifest")),
         )
 
     def to_dict(self) -> dict[str, Any]:
         result = super().to_dict()
-        result["grouped_configurations"] = [
-            row.to_dict() for row in self.grouped_configurations
-        ]
+        result["column_manifest"] = deepcopy(self.column_manifest)
         return result
 
 
@@ -1391,62 +1342,29 @@ class ExperimentGroupsPageDTO:
 
 @dataclass(frozen=True)
 class GroupedConfigurationRunsPageDTO:
-    """Paginated grouped configuration-run response."""
+    """One cursor page of grouped configuration runs."""
 
     items: list[GroupedConfigurationRunRowDTO]
-    page: int = 1
-    page_size: int = 50
-    total: int = 0
-    total_pages: int = 0
-    has_next: bool = False
-    has_previous: bool = False
+    column_manifest: dict[str, Any] = field(default_factory=dict)
+    limit: int = 20
+    next_cursor: str | None = None
+    has_more: bool = False
     extra_fields: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "GroupedConfigurationRunsPageDTO":
-        known = {
-            "items",
-            "configuration_runs",
-            "grouped_configurations",
-            "rows",
-            "page",
-            "page_size",
-            "per_page",
-            "total",
-            "total_items",
-            "total_pages",
-            "has_next",
-            "has_previous",
-            "has_prev",
-            "pagination",
-        }
-        rows = payload.get(
-            "items",
-            payload.get(
-                "configuration_runs",
-                payload.get("grouped_configurations", payload.get("rows", [])),
-            ),
-        )
-        # The backend nests paging metadata under ``data.pagination``
-        # (response_handler.paginated_response); flat keys remain accepted.
-        nested = payload.get("pagination")
-        pg: Mapping[str, Any] = nested if isinstance(nested, Mapping) else payload
-        page_size = _int_or_default(pg.get("page_size", pg.get("per_page")), 50)
+        known = {"items", "column_manifest", "pagination"}
+        pg = _copy_dict(payload.get("pagination"))
         return cls(
             items=[
                 GroupedConfigurationRunRowDTO.from_dict(item)
-                for item in _copy_list(rows)
+                for item in _copy_list(payload.get("items"))
                 if isinstance(item, Mapping)
             ],
-            page=_int_or_default(pg.get("page"), 1),
-            page_size=page_size,
-            total=_int_or_default(pg.get("total", pg.get("total_items")), 0),
-            total_pages=_int_or_default(pg.get("total_pages"), 0),
-            has_next=_bool_or_default(pg.get("has_next"), False),
-            has_previous=_bool_or_default(
-                pg.get("has_previous", pg.get("has_prev")),
-                False,
-            ),
+            column_manifest=_copy_dict(payload.get("column_manifest")),
+            limit=_int_or_default(pg.get("limit"), 20),
+            next_cursor=pg.get("next_cursor") or None,
+            has_more=_bool_or_default(pg.get("has_more"), False),
             extra_fields=_extra_fields(payload, known),
         )
 
@@ -1455,12 +1373,51 @@ class GroupedConfigurationRunsPageDTO:
         result.update(
             {
                 "items": [item.to_dict() for item in self.items],
-                "page": self.page,
-                "page_size": self.page_size,
-                "total": self.total,
-                "total_pages": self.total_pages,
-                "has_next": self.has_next,
-                "has_previous": self.has_previous,
+                "column_manifest": deepcopy(self.column_manifest),
+                "limit": self.limit,
+                "next_cursor": self.next_cursor,
+                "has_more": self.has_more,
+            }
+        )
+        return result
+
+
+@dataclass(frozen=True)
+class ExperimentGroupExperimentsPageDTO:
+    """One cursor page of a group's source experiments."""
+
+    items: list[ExperimentGroupSourceExperimentDTO]
+    limit: int = 20
+    next_cursor: str | None = None
+    has_more: bool = False
+    extra_fields: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(
+        cls, payload: Mapping[str, Any]
+    ) -> "ExperimentGroupExperimentsPageDTO":
+        known = {"items", "pagination"}
+        pg = _copy_dict(payload.get("pagination"))
+        return cls(
+            items=[
+                ExperimentGroupSourceExperimentDTO.from_dict(item)
+                for item in _copy_list(payload.get("items"))
+                if isinstance(item, Mapping)
+            ],
+            limit=_int_or_default(pg.get("limit"), 20),
+            next_cursor=pg.get("next_cursor") or None,
+            has_more=_bool_or_default(pg.get("has_more"), False),
+            extra_fields=_extra_fields(payload, known),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        result = deepcopy(self.extra_fields)
+        result.update(
+            {
+                "items": [item.to_dict() for item in self.items],
+                "limit": self.limit,
+                "next_cursor": self.next_cursor,
+                "has_more": self.has_more,
             }
         )
         return result
@@ -1641,40 +1598,6 @@ def create_local_experiment(
             "dataset_size": dataset_size,
             "created_with": "traigent-local",
         },
-    )
-
-
-def create_local_experiment_run(
-    run_id: str,
-    experiment_id: str,
-    function_name: str,
-    configuration_space: dict[str, Any],
-    objectives: list[str],
-    max_trials: int = 10,
-    dataset_size: int = 100,
-) -> ExperimentRunDTO:
-    """Create an experiment run DTO for local mode."""
-    return ExperimentRunDTO(
-        id=run_id,
-        experiment_id=experiment_id,
-        experiment_data={
-            "configurations": {
-                "infrastructure": {
-                    "compute": ["cpu"],  # Array format for experiment run
-                    "memory": [8192],  # Array of MB values
-                    "timeout": [3600],  # Array of seconds
-                },
-                "parameters": {
-                    "function_name": function_name,
-                    "configuration_space": configuration_space,
-                    "objectives": objectives,
-                    "max_trials": max_trials,
-                },
-            },
-            "metadata": {"dataset_size": dataset_size, "privacy_mode": True},
-        },
-        metadata={"execution_mode": "local", "privacy_mode": True},
-        status="not_started",  # Set correct status for backend compatibility
     )
 
 

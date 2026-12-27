@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from traigent.utils.logging import get_logger
+from traigent.utils.static_read import static_attr, static_target
 
 logger = get_logger(__name__)
 
@@ -257,11 +258,11 @@ def _compute_agent_fingerprint_and_source(
         if func is None:
             return None, False
         try:
-            return _fingerprint_text(inspect.getsource(func)), True
+            return _fingerprint_text(inspect.getsource(static_target(func))), True
         except (OSError, TypeError):
-            module = getattr(func, "__module__", None)
-            qualname = getattr(func, "__qualname__", None) or getattr(
-                func, "__name__", None
+            module = static_attr(func, "__module__")
+            qualname = static_attr(func, "__qualname__") or static_attr(
+                func, "__name__"
             )
             if module is None and qualname is None:
                 raise
@@ -277,7 +278,7 @@ def compute_agent_fingerprint(func: Callable[..., Any] | None) -> str | None:
 
 
 def _callable_source(func: Callable[..., Any]) -> str:
-    return inspect.getsource(func)
+    return inspect.getsource(static_target(func))
 
 
 def _sanitize_endpoint(endpoint: Any) -> str:

@@ -160,6 +160,7 @@ from traigent.utils.removed_params import (
     reject_removed_mock_parameters,
     removed_mock_parameter_message,
 )
+from traigent.utils.snapshot_default import default_snapshots_enabled
 from traigent.utils.validation import (
     validate_config_space,
     validate_dataset_path,
@@ -352,6 +353,21 @@ def _coerce_callbacks(value: Any, name: str = "callbacks") -> list[Any] | None:
                 f"{', '.join(missing)}"
             )
     return items
+
+
+def _has_user_callbacks(callbacks: list[Any] | None) -> bool:
+    """True when a callback other than the SDK's own progress display is in use."""
+    from traigent.utils import callbacks as sdk
+
+    display = (
+        sdk.DetailedProgressCallback,
+        sdk.ManagedProgressCallback,
+        sdk.ProgressBarCallback,
+        sdk.ResultsTableCallback,
+        sdk.SimpleProgressCallback,
+    )
+    # Exact types: a subclass can do anything.
+    return any(type(callback) not in display for callback in callbacks or ())
 
 
 def _resolve_callbacks(
@@ -1632,9 +1648,16 @@ class OptimizedFunction[**P, R]:
         else:
             self.require_run_id = bool(require_run_id_raw)
             kwargs["require_run_id"] = self.require_run_id
-        # Opt-in G1 client evidence store; ``None`` (the default) means no snapshot
-        # code is ever imported or run. Not a runtime override of the wrapped call.
+        # The caller asked for ``privacy_enabled`` through the public options.
+        self._privacy_requested = bool(kwargs.pop("privacy_requested", False))
+
+        # Execution snapshot store: ``None`` (the default) is the default local
+        # folder, ``False`` is off (no snapshot code is imported or run).
+        # ``snapshot_certificate`` adds G1 client evidence. Not runtime overrides
+        # of the wrapped call.
         self.snapshot_store = kwargs.pop("snapshot_store", None)
+        self.snapshot_certificate = kwargs.pop("snapshot_certificate", False)
+        self.snapshot_uncommitted_files = kwargs.pop("snapshot_uncommitted_files", True)
         self.snapshot_g1_deadline_days = kwargs.pop("snapshot_g1_deadline_days", None)
         self.optimization_history_limit = kwargs.pop("optimization_history_limit", 100)
         if (
@@ -1687,6 +1710,8 @@ class OptimizedFunction[**P, R]:
             "smart_pruning",
             "require_run_id",
             "snapshot_store",
+            "snapshot_certificate",
+            "snapshot_uncommitted_files",
             "snapshot_g1_deadline_days",
             # Multi-agent configuration
             "agents",
@@ -2193,7 +2218,6 @@ class OptimizedFunction[**P, R]:
     def _process_tvl_options(
         self,
         tvl_spec: str | Path | None,
-        tvl_environment: str | None,
         tvl: TVLOptions | dict[str, Any] | None,
         algorithm_kwargs: dict[str, Any],
         algorithm: str | None,
@@ -2215,12 +2239,10 @@ class OptimizedFunction[**P, R]:
             Tuple of (algorithm, max_trials, timeout, configuration_space, objectives, tvl_state)
         """
         runtime_tvl_spec_kw = algorithm_kwargs.pop("tvl_spec", None)
-        runtime_tvl_env_kw = algorithm_kwargs.pop("tvl_environment", None)
         runtime_tvl_bundle_kw = algorithm_kwargs.pop("tvl", None)
 
         tvl_options_runtime = self._resolve_runtime_tvl_options(
             tvl_spec if tvl_spec is not None else runtime_tvl_spec_kw,
-            tvl_environment if tvl_environment is not None else runtime_tvl_env_kw,
             tvl if tvl is not None else runtime_tvl_bundle_kw,
         )
 
@@ -2493,7 +2515,6 @@ class OptimizedFunction[**P, R]:
         configuration_space: dict[str, Any] | None = None,
         objectives: ObjectiveSchema | Sequence[str] | None = None,
         tvl_spec: str | Path | None = None,
-        tvl_environment: str | None = None,
         tvl: TVLOptions | dict[str, Any] | None = None,
         strategy_params: Mapping[str, Any] | None = None,
         progress_bar: bool | None = None,
@@ -2528,7 +2549,6 @@ class OptimizedFunction[**P, R]:
                                 Takes precedence over decorator configuration_space.
             objectives: Optional override objectives (list of names or ObjectiveSchema)
             tvl_spec: Optional TVL spec path to load at runtime.
-            tvl_environment: Environment overlay to apply when loading the spec.
             tvl: Structured TVL options (dict or TVLOptions) for runtime overrides.
             strategy_params: Retained only for signature compatibility; a non-``None``
                 value raises ``TypeError``.
@@ -2626,7 +2646,6 @@ class OptimizedFunction[**P, R]:
             "configuration_space": configuration_space,
             "objectives": objectives,
             "tvl_spec": tvl_spec,
-            "tvl_environment": tvl_environment,
             "tvl": tvl,
             "strategy_params": strategy_params,
             "progress_bar": progress_bar,
@@ -2655,12 +2674,67 @@ class OptimizedFunction[**P, R]:
             if sample_config:
                 self._provider.assert_injectable(self.func, sample_config)
 
-    def _new_snapshot_run(self) -> Any:
-        if getattr(self, "snapshot_store", None) is None:
-            return None
-        from traigent.certification.snapshot_binding import SnapshotRun
+    def _snapshot_run_options(self, **resolved: Any) -> dict[str, Any]:
+        """The options this run uses, ``None`` where unused. Stored locally only."""
+        mode = getattr(self.injection_mode, "value", self.injection_mode)
+        options: dict[str, Any] = {
+            name: getattr(self, name, None) or None
+            for name in (
+                "agent_measures",
+                "agent_prefixes",
+                "agents",
+                "auto_override_frameworks",
+                "constraints",
+                "default_config",
+                "effectuation",
+                "framework_targets",
+                "global_measures",
+                "safety_constraints",
+                "winner_stability_reps",
+            )
+        }
+        for name in (
+            "config_param",
+            "example_timeout",
+            "max_examples",
+            "promotion_gate",
+            "smart_pruning",
+            "task_type",
+            "warm_start_from",
+        ):
+            options[name] = getattr(self, name, None)
+        options["injection_mode"] = None if mode == "context" else mode
+        options.update(resolved)
+        options["callbacks"] = _has_user_callbacks(options.get("callbacks")) or None
+        return options
 
-        return SnapshotRun(self.snapshot_store)
+    def _new_snapshot_run(self) -> Any:
+        store = getattr(self, "snapshot_store", None)
+        if store is False:
+            return None
+        if getattr(self, "snapshot_certificate", False):
+            if store is None:  # certificate mode needs a store that was given
+                return None
+            from traigent.certification.snapshot_binding import SnapshotRun
+
+            return SnapshotRun(store, self.snapshot_uncommitted_files)
+        if store is None:
+            # Privacy mode keeps content off the disk unless a store is given.
+            if (
+                getattr(self, "privacy_enabled", False)
+                or getattr(self, "_privacy_requested", False)
+                or not default_snapshots_enabled()
+            ):
+                return None
+            from traigent.snapshot.run_capture import default_snapshot_run
+
+            return default_snapshot_run(
+                getattr(self, "local_storage_path", None),
+                self.snapshot_uncommitted_files,
+            )
+        from traigent.snapshot.run_capture import PlainSnapshotRun
+
+        return PlainSnapshotRun(store, self.snapshot_uncommitted_files)
 
     async def _optimize_run(
         self,
@@ -2676,7 +2750,6 @@ class OptimizedFunction[**P, R]:
         configuration_space: dict[str, Any] | None,
         objectives: ObjectiveSchema | Sequence[str] | None,
         tvl_spec: str | Path | None,
-        tvl_environment: str | None,
         tvl: TVLOptions | dict[str, Any] | None,
         strategy_params: Mapping[str, Any] | None,
         progress_bar: bool | None,
@@ -2716,7 +2789,6 @@ class OptimizedFunction[**P, R]:
         algorithm, max_trials, timeout, configuration_space, objectives, tvl_state = (
             self._process_tvl_options(
                 tvl_spec,
-                tvl_environment,
                 tvl,
                 algorithm_kwargs,
                 algorithm,
@@ -2812,8 +2884,10 @@ class OptimizedFunction[**P, R]:
             )
             if snapshot_run is not None:
                 # S1 from the terminal result on every completion path (local,
-                # cloud, offline). A SnapshotBindingError carries the finished
-                # result and is an OptimizationError, so it is never re-wrapped.
+                # cloud, offline); a plain snapshot captured it before finalize
+                # and only attaches it here. Only certificate mode raises here: its
+                # SnapshotBindingError carries the finished result and is an
+                # OptimizationError, so it is never re-wrapped.
                 snapshot_run.capture_s1(result)
         finally:
             if runtime_schema is not None:
@@ -2835,7 +2909,6 @@ class OptimizedFunction[**P, R]:
         configuration_space: dict[str, Any] | None = None,
         objectives: ObjectiveSchema | Sequence[str] | None = None,
         tvl_spec: str | Path | None = None,
-        tvl_environment: str | None = None,
         tvl: TVLOptions | dict[str, Any] | None = None,
         strategy_params: Mapping[str, Any] | None = None,
         progress_bar: bool | None = None,
@@ -2867,7 +2940,6 @@ class OptimizedFunction[**P, R]:
             configuration_space: Override configuration space
             objectives: Optional override objectives
             tvl_spec: Optional TVL spec path
-            tvl_environment: Environment overlay for TVL spec
             tvl: Structured TVL options
             strategy_params: Retained only for signature compatibility; a non-``None``
                 value raises ``TypeError``.
@@ -2919,7 +2991,6 @@ class OptimizedFunction[**P, R]:
             configuration_space=configuration_space,
             objectives=objectives,
             tvl_spec=tvl_spec,
-            tvl_environment=tvl_environment,
             tvl=tvl,
             strategy_params=strategy_params,
             progress_bar=progress_bar,
@@ -3553,12 +3624,9 @@ class OptimizedFunction[**P, R]:
     def _resolve_runtime_tvl_options(
         self,
         spec: str | Path | None,
-        environment: str | None,
         bundle: TVLOptions | dict[str, Any] | None,
     ) -> TVLOptions | None:
         if bundle is None and spec is None:
-            if environment:
-                raise ValueError("tvl_environment requires a tvl_spec path")
             return None
 
         options: TVLOptions | None
@@ -3573,15 +3641,13 @@ class OptimizedFunction[**P, R]:
             raise ValueError("tvl options require a spec path")
 
         if options is None and spec is not None:
-            options = TVLOptions(spec_path=str(spec), environment=environment)
+            options = TVLOptions(spec_path=str(spec))
             return options
 
         if options is None:
             raise ValueError("TVL options could not be resolved")
         if spec is not None and Path(options.spec_path) != Path(spec):
             raise ValueError("Conflicting TVL specs provided at runtime")
-        if environment:
-            options = options.merged_with(environment=environment)
         return options
 
     def _apply_runtime_tvl_artifact(self, artifact) -> dict[str, Any]:
@@ -3726,7 +3792,7 @@ class OptimizedFunction[**P, R]:
     def _snapshot_capture_inputs(
         self, custom_evaluator: Callable[..., Any] | None
     ) -> dict[str, Any]:
-        """Agent and evaluator inputs for the opt-in snapshot capture."""
+        """Agent and evaluator inputs for the snapshot capture."""
         from traigent.snapshot import EvaluatorInputs
 
         external: Any = None
@@ -3806,6 +3872,7 @@ class OptimizedFunction[**P, R]:
         execution_budget: ExecutionBudget | None = None,
         snapshot_g1_required: bool = False,
         snapshot_g1_pending: bool = False,
+        snapshot_run: Any = None,
     ) -> OptimizationOrchestrator:
         """Build the optimization orchestrator with all configuration."""
         orchestrator_kwargs = collect_orchestrator_kwargs(
@@ -3862,6 +3929,8 @@ class OptimizedFunction[**P, R]:
             **orchestrator_kwargs,
         )
 
+        if snapshot_run is not None:
+            orchestrator.snapshot_run = snapshot_run
         deadline_days = getattr(self, "snapshot_g1_deadline_days", None)
         if snapshot_g1_required:
             orchestrator.set_snapshot_g1_required(deadline_days)
@@ -4285,6 +4354,24 @@ class OptimizedFunction[**P, R]:
             if message not in result.warnings:
                 result.warnings.append(message)
 
+    @staticmethod
+    def _cloud_optimizer_kwargs(
+        algorithm_kwargs: dict[str, Any],
+        max_trials: int | None,
+        objective_schema: ObjectiveSchema | None,
+    ) -> dict[str, Any]:
+        optimizer_kwargs = dict(algorithm_kwargs)
+        optimizer_kwargs.pop("cost_approved", None)
+        optimizer_kwargs.pop("invocations_per_example", None)
+        if max_trials:
+            optimizer_kwargs["max_trials"] = max_trials
+        # Forward the declared schema exactly as the local path does: from
+        # names alone the base optimizer cannot orient a custom objective
+        # and refuses to build (#2514).
+        if objective_schema is not None:
+            optimizer_kwargs["objective_schema"] = objective_schema
+        return optimizer_kwargs
+
     async def _try_cloud_execution(
         self,
         dataset: Dataset,
@@ -4304,6 +4391,7 @@ class OptimizedFunction[**P, R]:
         custom_evaluator: Callable[..., Any] | None = None,
         snapshot_g1_required: bool = False,
         seed_configs: list[dict[str, Any]] | None = None,
+        snapshot_run: Any = None,
     ) -> OptimizationResult | None:
         """Try cloud-brain execution, returning None for allowed local fallback."""
 
@@ -4329,16 +4417,9 @@ class OptimizedFunction[**P, R]:
                 no_egress=backend_egress_disabled(traigent_config),
             )
             remote_service = TraigentCloudRemoteGuidanceAdapter(cloud_client)
-            optimizer_kwargs = dict(algorithm_kwargs)
-            optimizer_kwargs.pop("cost_approved", None)
-            optimizer_kwargs.pop("invocations_per_example", None)
-            if max_trials:
-                optimizer_kwargs["max_trials"] = max_trials
-            # Forward the declared schema exactly as the local path does: from
-            # names alone the base optimizer cannot orient a custom objective
-            # and refuses to build (#2514).
-            if self.objective_schema is not None:
-                optimizer_kwargs["objective_schema"] = self.objective_schema
+            optimizer_kwargs = OptimizedFunction._cloud_optimizer_kwargs(
+                algorithm_kwargs, max_trials, self.objective_schema
+            )
 
             optimizer = InteractiveOptimizer(
                 effective_config_space,
@@ -4395,6 +4476,7 @@ class OptimizedFunction[**P, R]:
                 requested_algorithm=requested_algorithm,
                 execution_budget=execution_budget,
                 snapshot_g1_required=snapshot_g1_required,
+                **({} if snapshot_run is None else {"snapshot_run": snapshot_run}),
             )
             orchestrator._cloud_guidance_client = cloud_client
             if seed_configs:
@@ -4746,6 +4828,20 @@ Remediation:
             resume_from, allow_unverified_resume=allow_unverified_resume
         )
 
+    def _runtime_routing(
+        self, algorithm: str | None
+    ) -> tuple[ResolvedExecutionPolicy | None, bool]:
+        """The policy for this call's algorithm, and whether a service evaluates."""
+        stored_policy = getattr(self, "execution_policy", None)
+        if not isinstance(stored_policy, ResolvedExecutionPolicy):
+            stored_policy = None
+        policy = self._policy_for_runtime_algorithm(stored_policy, algorithm)
+        external_evaluator = (
+            getattr(self, "external_service_evaluator", None) is not None
+            or self.execution_mode == ExecutionMode.HYBRID_API.value
+        )
+        return policy, external_evaluator
+
     def _resolve_runtime_execution_mode(self, algorithm: str | None) -> ExecutionMode:
         """Re-derive the effective ``ExecutionMode`` for THIS call (Traigent#2352).
 
@@ -4768,14 +4864,7 @@ Remediation:
         the same per-call policy re-derivation (``_policy_for_runtime_algorithm``)
         ``_execute_optimization`` already performs for cloud-vs-local routing.
         """
-        stored_policy = getattr(self, "execution_policy", None)
-        if not isinstance(stored_policy, ResolvedExecutionPolicy):
-            stored_policy = None
-        resolved_policy = self._policy_for_runtime_algorithm(stored_policy, algorithm)
-        external_evaluator = (
-            getattr(self, "external_service_evaluator", None) is not None
-            or self.execution_mode == ExecutionMode.HYBRID_API.value
-        )
+        resolved_policy, external_evaluator = self._runtime_routing(algorithm)
         if external_evaluator:
             return ExecutionMode.HYBRID_API
         if (
@@ -4863,18 +4952,11 @@ Remediation:
             used_implicit_default_max_trials,
         )
 
-        stored_policy = getattr(self, "execution_policy", None)
-        if not isinstance(stored_policy, ResolvedExecutionPolicy):
-            stored_policy = None
         # Re-derive cloud-vs-local routing from the *resolved runtime* algorithm
         # so a runtime override such as optimize(algorithm="grid") stays local
         # and exhaustive even when the construction-time policy was a
         # cloud-capable ``auto`` (issue #1421).
-        execution_policy = self._policy_for_runtime_algorithm(stored_policy, algorithm)
-        external_evaluator = (
-            getattr(self, "external_service_evaluator", None) is not None
-            or self.execution_mode == ExecutionMode.HYBRID_API.value
-        )
+        execution_policy, external_evaluator = self._runtime_routing(algorithm)
         result_source = initial_result_source(
             execution_policy,
             external_evaluator=external_evaluator,
@@ -4926,21 +5008,6 @@ Remediation:
             custom_evaluator=custom_evaluator,
         )
 
-        # S0 (opt-in ``snapshot_store``): capture and gate before any dispatch,
-        # including the cloud return below. Raises SnapshotBindingError.
-        if snapshot_run is not None:
-            snapshot_run.capture_s0(
-                dataset=dataset,
-                configuration_space=effective_config_space,
-                offline=no_egress,
-                **self._snapshot_capture_inputs(custom_evaluator),
-            )
-
-        # G1 intent for run registration: online run whose readiness probe passed.
-        g1_required = snapshot_run is not None and snapshot_run.g1_required
-        # Offline capture: mark the local session so a later sync keeps the intent.
-        g1_pending = snapshot_run is not None and snapshot_run.g1_pending
-
         # Phase 4: Resolve parallel configuration
         effective_parallel_trials, effective_batch_size, effective_thread_workers = (
             resolve_effective_parallel_config(
@@ -4949,6 +5016,53 @@ Remediation:
                 config_space_size=self._estimate_search_space_size(),
                 is_async_func=is_coroutine_callable(self.func),
             )
+        )
+
+        # S0 (``snapshot_store``): capture before any dispatch, including
+        # the cloud return below. Certificate mode also gates the run here and
+        # raises SnapshotBindingError; a plain snapshot never raises.
+        if snapshot_run is not None:
+            snapshot_run.capture_s0(
+                dataset=dataset,
+                configuration_space=effective_config_space,
+                offline=no_egress,
+                agent_key=self.declared_agent_name,
+                settings={
+                    "algorithm": algorithm,
+                    "max_trials": max_trials,
+                    "max_trials_explicit": requested_max_trials is not None
+                    or not getattr(self, "_max_trials_uses_sdk_default", True),
+                    "timeout": timeout,
+                    "objectives": self.objectives,
+                    "objective_schema": self.objective_schema,
+                    "algorithm_kwargs": algorithm_kwargs,
+                    "options": self._snapshot_run_options(
+                        budget=execution_budget,
+                        callbacks=callbacks,
+                        execution_mode=self.execution_mode,
+                        external_evaluator=external_evaluator or None,
+                        max_total_examples=max_total_examples_value,
+                        offline=no_egress,
+                        resume_from=resume_source,
+                        samples_include_pruned=samples_include_pruned_value,
+                        seed_configs=validated_seed_configs or None,
+                        surrogate_evaluator=surrogate_evaluator
+                        or self._surrogate_evaluator,
+                    ),
+                    "parallel": {
+                        "trial_concurrency": effective_parallel_trials,
+                        "example_concurrency": effective_batch_size,
+                        "thread_workers": effective_thread_workers,
+                    },
+                },
+                **self._snapshot_capture_inputs(custom_evaluator),
+            )
+
+        # G1 intent for run registration: online run whose readiness probe passed.
+        # Offline capture: mark the local session so a later sync keeps the intent.
+        g1_required, g1_pending = OptimizedFunction._g1_intent(snapshot_run)
+        snapshot_argument = (
+            {} if snapshot_run is None else {"snapshot_run": snapshot_run}
         )
 
         # Phase 5: Try cloud execution if applicable
@@ -4970,16 +5084,14 @@ Remediation:
             custom_evaluator=custom_evaluator,
             snapshot_g1_required=g1_required,
             seed_configs=validated_seed_configs,
+            **snapshot_argument,
         )
         if cloud_result is not None:
             return cloud_result
 
-        if (
-            traigent_config.result_source
-            in {SOURCE_LOCAL_FALLBACK, SOURCE_OFFLINE, SOURCE_EXPLICIT_LOCAL}
-            and algorithm == "auto"
-        ):
-            algorithm = "random"
+        algorithm = OptimizedFunction._local_algorithm(
+            algorithm, traigent_config.result_source
+        )
 
         # Phase 5.5: Pop legacy cost-estimation param before optimizer creation.
         # It is not consumed by orchestrator and should not leak into optimizer kwargs.
@@ -5030,6 +5142,7 @@ Remediation:
             execution_budget=execution_budget,
             snapshot_g1_required=g1_required,
             snapshot_g1_pending=g1_pending,
+            **snapshot_argument,
         )
 
         if validated_seed_configs:
@@ -5053,6 +5166,24 @@ Remediation:
             hybrid_discovery_state,
             evaluator,
         )
+
+    @staticmethod
+    def _g1_intent(snapshot_run: Any) -> tuple[bool, bool]:
+        """``(required, pending)`` of the run's snapshot; neither without one."""
+        if snapshot_run is None:
+            return False, False
+        return snapshot_run.g1_required, snapshot_run.g1_pending
+
+    @staticmethod
+    def _local_algorithm(algorithm: str, result_source: str | None) -> str:
+        """The algorithm of a run without the service, which alone knows "auto"."""
+        if (
+            result_source
+            in {SOURCE_LOCAL_FALLBACK, SOURCE_OFFLINE, SOURCE_EXPLICIT_LOCAL}
+            and algorithm == "auto"
+        ):
+            return "random"
+        return algorithm
 
     def _local_optimizer_kwargs(
         self, algorithm_kwargs: dict[str, Any], max_trials: int | None

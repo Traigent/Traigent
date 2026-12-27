@@ -48,6 +48,7 @@ from traigent.core.best_config_runtime import (
     write_cloud_cache_best_config,
     write_repo_best_config,
 )
+from traigent.utils.error_handler import OfflineModeError
 from traigent.utils.exceptions import (
     ConfigurationError,
     OptimizationStateError,
@@ -81,6 +82,35 @@ _FALLBACK_SOURCE_LABEL = "best config file"
 # A schema_version in this namespace marks a canonical best-config envelope.
 _CANONICAL_SCHEMA_NAMESPACE = "traigent.best_config."
 _CANONICAL_ENVELOPE_KEYS = frozenset({"schema_version", "config_id", "config"})
+
+
+#: (function, reason) pairs already warned about: one line each, not one per load.
+_UNUSED_PUBLISHED_CONFIG_WARNED: set[tuple[str, str]] = set()
+
+
+def _warn_published_config_not_used(func: Any, exc: Exception) -> None:
+    """Say once that the published best config could not be read, and why.
+
+    The reason is a status and closed code, a fixed phrase or an exception type
+    name, never server text.
+    """
+    reason = getattr(exc, "fetch_reason", None)
+    if not isinstance(reason, str):
+        reason = (
+            "unreadable answer"
+            if isinstance(exc, ConfigurationError)
+            else type(exc).__name__
+        )
+    function = function_ref_for(func)
+    if (function, reason) in _UNUSED_PUBLISHED_CONFIG_WARNED:
+        return
+    _UNUSED_PUBLISHED_CONFIG_WARNED.add((function, reason))
+    logger.warning(  # no-echo-ok: function ref, status and closed code
+        "Published best config NOT used for %s: %s. The function runs without it [%s]",
+        function,
+        reason,
+        diag.Category.FETCH_FAILED.value,
+    )
 
 
 def _source_label(source: str) -> str:
@@ -923,7 +953,7 @@ class ConfigStateManager:
             environment=self.best_config_environment,
             function_ref=function_ref_for(self.func),
         )
-        if not data:
+        if data is None:
             if self._is_pure_cloud_source_mode():
                 raise _cloud_unavailable(
                     CloudPublishUnavailableReason.REQUEST_FAILED,
@@ -1060,7 +1090,11 @@ class ConfigStateManager:
                             diag.Category.FETCH_FAILED,
                             exc,
                         ) from None
-                if isinstance(exc, CloudBestConfigIntegrityError):
+                if source is BestConfigSource.CLOUD_FETCH and not isinstance(
+                    exc, (CloudBestConfigIntegrityError, OfflineModeError)
+                ):
+                    _warn_published_config_not_used(self.func, exc)
+                elif isinstance(exc, CloudBestConfigIntegrityError):
                     diag.log(
                         logger,
                         logging.ERROR,
@@ -1123,6 +1157,11 @@ class ConfigStateManager:
     def _snapshot_failure_kind(self, source: BestConfigSource, exc: Exception) -> str:
         if isinstance(exc, SafetySensitiveBestConfigError):
             return "safety"
+        if (
+            isinstance(exc, CloudPublishUnavailable)
+            and exc.reason is CloudPublishUnavailableReason.KEY_LACKS_ACCESS
+        ):
+            return "unavailable"
         mode_value = (
             self.best_config_source.value
             if isinstance(self.best_config_source, BestConfigSourceMode)

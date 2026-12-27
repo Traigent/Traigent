@@ -34,6 +34,7 @@ from typing import Any
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 
+from traigent.config.context import in_held_out_trial
 from traigent.observability.otel.exporter import ExportOutcome, TraigentOTLPExporter
 from traigent.observability.otel.lineage import stamp_span
 from traigent.utils import optimization_only_egress as oo_egress
@@ -141,7 +142,8 @@ class TraigentSpanProcessor(SpanProcessor):
     # -- SpanProcessor API ---------------------------------------------
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         try:
-            if is_backend_offline():
+            # Held-out test data is dropped like an offline span.
+            if is_backend_offline() or in_held_out_trial():
                 ctx = span.get_span_context()
                 if len(self._started_offline) >= _MAX_OFFLINE_TRACKED:
                     if not self._offline_overflow:

@@ -100,21 +100,17 @@ tvars:
 objectives:
   - name: answer_accuracy
     direction: maximize
-    weight: 1.0
 
   - name: context_relevance
     direction: maximize
-    weight: 0.8
 
   - name: latency_ms
     direction: minimize
     unit: ms
-    weight: 0.5
 
   - name: cost_per_query
     direction: minimize
     unit: USD
-    weight: 0.3
 
 # Structural constraints with when/then implications
 constraints:

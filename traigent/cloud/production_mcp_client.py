@@ -78,6 +78,7 @@ except ImportError as _exc:  # pragma: no cover - depends on optional extra
 
 
 from traigent.evaluators.base import Dataset
+from traigent.utils.discrete_domains import typed_ranges
 from traigent.utils.exceptions import ValidationError as ValidationException
 from traigent.utils.logging import get_logger
 from traigent.utils.retry import NetworkError, RetryConfig, RetryHandler, RetryStrategy
@@ -748,7 +749,7 @@ class ProductionMCPClient:
             "subset_parameters": list(configuration_space.keys()),
             "subset_size": max_trials,
             "metadata": {
-                "configuration_space": configuration_space,
+                "configuration_space": typed_ranges(configuration_space),
                 "max_trials": max_trials,
                 "created_from": "sdk_optimization",
             },

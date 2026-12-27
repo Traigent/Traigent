@@ -6,6 +6,115 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-27
+
+### Summary of changes since 0.36.0
+
+0.36.0 was tagged but not published to PyPI, so this list covers everything since v0.36.0.
+
+- feat: clients call the project addresses of the backend API (breaking, see below); execution snapshots are on by default, are complete enough to rerun a run, and can be restored and compared; a trial reports which dataset rows it was given.
+- fix: a numeric range is declared to a connected run as a range; suggested dataset rows are applied the same way in both run modes; a missing or foreign project is refused before sending, with a clear code; observability no longer loses or miscounts traces, including after a fork; TVL follows tvl-spec 2.0.0; security bumps (starlette, litellm, grpcio, urllib3, docutils).
+- other: security test hardening, Sonar refactors, live contract and CI updates.
+
+### Behaviour change: execution snapshots are on by default
+
+- Every run through `optimize()` now stores its execution snapshots, **with dataset rows, prompts and source in clear text**, in `<local storage path>/execution-snapshots` (by default `~/.traigent/execution-snapshots`). Before, a run was snapshotted only with `ExecutionOptions.snapshot_store`. Nothing is cleaned up automatically.
+- A run connected to Traigent sends which snapshot IDs belong to it, by default and with a store you pass: the snapshot ID, `complete`/`partial` and reason codes, plus the parent run reference for a rerun (read from `traigent-checkout.json` in the working directory). The snapshot's content stays in your storage and offline runs send nothing. The end snapshot is now captured before the session is closed. The end status and reasons now include what was missing at the start. A link never fails a run and is waited for at most 10 seconds, and a failure that is the same for both links of a run is logged once; `result.snapshot_start_link_status` and `snapshot_end_link_status` say what happened. With `snapshot_certificate=True` only the start link is sent.
+- Turn it off with `ExecutionOptions(snapshot_store=False)` for one function, or `TRAIGENT_SNAPSHOTS=off` (also `0`, `false`, `no`) everywhere. A store you pass is always used. `snapshot_store=True` is a validation error.
+- Turning `TRAIGENT_LOG_EXAMPLE_CONTENT` off also turns the default snapshots off (`TRAIGENT_SNAPSHOTS=on` does not override it).
+- A default folder that is itself a symbolic link is refused: the run goes on and `snapshot_status` is `unavailable`.
+- `traigent checkout` and `traigent snapshot-diff` no longer require `--store`; without it they search the default folder.
+- `LocalDirStore` creates every folder inside its root private to the user.
+
+### Changed: execution snapshots describe the run or say what is missing
+
+- Configuration spaces, configurations, dataset rows and stored options keep their types and order; `rebuild_config_space` and `rebuild_settings` read them back.
+- Scorer state (closures, partial arguments, defaults, attributes) is stored, or reported as `EVALUATOR_NOT_CAPTURED`.
+- Trials name the dataset rows they evaluated and the winner; settings record the algorithm that ran and environment limits; project install metadata is stored.
+- A change of settings, packages, lockfile, install metadata or git commit during a run is `INPUT_CHANGED_DURING_RUN`; a callback of your own is `SETTINGS_NOT_CAPTURED`.
+- `verify_snapshot` uses the same completeness rule as the result and returns its `reasons`.
+- Project Python files a run loaded are stored as they are, committed or not; `ExecutionOptions.snapshot_uncommitted_files=False` leaves uncommitted and untracked ones out. `UNCOMMITTED_CODE_NOT_CAPTURED` and `UNTRACKED_FILES_NOT_CAPTURED` now count only files that are not stored.
+- A run indexes its snapshots in your store; `traigent.snapshot.lookup_run(store, run_id)` finds them by run ID, offline and after the process has exited.
+
+### Added
+
+- A trial's results carry `example_manifest` when the SDK can tell which dataset rows the trial was given and the report fits the size limit: the dataset rows the trial was given (after `max_examples` and subset selection) and whether each was `measured`, `failed` or `not_run`. It holds row numbers, fixed status words and the SDK's own example ids only. Rows are rows of the full dataset. It names the split (`train`, `selection` or `undeclared`); a run stopped before any result reports every row `not_run`. A dataset the SDK knows to be the held-out test split now sends only the status, configuration and aggregate metrics of a trial: no `measures`, row report, workflow or observability traces, per-example features or identity, or error text, live or on later sync. With Traigent observability on, spans from threads the agent starts itself are not covered. The caller's result stays complete. Metrics and `measures` are unchanged.
+- `traigent checkout <run | snapshot id> --store <locator> --to <folder>` (and `traigent.snapshot.checkout.checkout_snapshot`) restores an execution snapshot from your own storage into an empty folder, verified against its ID, with a README on how to rerun. A run ID is found offline in your storage's run index and cross-checked with Traigent when it is configured. `traigent.snapshot.inputs.load_inputs` loads a restored folder back into decorator and `optimize()` arguments, and `traigent snapshot-diff` says which inputs of two snapshots or runs differ. Same inputs, not identical outputs. Nothing restored is run. Exit codes: 0 complete, 3 partial, 1 failed. See `docs/user-guide/execution-snapshot.md`.
+- `get_experiment_run_ref(project_id, run_id)` on the analytics clients, and the `analytics_get_experiment_run_ref` MCP tool, return the `experiment_run_ref` that the run report and decision brief take; a run without one raises `AnalyticsClientError`.
+- Execution snapshots hold what is needed to rerun: declared prompts and tool definitions, the agent build digest, evaluator helper files, Python/platform/SDK versions, installed packages, the lockfile, run settings and (after the run) the trials. `result.snapshot_start_ref`, `snapshot_status` and `snapshot_reasons` say what was captured. Parts holding a well-known credential format are not stored. Same inputs, not identical outputs. See `docs/user-guide/execution-snapshot.md`.
+
+### Changed
+
+- A next-trial reply says "whole dataset" as `selection_strategy: "full_dataset"` with an empty `indices`; any other strategy, or none, must list the rows, and a reply that does neither is refused. `full_dataset` means every row also when the reply lists rows beside it, so this version works with a service that still lists them.
+
+### Breaking
+
+- Process records use the project addresses
+  `/api/v1/projects/{project_id}/process-records/{process_record_ref}` and take a
+  build session reference (`bsn:...`) instead of a row id. `certify finalize`
+  refuses anything else before sending; the finalize body's `build_session_ref`
+  must be the same reference; bundle files written with a row id are refused. A
+  project (configured, or that of the API key) is required.
+- A best-config fetch the backend refuses with HTTP 403 now raises `CloudBestConfigAccessDeniedError` (a `CloudPublishUnavailable` subclass, reason `key_lacks_access`) in every source mode. `repo_then_cloud` and `cloud_then_repo` no longer continue with another source or the default configuration when the API key has no access.
+- `ExecutionOptions.snapshot_store` alone now takes a plain, local execution snapshot: it declares no certificate intent, writes no client-evidence file and never blocks or fails a run. The previous strict behaviour (refusals, readiness probe, evidence file) needs `snapshot_certificate=True`, and `snapshot_g1_deadline_days` now requires it. `tes1` manifests require a random `nonce` and the new environment, run-settings and trials parts, so snapshots written by earlier versions no longer load.
+- Reads of one experiment group now use the project address `/api/v1/projects/{project_id}/experiment-groups/{group_id}`. `get_experiment_group` returns the group and its `column_manifest`, without source experiments; read them with the new `list_experiment_group_experiments` (`client.experiment_groups.experiments`). `list_experiment_group_configuration_runs` (`client.experiment_groups.configuration_runs`) takes `cursor` and `limit` (1..100, default 20) instead of `page` and `page_size`, and returns `items`, `column_manifest`, `limit`, `next_cursor` and `has_more`, with no totals. `browse_experiment_group_configuration_runs` is removed, `experiment_groups.table` accepts `page_size` up to 100, and `source_experiments` is gone from the group DTOs. The MCP configuration-runs tool gains optional `cursor` and `limit`. The group list address and paging are unchanged.
+- `list_experiment_groups` (`client.experiment_groups.list` and the `analytics_list_experiment_groups` MCP tool) now calls `/api/v1/projects/{project_id}/experiment-groups` with the project in the address. Query parameters and the answer are unchanged.
+- `scripts/verify_example_results.py` reads the experiments of one project, set with `TRAIGENT_PROJECT_ID`, and stops with a message when there is none.
+- The production-reactive client reserves an attempt at `.../attempts/{attempt_ref}/reserve` and reports its result at `.../attempts/{attempt_ref}/report-result`. Request and response bodies are unchanged.
+- `ProjectManagementClient` no longer has `create_project`, `update_project`, `get_rate_limit_policy`, `update_rate_limit_policy`, `get_retention_policy`, `update_retention_policy`, `get_export_policy` or `update_export_policy`: these calls require administrator access, which the API key this client sends does not provide. The `Project*Policy*DTO` classes in `traigent.projects` are removed with them. Listing, iterating and reading projects are unchanged.
+- `EvaluationClient` evaluator, evaluator-run, score and typed-measure calls now require a project: set `project_id` on the configuration or `TRAIGENT_PROJECT_ID`. Without one they raise `ProjectRequiredError` before anything is sent instead of calling the unscoped `/api/v1beta` address.
+- `EvaluationClient` typed-measure create/update, evaluator create/get/update/execute/backfill and score creation now call `/api/v1/projects/{project_id}/...` instead of the `/api/v1beta` addresses. Evaluator list, evaluator runs, score list and annotation queues stay under `/api/v1beta/projects/{project_id}/...`. `EvaluationConfig.api_path` and `EvaluationConfig.measures_api_path` are removed.
+- `BackendAnalyticsClient` run report, Pareto, correlations, leaderboard and parameter-insights reads now use these addresses: the run report `/api/v1/projects/{project_id}/experiment-runs/{experiment_run_ref}/report` (the run's public `experiment_run_ref`; anything else raises `ValueError` before anything is sent), and `/api/v1/projects/{project_id}/analytics/runs/{run_id}/pareto`, `/correlations`, `/leaderboard`, `/parameter-insights` and `/example-insights`. `get_project_overview` calls `/api/v1/projects/{project_id}/analytics/optimization-overview`.
+- An experiment-run create body no longer carries `id` or `run_id`, at the top level or inside `experiment_data`: the server mints the run id and returns it in the create response. The optimization-only egress filter refuses a run-create body that still carries either key. The egress allow-list no longer has an entry for the address `/experiments/<id>/runs`, which the server does not serve; a request to it is refused.
+- The walkthrough seed script reads the run list and run results under `/api/v1/projects/{project_id}/experiment-runs`. The unused experiment-run status update is removed.
+- Hybrid sessions are removed: `create_hybrid_session`, `get_hybrid_session_status`, `finalize_hybrid_session` (on `BackendIntegratedClient`) and `OptimizerDirectClient` no longer exist, and `TraigentClient.optimize` in hybrid mode raises `PlatformCapabilityError` before sending anything. The create body (problem_statement, search_space, optimization_config objectives, metadata, title) and the optimizer batch body (submissions, metrics, metadata) are no longer sent.
+- `BackendAnalyticsClient.get_run_decision_brief` now takes the run's public `experiment_run_ref` and calls `/api/v1/projects/{project_id}/experiment-runs/{experiment_run_ref}/decision-payload`. The `X-Project-Id` header, query and credentials are unchanged.
+- `CoreMetricsClient` run-volume trend, measure distribution, fine-tuning export and export-job calls now use `/api/v1/projects/{project_id}/analytics/...`; a finished export is read from `/export-jobs/{job_id}/artifact`. A project is required.
+- Observability trace/session/ingest calls (which can also take the project of the API key, see below), the legacy analytics calls of `CoreMetricsClient` and `EvaluationClient.preview_evaluation_dataset_example_from_trace` now require a project: set `project_id` on the client configuration or `TRAIGENT_PROJECT_ID`. Without one they raise `ProjectRequiredError` before anything is sent (including the observability ingest body) instead of falling back to the unscoped address.
+- `ObservabilityClient` without a configured project now uses the project of the API key, asked once per credential. A key that is not tied to one project, or a refused key, raises when the client is created directly and the answer is known then (`ProjectRequiredError` or `AuthenticationError`); otherwise, and for the client behind `@observe`, one ERROR is logged, the traces are counted as dropped and your program continues. The client behind `@observe` never waits for that answer; a client you create waits up to three seconds. In mock mode with no project, traces are suppressed.
+- `ObservabilityClient` sends only to the destination it was created with: changing the project, `api_path` or origin of its configuration afterwards raises before any request, and a buffered batch counts as failed. `ObservabilityConfig.api_path` is no longer rewritten with the project; `ObservabilityConfig.project_api_path` gives the scoped root.
+- `EvaluationClient` typed measures without a configured project use the project of the API key, and raise `ProjectRequiredError` when there is none. A project id that is not 1 to 128 letters, digits, `_` or `-`, starting with a letter or digit, is refused with `ValueError` for every `EvaluationClient` call.
+- `CoreMetricsConfig.api_path` is removed.
+- Cohort comparison now posts to `.../observability/analysis/compare`.
+- `EvaluationClient.update_annotation_queue_item` and `complete_annotation_queue_item` now take the queue id as their first argument.
+- `EvaluationClient.create_evaluation_dataset_example_from_trace` now posts to the dataset's `examples` address.
+- `BackendGuidanceProvider` (and `from_async_post`) now needs a project: pass `project_id` or set `TRAIGENT_PROJECT_ID`, else construction raises `ProjectRequiredError`. A project or session id containing `/`, or equal to `.` or `..`, is refused. Guidance plan and result requests go to `/api/v1/projects/{project_id}/sessions/{session_id}/guidance-plan` and `.../guidance-results`.
+- `ExampleInsightsClient` now needs a project (`project_id`, `TRAIGENT_PROJECT_ID`, or the project of the API key) and raises `ProjectRequiredError` before any scoring request when there is none. It calls `/api/v1/projects/{project_id}/example-scoring/...`. `backend_url` must be the backend origin, without a path.
+- The optional dataset feature upload during a run goes to `/api/v1/projects/{project_id}/example-scoring/{experiment_run_id}/features`. Uploads go to the project the backend reports for the run's session; without one the upload is skipped with a warning and the run continues.
+
+- TVL loading now rejects the two SDK-only constructs canonical tvl-spec 2.0.0 (`tvl-validate`) rejects. A root `environments` map and an objective-level `weight` raise `TVLValidationError` naming the key. The overlay feature is removed: `load_tvl_spec(environment=)`, `TVLSpecArtifact.environment`, `TVLOptions.environment` and `TVLOptions.merged_with`, the `tvl_environment` argument of `@traigent.optimize` and `OptimizedFunction.optimize`, and the `--tvl-environment` CLI option. The singular canonical `environment` snapshot section still loads. Objective weights remain available through `ObjectiveDefinition`/`ObjectiveSchema` in Python; the TVL files in `examples/` lost their `weight:` keys, the `environment_overlays` example is deleted, and the config generator no longer writes `weight` into generated TVL.
+
+- `CoreMetricsClient` analytics summary, pricing catalog and the four dashboard calls now use `/api/v1/projects/{project_id}/analytics/...`; the dashboards are `/optimization-overview`, `/evaluator-quality`, `/project-usage` and `/observability-summary`. They need a project id (`CoreMetricsConfig.project_id` or the project environment variable) and raise `ClientError` without one.
+
+### Fixed
+
+- A suggested list of dataset rows is now applied the same way when trials run one at a time as when they run together: exactly those rows are evaluated, no list or every row means the whole dataset, and a list naming a row the dataset does not have stops the run with an error instead of being dropped or ignored.
+- A numeric range such as `"depth": (1, 8)` was declared to a connected run as two choices, so a sampled value like 3 was refused and the run fell back to local. The declared domain now matches what the SDK samples for every form of a space entry, also after an offline run is synced. The legacy session contract now refuses continuous ranges instead of treating their bounds as two grid points. Random search now draws from categorical and fixed dict entries instead of returning the dict as the value.
+- Backend refusals about the project of an API key (`api_key_project_mismatch`,
+  `project_forbidden`, `project_access_denied`, `project_not_found`,
+  `api_key_project_required`) are shown with their code instead of `unknown`, and
+  a key of another project gives a message that says what to do.
+- When the published best config cannot be read (server error, unreadable
+  answer, timeout) and the run goes on without it, one warning now says so, with
+  the status and closed error code.
+- Requests are no longer dropped when many parallel calls go through the egress
+  relay at once.
+- A process forked while an API key was being checked now checks the key itself;
+  before, the child never checked it again and sent no traces. Remembered key
+  decisions are limited to 256; a forgotten key is checked again before anything
+  is sent with it.
+- A process forked while observability is sending no longer hangs on `flush()`
+  or `close()`. The child sends only its own traces: what the parent had queued,
+  in flight or open stays with the parent. If the child adds to a trace the
+  parent started, that is counted as dropped (`trace_of_parent_process`) and one
+  error is logged.
+
+- `ObservabilityClient` no longer counts a trace as sent when it was not sent. If the API key cannot be checked, traces stay in the bounded queue and are tried again. A credential that is never cleared (a user-login token, a refused key) has its traces counted as dropped, with one ERROR message; nothing is raised into your code. Suppressed traces are counted as suppressed.
+- `ExampleInsightsClient.get_job_status` called an address the backend does not serve. It now reads the scoring job from `/api/v1/projects/{project_id}/example-scoring/jobs/{job_id}`. The other `ExampleInsightsClient` calls, used with a plain origin as documented, were also missing the `/api/v1` prefix and now include it.
+- `ExampleInsightsClient.get_job_status` and `get_dataset_quality` now return the response's `data` object, as documented, instead of the surrounding `{success, data}` wrapper. `get_example_scores` and `get_dataset_quality` keep waiting while scoring is still in progress or not yet computed and raise any other 404 at once, a response without the expected data raises `ValueError`, and filtering by several `example_ids` now returns all of them.
+- `ExampleInsightsClient.get_example_scores` now returns all scores, reading them page by page.
+- `BenchmarkClient` with a project set calls `/api/v1/datasets/generate` with the project in `X-Project-Id`. The project address it used before is not served.
+
 ## [0.36.0] - 2026-12-13
 
 ### Summary of changes since 0.35.0

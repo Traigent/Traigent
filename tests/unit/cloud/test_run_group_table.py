@@ -45,32 +45,17 @@ def _row(run: str, cfg: str, measures: dict | None, **extra) -> dict:
 
 
 def _page(items: list[dict], next_cursor: str | None = None) -> dict:
-    """Cursor-mode envelope (list_group_configuration_runs_cursor)."""
+    """Cursor-page envelope of the group configuration-runs read."""
     return {
         "success": True,
         "message": "ok",
         "data": {
             "items": items,
             "column_manifest": {},
-            "cursor": {"next_cursor": next_cursor, "has_more": next_cursor is not None},
-        },
-    }
-
-
-def _legacy_page(items: list[dict], has_next: bool) -> dict:
-    """Legacy page-mode envelope (response_handler.paginated_response)."""
-    return {
-        "success": True,
-        "message": "ok",
-        "data": {
-            "items": items,
             "pagination": {
-                "page": 1,
-                "per_page": 20,
-                "total": 99,
-                "total_pages": 5,
-                "has_next": has_next,
-                "has_prev": False,
+                "limit": 100,
+                "next_cursor": next_cursor,
+                "has_more": next_cursor is not None,
             },
         },
     }
@@ -129,13 +114,12 @@ async def test_multi_run_group_follows_cursor_and_merges_run_ids() -> None:
 
 
 @pytest.mark.asyncio
-async def test_table_does_not_use_legacy_page_mode() -> None:
-    """Legacy rows carry no measures; the table must request cursor mode."""
-    ns, http = _namespace([_page([_row("run_a", "c1", {"cost": 0.02})])])
-    await ns.table("grp_1", "proj_abc")
-    params = http.get.await_args.kwargs["params"]
-    assert "cursor" in params or "limit" in params
-    assert "page" not in params and "per_page" not in params
+@pytest.mark.parametrize("page_size", [0, 101])
+async def test_table_refuses_page_size_before_http(page_size: int) -> None:
+    ns, http = _namespace([])
+    with pytest.raises(ValueError, match="page_size"):
+        await ns.table("grp_1", "proj_abc", page_size=page_size)
+    http.get.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -176,6 +160,16 @@ async def test_empty_group() -> None:
 
 
 @pytest.mark.asyncio
+async def test_repeated_cursor_is_an_error_after_two_requests() -> None:
+    from traigent.cloud.analytics_client import AnalyticsClientError
+
+    ns, http = _namespace([_page([], "c1"), _page([], "c1"), _page([])])
+    with pytest.raises(AnalyticsClientError, match="repeated a page cursor"):
+        await ns.table("grp_1", "proj_1")
+    assert http.get.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_max_rows_truncates_when_more_remain() -> None:
     ns, http = _namespace(
         [_page([_row("r1", "c1", {}), _row("r2", "c2", {})], next_cursor="cur_2")]
@@ -192,19 +186,6 @@ async def test_max_rows_exact_fit_is_not_truncated() -> None:
     table = await ns.table("grp_1", "proj_abc", page_size=2, max_rows=2)
     assert len(table) == 2
     assert table.truncated is False
-
-
-@pytest.mark.asyncio
-async def test_legacy_page_dto_reads_nested_pagination_and_sends_per_page() -> None:
-    ns, http = _namespace([_legacy_page([_row("r1", "c1", None)], has_next=True)])
-    reader = await ns._new_read_client()
-    page = await reader.list_experiment_group_configuration_runs(
-        "grp_1", "proj_abc", page=1, page_size=100
-    )
-    assert page.has_next is True
-    assert page.total == 99
-    assert page.page_size == 20
-    assert http.get.await_args.kwargs["params"] == {"page": "1", "per_page": "100"}
 
 
 @pytest.mark.asyncio
@@ -268,8 +249,17 @@ def test_to_dataframe_keeps_missing_cost_missing() -> None:
 def test_experiment_groups_page_dto_reads_nested_pagination() -> None:
     from traigent.cloud.dtos import ExperimentGroupsPageDTO
 
-    envelope = _legacy_page([], has_next=True)["data"]
-    envelope["pagination"].update({"page": 2, "per_page": 10, "total": 31})
+    envelope = {
+        "items": [],
+        "pagination": {
+            "page": 2,
+            "per_page": 10,
+            "total": 31,
+            "total_pages": 5,
+            "has_next": True,
+            "has_prev": False,
+        },
+    }
     page = ExperimentGroupsPageDTO.from_dict(envelope)
     assert (page.page, page.page_size, page.total) == (2, 10, 31)
     assert page.total_pages == 5

@@ -1750,7 +1750,7 @@ def main() -> None:
     print_section("Optimizing Q&A Agent")
     print("  Spec: qa_agent.tvl.yml")
     print("  Extends: base_safety.tvl.yml")
-    print("  Focus: Accuracy (3x weight)")
+    print("  Focus: Accuracy")
 
     # Determine trial count based on mode
     qa_trial_count = len(GROQ_CONFIGS_QA) if REAL_LLM_MODE else 12

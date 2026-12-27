@@ -94,98 +94,71 @@ def test_loads_configuration_space_and_objectives() -> None:
     assert artifact.metadata["spec_id"] == "rag-campus-orientation"
 
 
-def test_environment_overrides_budget_and_space() -> None:
-    """Environment overlays update the merged spec before normalization."""
-
-    artifact = load_tvl_spec(spec_path=FIXTURE_SPEC, environment="finals_week")
-
-    # TVL 0.9 uses exploration_budgets instead of legacy budget
-    assert artifact.exploration_budgets is not None
-    assert artifact.exploration_budgets.max_trials == 90
-    # Integer tvars produce int ranges, not float
-    assert artifact.configuration_space["retrieval_depth"] == (3, 8)
-
-
-def test_environment_overlay_out_of_domain_default_fails_closed(
-    tmp_path: Path,
-) -> None:
-    """Invalid defaults introduced by the active environment fail closed."""
-    spec_content = """
-configuration_space:
-  temperature:
-    type: continuous
-    range: [0.0, 1.0]
-    default: 0.5
-
-environments:
-  production:
-    overrides:
-      configuration_space:
-        temperature:
-          default: 2.0
-
+_BASE_OBJECTIVE_SPEC = """
+tvl:
+  module: test.noncanonical
+tvars:
+  - name: depth
+    type: int
+    domain:
+      range: [1, 4]
 objectives:
   - name: accuracy
     direction: maximize
 """
-    spec_file = tmp_path / "env-invalid-default.tvl.yml"
-    spec_file.write_text(spec_content)
-
-    with pytest.raises(TVLValidationError) as exc_info:
-        load_tvl_spec(spec_path=spec_file, environment="production")
-
-    message = str(exc_info.value)
-    assert "TVL schema validation failed" in message
-    assert "temperature" in message
-    assert "outside declared domain" in message
 
 
-def test_environment_overlay_valid_default_loads(tmp_path: Path) -> None:
-    """Valid defaults introduced by the active environment still load."""
-    spec_content = """
-configuration_space:
-  temperature:
-    type: continuous
-    range: [0.0, 1.0]
-    default: 0.5
+def test_root_environments_map_rejected(tmp_path: Path) -> None:
+    """Canonical tvl-spec 2.0.0 has no multi-environment overlays."""
+    spec_file = tmp_path / "with-environments.tvl.yml"
+    spec_file.write_text(
+        _BASE_OBJECTIVE_SPEC
+        + "environments:\n  production:\n    overrides:\n      exploration: {}\n"
+    )
 
-environments:
-  production:
-    overrides:
-      configuration_space:
-        temperature:
-          default: 0.7
-
-objectives:
-  - name: accuracy
-    direction: maximize
-"""
-    spec_file = tmp_path / "env-valid-default.tvl.yml"
-    spec_file.write_text(spec_content)
-
-    artifact = load_tvl_spec(spec_path=spec_file, environment="production")
-
-    assert artifact.default_config == {"temperature": 0.7}
-    assert artifact.configuration_space["temperature"] == (0.0, 1.0)
+    with pytest.raises(TVLValidationError, match="'environments'"):
+        load_tvl_spec(spec_path=spec_file)
+    with pytest.raises(TVLValidationError, match="'environments'"):
+        load_tvl_spec(spec_path=spec_file, validate_schema=False)
 
 
-def test_base_out_of_domain_default_still_fails_before_overlay(
-    tmp_path: Path,
-) -> None:
-    """Base-spec validation still fails before considering environment overlays."""
+def test_environment_selection_parameter_removed(tmp_path: Path) -> None:
+    spec_file = tmp_path / "plain.tvl.yml"
+    spec_file.write_text(_BASE_OBJECTIVE_SPEC)
+
+    with pytest.raises(TypeError):
+        load_tvl_spec(spec_path=spec_file, environment="production")  # type: ignore[call-arg]
+
+
+def test_objective_weight_rejected(tmp_path: Path) -> None:
+    """Canonical tvl-spec 2.0.0 objectives carry no weight."""
+    spec_file = tmp_path / "with-weight.tvl.yml"
+    spec_file.write_text(_BASE_OBJECTIVE_SPEC + "    weight: 2.0\n")
+
+    with pytest.raises(TVLValidationError, match="'weight'") as exc_info:
+        load_tvl_spec(spec_path=spec_file)
+    assert "2.0" not in str(exc_info.value)
+
+
+def test_singular_environment_section_still_loads(tmp_path: Path) -> None:
+    """The canonical singular ``environment`` snapshot keeps loading."""
+    spec_file = tmp_path / "singular-env.tvl.yml"
+    spec_file.write_text(
+        _BASE_OBJECTIVE_SPEC + 'environment:\n  snapshot_id: "2026-06-05T00:00:00Z"\n'
+    )
+
+    artifact = load_tvl_spec(spec_path=spec_file)
+    assert artifact.environment_snapshot is not None
+
+
+def test_base_out_of_domain_default_fails_closed(tmp_path: Path) -> None:
+    """Out-of-domain defaults fail schema validation."""
     spec_content = """
 configuration_space:
   temperature:
     type: continuous
     range: [0.0, 1.0]
     default: 2.0
-
-environments:
-  production:
-    overrides:
-      configuration_space:
-        temperature:
-          default: 0.5
 
 objectives:
   - name: accuracy
@@ -195,7 +168,7 @@ objectives:
     spec_file.write_text(spec_content)
 
     with pytest.raises(TVLValidationError) as exc_info:
-        load_tvl_spec(spec_path=spec_file, environment="production")
+        load_tvl_spec(spec_path=spec_file)
 
     message = str(exc_info.value)
     assert "TVL schema validation failed" in message

@@ -52,6 +52,7 @@ from traigent.cloud.client import (
     raise_if_cloud_egress_disabled,
 )
 from traigent.cloud.cloud_operations import CloudOperations
+from traigent.cloud.key_project import PROJECT_REQUIRED_MESSAGE, require_key_project
 from traigent.cloud.models import (
     AgentExecutionRequest,
     AgentExecutionResponse,
@@ -86,6 +87,7 @@ from traigent.cloud.trial_operations import (
 from traigent.cloud.url_security import (
     CloudUrlUnreachableError,
     is_plain_http_origin_parts,
+    open_no_redirect,
     path_has_traversal,
     validate_cloud_base_url,
 )
@@ -96,6 +98,7 @@ from traigent.config.project import (
     is_project_context_required,
     project_header_for,
     read_optional_project_env,
+    require_project_id,
 )
 from traigent.core import best_config_diagnostics as diag
 from traigent.core.best_config_diagnostics import transport_failed_message
@@ -113,8 +116,9 @@ from traigent.labels.transport_gate import (
 )
 from traigent.security.session_manager import SessionManager as SecuritySessionManager
 from traigent.utils import optimization_only_egress as oo_egress
-from traigent.utils.env_config import is_backend_offline
-from traigent.utils.exceptions import RetryableError
+from traigent.utils.build_session_ref import BUILD_SESSION_REF_RE
+from traigent.utils.env_config import is_backend_offline, is_mock_llm
+from traigent.utils.exceptions import ProjectRequiredError, RetryableError
 from traigent.utils.logging import get_logger
 from traigent.utils.numeric_validation import positive_int_env
 from traigent.utils.optimization_only_egress import parse_flag
@@ -124,7 +128,9 @@ from traigent.utils.send_policy import (
     _telemetry_key_validation_context,
     _TelemetryAuthSuppressed,
 )
+from traigent.utils.snapshot_link_limits import SNAPSHOT_LINK_TOTAL_SECONDS
 from traigent.utils.thread_timeout import run_in_thread_with_timeout
+from traigent.utils.url_segments import quote_path_segment, quote_scope_segment
 
 BACKEND_CLIENT = "backend client"
 REQUESTS_IS_UNAVAILABLE = "requests is unavailable"
@@ -174,6 +180,15 @@ except ImportError:  # pragma: no cover - optional dependency for offline mode
 
 
 logger = get_logger(__name__)
+
+_OP_FETCH_AGENT_HEAD = "fetch agent head"
+_OP_PUBLISH_BEST_CONFIG = "publish best config"
+_OP_FETCH_CONTENT_IDENTITY_KEYS = "fetch content-identity keys"
+_OP_CALL_PROCESS_RECORD_SERVICE = "call the process-record service"
+_OP_RECORD_SNAPSHOT_LINK = "record a run snapshot link"
+# One run waits for at most two of these per link: a link never holds up a run for long.
+_SNAPSHOT_LINK_TIMEOUT_SECONDS = 5.0
+_SNAPSHOT_LINK_MAX_RETRIES = 1
 _ALLOWED_EXAMPLE_FEATURE_KINDS = frozenset({"simhash_v1"})
 # Service-side per-request cap on example features (HTTP 400 above it).
 _MAX_EXAMPLE_FEATURES_PER_REQUEST = 1000
@@ -369,9 +384,17 @@ class _SyncBackendTransientError(RetryableError):
         *,
         status_code: int | None = None,
         retry_after: float | None = None,
+        http_summary: str | None = None,
     ) -> None:
         super().__init__(message, retry_after=retry_after)
         self.status_code = status_code
+        self.http_summary = http_summary
+
+
+def _with_fetch_reason[ErrorT: Exception](error: ErrorT, reason: str) -> ErrorT:
+    """Attach the content-free reason a backend read failed to ``error``."""
+    error.fetch_reason = reason  # type: ignore[attr-defined]
+    return error
 
 
 _SAFE_ERROR_CODE_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -481,8 +504,10 @@ def _raise_for_transient_backend_response(response: Any, operation: str) -> None
         return
 
     response_text = getattr(response, "text", "")
+    summary = safe_http_error_summary(status_code, str(response_text))
     raise _SyncBackendTransientError(
-        f"{operation} returned transient {safe_http_error_summary(status_code, str(response_text))}",
+        f"{operation} returned transient {summary}",  # no-echo-ok: status and closed code
+        http_summary=summary,
         status_code=status_code,
         retry_after=_parse_retry_after(getattr(response, "headers", None)),
     )
@@ -508,13 +533,37 @@ def _run_sync_backend_request_with_retry(
     # other failure (e.g. a ``requests`` InvalidHeader quoting a header value) is named
     # by its type, never its text, and never chained.
     if isinstance(error, _SyncBackendTransientError):
-        raise CloudServiceError(f"{operation} failed: {error}") from None
+        failed = CloudServiceError(f"{operation} failed: {error}")
+        if error.http_summary:
+            failed = _with_fetch_reason(failed, error.http_summary)
+        raise failed from None
     if isinstance(error, TransportGateRefusal):
         # The gate's own refusal carries counts only (never values); callers key on it.
         raise CloudServiceError(
             f"{operation} failed ({type(error).__name__})"
         ) from error
     raise CloudServiceError(f"{operation} failed ({type(error).__name__})") from None
+
+
+def _require_requests() -> None:
+    try:
+        import requests  # noqa: F401
+    except ImportError as exc:  # pragma: no cover - requests is required
+        raise CloudServiceError(
+            REQUESTS_IS_UNAVAILABLE
+        ) from exc  # no-echo-ok: fixed SDK text
+
+
+def _add_if_none_match(headers: dict[str, str], etag: str | None) -> None:
+    if etag:
+        headers["If-None-Match"] = etag
+
+
+def _raise_if_best_config_access_denied(status_code: int, summary: str) -> None:
+    if status_code == 403 and not summary.endswith(oo_egress.OPTIMIZATION_ONLY_CODE):
+        from traigent.core.best_config_runtime import best_config_access_denied
+
+        raise best_config_access_denied(summary)  # no-echo-ok: status and closed code
 
 
 def _refuse_redirect_response(response: Any, operation: str) -> None:
@@ -527,6 +576,55 @@ def _refuse_redirect_response(response: Any, operation: str) -> None:
     status = int(getattr(response, "status_code", 0))
     if 300 <= status < 400:
         raise CloudServiceError(f"{operation} refused HTTP redirect (status {status})")
+
+
+def _snapshot_link_url(base_url: str, project_id: str, run_ref: str) -> str | None:
+    """The address of a run's snapshot links; ``None`` when it cannot be built."""
+    parsed = urlparse(base_url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+        or project_id in {"", ".", ".."}
+    ):
+        return None
+    path = (
+        f"{parsed.path.rstrip('/')}/projects/{quote(project_id, safe='')}"
+        f"/experiment-runs/{quote(run_ref, safe='')}/snapshot-links"
+    )
+    return urlunparse(parsed._replace(path=path))
+
+
+def _raise_for_unusable_link_answer(response: Any, link: Mapping[str, Any]) -> None:
+    """Raise what may be retried: a passing refusal or an answer without the link."""
+    _raise_for_transient_backend_response(response, _OP_RECORD_SNAPSHOT_LINK)
+    if response.status_code == 200 and not _confirms_snapshot_link(response, link):
+        raise _SyncBackendTransientError("unreadable link answer")
+
+
+def _snapshot_link_outcome(status: int, maybe_stored: bool) -> str:
+    if status == 409:
+        return "conflict"
+    if status == 200:
+        return "recorded"
+    return "unknown" if maybe_stored else "not_recorded"
+
+
+def _confirms_snapshot_link(response: Any, link: Mapping[str, Any]) -> bool:
+    """True when a 200 carries the success envelope naming the link just sent."""
+    try:
+        payload = response.json()
+        return bool(
+            payload["success"] is True
+            and payload["message"] == "Run snapshot links"
+            and payload["data"][link["phase"]]["snapshot_id"] == link["snapshot_id"]
+        )
+    except (ValueError, KeyError, TypeError, RecursionError):  # silent-ok: unconfirmed
+        return False
 
 
 def _session_is_closed(session: Any) -> bool:
@@ -584,10 +682,20 @@ class AnalyticsNamespace:
             **credential_kwargs,
         )
 
-    async def get_run_report(self, project_id: str, run_id: str) -> dict[str, Any]:
+    async def get_experiment_run_ref(self, project_id: str, run_id: str) -> str:
+        """Return a run's public ``experiment_run_ref`` from its run id."""
+        async with await self._new_read_client() as reader:
+            return cast(str, await reader.get_experiment_run_ref(project_id, run_id))
+
+    async def get_run_report(
+        self, project_id: str, experiment_run_ref: str
+    ) -> dict[str, Any]:
         """Return the backend's full analytics report for one run."""
         async with await self._new_read_client() as reader:
-            return cast(dict[str, Any], await reader.get_run_report(project_id, run_id))
+            return cast(
+                dict[str, Any],
+                await reader.get_run_report(project_id, experiment_run_ref),
+            )
 
     async def get_project_overview(self, project_id: str) -> dict[str, Any]:
         """Return the backend's cross-run overview for a project."""
@@ -602,14 +710,16 @@ class AnalyticsNamespace:
     async def get_run_decision_brief(
         self,
         project_id: str,
-        run_id: str,
+        experiment_run_ref: str,
         intent: str = "iterate",
     ) -> dict[str, Any]:
         """Return the backend's decision brief (decision_payload v0) for a run."""
         async with await self._new_read_client() as reader:
             return cast(
                 dict[str, Any],
-                await reader.get_run_decision_brief(project_id, run_id, intent),
+                await reader.get_run_decision_brief(
+                    project_id, experiment_run_ref, intent
+                ),
             )
 
     async def get_single_run_pareto(
@@ -853,8 +963,8 @@ class AnalyticsNamespace:
         group_id: str,
         project_id: str,
         *,
-        page: int = 1,
-        page_size: int = 50,
+        cursor: str | None = None,
+        limit: int = 20,
     ) -> Any:
         """Compatibility alias for ``client.experiment_groups.configuration_runs``."""
         project_id = _require_project_id(project_id)
@@ -862,8 +972,8 @@ class AnalyticsNamespace:
             return await reader.list_experiment_group_configuration_runs(
                 group_id,
                 project_id,
-                page=page,
-                page_size=page_size,
+                cursor=cursor,
+                limit=limit,
             )
 
 
@@ -920,17 +1030,35 @@ class ExperimentGroupsNamespace:
         group_id: str,
         project_id: str,
         *,
-        page: int = 1,
-        page_size: int = 50,
+        cursor: str | None = None,
+        limit: int = 20,
     ) -> Any:
-        """List source-preserving configuration rows for a group/cohort."""
+        """Read one cursor page of configuration rows for a group/cohort."""
         project_id = _require_project_id(project_id)
         async with await self._new_read_client() as reader:
             return await reader.list_experiment_group_configuration_runs(
                 group_id,
                 project_id,
-                page=page,
-                page_size=page_size,
+                cursor=cursor,
+                limit=limit,
+            )
+
+    async def experiments(
+        self,
+        group_id: str,
+        project_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> Any:
+        """Read one cursor page of the group's source experiments."""
+        project_id = _require_project_id(project_id)
+        async with await self._new_read_client() as reader:
+            return await reader.list_experiment_group_experiments(
+                group_id,
+                project_id,
+                cursor=cursor,
+                limit=limit,
             )
 
     async def table(
@@ -943,7 +1071,7 @@ class ExperimentGroupsNamespace:
     ) -> Any:
         """Return one table across all runs in a run group (Traigent#1711).
 
-        Follows the backend's cursor mode (rows with ``measures``) and returns
+        Follows the backend's cursor pages of ``page_size`` (1..100) rows and returns
         a :class:`~traigent.cloud.run_group_table.RunGroupTable`. Cost is
         ``None`` when unmeasured, never ``0``. Fetching stops after
         ``max_rows`` rows and sets ``truncated``. Backend and transport errors
@@ -951,32 +1079,18 @@ class ExperimentGroupsNamespace:
         carrying only the HTTP status, never request or response content.
         """
         from traigent.cloud.analytics_client import AnalyticsClientError
-        from traigent.cloud.run_group_table import RunGroupTable, build_run_group_row
+        from traigent.cloud.run_group_table import RunGroupTable
 
         project_id = _require_project_id(project_id)
         if not isinstance(group_id, str) or not group_id.strip():
             raise ValueError("group_id must be a non-empty string")
-        if not 1 <= page_size <= 200 or max_rows < 1:
-            raise ValueError("page_size must be 1..200 and max_rows positive")
-        rows: list[Any] = []
-        truncated = False
-        cursor: str | None = None
+        if not 1 <= page_size <= 100 or max_rows < 1:
+            raise ValueError("page_size must be 1..100 and max_rows positive")
         try:
             async with await self._new_read_client() as reader:
-                while True:
-                    (
-                        window,
-                        cursor,
-                    ) = await reader.browse_experiment_group_configuration_runs(
-                        group_id, project_id, cursor=cursor, limit=page_size
-                    )
-                    rows.extend(build_run_group_row(r) for r in window)
-                    if len(rows) >= max_rows:
-                        truncated = cursor is not None or len(rows) > max_rows
-                        rows = rows[:max_rows]
-                        break
-                    if cursor is None:
-                        break
+                rows, truncated = await _read_run_group_rows(
+                    reader, group_id, project_id, page_size, max_rows
+                )
         except AnalyticsClientError:
             raise
         except Exception as exc:
@@ -986,6 +1100,34 @@ class ExperimentGroupsNamespace:
                 status_code=status if isinstance(status, int) else None,
             ) from None
         return RunGroupTable(group_id=group_id, rows=rows, truncated=truncated)
+
+
+async def _read_run_group_rows(
+    reader: Any, group_id: str, project_id: str, page_size: int, max_rows: int
+) -> tuple[list[Any], bool]:
+    """Up to ``max_rows`` rows of a run group, and whether more were left out."""
+    from traigent.cloud.analytics_client import AnalyticsClientError
+    from traigent.cloud.run_group_table import build_run_group_row
+
+    rows: list[Any] = []
+    cursor: str | None = None
+    seen: set[str] = set()
+    while True:
+        page = await reader.list_experiment_group_configuration_runs(
+            group_id, project_id, cursor=cursor, limit=page_size
+        )
+        cursor = page.next_cursor if page.has_more else None
+        if cursor in seen:
+            raise AnalyticsClientError(
+                "run group table: the server repeated a page cursor"
+            )
+        if cursor is not None:
+            seen.add(cursor)
+        rows.extend(build_run_group_row(r) for r in page.items)
+        if len(rows) >= max_rows:
+            return rows[:max_rows], cursor is not None or len(rows) > max_rows
+        if cursor is None:
+            return rows, False
 
 
 # Backwards compatibility: expose shared bridge instance at this module scope so
@@ -1035,6 +1177,79 @@ def _example_feature_chunks(
             for i in range(0, len(features), _MAX_EXAMPLE_FEATURES_PER_REQUEST)
         ]
     return [features]
+
+
+def _example_feature_upload_headers(
+    client: Any, experiment_run_id: str
+) -> dict[str, str] | None:
+    """Build auth headers for the upload; None when the upload must not go out."""
+    # B4 ROUND 5: Fail closed. If auth header generation raises
+    # (``AuthenticationError`` from a backend-rejected key, or
+    # ``CloudServiceError`` from an unexpected failure), do NOT issue an
+    # unauthenticated POST. Short-circuit and return None -- the
+    # request must never go out without auth.
+    validation = _telemetry_key_validation.set(True)
+    try:
+        headers: dict[str, str] = client._get_sync_auth_headers(target="backend")
+        return headers
+    except _TelemetryAuthSuppressed:  # silent-ok: telemetry opt-out or offline withheld this upload; returning None is the uploader's existing not-sent result
+        return None
+    except AuthenticationError as exc:
+        logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+            "Skipping example feature upload for run %s: auth rejected (%s)",
+            experiment_run_id,
+            exc,
+        )
+        return None
+    except CloudServiceError as exc:
+        logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+            "Skipping example feature upload for run %s: header build failed (%s)",
+            experiment_run_id,
+            exc,
+        )
+        return None
+    finally:
+        _telemetry_key_validation.reset(validation)
+
+
+def _post_example_feature_chunks(
+    client: Any,
+    requests: Any,
+    experiment_run_id: str,
+    feature_kind: str,
+    features: list[dict[str, Any]] | dict[str, Any],
+    url: str,
+    headers: dict[str, str],
+) -> bool:
+    """POST every feature chunk; False when one fails or is not accepted."""
+    accepted = 0
+    for chunk in _example_feature_chunks(features):
+        try:
+            chunk_accepted = client._post_example_feature_chunk(
+                requests, experiment_run_id, feature_kind, chunk, url, headers
+            )
+        except (CloudEgressBlockedError, oo_egress.OptimizationOnlyRefusal):
+            raise
+        except Exception as exc:
+            logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                "Example feature upload failed for run %s: %s",
+                experiment_run_id,
+                exc,
+            )
+            return False
+        if not chunk_accepted:
+            logger.warning(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                "Example feature upload for run %s stopped after %s of %s "
+                "feature rows were accepted; content analytics for the "
+                "remainder will be missing",
+                experiment_run_id,
+                accepted,
+                len(features),
+            )
+            return False
+        accepted += len(chunk)
+
+    return True
 
 
 class BackendIntegratedClient:
@@ -1556,35 +1771,9 @@ class BackendIntegratedClient:
                     params=params,
                     timeout=aiohttp.ClientTimeout(total=self.timeout),
                 ) as response:
-                    if response.status == 304:
-                        cached_policy = self._cached_interaction_policy(cache_key)
-                        if cached_policy is not None:
-                            return cached_policy
-                        raise CloudServiceError(
-                            "Interaction policy cache miss for backend 304 response"
-                        )
-
-                    if response.status >= 400:
-                        error_text = await response.text()
-                        raise CloudServiceError(
-                            "Interaction policy request failed: "
-                            f"{safe_http_error_summary(response.status, error_text)}"
-                        )
-
-                    try:
-                        payload = await response.json()
-                    except Exception as exc:
-                        raise CloudServiceError(
-                            "Interaction policy endpoint returned non-JSON response"
-                        ) from exc
-
-                    policy = self._normalize_interaction_policy_payload(payload)
-                    self._cache_interaction_policy(
-                        cache_key=cache_key,
-                        policy=policy,
-                        etag=response.headers.get("ETag"),
+                    return await self._read_interaction_policy_response(
+                        response, cache_key
                     )
-                    return policy
         except (
             aiohttp.ClientError,
             TimeoutError,
@@ -1598,6 +1787,40 @@ class BackendIntegratedClient:
                 exc,
             )
             return self._static_interaction_policy()
+
+    async def _read_interaction_policy_response(
+        self, response: Any, cache_key: tuple[str | None, str | None]
+    ) -> dict[str, Any]:
+        """Turn an interaction-policy HTTP response into a normalized policy."""
+        if response.status == 304:
+            cached_policy = self._cached_interaction_policy(cache_key)
+            if cached_policy is not None:
+                return cached_policy
+            raise CloudServiceError(
+                "Interaction policy cache miss for backend 304 response"
+            )
+
+        if response.status >= 400:
+            error_text = await response.text()
+            raise CloudServiceError(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                "Interaction policy request failed: "
+                f"{safe_http_error_summary(response.status, error_text)}"
+            )
+
+        try:
+            payload = await response.json()
+        except Exception as exc:
+            raise CloudServiceError(
+                "Interaction policy endpoint returned non-JSON response"
+            ) from exc
+
+        policy = self._normalize_interaction_policy_payload(payload)
+        self._cache_interaction_policy(
+            cache_key=cache_key,
+            policy=policy,
+            etag=response.headers.get("ETag"),
+        )
+        return policy
 
     def _resolve_local_storage_path(self, override: str | None) -> Path:
         """Determine the root path for local fallback storage."""
@@ -2197,38 +2420,6 @@ class BackendIntegratedClient:
             snapshot_g1_deadline_days=snapshot_g1_deadline_days,
         )
 
-    async def create_hybrid_session(
-        self,
-        problem_statement: str,
-        search_space: dict[str, Any],
-        optimization_config: dict[str, Any],
-        metadata: dict[str, Any] | None = None,
-    ) -> tuple[str, str, str]:
-        """Create a hybrid execution session.
-        Delegates to session_operations module."""
-        return cast(
-            tuple[str, str, str],
-            await self._session_ops.create_hybrid_session(
-                problem_statement, search_space, optimization_config, metadata
-            ),
-        )
-
-    async def get_hybrid_session_status(self, session_id: str) -> dict[str, Any]:
-        """Get status of a hybrid session.
-        Delegates to session_operations module."""
-        return cast(
-            dict[str, Any],
-            await self._session_ops.get_hybrid_session_status(session_id),
-        )
-
-    async def finalize_hybrid_session(self, session_id: str) -> dict[str, Any]:
-        """Finalize hybrid session and get results.
-        Delegates to session_operations module."""
-        return cast(
-            dict[str, Any],
-            await self._session_ops.finalize_hybrid_session(session_id),
-        )
-
     async def finalize_session(
         self,
         session_id: str,
@@ -2418,9 +2609,21 @@ class BackendIntegratedClient:
             )
             return None
 
-        encoded_run_id = quote(experiment_run_id, safe="")
+        try:
+            encoded_run_id = quote_path_segment(experiment_run_id)
+        except ValueError:  # silent-ok: warned; returning None means "upload skipped"
+            logger.warning(
+                "Skipping example feature upload: the experiment run id is not "
+                "a valid identifier."
+            )
+            return None
+
+        project = self._feature_upload_project(experiment_run_id)
+        if project is None:
+            return None
+
         upload_path = (
-            f"{parsed.path.rstrip('/')}/analytics/example-scoring/"
+            f"{parsed.path.rstrip('/')}/projects/{project}/example-scoring/"
             f"{encoded_run_id}/features"
         )
         return cast(
@@ -2429,6 +2632,43 @@ class BackendIntegratedClient:
                 parsed._replace(path=upload_path, params="", query="", fragment="")
             ),
         )
+
+    def _feature_upload_project(self, experiment_run_id: str) -> str | None:
+        """Encoded project segment for a run's feature upload, or None to skip it.
+
+        Uploads go to the project the backend reports for the run's session.
+        Without one, or when sessions report different projects for the run,
+        the upload is skipped.
+        """
+        with self._active_sessions_lock:
+            session_projects = {
+                str(metadata["project_id"]).strip()
+                for metadata in (
+                    session.metadata for session in self._active_sessions.values()
+                )
+                if "experiment_run_id" in metadata
+                and metadata["experiment_run_id"] == experiment_run_id
+                and "project_id" in metadata
+                and metadata["project_id"]
+            } - {""}
+        if len(session_projects) > 1:
+            logger.warning(
+                "Skipping example feature upload: sessions report different "
+                "projects for this run."
+            )
+            return None
+        project = session_projects.pop() if session_projects else ""
+        try:
+            return quote_scope_segment(project, field="project_id")
+        except ValueError:  # silent-ok: warned below; None means "upload skipped"
+            pass
+        if not getattr(self, "_feature_upload_project_warned", False):
+            self._feature_upload_project_warned = True
+            logger.warning(
+                "Skipping example feature upload: the backend reported no project "
+                "for this run's session."
+            )
+        return None
 
     def _best_config_project_header(self) -> dict[str, str]:
         """``X-Project-Id`` for a flat best-config call; empty when no project is set.
@@ -2569,7 +2809,7 @@ class BackendIntegratedClient:
         self, agent_id: str, *, environment: str | None = None
     ) -> int:
         """Read an agent's current head generation (0 if never promoted)."""
-        self._raise_if_backend_egress_disabled("fetch agent head")
+        self._raise_if_backend_egress_disabled(_OP_FETCH_AGENT_HEAD)
         oo_egress.assert_closed_ids(
             "agent_head_fetch",
             agent_id,
@@ -2627,7 +2867,9 @@ class BackendIntegratedClient:
             AGENT_HEAD_FETCH, _get_head, self.max_retries
         )
         if response is None:
-            raise CloudEgressBlockedError("fetch agent head")
+            raise CloudEgressBlockedError(
+                _OP_FETCH_AGENT_HEAD
+            )  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
         _refuse_redirect_response(response, AGENT_HEAD_FETCH)
         if response.status_code >= 400:
             raise CloudServiceError(
@@ -2746,7 +2988,7 @@ class BackendIntegratedClient:
             HeadRefusalCode,
         )
 
-        self._raise_if_backend_egress_disabled("fetch agent head")
+        self._raise_if_backend_egress_disabled(_OP_FETCH_AGENT_HEAD)
         if not content_less_session.is_well_formed_ref("agent", agent_ref):
             raise CloudBestConfigHeadRefusedError(HeadRefusalCode.HEAD_CAPTURE_INVALID)
         if environment not in content_less_session.ENVIRONMENTS:
@@ -2916,7 +3158,7 @@ class BackendIntegratedClient:
         stale, and re-sending after an ambiguous failure could misreport the head this
         very call moved as someone else's write.
         """
-        self._raise_if_backend_egress_disabled("publish best config")
+        self._raise_if_backend_egress_disabled(_OP_PUBLISH_BEST_CONFIG)
         url = self._build_best_config_url()
         if not url:
             raise CloudServiceError(BACKEND_BEST_CONFIG_URL_IS_INVALID)
@@ -2991,7 +3233,7 @@ class BackendIntegratedClient:
             raise CloudServiceError(
                 "agent_id and expected_head_generation must be provided together"
             )
-        self._raise_if_backend_egress_disabled("publish best config")
+        self._raise_if_backend_egress_disabled(_OP_PUBLISH_BEST_CONFIG)
         try:
             import requests
         except ImportError as exc:  # pragma: no cover - requests is required
@@ -3023,10 +3265,10 @@ class BackendIntegratedClient:
         def _post_best_config() -> Any:
             try:
                 body_json = freeze_json_body(payload)
-                self._raise_if_backend_egress_disabled("publish best config")
+                self._raise_if_backend_egress_disabled(_OP_PUBLISH_BEST_CONFIG)
                 preflight_requests("POST", url, json=body_json)
                 response = requests.post(  # nosec B113 - timeout is provided
-                    self._backend_url_for_send(url, "publish best config"),
+                    self._backend_url_for_send(url, _OP_PUBLISH_BEST_CONFIG),
                     json=body_json,
                     headers=headers,
                     timeout=min(self.timeout, 30.0),
@@ -3152,10 +3394,8 @@ class BackendIntegratedClient:
             function_ref,
             explicit=oo_egress.policy_of(self),
         )
-        try:
-            import requests
-        except ImportError as exc:  # pragma: no cover - requests is required
-            raise CloudServiceError(REQUESTS_IS_UNAVAILABLE) from exc
+        _require_requests()
+        import requests
 
         url = self._build_best_config_url(config_id)
         if not url:
@@ -3164,8 +3404,7 @@ class BackendIntegratedClient:
         project_header = self._best_config_project_header()
         headers = self._get_sync_auth_headers(target="backend")
         headers.update(project_header)
-        if etag:
-            headers["If-None-Match"] = etag
+        _add_if_none_match(headers, etag)
         oo_egress.assert_closed_ids(
             "best_config_fetch",
             config_id,
@@ -3210,11 +3449,21 @@ class BackendIntegratedClient:
             _raise_for_transient_backend_response(response, BEST_CONFIG_FETCH)
             return response
 
-        response = _run_sync_backend_request_with_retry(
-            BEST_CONFIG_FETCH,
-            _get_best_config,
-            self.max_retries,
-        )
+        # ``fetch_reason`` on an error is status and closed code (or a fixed phrase)
+        # only: the runtime names it when it goes on without the published config.
+        try:
+            response = _run_sync_backend_request_with_retry(
+                BEST_CONFIG_FETCH,
+                _get_best_config,
+                self.max_retries,
+            )
+        except CloudServiceError as exc:
+            raise _with_fetch_reason(  # no-echo-ok: fixed SDK text
+                exc,
+                getattr(
+                    exc, "fetch_reason", "no answer (timeout or connection failure)"
+                ),
+            ) from None
         if response is None:
             raise CloudEgressBlockedError("fetch best config")
         if response.status_code == 304:
@@ -3228,11 +3477,17 @@ class BackendIntegratedClient:
             return None
         self._raise_if_project_context_required(response)
         if response.status_code >= 400:
-            raise CloudServiceError(
-                f"Best-config fetch rejected: "
-                f"{safe_http_error_summary(response.status_code, response.text)}"
-            )
-        fetched = self._extract_backend_data(response)
+            summary = safe_http_error_summary(response.status_code, response.text)
+            _raise_if_best_config_access_denied(response.status_code, summary)
+            rejected = CloudServiceError(f"Best-config fetch rejected: {summary}")
+            _with_fetch_reason(rejected, summary)
+            raise rejected  # no-echo-ok: status and closed code
+        try:
+            fetched = self._extract_backend_data(response)
+        except CloudServiceError as exc:
+            raise _with_fetch_reason(
+                exc, "unreadable answer"
+            ) from None  # no-echo-ok: fixed phrase
         # The answer must be for the requested config / function / environment: a direct
         # caller gets the same guarantee the runtime manager enforces (never another
         # environment's or function's config).
@@ -3278,7 +3533,7 @@ class BackendIntegratedClient:
         errors propagate. The body is SECRET: it is never cached, logged or
         persisted here.
         """
-        self._raise_if_backend_egress_disabled("fetch content-identity keys")
+        self._raise_if_backend_egress_disabled(_OP_FETCH_CONTENT_IDENTITY_KEYS)
         try:
             import requests
         except ImportError as exc:  # pragma: no cover - requests is required
@@ -3293,10 +3548,10 @@ class BackendIntegratedClient:
         # host and accept key material from it. A (connect, read) timeout pair
         # bounds a stalled Backend; the body is a few hundred bytes, so the
         # read limit effectively bounds the whole answer.
-        self._raise_if_backend_egress_disabled("fetch content-identity keys")
+        self._raise_if_backend_egress_disabled(_OP_FETCH_CONTENT_IDENTITY_KEYS)
         preflight_requests("POST", url)
         response = requests.post(  # nosec B113 - timeout is provided
-            self._backend_url_for_send(url, "fetch content-identity keys"),
+            self._backend_url_for_send(url, _OP_FETCH_CONTENT_IDENTITY_KEYS),
             headers=headers,
             timeout=(min(self.timeout, 5.0), min(self.timeout, 10.0)),
             allow_redirects=False,
@@ -3314,19 +3569,51 @@ class BackendIntegratedClient:
             raise PurposeKeyGrantFetchError(200, "non_object_body")
         return grant
 
-    def _process_records_url(self, suffix: str) -> str | None:
-        """URL under ``<api base>/certification/process-records``, or ``None`` if unusable."""
+    def _process_records_project(self) -> str:
+        """The configured project, else the project of the API key.
+
+        Raises ``ProjectRequiredError`` before any process-record request when
+        there is none. The key is not asked about in mock or optimization-only
+        mode.
+        """
+        configured = (
+            read_optional_project_env() if self.project_id is None else self.project_id
+        )
+        if configured is not None:
+            return require_project_id(configured, purpose="Process records")
+        headers = self._get_sync_auth_headers(target="backend")
+        if is_mock_llm() or oo_egress.is_active(
+            oo_egress.policy_of(self, headers, self.api_base_url)
+        ):
+            raise ProjectRequiredError(  # no-echo-ok: fixed constant
+                PROJECT_REQUIRED_MESSAGE
+            )
+        return require_key_project(
+            self.api_base_url.rstrip("/").removesuffix("/api/v1"),
+            headers,
+            lambda req: open_no_redirect(  # nosec B310 - configured origin
+                req, timeout=min(self.timeout, 30.0)
+            ),
+        )
+
+    def _process_records_url(self, project_id: str, suffix: str) -> str | None:
+        """URL under the project's ``process-records``, or ``None`` if unusable."""
         parsed = urlparse(self.api_base_url)
         if not is_plain_http_origin_parts(parsed):
             return None
-        path = f"{parsed.path.rstrip('/')}/certification/process-records{suffix}"
+        project = quote_scope_segment(project_id, field="project_id")
+        path = f"{parsed.path.rstrip('/')}/projects/{project}/process-records{suffix}"
         return cast(
             str,
             urlunparse(parsed._replace(path=path, params="", query="", fragment="")),
         )
 
     def _process_records_request_sync(
-        self, method: str, suffix: str, body: dict[str, Any] | None
+        self,
+        method: str,
+        build_session_ref: str,
+        tail: str,
+        body: dict[str, Any] | None,
     ) -> dict[str, Any]:
         """One un-retried process-record call; raises a content-free error on any refusal.
 
@@ -3336,10 +3623,21 @@ class BackendIntegratedClient:
         """
         from traigent.cloud.process_record_linkage import ProcessRecordRequestError
 
-        self._raise_if_backend_egress_disabled("call the process-record service")
+        self._raise_if_backend_egress_disabled(_OP_CALL_PROCESS_RECORD_SERVICE)
         import requests
 
-        url = self._process_records_url(suffix)
+        if not BUILD_SESSION_REF_RE.fullmatch(str(build_session_ref)):
+            raise ProcessRecordRequestError(
+                None, "BUILD_SESSION_REFERENCE_REQUIRED"
+            )  # no-echo-ok: fixed code
+        if body is not None and body.get("build_session_ref") != build_session_ref:
+            raise ProcessRecordRequestError(
+                None, "BUILD_SESSION_REF_MISMATCH"
+            )  # no-echo-ok: fixed code
+        url = self._process_records_url(
+            self._process_records_project(),
+            f"/{quote(build_session_ref, safe=':')}{tail}",
+        )
         if not url:
             raise ProcessRecordRequestError(None, "invalid_backend_url")
         headers = self._get_sync_auth_headers(target="backend")
@@ -3356,11 +3654,11 @@ class BackendIntegratedClient:
         code: str | None = None
         try:
             body = freeze_json_body(body)
-            self._raise_if_backend_egress_disabled("call the process-record service")
+            self._raise_if_backend_egress_disabled(_OP_CALL_PROCESS_RECORD_SERVICE)
             preflight_requests(method, url, json=body)
             response = requests.request(  # nosec B113 - timeout is provided
                 method,
-                self._backend_url_for_send(url, "call the process-record service"),
+                self._backend_url_for_send(url, _OP_CALL_PROCESS_RECORD_SERVICE),
                 headers=headers,
                 json=body,
                 timeout=(min(self.timeout, 5.0), self.timeout),
@@ -3386,20 +3684,95 @@ class BackendIntegratedClient:
         return payload
 
     def finalize_process_record_sync(
-        self, build_session_row_id: str, payload: dict[str, Any]
+        self, build_session_ref: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
-        """``POST /certification/process-records/<id>/finalize``; returns the full envelope."""
+        """``POST .../projects/<id>/process-records/<bsn>/finalize``; full envelope."""
         return self._process_records_request_sync(
-            "POST",
-            f"/{quote(str(build_session_row_id), safe='')}/finalize",
-            payload,
+            "POST", build_session_ref, "/finalize", payload
         )
 
-    def get_process_record_sync(self, build_session_row_id: str) -> dict[str, Any]:
-        """``GET /certification/process-records/<id>``; returns the full envelope."""
-        return self._process_records_request_sync(
-            "GET", f"/{quote(str(build_session_row_id), safe='')}", None
-        )
+    def get_process_record_sync(self, build_session_ref: str) -> dict[str, Any]:
+        """``GET .../projects/<id>/process-records/<bsn>``; full envelope."""
+        return self._process_records_request_sync("GET", build_session_ref, "", None)
+
+    def record_run_snapshot_link(
+        self,
+        project_id: str,
+        experiment_run_ref: str,
+        body: dict[str, Any],
+        note_answer: Callable[[int], None] | None = None,
+    ) -> str:
+        """``POST .../experiment-runs/{ref}/snapshot-links``.
+
+        ``body`` is reduced to the contract's closed fields in every egress mode;
+        an invalid value refuses the send. One retry with the same body, no
+        redirects, and no new attempt after ``SNAPSHOT_LINK_TOTAL_SECONDS``.
+        Returns ``"recorded"`` (200 confirming this link), ``"conflict"`` (409),
+        ``"unknown"`` (no readable answer, so the link may have been stored) or
+        ``"not_recorded"``. Raises only when nothing can have been stored.
+        ``note_answer`` is given the HTTP status of every answer.
+        """
+        import requests
+
+        deadline = time.monotonic() + SNAPSHOT_LINK_TOTAL_SECONDS
+        self._raise_if_backend_egress_disabled(_OP_RECORD_SNAPSHOT_LINK)
+        link = oo_egress.project_run_snapshot_link(body)
+        url = _snapshot_link_url(self.api_base_url, project_id, experiment_run_ref)
+        if url is None:
+            return "not_recorded"
+        headers = self._get_sync_auth_headers(target="backend")
+        maybe_stored = False
+
+        def _post_link() -> Any:
+            nonlocal maybe_stored
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise CloudServiceError("link time limit reached")
+            body_json = freeze_json_body(link)
+            try:
+                preflight_requests("POST", url, json=body_json)
+                response = requests.post(  # nosec B113 - timeout is provided
+                    # Egress is checked again for every attempt, after preflight.
+                    self._backend_url_for_send(url, _OP_RECORD_SNAPSHOT_LINK),
+                    json=body_json,
+                    headers=headers,
+                    timeout=min(_SNAPSHOT_LINK_TIMEOUT_SECONDS, remaining),
+                    allow_redirects=False,
+                )
+            except (CloudEgressBlockedError, TransportGateRefusal):
+                raise  # refused before anything left
+            except (
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+                requests.exceptions.ChunkedEncodingError,
+                ConnectionError,
+                TimeoutError,
+            ) as exc:
+                maybe_stored = True
+                raise _SyncBackendTransientError(  # no-echo-ok: fixed, sanitized text
+                    transport_failed_message(_OP_RECORD_SNAPSHOT_LINK, exc)
+                ) from None
+            except Exception:
+                maybe_stored = True  # the request may have left
+                raise
+            status = response.status_code
+            if note_answer is not None:
+                note_answer(int(status))
+            # A gateway answering for the service may follow a stored write.
+            maybe_stored = maybe_stored or status in {200, 502, 504}
+            observe_requests_response(response)
+            _raise_for_unusable_link_answer(response, link)
+            return response
+
+        try:
+            response = _run_sync_backend_request_with_retry(
+                _OP_RECORD_SNAPSHOT_LINK, _post_link, _SNAPSHOT_LINK_MAX_RETRIES
+            )
+        except Exception:
+            if maybe_stored:  # whatever stopped the retry, it may be stored
+                return "unknown"
+            raise
+        return _snapshot_link_outcome(int(response.status_code), maybe_stored)
 
     def upload_example_features(
         self,
@@ -3435,32 +3808,9 @@ class BackendIntegratedClient:
             )
             return False
 
-        # B4 ROUND 5: Fail closed. If auth header generation raises
-        # (``AuthenticationError`` from a backend-rejected key, or
-        # ``CloudServiceError`` from an unexpected failure), do NOT issue an
-        # unauthenticated POST. Short-circuit and return False -- the
-        # request must never go out without auth.
-        validation = _telemetry_key_validation.set(True)
-        try:
-            headers = self._get_sync_auth_headers(target="backend")
-        except _TelemetryAuthSuppressed:  # silent-ok: telemetry opt-out or offline withheld this upload; returning False is the uploader's existing not-sent result
+        headers = _example_feature_upload_headers(self, experiment_run_id)
+        if headers is None:
             return False
-        except AuthenticationError as exc:
-            logger.debug(
-                "Skipping example feature upload for run %s: auth rejected (%s)",
-                experiment_run_id,
-                exc,
-            )
-            return False
-        except CloudServiceError as exc:
-            logger.debug(
-                "Skipping example feature upload for run %s: header build failed (%s)",
-                experiment_run_id,
-                exc,
-            )
-            return False
-        finally:
-            _telemetry_key_validation.reset(validation)
         if not may_send_telemetry():
             return False
         url = self._build_feature_upload_url(experiment_run_id)
@@ -3469,34 +3819,9 @@ class BackendIntegratedClient:
         oo_egress.refuse_if_active(
             "example_feature_upload", explicit=oo_egress.policy_of(self, headers, url)
         )
-        accepted = 0
-        for chunk in _example_feature_chunks(features):
-            try:
-                chunk_accepted = self._post_example_feature_chunk(
-                    requests, experiment_run_id, feature_kind, chunk, url, headers
-                )
-            except (CloudEgressBlockedError, oo_egress.OptimizationOnlyRefusal):
-                raise
-            except Exception as exc:
-                logger.debug(
-                    "Example feature upload failed for run %s: %s",
-                    experiment_run_id,
-                    exc,
-                )
-                return False
-            if not chunk_accepted:
-                logger.warning(
-                    "Example feature upload for run %s stopped after %s of %s "
-                    "feature rows were accepted; content analytics for the "
-                    "remainder will be missing",
-                    experiment_run_id,
-                    accepted,
-                    len(features),
-                )
-                return False
-            accepted += len(chunk)
-
-        return True
+        return _post_example_feature_chunks(
+            self, requests, experiment_run_id, feature_kind, features, url, headers
+        )
 
     def _post_example_feature_chunk(
         self,
@@ -3646,6 +3971,7 @@ class BackendIntegratedClient:
         status: str,
         error_message: str | None = None,
         metadata: dict[str, Any] | None = None,
+        example_manifest: dict[str, Any] | None = None,
     ) -> bool | None | TrialSubmissionResult:
         """Submit trial results via the Traigent session endpoint.
         Delegates to trial_operations module.
@@ -3655,18 +3981,11 @@ class BackendIntegratedClient:
             TrialSubmissionResult for permanent backend rejections, or None if
             the operation was skipped (e.g. offline mode).
         """
-        if metadata is None:
-            return cast(
-                bool | None | TrialSubmissionResult,
-                await self._trial_ops.submit_trial_result_via_session(
-                    session_id,
-                    trial_id,
-                    config,
-                    metrics,
-                    status,
-                    error_message,
-                ),
-            )
+        optional: dict[str, Any] = {}
+        if metadata is not None:
+            optional["metadata"] = metadata
+        if example_manifest is not None:
+            optional["example_manifest"] = example_manifest
         return cast(
             bool | None | TrialSubmissionResult,
             await self._trial_ops.submit_trial_result_via_session(
@@ -3676,7 +3995,7 @@ class BackendIntegratedClient:
                 metrics,
                 status,
                 error_message,
-                metadata=metadata,
+                **optional,
             ),
         )
 
@@ -3838,15 +4157,6 @@ class BackendIntegratedClient:
             await self._api_ops.update_config_run_measures(
                 config_run_id, metrics, execution_time
             ),
-        )
-
-    async def _update_experiment_run_status_on_completion(
-        self, experiment_run_id: str, status: str
-    ) -> None:
-        """Update experiment run status when session is finalized.
-        Delegates to api_operations module."""
-        await self._api_ops.update_experiment_run_status_on_completion(
-            experiment_run_id, status
         )
 
     # Cloud API methods (remote execution not implemented; fail closed in api_operations)
