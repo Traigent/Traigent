@@ -46,6 +46,7 @@ import inspect
 import os
 import platform
 import re
+import site
 import subprocess  # nosec B404 - fixed argv, no shell, see _git
 import sys
 import sysconfig
@@ -562,12 +563,56 @@ def _relative_text(path: str, root: str) -> str | None:
     return path[len(prefix) :]
 
 
-def _is_excluded_text(path: str) -> bool:
-    """:func:`_is_excluded` of a resolved path's text."""
-    if not _EXCLUDED_PATH_PARTS.isdisjoint(path.split(os.sep)):
+def _with_real_paths(paths: set[str]) -> tuple[str, ...]:
+    return tuple(paths | {os.path.realpath(path) for path in paths})
+
+
+def _install_locations() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(installed-package folders, interpreter prefixes)`` of this process."""
+    paths = sysconfig.get_paths()
+    folders = [paths.get("purelib"), paths.get("platlib")]
+    folders += getattr(site, "getsitepackages", list)()
+    folders.append(getattr(site, "getusersitepackages", str)())
+    # On Windows ``getsitepackages`` also names the prefix itself.
+    sites = {
+        folder
+        for folder in folders
+        if folder and os.path.basename(folder) in ("site-packages", "dist-packages")
+    }
+    prefixes = {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}
+    return _with_real_paths(sites), _with_real_paths(prefixes)
+
+
+def _has_excluded_part(relative: str) -> bool:
+    return not _EXCLUDED_PATH_PARTS.isdisjoint(relative.split(os.sep))
+
+
+def _is_below(path: str, folders: tuple[str, ...]) -> bool:
+    return any(_relative_text(path, folder) is not None for folder in folders)
+
+
+def _is_installed(path: str, locations: tuple[tuple[str, ...], ...]) -> bool:
+    """Whether ``path`` lies in a real installed-package location.
+
+    A folder that merely has such a name somewhere else does not count.
+    """
+    sites, prefixes = locations
+    if _is_below(path, sites):
         return True
+    return any(
+        relative is not None and _has_excluded_part(relative)
+        for relative in (_relative_text(path, prefix) for prefix in prefixes)
+    )
+
+
+def _is_sdk(path: str) -> bool:
     sdk = str(_SDK_ROOT)
     return path == sdk or _relative_text(path, sdk) is not None
+
+
+def _is_excluded_text(path: str) -> bool:
+    """:func:`_is_excluded` of a resolved path's text."""
+    return _has_excluded_part(path) or _is_sdk(path)
 
 
 def _is_excluded(path: Path) -> bool:
@@ -597,6 +642,7 @@ def _loaded_project_files(project_root: Path) -> dict[str, Path]:
     files: dict[str, Path] = {}
     directories: dict[str, str] = {}
     root = str(project_root)
+    sites = _install_locations()[0]
     for module in list(sys.modules.values()):
         filename = getattr(module, "__file__", None)
         if not isinstance(filename, str) or not filename.endswith(".py"):
@@ -607,7 +653,14 @@ def _loaded_project_files(project_root: Path) -> dict[str, Path]:
         except (OSError, RuntimeError, ValueError):
             continue
         relative = _relative_text(resolved, root)
-        if relative is None or _is_excluded_text(resolved):
+        # Folder names count below the project root only: a project may live
+        # inside a folder that happens to be called ``venv``.
+        if (
+            relative is None
+            or _has_excluded_part(relative)
+            or _is_sdk(resolved)
+            or _is_below(resolved, sites)
+        ):
             continue
         files[relative.replace(os.sep, "/")] = Path(resolved)
     return files
@@ -617,8 +670,8 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
     """``module name -> path`` of loaded code that the project scan cannot see.
 
     Every loaded ``.py`` module outside ``project_root`` that is not the
-    standard library, an installed package (site-/dist-packages, virtualenvs)
-    or the SDK: editable installs and extra ``sys.path`` entries. Modules with
+    standard library, in a real installed-package location (the interpreter's
+    prefixes and site folders) or the SDK: editable installs and extra ``sys.path`` entries. Modules with
     no real source file (namespace, zipped, notebook cells) are not listed.
     """
     paths = sysconfig.get_paths()
@@ -628,6 +681,7 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
     bases = stdlib | {str(_SDK_ROOT.parent / "traigent_validation")}
     directories: dict[str, str] = {}
     root = str(project_root)
+    locations = _install_locations()
     found: dict[str, Path] = {}
     for name, module in sys.modules.copy().items():
         filename = getattr(module, "__file__", None)
@@ -642,7 +696,8 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
         except (OSError, RuntimeError, ValueError):
             continue
         if _relative_text(resolved, root) is not None or any(
-            _is_excluded_text(path)
+            _is_sdk(path)
+            or _is_installed(path, locations)
             or any(_relative_text(path, base) is not None for base in bases)
             for path in names
         ):

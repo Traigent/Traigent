@@ -191,7 +191,7 @@ version and the objectives, and is not a reason. The codes:
 
 | Code | Meaning |
 |------|---------|
-| `AGENT_SOURCE_UNAVAILABLE` | The agent source or a project helper file could not be captured, or code the agent uses is not stored: a declared `helper_modules` entry, or a loaded module outside the project that is not installed in `site-packages` (an editable install, an extra `sys.path` entry). Only digests of those are kept. |
+| `AGENT_SOURCE_UNAVAILABLE` | The agent source or a project helper file could not be captured, or code the agent uses is not stored: a declared `helper_modules` entry, or a loaded module outside the project that is not installed (an editable install, an extra `sys.path` entry; installed means below a `site-packages` folder or the prefix of the running interpreter, not merely in a folder of that name). Only digests of those are kept. |
 | `AGENT_STATE_UNAVAILABLE` | Partial arguments, closure cells, defaults or attributes cannot be stored as they are. |
 | `PROMPTS_NOT_CAPTURED` / `TOOLS_NOT_CAPTURED` | Not declared with `declare_agent_assets` (declare `{}` for none), declared only as a digest, or not JSON. |
 | `DATASET_NOT_CAPTURED`, `EVALUATOR_NOT_CAPTURED`, `CONFIG_SPACE_NOT_CAPTURED`, `TRIALS_NOT_CAPTURED`, `SETTINGS_NOT_CAPTURED` | That input could not be stored. `TRIALS_NOT_CAPTURED` also means a trial score is not a finite number. `EVALUATOR_NOT_CAPTURED` also covers the state of a scorer (below). `TRIALS_NOT_CAPTURED` also means the examples some trial evaluated, or which trial won, are not known. `SETTINGS_NOT_CAPTURED` also means the run used an option that is not stored, such as constraints, a promotion gate, a budget, a resume source, a surrogate evaluator, a callback of your own or custom model pricing from the environment, or that the algorithm that ran is not `grid` or `random` (a cloud-guided run), and covers the runtime, package and install-metadata parts. |
@@ -276,6 +276,8 @@ Model and service behaviour, and data your agent reads from outside, are not par
 of a snapshot either.
 
 Files that git ignores are not seen: nothing reports that one is missing.
+Inside the project, anything below a folder named `venv`, `.venv`, `.tox`,
+`node_modules`, `site-packages` or `dist-packages` is treated as installed.
 
 Every module of the project loaded in the process is captured. Two agents of one
 project that run in one process therefore appear in each other's snapshot, and a

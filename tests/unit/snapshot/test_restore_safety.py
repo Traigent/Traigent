@@ -274,6 +274,8 @@ def test_installed_zipped_and_namespace_modules_are_not_outside_code(
     archive = tmp_path / "bundle.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr("sidelib_zipped.py", "V = 1\n")
+    # The folder name alone does not make it installed: this is the prefix.
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "env"))
     for entry in (installed, archive):
         monkeypatch.syspath_prepend(str(entry))
     for name in ("sidelib_installed", "sidelib_namespace", "sidelib_zipped"):
