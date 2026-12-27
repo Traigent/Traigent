@@ -796,7 +796,9 @@ def _trial_examples(trial: Any, size: int | None) -> list[int] | None:
         if rows != "unordered":
             return list(rows)
     # Without row provenance, only a trial that attempted every row is known.
-    whole = subset if subset is not None else None if size is None else range(size)
+    whole = subset
+    if whole is None and size is not None:
+        whole = range(size)
     attempted = (getattr(trial, "metrics", None) or {}).get("examples_attempted")
     if (
         whole is not None
