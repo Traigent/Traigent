@@ -360,9 +360,11 @@ def test_hostile_exceptions_never_leak_through_server(
     result = asyncio.run(server.call_tool("run_optimization", args))
     blob = str(result)
     assert "SYNTHETIC_CANARY" not in blob and "sk-proj-" not in blob
-    payload = json.loads(
-        result[0][0].text if isinstance(result, tuple) else result[0].text
-    )
+    # mcp 1.x returns the content list, or a (content, structured) tuple; mcp 2.x
+    # returns a result object that carries the list in ``content``.
+    content = result[0] if isinstance(result, tuple) else result
+    content = getattr(content, "content", content)
+    payload = json.loads(content[0].text)
     assert payload["code"] == "optimization_failed"
     assert "<b>" not in payload["message"] and "\n<" not in payload["message"]
 

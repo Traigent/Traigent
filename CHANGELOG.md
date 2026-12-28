@@ -6,6 +6,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.37.2] - 2026-12-28
+
+This is the published build of 0.37.1. Version 0.37.1 was tagged but never published to PyPI, because two of its tests did not support the newest `mcp` and `pyotp` releases. The library code is the same; read the 0.37.1 notes below before upgrading.
+
+### Fixed
+
+- Two tests now run with `mcp` 2.4 and `pyotp` 2.12 as well as with the older supported versions.
+
 ## [0.37.1] - 2026-12-28
 
 ### Read before upgrading
