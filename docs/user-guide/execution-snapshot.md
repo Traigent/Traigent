@@ -816,13 +816,6 @@ Republishing the same snapshot writes nothing new. Rebuilding produces a new
 snapshot (the manifest has a new `nonce` and `created_at`), but unchanged parts
 are stored once.
 
-## Idempotent puts
-
-`SnapshotArtifactStore(store).put(snapshot, idem_key)` adapts the store to the
-SDK's `ArtifactStore` port. The same key with the same snapshot returns the
-same reference; the same key with a different snapshot raises
-`SnapshotStoreError(CONFLICT)`. The key is stored only as a SHA-256 hash.
-
 ## Errors
 
 `SnapshotStoreError` carries only a closed `code`, the part path and the

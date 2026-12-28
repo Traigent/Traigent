@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -10,12 +9,11 @@ from typing import Any
 import pytest
 
 from tests.unit.snapshot import helpers
-from tests.unit.snapshot.helpers import READ, WRITE
+from tests.unit.snapshot.helpers import WRITE
 from traigent.snapshot import (
     CreateResult,
     EvaluatorInputs,
     ExecutionSnapshot,
-    SnapshotArtifactStore,
     SnapshotErrorCode,
     SnapshotStoreError,
     build_execution_snapshot,
@@ -286,76 +284,6 @@ def test_publish_blob_conflict_is_reported(
     with pytest.raises(SnapshotStoreError) as caught:
         publish_snapshot(store, snapshot, **WRITE)
     assert caught.value.code is SnapshotErrorCode.CONFLICT
-
-
-# ---------------------------------------------------------------- idempotency
-
-
-def test_idempotency_same_key_same_digest_same_ref(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
-) -> None:
-    artifacts = SnapshotArtifactStore(store)
-    first = artifacts.put(snapshot, "run-1")
-    second = artifacts.put(snapshot, "run-1")
-    assert first == second
-    record = store.read("idem/" + hashlib.sha256(b"run-1").hexdigest(), **READ)
-    assert record == snapshot.manifest_digest.encode()
-
-
-def test_idempotency_same_key_different_digest_conflicts(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
-) -> None:
-    artifacts = SnapshotArtifactStore(store)
-    artifacts.put(snapshot, "run-1")
-    other = build_execution_snapshot(config={"other": 1})
-    with pytest.raises(SnapshotStoreError) as caught:
-        artifacts.put(other, "run-1")
-    assert caught.value.code is SnapshotErrorCode.CONFLICT
-    # the conflicting snapshot was not published
-    assert (
-        store.read(f"snapshots/{other.manifest_digest[7:]}/manifest.json", **READ)
-        is None
-    )
-
-
-def test_idempotency_key_is_hashed_in_the_store(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
-) -> None:
-    SnapshotArtifactStore(store).put(snapshot, "SECRET-KEY-NAME")
-    root = Path(store.locator()[len("file://") :])
-    assert "SECRET-KEY-NAME" not in "".join(str(p) for p in root.rglob("*"))
-    with pytest.raises(ValueError):
-        SnapshotArtifactStore(store).put(snapshot, "")
-
-
-def test_artifact_store_get_roundtrip(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
-) -> None:
-    artifacts = SnapshotArtifactStore(store)
-    ref = artifacts.put(snapshot, "k")
-    loaded = artifacts.get(ref)
-    assert loaded.manifest_digest == snapshot.manifest_digest
-    assert dict(loaded.parts) == dict(snapshot.parts)
-    assert repr(artifacts)
-
-
-def test_artifact_store_get_validates_bytes(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
-) -> None:
-    artifacts = SnapshotArtifactStore(store)
-    ref = artifacts.put(snapshot, "k")
-    blob_path(store, snapshot, "config/config.json").write_bytes(b"{}")
-    with pytest.raises(SnapshotStoreError) as caught:
-        artifacts.get(ref)
-    assert caught.value.code is SnapshotErrorCode.CORRUPT
-
-
-def test_satisfies_artifact_store_port_shape() -> None:
-    from traigent.connectors.ports import ArtifactStore
-
-    assert {"put", "get"} <= set(
-        dir(SnapshotArtifactStore)
-    ) and ArtifactStore is not None
 
 
 def test_verify_counts_a_stored_diff_as_present(tmp_path: Path) -> None:

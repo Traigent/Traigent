@@ -1,4 +1,4 @@
-"""The snapshot store contract, publish/verify/load, and the ArtifactStore adapter.
+"""The snapshot store contract, publish, verify and load.
 
 A store is a dumb, atomic, create-if-absent key/value surface. It verifies
 nothing about digests: the caller passes bytes and the store only guarantees
@@ -10,13 +10,11 @@ Layout (relative to the store's own prefix)::
 
     blobs/sha256/<hex>              one object per distinct part
     snapshots/<hex>/manifest.json   written last, after every blob
-    idem/<sha256(idempotency key)>  key -> manifest digest record
 """
 
 from __future__ import annotations
 
 import contextvars
-import hashlib
 import os
 import re
 import threading
@@ -43,7 +41,6 @@ __all__ = [
     "CAPTURE_PHASE_SECONDS",
     "RESTORE_PHASE_SECONDS",
     "CreateResult",
-    "SnapshotArtifactStore",
     "SnapshotRef",
     "SnapshotStore",
     "SnapshotVerification",
@@ -502,38 +499,3 @@ def load_snapshot(
     read = _reader(store, deadline)
     data = read_manifest(read, manifest_digest)
     return load_checked_snapshot(read, manifest_digest, data)
-
-
-class SnapshotArtifactStore:
-    """Adapts a :class:`SnapshotStore` to ``connectors.ports.ArtifactStore``.
-
-    ``put(snapshot, idem_key)`` is idempotent per key: the same key with the
-    same snapshot returns the same ref; the same key with a different snapshot
-    raises ``CONFLICT``. The key -> digest record is itself create-if-absent.
-    """
-
-    def __init__(self, store: SnapshotStore) -> None:
-        self._store = store
-
-    def __repr__(self) -> str:
-        return "SnapshotArtifactStore()"
-
-    @staticmethod
-    def _idem_key(idem_key: str) -> str:
-        if not isinstance(idem_key, str) or not idem_key:
-            raise ValueError("idem_key must be a non-empty string")
-        return "idem/" + hashlib.sha256(idem_key.encode("utf-8")).hexdigest()
-
-    def put(self, artifact: ExecutionSnapshot, idem_key: str) -> SnapshotRef:
-        record_key = self._idem_key(idem_key)
-        record = artifact.manifest_digest.encode("ascii")
-        deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
-        existing = self._store.read(record_key, max_bytes=1024, deadline=deadline)
-        if existing is not None and existing != record:
-            raise SnapshotStoreError(SnapshotErrorCode.CONFLICT, part="idem")
-        ref = publish_snapshot(self._store, artifact, deadline=deadline)
-        self._store.create_if_absent(record_key, record, deadline=deadline)
-        return ref
-
-    def get(self, version_ref: SnapshotRef) -> LoadedSnapshot:
-        return load_snapshot(self._store, version_ref.manifest_digest)
