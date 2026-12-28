@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -10,8 +11,11 @@ from typing import Any
 import pytest
 
 from tests.unit.snapshot import fakes, helpers
+from tests.unit.snapshot.helpers import WRITE
 from traigent.identity import agent_build
 from traigent.snapshot import (
+    SnapshotErrorCode,
+    SnapshotStoreError,
     build_execution_snapshot,
     capture,
     publish_snapshot,
@@ -59,11 +63,12 @@ def test_a_bounded_read_stops_soon_after_the_limit(
 ) -> None:
     pytest.importorskip(needs)
     store = make(tmp_path)
-    store.create_if_absent(_KEY, b"a" * 100_000)
-    assert store._read_bounded(_KEY, 100_000) == b"a" * 100_000
-    cut = store._read_bounded(_KEY, 10)
-    assert 10 < len(cut) <= 70_000
-    assert store._read_bounded("blobs/none", 10) is None
+    store.create_if_absent(_KEY, b"a" * 100_000, **WRITE)
+    assert store.read(_KEY, max_bytes=100_000, deadline=math.inf) == b"a" * 100_000
+    with pytest.raises(SnapshotStoreError) as caught:
+        store.read(_KEY, max_bytes=10, deadline=math.inf)
+    assert caught.value.code is SnapshotErrorCode.TOO_LARGE
+    assert store.read("blobs/none", max_bytes=10, deadline=math.inf) is None
 
 
 def test_checkout_does_not_read_an_oversized_object_whole(
@@ -71,7 +76,7 @@ def test_checkout_does_not_read_an_oversized_object_whole(
 ) -> None:
     store = LocalDirStore(tmp_path / "store")
     snapshot = build_execution_snapshot(config={"a": 1}, capture_git_metadata=False)
-    ref = publish_snapshot(store, snapshot)
+    ref = publish_snapshot(store, snapshot, **WRITE)
     data = next(iter(snapshot.parts.values()))
     blob = tmp_path / "store" / "blobs" / hashlib.sha256(data).hexdigest()
     if not blob.exists():
@@ -79,15 +84,20 @@ def test_checkout_does_not_read_an_oversized_object_whole(
     blob.chmod(0o600)
     blob.write_bytes(data + b" " * 1_000_000)
 
-    def whole(self: Any, key: str) -> bytes:
-        raise AssertionError("checkout read an object without a limit")
+    limits: list[int] = []
+    bounded = LocalDirStore.read
 
-    monkeypatch.setattr(LocalDirStore, "read", whole)
+    def read(self: Any, key: str, *, max_bytes: int, deadline: float) -> bytes | None:
+        limits.append(max_bytes)
+        return bounded(self, key, max_bytes=max_bytes, deadline=deadline)
+
+    monkeypatch.setattr(LocalDirStore, "read", read)
     with pytest.raises(CheckoutError, match="larger than it may be"):
         checkout_snapshot(
             ref.manifest_digest, store=store.locator(), to=tmp_path / "out"
         )
     assert not (tmp_path / "out").exists()
+    assert limits[-1] == len(data)
 
 
 def test_trials_are_not_serialised_past_the_part_limit(

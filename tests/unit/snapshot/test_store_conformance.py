@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ import pytest
 
 from tests.unit.snapshot.conformance import CANARY, StoreConformance
 from tests.unit.snapshot.fakes import FakeS3Client, client_error
+from tests.unit.snapshot.helpers import READ, WRITE
 from traigent.snapshot import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.backends import LocalDirStore, S3Store
 
@@ -22,8 +24,11 @@ class TestLocalDirStoreConformance(StoreConformance):
         def boom(*_args: Any, **_kwargs: Any) -> Any:
             raise OSError(CANARY)
 
-        monkeypatch.setattr(Path, "read_bytes", boom)
+        monkeypatch.setattr(Path, "open", boom)
         monkeypatch.setattr(Path, "mkdir", boom)
+
+    def make_absence_unclear(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        shutil.rmtree(store._root, ignore_errors=True)
 
     def test_locator_format(self, tmp_path: Path) -> None:
         store = LocalDirStore(tmp_path / "s")
@@ -31,8 +36,8 @@ class TestLocalDirStoreConformance(StoreConformance):
 
     def test_atomic_no_clobber_and_no_temp_leftovers(self, tmp_path: Path) -> None:
         store = LocalDirStore(tmp_path / "s")
-        store.create_if_absent("blobs/a", b"first")
-        store.create_if_absent("blobs/a", b"first")
+        store.create_if_absent("blobs/a", b"first", **WRITE)
+        store.create_if_absent("blobs/a", b"first", **WRITE)
         names = sorted(p.name for p in (tmp_path / "s" / "blobs").iterdir())
         assert names == ["a"]  # temp names unlinked, final name written via link
 
@@ -47,8 +52,8 @@ class TestLocalDirStoreConformance(StoreConformance):
 
         monkeypatch.setattr(os, "link", crash)
         with pytest.raises(SnapshotStoreError):
-            store.create_if_absent("blobs/a", b"data")
-        assert store.read("blobs/a") is None
+            store.create_if_absent("blobs/a", b"data", **WRITE)
+        assert store.read("blobs/a", **READ) is None
 
     def test_symlink_escape_refused(self, tmp_path: Path) -> None:
         outside = tmp_path / "outside"
@@ -57,7 +62,7 @@ class TestLocalDirStoreConformance(StoreConformance):
         store = LocalDirStore(root)
         (root / "blobs").symlink_to(outside, target_is_directory=True)
         with pytest.raises(SnapshotStoreError) as caught:
-            store.create_if_absent("blobs/a", b"x")
+            store.create_if_absent("blobs/a", b"x", **WRITE)
         assert caught.value.code is SnapshotErrorCode.UNSAFE_DESTINATION
         assert not (outside / "a").exists()
 
@@ -69,6 +74,9 @@ class TestS3StoreConformance(StoreConformance):
     def break_backend(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         store._client.fail_with = client_error("InternalError", 500, CANARY)
 
+    def make_absence_unclear(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        store._client.fail_with = client_error("404", 404)
+
     def test_locator_format(self) -> None:
         assert S3Store("my-bucket", "a/b/", client=FakeS3Client()).locator() == (
             "s3://my-bucket/a/b"
@@ -77,7 +85,9 @@ class TestS3StoreConformance(StoreConformance):
 
     def test_conditional_write_header_sent(self) -> None:
         client = FakeS3Client()
-        S3Store("my-bucket", "p", client=client).create_if_absent("blobs/x", b"1")
+        S3Store("my-bucket", "p", client=client).create_if_absent(
+            "blobs/x", b"1", **WRITE
+        )
         assert client.put_calls[0]["IfNoneMatch"] == "*"
         assert client.put_calls[0]["Key"] == "p/blobs/x"
 
@@ -97,7 +107,9 @@ class TestS3StoreConformance(StoreConformance):
         store = S3Store("my-bucket", client=client)
         client.fail_with = client_error(code, 403)
         with pytest.raises(SnapshotStoreError) as caught:
-            store.read("blobs/x")  # an auth/transport failure is never "missing"
+            store.read(
+                "blobs/x", **READ
+            )  # an auth/transport failure is never "missing"
         assert caught.value.code is expected
 
     def test_no_such_bucket_raises_not_found(self) -> None:
@@ -105,7 +117,7 @@ class TestS3StoreConformance(StoreConformance):
         store = S3Store("my-bucket", client=client)
         client.fail_with = client_error("NoSuchBucket", 404)
         with pytest.raises(SnapshotStoreError) as caught:
-            store.read("blobs/x")
+            store.read("blobs/x", **READ)
         assert caught.value.code is SnapshotErrorCode.NOT_FOUND
 
     def test_missing_boto3_names_the_extra(

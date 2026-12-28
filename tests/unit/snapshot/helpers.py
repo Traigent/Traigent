@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import math
 import subprocess
 import sys
 from collections.abc import Callable
@@ -16,6 +17,10 @@ from traigent.identity.agent_build import loaded_outside_files
 _REPOSITORY = Path(__file__).resolve().parents[3]
 
 FIXED_CLOCK_ARGS = (2026, 10, 27, 12, 30, 45)
+
+#: The arguments of a store call in a test that is not about limits or time.
+READ: dict[str, Any] = {"max_bytes": 1 << 27, "deadline": math.inf}
+WRITE: dict[str, Any] = {"deadline": math.inf}
 
 
 def metric_a(output: Any, expected: Any) -> float:

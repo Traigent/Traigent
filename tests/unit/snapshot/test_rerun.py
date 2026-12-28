@@ -16,6 +16,7 @@ from click.testing import CliRunner
 
 import traigent
 from tests.unit.snapshot import helpers
+from tests.unit.snapshot.helpers import WRITE
 from traigent.cli.main import cli
 from traigent.core import run_snapshot_links
 from traigent.evaluators.base import Dataset, EvaluationExample
@@ -658,6 +659,7 @@ def test_the_readme_commands_give_an_unchanged_rerun_without_the_repository(
         status=end.status,
         reasons=end.reasons,
         server_run_id=parent,
+        **WRITE,
     )
     restored = tmp_path / "restored"
     checkout_snapshot(parent, store=store.locator(), to=restored)
@@ -779,9 +781,9 @@ def _with_trials(
     }.items():
         encoded = data.encode()
         manifest["parts"][path].update(sha256=digest_of(encoded), size=len(encoded))
-        store.create_if_absent(blob_key(digest_of(encoded)), encoded)
+        store.create_if_absent(blob_key(digest_of(encoded)), encoded, **WRITE)
     encoded = canonical_manifest_bytes(manifest)
-    store.create_if_absent(manifest_key(digest_of(encoded)), encoded)
+    store.create_if_absent(manifest_key(digest_of(encoded)), encoded, **WRITE)
     return digest_of(encoded)
 
 

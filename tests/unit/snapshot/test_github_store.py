@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
 import traceback
 from typing import Any
 
@@ -17,6 +18,7 @@ from tests.unit.snapshot.fakes_github import (
     connection_error,
     json_response,
 )
+from tests.unit.snapshot.helpers import READ, WRITE
 from traigent.snapshot import (
     SnapshotErrorCode,
     SnapshotStoreError,
@@ -80,13 +82,16 @@ class TestGitHubStoreConformance(StoreConformance):
     def break_backend(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         store._session.always = FakeResponse(500, CANARY.encode())
 
+    def make_absence_unclear(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        store._session.branches.clear()
+
     def test_locator_format(self) -> None:
         assert make(prefix="a/b/")[0].locator() == f"github+v2://{OWNER_REPO}@main/a/b"
         assert make(prefix="")[0].locator() == f"github+v2://{OWNER_REPO}@main"
 
     def test_put_has_explicit_branch_and_no_sha(self) -> None:
         store, session, _ = make()
-        store.create_if_absent("blobs/x", b"payload")
+        store.create_if_absent("blobs/x", b"payload", **WRITE)
         (put,) = session.puts()
         assert put["json"]["branch"] == "main" and "sha" not in put["json"]
         assert base64.b64decode(put["json"]["content"]) == b"payload"
@@ -94,8 +99,8 @@ class TestGitHubStoreConformance(StoreConformance):
 
     def test_every_request_is_bounded_and_does_not_auto_redirect(self) -> None:
         store, session, _ = make()
-        store.create_if_absent("blobs/x", b"1")
-        store.read("blobs/x")
+        store.create_if_absent("blobs/x", b"1", **WRITE)
+        store.read("blobs/x", **READ)
         assert session.calls
         for call in session.calls:
             assert call["timeout"] == 30
@@ -106,7 +111,7 @@ class TestGitHubStoreConformance(StoreConformance):
 class TestDestinationSafety:
     def test_missing_branch_is_not_found_and_writes_nothing(self) -> None:
         store, session, _ = make(FakeGitHubSession(branches=("other",)))
-        assert code_of(lambda: store.create_if_absent("blobs/x", b"1")) is (
+        assert code_of(lambda: store.create_if_absent("blobs/x", b"1", **WRITE)) is (
             SnapshotErrorCode.NOT_FOUND
         )
         assert session.puts() == []
@@ -114,43 +119,49 @@ class TestDestinationSafety:
     def test_empty_repository_is_not_found(self) -> None:
         session = FakeGitHubSession(branches=())
         store, _, _ = make(session)
-        assert code_of(lambda: store.read("blobs/x")) is SnapshotErrorCode.NOT_FOUND
-        assert code_of(lambda: store.create_if_absent("blobs/x", b"1")) is (
+        assert (
+            code_of(lambda: store.read("blobs/x", **READ))
+            is SnapshotErrorCode.NOT_FOUND
+        )
+        assert code_of(lambda: store.create_if_absent("blobs/x", b"1", **WRITE)) is (
             SnapshotErrorCode.NOT_FOUND
         )
         assert session.puts() == []
 
     def test_missing_repository_is_not_found(self) -> None:
         store, _, _ = make(FakeGitHubSession(repo_exists=False))
-        assert code_of(lambda: store.read("blobs/x")) is SnapshotErrorCode.NOT_FOUND
+        assert (
+            code_of(lambda: store.read("blobs/x", **READ))
+            is SnapshotErrorCode.NOT_FOUND
+        )
 
     def test_public_repository_refused_by_default_and_writes_nothing(self) -> None:
         store, session, _ = make(FakeGitHubSession(private=False))
-        assert code_of(lambda: store.create_if_absent("blobs/x", b"1")) is (
+        assert code_of(lambda: store.create_if_absent("blobs/x", b"1", **WRITE)) is (
             SnapshotErrorCode.UNSAFE_DESTINATION
         )
-        assert code_of(lambda: store.read("blobs/x")) is (
+        assert code_of(lambda: store.read("blobs/x", **READ)) is (
             SnapshotErrorCode.UNSAFE_DESTINATION
         )
         assert session.puts() == []
 
     def test_public_repository_allowed_with_explicit_flag(self) -> None:
         store, _, _ = make(FakeGitHubSession(private=False), allow_public=True)
-        assert store.create_if_absent("blobs/x", b"1") is not None
+        assert store.create_if_absent("blobs/x", b"1", **WRITE) is not None
 
     def test_visibility_without_private_field_fails_closed(self) -> None:
         session = FakeGitHubSession()
         session.queue.append(json_response(200, {"name": "snaps"}))
         store, _, _ = make(session)
-        assert code_of(lambda: store.read("blobs/x")) is (
+        assert code_of(lambda: store.read("blobs/x", **READ)) is (
             SnapshotErrorCode.UNSAFE_DESTINATION
         )
 
     def test_visibility_and_branch_checked_once(self) -> None:
         store, session, _ = make()
-        store.create_if_absent("blobs/x", b"1")
-        store.read("blobs/x")
-        store.create_if_absent("blobs/y", b"2")
+        store.create_if_absent("blobs/x", b"1", **WRITE)
+        store.read("blobs/x", **READ)
+        store.create_if_absent("blobs/y", b"2", **WRITE)
         repo_gets = [
             c
             for c in session.calls
@@ -164,7 +175,7 @@ class TestDestinationSafety:
     ) -> None:
         monkeypatch.delenv("GITHUB_TOKEN")
         store, session, _ = make()
-        assert code_of(lambda: store.read("blobs/x")) is SnapshotErrorCode.AUTH
+        assert code_of(lambda: store.read("blobs/x", **READ)) is SnapshotErrorCode.AUTH
         assert session.calls == []
 
     def test_token_read_at_call_time_from_named_env(
@@ -173,7 +184,7 @@ class TestDestinationSafety:
         monkeypatch.setenv("MY_SNAP_TOKEN", "first")
         store, session, _ = make(token_env="MY_SNAP_TOKEN")
         monkeypatch.setenv("MY_SNAP_TOKEN", "second")
-        store.read("blobs/x")
+        store.read("blobs/x", **READ)
         assert session.calls[0]["headers"]["Authorization"] == "Bearer second"
 
     @pytest.mark.parametrize(
@@ -228,10 +239,13 @@ class TestDestinationSafety:
 class TestWritesAndReads:
     def test_existing_file_identical_and_different(self) -> None:
         store, session, _ = make()
-        store.create_if_absent("blobs/x", b"one")
+        store.create_if_absent("blobs/x", b"one", **WRITE)
         puts = len(session.puts())
-        assert store.create_if_absent("blobs/x", b"one").value == "existed_identical"
-        assert code_of(lambda: store.create_if_absent("blobs/x", b"two")) is (
+        assert (
+            store.create_if_absent("blobs/x", b"one", **WRITE).value
+            == "existed_identical"
+        )
+        assert code_of(lambda: store.create_if_absent("blobs/x", b"two", **WRITE)) is (
             SnapshotErrorCode.CONFLICT
         )
         assert session.files[("main", "snaps/blobs/x")] == b"one"
@@ -242,7 +256,7 @@ class TestWritesAndReads:
         session = FakeGitHubSession()
         session.put_conflicts = 2
         store, _, clock = make(session)
-        assert store.create_if_absent("blobs/x", b"1").value == "created"
+        assert store.create_if_absent("blobs/x", b"1", **WRITE).value == "created"
         assert len(session.puts()) == 3
         assert clock.slept == [1.0, 2.0]
 
@@ -250,7 +264,7 @@ class TestWritesAndReads:
         session = FakeGitHubSession()
         session.put_conflicts = 100
         store, _, clock = make(session)
-        assert code_of(lambda: store.create_if_absent("blobs/x", b"1")) is (
+        assert code_of(lambda: store.create_if_absent("blobs/x", b"1", **WRITE)) is (
             SnapshotErrorCode.BACKEND_UNAVAILABLE
         )
         assert len(session.puts()) == 4  # first attempt + 3 retries
@@ -260,10 +274,10 @@ class TestWritesAndReads:
     def test_conflict_where_another_writer_won_is_compared_not_retried(self) -> None:
         session = FakeGitHubSession()
         store, _, clock = make(session)
-        store.create_if_absent("blobs/ready", b"x")  # warm the preflight
+        store.create_if_absent("blobs/ready", b"x", **WRITE)  # warm the preflight
         session.queue.append(FakeResponse(409))  # our PUT collides ...
         session.files[("main", "snaps/blobs/y")] = b"theirs"  # ... with this file
-        assert code_of(lambda: store.create_if_absent("blobs/y", b"mine")) is (
+        assert code_of(lambda: store.create_if_absent("blobs/y", b"mine", **WRITE)) is (
             SnapshotErrorCode.CONFLICT
         )
         assert clock.slept == []
@@ -272,27 +286,27 @@ class TestWritesAndReads:
         store, session, _ = make()
         big = b"z" * (2 * 1024 * 1024)
         session.files[("main", "snaps/blobs/big")] = big
-        assert store.read("blobs/big") == big
+        assert store.read("blobs/big", **READ) == big
         call = session.calls[-1]
         assert call["headers"]["Accept"] == "application/vnd.github.raw+json"
         assert call["params"] == {"ref": "main"}
 
     def test_read_of_missing_file_is_none_not_an_error(self) -> None:
-        assert make()[0].read("blobs/absent") is None
+        assert make()[0].read("blobs/absent", **READ) is None
 
     def test_put_to_deleted_branch_is_not_found(self) -> None:
         store, session, _ = make()
-        store.read("blobs/warm")
+        store.read("blobs/warm", **READ)
         session.branches.clear()
-        assert code_of(lambda: store.create_if_absent("blobs/x", b"1")) is (
+        assert code_of(lambda: store.create_if_absent("blobs/x", b"1", **WRITE)) is (
             SnapshotErrorCode.NOT_FOUND
         )
 
     def test_413_is_too_large(self) -> None:
         store, session, _ = make()
-        store.read("blobs/warm")
+        store.read("blobs/warm", **READ)
         session.queue.append(FakeResponse(413))
-        assert code_of(lambda: store.create_if_absent("blobs/x", b"1")) is (
+        assert code_of(lambda: store.create_if_absent("blobs/x", b"1", **WRITE)) is (
             SnapshotErrorCode.TOO_LARGE
         )
 
@@ -322,7 +336,11 @@ class TestWritesAndReads:
         probe = Probe()
         store, _, _ = make(probe)
         threads = [
-            threading.Thread(target=store.create_if_absent, args=(f"blobs/k{i}", b"v"))
+            threading.Thread(
+                target=store.create_if_absent,
+                args=(f"blobs/k{i}", b"v"),
+                kwargs=WRITE,
+            )
             for i in range(8)
         ]
         for thread in threads:
@@ -339,7 +357,7 @@ class TestSizeCap:
             dataset=[{"input": "x" * (51 * 1024 * 1024), "expected": "y"}],
             config={"a": 1},
         )
-        assert code_of(lambda: publish_snapshot(store, snapshot)) is (
+        assert code_of(lambda: publish_snapshot(store, snapshot, **WRITE)) is (
             SnapshotErrorCode.TOO_LARGE
         )
         assert session.calls == []  # not even the visibility check ran
@@ -347,7 +365,9 @@ class TestSizeCap:
     def test_create_if_absent_refuses_over_cap_directly(self) -> None:
         store, session, _ = make()
         assert code_of(
-            lambda: store.create_if_absent("blobs/x", b"a" * (50 * 1024**2 + 1))
+            lambda: store.create_if_absent(
+                "blobs/x", b"a" * (50 * 1024**2 + 1), **WRITE
+            )
         ) is (SnapshotErrorCode.TOO_LARGE)
         assert session.puts() == []
 
@@ -357,7 +377,7 @@ class TestRateLimits:
         session = FakeGitHubSession()
         session.queue.append(FakeResponse(403, headers={"Retry-After": "5"}))
         store, _, clock = make(session)
-        assert store.read("blobs/x") is None
+        assert store.read("blobs/x", **READ) is None
         assert clock.slept == [5.0]
 
     def test_ratelimit_reset_is_honoured(self) -> None:
@@ -373,14 +393,14 @@ class TestRateLimits:
             )
         )
         store, _, _ = make(session, clock)
-        assert store.read("blobs/x") is None
+        assert store.read("blobs/x", **READ) is None
         assert clock.slept == [11.0]
 
     def test_wait_longer_than_the_budget_fails_without_sleeping(self) -> None:
         session = FakeGitHubSession()
         session.always = FakeResponse(429, headers={"Retry-After": "3600"})
         store, _, clock = make(session)
-        assert code_of(lambda: store.read("blobs/x")) is (
+        assert code_of(lambda: store.read("blobs/x", **READ)) is (
             SnapshotErrorCode.BACKEND_UNAVAILABLE
         )
         assert clock.slept == []
@@ -389,7 +409,7 @@ class TestRateLimits:
         session = FakeGitHubSession()
         session.always = FakeResponse(429, headers={"Retry-After": "20"})
         store, _, clock = make(session)
-        assert code_of(lambda: store.read("blobs/x")) is (
+        assert code_of(lambda: store.read("blobs/x", **READ)) is (
             SnapshotErrorCode.BACKEND_UNAVAILABLE
         )
         assert len(session.calls) <= 4 and sum(clock.slept) <= 60
@@ -398,13 +418,13 @@ class TestRateLimits:
         session = FakeGitHubSession()
         session.always = FakeResponse(403)
         store, _, clock = make(session)
-        assert code_of(lambda: store.read("blobs/x")) is SnapshotErrorCode.AUTH
+        assert code_of(lambda: store.read("blobs/x", **READ)) is SnapshotErrorCode.AUTH
         assert clock.slept == [] and len(session.calls) == 1
 
     def test_401_is_auth(self) -> None:
         session = FakeGitHubSession()
         session.always = FakeResponse(401)
-        assert code_of(lambda: make(session)[0].read("blobs/x")) is (
+        assert code_of(lambda: make(session)[0].read("blobs/x", **READ)) is (
             SnapshotErrorCode.AUTH
         )
 
@@ -412,32 +432,32 @@ class TestRateLimits:
 class TestRedirects:
     def test_cross_host_redirect_is_not_followed_and_token_not_sent(self) -> None:
         store, session, _ = make()
-        store.read("blobs/warm")
+        store.read("blobs/warm", **READ)
         target = "https://evil.example.com/steal"
         source = f"https://api.github.com/repos/{OWNER_REPO}/contents/snaps/blobs/x"
         session.redirects[source] = target
-        assert code_of(lambda: store.read("blobs/x")) is (
+        assert code_of(lambda: store.read("blobs/x", **READ)) is (
             SnapshotErrorCode.UNSAFE_DESTINATION
         )
         assert all("evil.example.com" not in call["url"] for call in session.calls)
 
     def test_scheme_downgrade_redirect_refused(self) -> None:
         store, session, _ = make()
-        store.read("blobs/warm")
+        store.read("blobs/warm", **READ)
         source = f"https://api.github.com/repos/{OWNER_REPO}/contents/snaps/blobs/x"
         session.redirects[source] = "http://api.github.com/steal"
-        assert code_of(lambda: store.read("blobs/x")) is (
+        assert code_of(lambda: store.read("blobs/x", **READ)) is (
             SnapshotErrorCode.UNSAFE_DESTINATION
         )
         assert all(call["url"].startswith("https://") for call in session.calls)
 
     def test_same_host_redirect_is_followed(self) -> None:
         store, session, _ = make()
-        store.read("blobs/warm")
+        store.read("blobs/warm", **READ)
         session.files[("main", "snaps/blobs/x")] = b"data"
         source = f"https://api.github.com/repos/{OWNER_REPO}/contents/snaps/blobs/x"
         session.redirects[source] = source + "?moved=1"
-        assert store.read("blobs/x") == b"data"
+        assert store.read("blobs/x", **READ) == b"data"
 
 
 class TestTokenHygiene:
@@ -456,8 +476,8 @@ class TestTokenHygiene:
             session.always = failure
             store, _, _ = make(session)
             for operation in (
-                lambda store=store: store.read("blobs/x"),
-                lambda store=store: store.create_if_absent("blobs/x", b"d"),
+                lambda store=store: store.read("blobs/x", **READ),
+                lambda store=store: store.create_if_absent("blobs/x", b"d", **WRITE),
             ):
                 with caplog.at_level(logging.DEBUG):
                     with pytest.raises(SnapshotStoreError) as caught:
@@ -474,5 +494,17 @@ class TestTokenHygiene:
 
     def test_token_is_not_stored_on_the_store(self) -> None:
         store, _, _ = make()
-        store.read("blobs/x")
+        store.read("blobs/x", **READ)
         assert TOKEN not in repr(vars(store))
+
+
+def test_a_size_over_the_limit_is_refused_before_the_content_is_read() -> None:
+    class Unread(FakeResponse):
+        def iter_content(self, chunk_size: int) -> Any:
+            raise AssertionError("the content was read")
+
+    response = Unread(200, b"", {"Content-Length": "101"})
+    with pytest.raises(SnapshotStoreError) as caught:
+        GitHubStore._body(response, 100, math.inf)
+    assert caught.value.code is SnapshotErrorCode.TOO_LARGE
+    assert response.closed

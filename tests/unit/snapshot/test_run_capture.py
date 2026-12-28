@@ -22,9 +22,14 @@ from traigent.api.types import TrialResult
 from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.identity.agent_build import declare_agent_assets
 from traigent.security.redaction import contains_well_known_secret
-from traigent.snapshot import ExecutionSnapshot, load_snapshot
+from traigent.snapshot import ExecutionSnapshot, load_snapshot, lookup_run
 from traigent.snapshot.backends import LocalDirStore
-from traigent.snapshot.capture import EvaluatorInputs, build_execution_snapshot
+from traigent.snapshot.capture import (
+    EvaluatorInputs,
+    build_execution_snapshot,
+    with_settings,
+)
+from traigent.snapshot.completeness import snapshot_reasons
 from traigent.snapshot.run_capture import (
     REASON_CODES,
     PlainSnapshotRun,
@@ -33,6 +38,7 @@ from traigent.snapshot.run_capture import (
     snapshot_status,
 )
 from traigent.utils.api_key_formats import API_KEY_LENGTHS
+from traigent.utils.exceptions import SnapshotBindingError
 
 # Built by concatenation so that secret scanners do not flag this repository.
 _FAKE_KEY = "AK" + "IA" + "Q7" * 8
@@ -395,7 +401,7 @@ def test_ordinary_identifiers_are_not_credentials() -> None:
 
 
 class _FailingStore(LocalDirStore):
-    def create_if_absent(self, key: str, data: bytes) -> Any:
+    def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> Any:
         raise RuntimeError("STORE-DETAIL-CANARY")
 
 
@@ -519,6 +525,60 @@ def test_a_failed_start_capture_has_an_unavailable_start_status(
         "unavailable",
         (),
     )
+
+
+class _FirstWriteFails(LocalDirStore):
+    failed = False
+
+    def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> Any:
+        if not self.failed and not key.startswith("."):
+            self.failed = True
+            raise RuntimeError("STORE-DETAIL-CANARY")
+        return super().create_if_absent(key, data, **kwargs)
+
+
+def test_a_failed_start_capture_does_not_block_the_end(
+    project: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = _FirstWriteFails(tmp_path / "store")
+    with caplog.at_level(logging.WARNING):
+        result = _run(_optimized(project, store))
+    assert result.snapshot_start_status == "unavailable"
+    assert result.snapshot_start_ref is None
+    assert result.snapshot_ref is not None
+    assert (result.snapshot_status, result.snapshot_reasons) == (
+        "partial",
+        ("START_NOT_CAPTURED",),
+    )
+    # The record holds the end snapshot's own status; the code is local only.
+    found = lookup_run(store, result.optimization_id)
+    assert found.start is None
+    assert found.end is not None
+    assert found.end.snapshot_id == result.snapshot_ref.manifest_digest
+    assert (found.end.status, found.end.reasons) == ("complete", ())
+    for record in (tmp_path / "store" / "runs").rglob("*.json"):
+        assert b"START_NOT_CAPTURED" not in record.read_bytes()
+    warnings = [r for r in caplog.records if "Execution snapshot" in r.getMessage()]
+    assert len(warnings) == 1 and "STORE-DETAIL-CANARY" not in caplog.text
+
+
+def test_certificate_mode_still_refuses_a_failed_start(
+    project: Any, tmp_path: Path
+) -> None:
+    optimized = traigent.optimize(
+        eval_dataset=_dataset(),
+        objectives=["accuracy"],
+        configuration_space={"temperature": [0.1, 0.2]},
+        scoring_function=project.scorer,
+        execution={
+            "offline": True,
+            "snapshot_store": _FirstWriteFails(tmp_path / "store"),
+            "snapshot_certificate": True,
+        },
+    )(project.agent)
+    with pytest.raises(SnapshotBindingError):
+        _run(optimized)
+    assert not (tmp_path / "store" / "runs").exists()
 
 
 def test_a_builtin_evaluator_is_not_a_missing_evaluator(
@@ -725,3 +785,69 @@ def test_a_lockfile_with_an_index_password_is_not_stored(
     logged = _PASSWORD in caplog.text
     shown = _PASSWORD in repr(result) + repr(result.snapshot_ref)
     assert (stored, logged, shown) == (False, False, False)
+
+
+# ------------------------------------------------------- the store's size limit
+
+_LIMIT = 40_000
+
+
+class _LimitedStore(LocalDirStore):
+    max_object_bytes = _LIMIT
+
+
+def test_a_part_over_the_store_limit_is_recorded_not_lost(
+    project: Any, tmp_path: Path
+) -> None:
+    store = _LimitedStore(tmp_path / "store")
+    result = _run(_optimized(project, store, dataset=_dataset("x" * (2 * _LIMIT))))
+    for ref in (result.snapshot_start_ref, result.snapshot_ref):
+        assert ref is not None
+        snapshot = load_snapshot(store, ref.manifest_digest)
+        assert dict(snapshot.unavailable())["dataset/examples.jsonl"] == "TOO_LARGE"
+    assert result.snapshot_start_status == result.snapshot_status == "partial"
+    assert "DATASET_NOT_CAPTURED" in result.snapshot_reasons
+    assert "INPUT_CHANGED_DURING_RUN" not in result.snapshot_reasons
+    files = [p for p in (tmp_path / "store").rglob("*") if p.is_file()]
+    assert files and all(p.stat().st_size <= _LIMIT for p in files)
+
+
+def test_certificate_mode_refuses_a_part_over_the_store_limit(
+    project: Any, tmp_path: Path
+) -> None:
+    optimized = traigent.optimize(
+        eval_dataset=_dataset("x" * (2 * _LIMIT)),
+        objectives=["accuracy"],
+        configuration_space={"temperature": [0.1, 0.2]},
+        scoring_function=project.scorer,
+        execution={
+            "offline": True,
+            "snapshot_store": _LimitedStore(tmp_path / "store"),
+            "snapshot_certificate": True,
+        },
+    )(project.agent)
+    with pytest.raises(SnapshotBindingError):
+        _run(optimized)
+
+
+def test_settings_grown_over_the_limit_are_marked_too_large() -> None:
+    snapshot = build_execution_snapshot(settings={"random_seed": 1})
+    size = len(snapshot.parts["run/settings.json"])
+    grown = with_settings(
+        snapshot, {"input_changed_during_run": True}, max_part_bytes=size
+    )
+    assert "run/settings.json" not in grown.parts
+    assert dict(grown.unavailable())["run/settings.json"] == "TOO_LARGE"
+
+
+def test_unstored_code_over_the_limit_is_a_reason() -> None:
+    manifest = {
+        "parts": {
+            "agent/unstored_code.json": {
+                "status": "unavailable",
+                "reason": "TOO_LARGE",
+            }
+        },
+        "snapshot_coverage": {"agent_gaps": []},
+    }
+    assert snapshot_reasons(manifest, {}) == ("AGENT_SOURCE_UNAVAILABLE",)

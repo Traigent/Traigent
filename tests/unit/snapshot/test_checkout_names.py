@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.snapshot.helpers import WRITE
 from traigent.snapshot import (
     build_execution_snapshot,
     checkout,
@@ -51,7 +52,7 @@ def _stored(tmp_path: Path, paths: tuple[str, ...]) -> tuple[str, str]:
         }
     snapshot = ExecutionSnapshot(canonical_manifest_bytes(manifest), parts)
     store = LocalDirStore(tmp_path / "store")
-    publish_snapshot(store, snapshot)
+    publish_snapshot(store, snapshot, **WRITE)
     return snapshot.manifest_digest, store.locator()
 
 

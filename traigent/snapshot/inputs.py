@@ -25,6 +25,7 @@ from traigent.snapshot.manifest import (
     ExecutionSnapshot,
     digest_of,
     parse_manifest,
+    unsafe_path_reason,
 )
 from traigent.snapshot.restore import (
     CHECKOUT_FILE,
@@ -32,7 +33,6 @@ from traigent.snapshot.restore import (
     RECORDS_FILE,
     RECORDS_FORMAT,
     escape_text,
-    unsafe_path_reason,
 )
 from traigent.snapshot.run_capture import _effective_limits
 from traigent.snapshot.values import (
