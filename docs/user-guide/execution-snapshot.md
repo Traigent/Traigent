@@ -405,8 +405,15 @@ requires `boto3>=1.35.2`, the first release whose `PutObject` accepts
 
 "Not there" and "could not look" are different answers: `read` returns `None`
 only when the object is surely absent. A missing folder, bucket, container or
-repository raises. For GCS this needs `storage.objects.list`, because a missing
-bucket and a missing object answer the same way.
+repository raises. Two backends need a list permission for this:
+
+- **Google Cloud Storage** needs `storage.objects.list` as well as
+  `storage.objects.get` and `storage.objects.create`: a missing bucket and a
+  missing object answer the same way, so reading an absent name lists it to tell
+  them apart.
+- **S3** needs `s3:ListBucket` on the bucket as well as `s3:GetObject` and
+  `s3:PutObject`: without it S3 answers `403` for an absent name, so the read
+  raises instead of returning `None`.
 
 Every backend refuses to overwrite: if the object already exists with the same
 bytes the write is a no-op, with different bytes it raises `CONFLICT`. Locators

@@ -48,3 +48,16 @@ def test_a_snapshot_is_stored_and_restored(tmp_path: Path) -> None:
 
 def test_the_usage_block_is_valid_python() -> None:
     compile(_blocks()[1], "guide", "exec")
+
+
+def test_the_guide_names_the_permissions_an_absent_name_needs() -> None:
+    guide = _GUIDE.read_text(encoding="utf-8")
+    for permission in (
+        "storage.objects.get",
+        "storage.objects.create",
+        "storage.objects.list",
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:ListBucket",
+    ):
+        assert f"`{permission}`" in guide
