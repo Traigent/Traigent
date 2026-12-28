@@ -30,6 +30,7 @@ from typing import Any
 from traigent.identity.agent_build import (
     GitOutputTooLarge,
     ProjectScans,
+    callable_layers,
     candidate_agent_version,
     changed_since_import,
     collect_agent_build_base,
@@ -689,8 +690,39 @@ def _declared_is_stored(
         return True
 
 
+def _defines_interactive_code(captured: Iterable[Any]) -> bool:
+    """Whether a ``__main__`` with no file defines code beside ``captured``.
+
+    A notebook, an interactive session or ``python -c``: nothing stores what
+    such code defines. Only types and ``__module__`` are looked at, so no user
+    code runs.
+    """
+    main = sys.modules.get("__main__")
+    if main is None or isinstance(getattr(main, "__file__", None), str):
+        return False
+    own: set[int] = set()
+    for function in captured:
+        for target in (function, _agent_function(function), source_object(function)):
+            own.update(map(id, callable_layers(target)))
+    for value in list(vars(main).values()):
+        for layer in callable_layers(value):
+            kind = type(layer)
+            if kind is types.FunctionType:
+                module = layer.__module__
+            elif issubclass(kind, type):
+                module = type.__dict__["__module__"].__get__(layer)
+            else:
+                continue
+            if type(module) is str and module == "__main__" and id(layer) not in own:
+                return True
+    return False
+
+
 def _capture_unstored_code(
-    parts: _Parts, agent: Callable[..., Any], project_root: Path | None
+    parts: _Parts,
+    agent: Callable[..., Any],
+    project_root: Path | None,
+    evaluator: EvaluatorInputs | None,
 ) -> bool:
     """Record code the agent uses that is in no stored file; whether there is any.
 
@@ -715,6 +747,12 @@ def _capture_unstored_code(
         if path.resolve() in stored_paths:
             continue
         modules[name] = loaded_module_digest(name, path)
+    scorers: list[Any] = []
+    if evaluator is not None:
+        scorers = [evaluator.custom_evaluator, evaluator.scoring_function]
+        scorers += (evaluator.metric_functions or {}).values()
+    if _defines_interactive_code([agent, *(f for f in scorers if f is not None)]):
+        modules["__main__"] = None
     if not declared and not modules:
         return False
     parts.add_json(UNSTORED_CODE_PATH, {"declared": declared, "modules": modules})
@@ -1310,7 +1348,7 @@ def build_execution_snapshot(
     evaluator_fp1, code_identity = _capture_evaluator(parts, evaluator)
     # After the evaluator: its stored files count as stored.
     if agent is not None and _capture_unstored_code(
-        parts, agent, None if survey is None else survey.project_root
+        parts, agent, None if survey is None else survey.project_root, evaluator
     ):
         coverage, gaps = "partial", tuple(sorted({*gaps, "code_outside_snapshot"}))
     if _capture_edited_sources(parts):

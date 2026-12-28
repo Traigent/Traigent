@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import linecache
 import operator
 import platform
 import subprocess
 import sys
+import types
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ from traigent.snapshot import (
     build_execution_snapshot,
     capture,
 )
+from traigent.snapshot.completeness import snapshot_reasons
 from traigent.snapshot.manifest import canonical_manifest_bytes, parse_manifest
 from traigent.utils.artifact_fingerprints import (
     compute_dataset_fingerprint,
@@ -607,4 +610,85 @@ def test_a_value_that_holds_itself_is_still_not_serializable(
     snapshot = build_execution_snapshot(config={"p": value}, capture_git_metadata=False)
     assert snapshot.manifest["parts"]["config/config.json"]["reason"] == (
         "NOT_SERIALIZABLE"
+    )
+
+
+_AGENT_CELL = """
+def scorer(output, expected):
+    return 1.0
+
+
+def agent(question):
+    return question
+"""
+_HELPER_CELL = """
+def secret_helper(question):
+    return question
+
+
+def agent(question):
+    return secret_helper(question)
+"""
+
+
+def _main_with(
+    monkeypatch: pytest.MonkeyPatch, source: str, *, file: str | None = None
+) -> dict[str, Any]:
+    """A ``__main__`` that holds ``source``, as after a notebook cell ran."""
+    main = types.ModuleType("__main__")
+    if file is not None:
+        main.__file__ = file
+    monkeypatch.setitem(sys.modules, "__main__", main)
+    name = "<cell>"
+    lines = source.splitlines(True)
+    monkeypatch.setitem(linecache.cache, name, (len(source), None, lines, name))
+    exec(compile(source, name, "exec"), main.__dict__)  # noqa: S102 - our source
+    return main.__dict__
+
+
+def _interactive(namespace: dict[str, Any]) -> ExecutionSnapshot:
+    return build_execution_snapshot(
+        agent=namespace["agent"],
+        evaluator=EvaluatorInputs(scoring_function=namespace.get("scorer")),
+        capture_git_metadata=False,
+    )
+
+
+def _unstored(snapshot: ExecutionSnapshot) -> dict[str, Any]:
+    data = snapshot.parts.get("agent/unstored_code.json", b'{"modules": {}}')
+    return json.loads(data)["modules"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        "import functools\nsecret_helper = functools.lru_cache(secret_helper)\n",
+        "class SecretHelper:\n    pass\n",
+    ],
+)
+def test_a_helper_in_another_cell_makes_the_snapshot_partial(
+    monkeypatch: pytest.MonkeyPatch, extra: str
+) -> None:
+    snapshot = _interactive(_main_with(monkeypatch, _HELPER_CELL + extra))
+
+    assert _unstored(snapshot) == {"__main__": None}
+    assert "AGENT_SOURCE_UNAVAILABLE" in snapshot_reasons(
+        snapshot.manifest, snapshot.parts
+    )
+    assert b"ecret" not in snapshot.parts["agent/unstored_code.json"]
+
+
+@pytest.mark.parametrize(
+    ("source", "file"),
+    [(_AGENT_CELL, None), (_HELPER_CELL, "/somewhere/script.py")],
+)
+def test_only_the_agent_and_scorer_or_a_script_list_nothing(
+    monkeypatch: pytest.MonkeyPatch, source: str, file: str | None
+) -> None:
+    snapshot = _interactive(_main_with(monkeypatch, source, file=file))
+
+    assert _unstored(snapshot) == {}
+    assert "AGENT_SOURCE_UNAVAILABLE" not in snapshot_reasons(
+        snapshot.manifest, snapshot.parts
     )

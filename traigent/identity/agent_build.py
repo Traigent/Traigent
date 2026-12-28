@@ -74,6 +74,7 @@ _SHA256_PREFIX = "sha256:"
 logger = get_logger(__name__)
 
 __all__ = [
+    "callable_layers",
     "AgentBuildBase",
     "AgentSourceSurvey",
     "GitOutputTooLarge",
@@ -308,6 +309,11 @@ def _unwrap_chain(func: Any) -> list[Any]:
                 nxt = candidate
         current = nxt
     return chain
+
+
+def callable_layers(func: Any) -> list[Any]:
+    """``func`` and what it wraps, outermost first; no user code is run."""
+    return _unwrap_chain(func)
 
 
 def _innermost(func: Any) -> Any:
