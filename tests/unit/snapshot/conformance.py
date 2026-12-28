@@ -10,6 +10,7 @@ import logging
 import math
 import traceback
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -29,6 +30,10 @@ CANARY = "CANARY-SECRET-7f3a9"
 
 
 class StoreConformance(SnapshotStoreConformance):
+    @pytest.fixture
+    def store(self, tmp_path: Path) -> Any:
+        return self.make_store(tmp_path)
+
     def break_backend(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         """Make every later backend call fail with a provider error carrying CANARY."""
         raise NotImplementedError

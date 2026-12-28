@@ -23,9 +23,7 @@ import time
 import uuid
 from collections.abc import Callable
 from functools import partial
-from typing import Any
-
-import pytest
+from typing import TYPE_CHECKING, Any
 
 from traigent.snapshot.capture import build_execution_snapshot
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
@@ -37,6 +35,9 @@ from traigent.snapshot.store import (
     require_store,
     verify_snapshot,
 )
+
+if TYPE_CHECKING:
+    import pytest
 
 __all__ = ["SnapshotStoreConformance"]
 
@@ -59,10 +60,17 @@ def _get(store: SnapshotStore, key: str, max_bytes: int = 1 << 20) -> bytes | No
     return store.read(key, max_bytes=max_bytes, deadline=_soon())
 
 
-def _refused(call: Callable[[], Any], code: SnapshotErrorCode) -> None:
-    with pytest.raises(SnapshotStoreError) as caught:
+def _refusal(call: Callable[[], Any]) -> SnapshotErrorCode | None:
+    """The code ``call`` was refused with; ``None`` when it was not refused."""
+    try:
         call()
-    assert caught.value.code is code
+    except SnapshotStoreError as error:
+        return error.code
+    return None
+
+
+def _refused(call: Callable[[], Any], code: SnapshotErrorCode) -> None:
+    assert _refusal(call) is code
 
 
 def _race(store: SnapshotStore, key: str, payloads: list[bytes]) -> list[Any]:
@@ -125,14 +133,12 @@ class SnapshotStoreConformance:
         """
         raise NotImplementedError
 
-    @pytest.fixture
-    def store(self, tmp_path: Any) -> Any:
-        return self.make_store(tmp_path)
-
-    def test_has_the_three_members(self, store: Any) -> None:
+    def test_has_the_three_members(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         require_store(store)
 
-    def test_first_writer_wins(self, store: Any) -> None:
+    def test_first_writer_wins(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         key = _name()
         assert _put(store, key, b"one") is CreateResult.CREATED
         assert _put(store, key, b"one") is CreateResult.EXISTED_IDENTICAL
@@ -140,15 +146,18 @@ class SnapshotStoreConformance:
             _refused(partial(_put, store, key, other), SnapshotErrorCode.CONFLICT)
         assert _get(store, key) == b"one"
 
-    def test_an_absent_name_reads_as_none(self, store: Any) -> None:
+    def test_an_absent_name_reads_as_none(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         assert _get(store, _name()) is None
 
-    def test_an_empty_object(self, store: Any) -> None:
+    def test_an_empty_object(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         key = _name()
         _put(store, key, b"")
         assert _get(store, key, max_bytes=0) == b""
 
-    def test_a_snapshot_round_trip(self, store: Any) -> None:
+    def test_a_snapshot_round_trip(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         snapshot = build_execution_snapshot(
             dataset=[{"input": {"q": uuid.uuid4().hex}, "expected": "b"}],
             config={"t": 0.5},
@@ -158,7 +167,8 @@ class SnapshotStoreConformance:
         assert verify_snapshot(store, ref.manifest_digest).integrity == "ok"
         assert load_snapshot(store, ref.manifest_digest).parts == snapshot.parts
 
-    def test_a_retry_after_a_lost_reply(self, store: Any) -> None:
+    def test_a_retry_after_a_lost_reply(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         losing, key = _LosesTheFirstReply(store), _name()
         _refused(
             lambda: _put(losing, key, b"kept"), SnapshotErrorCode.BACKEND_UNAVAILABLE
@@ -166,13 +176,15 @@ class SnapshotStoreConformance:
         assert _put(losing, key, b"kept") is CreateResult.EXISTED_IDENTICAL
         assert _get(store, key) == b"kept"
 
-    def test_threads_writing_the_same_bytes(self, store: Any) -> None:
+    def test_threads_writing_the_same_bytes(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         key = _name()
         outcomes = _race(store, key, [b"same"] * _WRITERS)
         assert outcomes.count(CreateResult.CREATED) == 1
         assert outcomes.count(CreateResult.EXISTED_IDENTICAL) == _WRITERS - 1
 
-    def test_threads_writing_different_bytes(self, store: Any) -> None:
+    def test_threads_writing_different_bytes(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         key = _name()
         payloads = [f"writer {index}".encode() for index in range(_WRITERS)]
         outcomes = _race(store, key, payloads)
@@ -184,7 +196,8 @@ class SnapshotStoreConformance:
         )
         assert _get(store, key) == payloads[outcomes.index(CreateResult.CREATED)]
 
-    def test_a_read_over_max_bytes_is_refused(self, store: Any) -> None:
+    def test_a_read_over_max_bytes_is_refused(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         key, data = _name(), b"x" * 200_000
         _put(store, key, data)
         _refused(
@@ -195,7 +208,8 @@ class SnapshotStoreConformance:
         assert _get(store, key, max_bytes=len(data)) == data
         assert _get(store, key, max_bytes=math.floor(1.5 * len(data))) == data
 
-    def test_an_expired_deadline(self, store: Any) -> None:
+    def test_an_expired_deadline(self, tmp_path: Any) -> None:
+        store = self.make_store(tmp_path)
         key, past = _name(), time.monotonic() - 1
         _refused(
             lambda: store.create_if_absent(key, b"late", deadline=past),
@@ -209,8 +223,8 @@ class SnapshotStoreConformance:
         )
 
     def test_unclear_absence_raises(
-        self, store: Any, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        store = self.make_store(tmp_path)
         self.make_absence_unclear(store, monkeypatch)
-        with pytest.raises(SnapshotStoreError):
-            _get(store, _name())
+        assert _refusal(lambda: _get(store, _name())) is not None
