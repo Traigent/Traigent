@@ -30,6 +30,7 @@ from typing import Any
 from traigent.identity.agent_build import (
     GitOutputTooLarge,
     ProjectScans,
+    callable_layers,
     candidate_agent_version,
     changed_since_import,
     collect_agent_build_base,
@@ -41,11 +42,15 @@ from traigent.identity.agent_build import (
     innermost_callable,
     installed_package_modules,
     is_bytecode_cache,
+    loaded_module_digest,
     loaded_outside_files,
     sdk_version,
     survey_agent_sources,
 )
-from traigent.security.redaction import contains_well_known_secret
+from traigent.security.redaction import (
+    contains_well_known_secret,
+    holds_named_credential,
+)
 from traigent.snapshot.manifest import (
     FORMAT,
     MANDATORY_PARTS,
@@ -55,6 +60,7 @@ from traigent.snapshot.manifest import (
     canonical_manifest_bytes,
     digest_of,
     is_valid_digest,
+    unsafe_path_reason,
     validate_part_path,
 )
 from traigent.snapshot.state import callable_state, source_object
@@ -68,6 +74,7 @@ from traigent.utils.artifact_fingerprints import (
     example_input_and_expected,
     materialized_examples,
 )
+from traigent.utils.bounded_read import loads_stored_json
 from traigent.utils.example_id import (
     LOCAL_MARKER_KEY,
     TRIAL_ROW_INDICES_ATTR,
@@ -165,6 +172,33 @@ def _json_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+def _surely_over(value: Any, limit: int) -> bool:
+    """Whether ``value`` encoded would certainly be over ``limit`` bytes.
+
+    Adds up the lengths of its text and bytes, which no encoding makes shorter,
+    and stops at the limit. It looks into plain containers only, so it runs no
+    user code.
+    """
+    total = 0
+    seen: set[int] = set()
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        kind = type(item)
+        if kind is str or kind is bytes:
+            total += len(item)
+            if total > limit:
+                return True
+        elif (kind is dict or kind is list or kind is tuple) and id(item) not in seen:
+            seen.add(id(item))
+            if kind is dict:
+                pending.extend(item.keys())
+                pending.extend(item.values())
+            else:
+                pending.extend(item)
+    return False
+
+
 class _TooLarge(OSError):
     """A file larger than :data:`MAX_PART_BYTES`; it is not read."""
 
@@ -217,11 +251,22 @@ def _holds_secret(name: str) -> bool:
     return contains_well_known_secret(name.encode("utf-8", "surrogatepass"))
 
 
+def _part_limit(max_part_bytes: int | None) -> int:
+    """The smaller of :data:`MAX_PART_BYTES` and the store's limit, if it has one."""
+    if max_part_bytes is None:
+        return MAX_PART_BYTES
+    return min(MAX_PART_BYTES, max_part_bytes)
+
+
 class _Parts:
     """Accumulates present and unavailable parts."""
 
-    def __init__(self, *, committed_only: bool = False) -> None:
+    def __init__(
+        self, *, committed_only: bool = False, max_part_bytes: int | None = None
+    ) -> None:
         self.committed_only = committed_only
+        #: The most one part may hold here.
+        self.limit = _part_limit(max_part_bytes)
         #: The loaded-module scans of this capture, one per project root.
         self.scans: ProjectScans = {}
         #: Part path -> the project file stored there whole.
@@ -232,6 +277,7 @@ class _Parts:
         self.present: dict[str, tuple[bytes, PartMediaType]] = {}
         self.unavailable: dict[str, UnavailableReason] = {}
         self._redacted = 0
+        self._unnamed = 0
 
     def redact(self, prefix: str) -> None:
         """Declare a part whose name must not be stored, under a neutral name."""
@@ -239,17 +285,25 @@ class _Parts:
         path = f"{prefix}redacted-{self._redacted}.py"
         self.unavailable[path] = UnavailableReason.SECRET_DETECTED
 
-    def _redacted_name(self, path: str) -> bool:
-        validate_part_path(path)
-        if not _holds_secret(path):
+    def _replaced_name(self, path: str) -> bool:
+        """Whether ``path`` may not name a part; a neutral entry records it then."""
+        prefix = next((p for p in _NAMED_PREFIXES if path.startswith(p)), "")
+        if _holds_secret(path):
+            self.redact(prefix)
+        elif unsafe_path_reason(path) is not None:
+            # A restore would refuse the whole snapshot for this name.
+            self._unnamed += 1
+            member = f"{prefix}unrestorable-name-{self._unnamed}"
+            self.unavailable[member] = UnavailableReason.SOURCE_UNAVAILABLE
+        else:
+            validate_part_path(path)
             return False
-        self.redact(next((p for p in _NAMED_PREFIXES if path.startswith(p)), ""))
         return True
 
     def add(self, path: str, data: bytes, media: PartMediaType) -> None:
-        if self._redacted_name(path):
+        if self._replaced_name(path):
             return
-        if len(data) > MAX_PART_BYTES:
+        if len(data) > self.limit:
             self.unavailable[path] = UnavailableReason.TOO_LARGE
             return
         if contains_well_known_secret(data):
@@ -259,11 +313,14 @@ class _Parts:
         self.present[path] = (bytes(data), media)
 
     def skip(self, path: str, reason: UnavailableReason) -> None:
-        if self._redacted_name(path):
+        if self._replaced_name(path):
             return
         self.unavailable[path] = reason
 
     def add_json(self, path: str, value: Any) -> None:
+        if _surely_over(value, self.limit):  # before an encoded copy is built
+            self.skip(path, UnavailableReason.TOO_LARGE)
+            return
         try:
             self.add(path, _json_bytes(value), PartMediaType.JSON)
         except (TypeError, ValueError, RecursionError):
@@ -390,15 +447,18 @@ def _capture_dataset(parts: _Parts, dataset: Any) -> tuple[str | None, int | Non
         lines: list[bytes] = []
         size = 0
         for example in examples:
-            line = _json_bytes(encode_value(serialize_example(example))) + b"\n"
-            size += len(line)
-            if size > MAX_PART_BYTES:
+            row = serialize_example(example)
+            line = b""
+            if not (over := _surely_over(row, parts.limit - size)):
+                line = _json_bytes(encode_value(row)) + b"\n"
+                size += len(line)
+            if over or size > parts.limit:
                 parts.skip(DATASET_PATH, UnavailableReason.TOO_LARGE)
                 return None, len(examples)
             lines.append(line)
         # Only now: fingerprinting other values could run their own code.
         original_fp = compute_dataset_fingerprint(dataset)
-        decoded = [decode_value(json.loads(line)) for line in lines]
+        decoded = [decode_value(loads_stored_json(line)) for line in lines]
         if compute_dataset_fingerprint(decoded) != original_fp:
             raise ValueError("dataset does not round-trip")
     except (TypeError, ValueError, AttributeError, RecursionError):
@@ -412,6 +472,8 @@ def _capture_config(parts: _Parts, config: Any, config_space: Any) -> None:
     for path, value in ((CONFIG_PATH, config), (CONFIG_SPACE_PATH, config_space)):
         if value is None:
             parts.skip(path, UnavailableReason.NOT_PROVIDED)
+        elif holds_named_credential(value):
+            parts.skip(path, UnavailableReason.SECRET_DETECTED)
         else:
             parts.add_value(path, value)
 
@@ -644,8 +706,39 @@ def _declared_is_stored(
         return True
 
 
+def _defines_interactive_code(captured: Iterable[Any]) -> bool:
+    """Whether a ``__main__`` with no file defines code beside ``captured``.
+
+    A notebook, an interactive session or ``python -c``: nothing stores what
+    such code defines. Only types and ``__module__`` are looked at, so no user
+    code runs.
+    """
+    main = sys.modules.get("__main__")
+    if main is None or isinstance(getattr(main, "__file__", None), str):
+        return False
+    own: set[int] = set()
+    for function in captured:
+        for target in (function, _agent_function(function), source_object(function)):
+            own.update(map(id, callable_layers(target)))
+    for value in list(vars(main).values()):
+        for layer in callable_layers(value):
+            kind = type(layer)
+            if kind is types.FunctionType:
+                module = layer.__module__
+            elif issubclass(kind, type):
+                module = type.__dict__["__module__"].__get__(layer)
+            else:
+                continue
+            if type(module) is str and module == "__main__" and id(layer) not in own:
+                return True
+    return False
+
+
 def _capture_unstored_code(
-    parts: _Parts, agent: Callable[..., Any], project_root: Path | None
+    parts: _Parts,
+    agent: Callable[..., Any],
+    project_root: Path | None,
+    evaluator: EvaluatorInputs | None,
 ) -> bool:
     """Record code the agent uses that is in no stored file; whether there is any.
 
@@ -669,10 +762,13 @@ def _capture_unstored_code(
     for name, path in sorted(unseen.items()):
         if path.resolve() in stored_paths:
             continue
-        try:
-            modules[name] = _file_digest(path)
-        except OSError:
-            modules[name] = None
+        modules[name] = loaded_module_digest(name, path)
+    scorers: list[Any] = []
+    if evaluator is not None:
+        scorers = [evaluator.custom_evaluator, evaluator.scoring_function]
+        scorers += (evaluator.metric_functions or {}).values()
+    if _defines_interactive_code([agent, *(f for f in scorers if f is not None)]):
+        modules["__main__"] = None
     if not declared and not modules:
         return False
     parts.add_json(UNSTORED_CODE_PATH, {"declared": declared, "modules": modules})
@@ -895,7 +991,11 @@ def _capture_settings(parts: _Parts, settings: Mapping[str, Any] | None) -> None
     if settings is None:
         parts.skip(SETTINGS_PATH, UnavailableReason.NOT_PROVIDED)
     else:
-        parts.add_json(SETTINGS_PATH, dict(settings))
+        stored = dict(settings)  # check what is stored, whatever Mapping came in
+        if holds_named_credential(stored):
+            parts.skip(SETTINGS_PATH, UnavailableReason.SECRET_DETECTED)
+        else:
+            parts.add_json(SETTINGS_PATH, stored)
 
 
 def _trial_examples(trial: Any, size: int | None) -> list[int] | None:
@@ -970,21 +1070,26 @@ def _capture_trials(
         lines: list[bytes] = []
         size = 0
         for trial in finished:
-            line = _json_bytes(
-                {
-                    "trial_id": trial.trial_id,
-                    "configuration": encode_value(trial.config),
-                    "status": str(trial.status),
-                    "metrics": _trial_metrics(trial, neutral),
-                    "examples": _trial_examples(trial, dataset_size),
-                    # ``None``: the run has a winner but not which trial it is.
-                    "selected": None
-                    if winner_expected and not known
-                    else trial.trial_id == selected_trial_id,
-                }
-            )
-            size += len(line) + 1
-            if size > MAX_PART_BYTES:
+            config = trial.config
+            if holds_named_credential(config):
+                parts.skip(TRIALS_PATH, UnavailableReason.SECRET_DETECTED)
+                return
+            row = {
+                "trial_id": trial.trial_id,
+                "configuration": encode_value(config),
+                "status": str(trial.status),
+                "metrics": _trial_metrics(trial, neutral),
+                "examples": _trial_examples(trial, dataset_size),
+                # ``None``: the run has a winner but not which trial it is.
+                "selected": None
+                if winner_expected and not known
+                else trial.trial_id == selected_trial_id,
+            }
+            line = b""
+            if not (over := _surely_over(row, parts.limit - size)):
+                line = _json_bytes(row)
+                size += len(line) + 1
+            if over or size > parts.limit:
                 parts.skip(TRIALS_PATH, UnavailableReason.TOO_LARGE)
                 return
             lines.append(line + b"\n")
@@ -998,6 +1103,8 @@ def _capture_trials(
 
 def _safe_name(name: str, taken: set[str]) -> str:
     base = _NAME_CLEAN_RE.sub("_", str(name))[:_MAX_NAME].strip("_") or "unnamed"
+    if unsafe_path_reason(f"{base}.py") is not None:  # a reserved device name
+        base = f"name_{base}"
     candidate, index = base, 1
     while candidate in taken:
         index += 1
@@ -1164,17 +1271,29 @@ def _agent_build(
 
 
 def with_settings(
-    snapshot: ExecutionSnapshot, extra: Mapping[str, Any]
+    snapshot: ExecutionSnapshot,
+    extra: Mapping[str, Any],
+    *,
+    max_part_bytes: int | None = None,
 ) -> ExecutionSnapshot:
-    """``snapshot`` with ``extra`` added to its stored settings, if it has them."""
+    """``snapshot`` with ``extra`` added to its stored settings, if it has them.
+
+    Settings that no longer fit are recorded as ``TOO_LARGE``.
+    """
     if SETTINGS_PATH not in snapshot.parts:
         return snapshot
-    data = _json_bytes({**json.loads(snapshot.parts[SETTINGS_PATH]), **extra})
+    data = _json_bytes({**loads_stored_json(snapshot.parts[SETTINGS_PATH]), **extra})
     manifest = dict(snapshot.manifest)
-    manifest["parts"][SETTINGS_PATH].update(sha256=digest_of(data), size=len(data))
-    return ExecutionSnapshot(
-        canonical_manifest_bytes(manifest), {**snapshot.parts, SETTINGS_PATH: data}
-    )
+    parts = {**snapshot.parts, SETTINGS_PATH: data}
+    if len(data) > _part_limit(max_part_bytes):
+        del parts[SETTINGS_PATH]
+        manifest["parts"][SETTINGS_PATH] = {
+            "status": "unavailable",
+            "reason": UnavailableReason.TOO_LARGE.value,
+        }
+    else:
+        manifest["parts"][SETTINGS_PATH].update(sha256=digest_of(data), size=len(data))
+    return ExecutionSnapshot(canonical_manifest_bytes(manifest), parts)
 
 
 def _now() -> datetime:
@@ -1208,6 +1327,7 @@ def build_execution_snapshot(
     selected_trial_id: str | None = None,
     winner_expected: bool = False,
     clock: Callable[[], datetime] = _now,
+    max_part_bytes: int | None = None,
 ) -> ExecutionSnapshot:
     """Capture a snapshot of the given inputs, entirely locally.
 
@@ -1231,6 +1351,10 @@ def build_execution_snapshot(
     ``capture_dirty_diff`` is opt in: the diff of uncommitted changes can
     contain anything changed in the working tree. It cannot be combined with
     ``capture_uncommitted_files=False``.
+
+    ``max_part_bytes`` is the largest object your store accepts
+    (``store.max_object_bytes``): a larger part is recorded as ``TOO_LARGE``
+    instead of making the whole snapshot unstorable.
     """
     if capture_dirty_diff and not capture_uncommitted_files:
         raise ValueError(
@@ -1241,14 +1365,16 @@ def build_execution_snapshot(
     if agent_id is not None and not isinstance(agent_id, str):
         raise TypeError("agent_id must be a string")
 
-    parts = _Parts(committed_only=not capture_uncommitted_files)
+    parts = _Parts(
+        committed_only=not capture_uncommitted_files, max_part_bytes=max_part_bytes
+    )
     dataset_fp, dataset_size = _capture_dataset(parts, dataset)
     _capture_config(parts, config, config_space)
     coverage, gaps, survey = _capture_agent(parts, agent, declared_assets)
     evaluator_fp1, code_identity = _capture_evaluator(parts, evaluator)
     # After the evaluator: its stored files count as stored.
     if agent is not None and _capture_unstored_code(
-        parts, agent, None if survey is None else survey.project_root
+        parts, agent, None if survey is None else survey.project_root, evaluator
     ):
         coverage, gaps = "partial", tuple(sorted({*gaps, "code_outside_snapshot"}))
     if _capture_edited_sources(parts):

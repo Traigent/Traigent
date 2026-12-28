@@ -34,10 +34,7 @@ def test_a_local_run_is_found_by_its_run_id(
         "complete",
         (),
     )
-    assert (found.end.snapshot_id, found.end.integrity) == (
-        result.snapshot_ref.manifest_digest,
-        "ok",
-    )
+    assert found.end.snapshot_id == result.snapshot_ref.manifest_digest
     record = json.loads(
         _record(tmp_path / "store", result.optimization_id, "end").read_bytes()
     )
@@ -102,15 +99,16 @@ def _rewrite(path: Path, **changes: Any) -> None:
     path.write_bytes(json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
 
 
-def test_a_record_is_never_trusted_over_its_snapshot(
+def test_a_record_never_hides_what_the_manifest_lists_as_missing(
     project: Any, store: LocalDirStore, tmp_path: Path
 ) -> None:
-    result = _run(_optimized(project, store), random_seed=None)
+    (project.repo / "uv.lock").unlink()
+    result = _run(_optimized(project, store))
     path = _record(tmp_path / "store", result.optimization_id, "end")
     _rewrite(path, status="complete", reasons=[])
     end = lookup_run(store, result.optimization_id).end
     assert end is not None
-    assert (end.status, end.reasons) == ("partial", ("NO_SEED",))
+    assert end.status == "partial" and "NO_LOCKFILE" in end.reasons
 
 
 @pytest.mark.parametrize(
@@ -149,10 +147,10 @@ def test_a_store_that_refuses_records_does_not_fail_the_run(
     project: Any, tmp_path: Path
 ) -> None:
     class NoRecords(LocalDirStore):
-        def create_if_absent(self, key: str, data: bytes) -> Any:
+        def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> Any:
             if key.startswith("runs/"):
                 raise RuntimeError("RECORD-CANARY")
-            return super().create_if_absent(key, data)
+            return super().create_if_absent(key, data, **kwargs)
 
     result = _run(_optimized(project, NoRecords(tmp_path / "store")))
     assert result.snapshot_status == "partial"
@@ -168,14 +166,14 @@ class _IndexRefused(LocalDirStore):
         self.phases = phases
         self.refused: dict[str, int] = {}
 
-    def create_if_absent(self, key: str, data: bytes) -> Any:
+    def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> Any:
         phase = key.rsplit("/", 1)[-1].removesuffix(".json")
         if key.startswith("runs/") and phase in self.phases:
             count = self.refused.get(key, 0)
             if count < self.failures:
                 self.refused[key] = count + 1
                 raise OSError("index refused")
-        return super().create_if_absent(key, data)
+        return super().create_if_absent(key, data, **kwargs)
 
 
 @pytest.mark.parametrize("phase", ["start", "end"])

@@ -140,6 +140,7 @@ from traigent.evaluators.base import MEASURED_ONLY_METRICS, BaseEvaluator, Datas
 from traigent.metrics.registry import clone_registry
 from traigent.optimizers.base import BaseOptimizer
 from traigent.optimizers.interactive_optimizer import CloudBrainOptimizationComplete
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.tvl.promotion_gate import PromotionGate
 from traigent.utils.callbacks import CallbackManager, OptimizationCallback, ProgressInfo
 from traigent.utils.env_config import (
@@ -3153,11 +3154,11 @@ class OptimizationOrchestrator:
         # during parallel trial execution (P1/P2/P3 fixes)
         async with self._state_lock:
             self._trials.append(trial_result)
-            logger.info(
+            logger.info(  # no-echo-ok: local log; credentials masked (config); metrics are numeric scores
                 "Trial #%d result: status=%s, config=%s, metrics=%s",
                 current_trial_index + 1,
                 trial_result.status,
-                trial_result.config,
+                redact_mapping_for_log(trial_result.config),
                 trial_result.metrics,
             )
             self._log_trial(trial_result)
@@ -3295,7 +3296,10 @@ class OptimizationOrchestrator:
                 break
             # Pre-trial constraint validation — reject before execution
             if not pre_trial_validate_config(config, self._constraints_pre_eval):
-                logger.debug("Config rejected by pre-trial constraints: %s", config)
+                logger.debug(  # no-echo-ok: local log; credentials masked
+                    "Config rejected by pre-trial constraints: %s",
+                    redact_mapping_for_log(config),
+                )
                 # Give the optimizer's slot back (Traigent#3210); keep the
                 # config marked tried so it is not re-drawn.
                 if isinstance(trial_count_before, int) and isinstance(
@@ -3503,9 +3507,9 @@ class OptimizationOrchestrator:
         ):
             cfg, _, ds_for_trial, optuna_id = descriptor
             if sample_ceiling is not None and sample_ceiling <= 0:
-                logger.debug(
+                logger.debug(  # no-echo-ok: local log; credentials masked
                     "Skipping parallel trial due to zero sample ceiling (config=%s)",
-                    cfg,
+                    redact_mapping_for_log(cfg),
                 )
                 self._trials_prevented += 1
                 self._abandon_optuna_trial(
@@ -3571,9 +3575,9 @@ class OptimizationOrchestrator:
     ) -> TrialResult:
         # Handle cost limit cancellation (None sentinel from permit check)
         if result is None:
-            logger.info(
+            logger.info(  # no-echo-ok: local log; credentials masked
                 "Trial cancelled due to cost limit (config=%s)",
-                config,
+                redact_mapping_for_log(config),
             )
             # For cancelled trials, permit is denied (no permit acquired)
             return TrialResult(

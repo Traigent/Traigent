@@ -26,7 +26,9 @@ the SDK creates is private to your user (`0700`, files `0600`, where the
 platform has these modes), and an existing default folder of yours with wider
 permissions is narrowed to `0700`. The folder gets a `.gitignore` containing `*`, so one
 inside your repository is never untracked content. The first snapshot of a
-process logs one `INFO` line naming the folder.
+process logs one `INFO` line saying so; `result.snapshot_ref.locator` gives the
+path. A store's `repr`, the SDK's warnings and its errors never show a folder,
+bucket, account or repository: ask for `store.locator()` when you need it.
 
 **A run connected to Traigent therefore sends the snapshot links by default**
 (IDs, status and reason codes, never content): see
@@ -147,8 +149,10 @@ fields are not saved with the result.
 
 A snapshot is written before the first trial and again after the last one, before
 a connected run's session is closed, in the run's own process. A slow or stalled
-remote store therefore delays the run, by as long as that store client's own
-timeouts and retries allow. A run that fails has no end snapshot.
+remote store therefore delays the run, by at most 300 seconds for each of the
+two (`traigent.snapshot.CAPTURE_PHASE_SECONDS`). After that the store calls end
+with `deadline_exceeded`, the run goes on, and the result shows the snapshot as
+`unavailable` or `partial`. A run that fails has no end snapshot.
 
 ### What a connected run sends
 
@@ -201,11 +205,17 @@ here can still differ.
 they count only after the run. The end status and reasons include the start's: a
 gap before the first trial (for example a lockfile added during the run) stays
 one. A built-in evaluator is identified by the SDK
-version and the objectives, and is not a reason. The codes:
+version and the objectives, and is not a reason.
+
+A start snapshot that could not be captured or stored does not stop the end one.
+The end snapshot is stored, recorded and linked with its own status, and the
+result alone says `partial` with `START_NOT_CAPTURED`. That code is in no record
+and no link: the missing start says the same, and `traigent checkout` warns
+about it. (Certificate mode refuses to start instead.) The codes of a snapshot:
 
 | Code | Meaning |
 |------|---------|
-| `AGENT_SOURCE_UNAVAILABLE` | The agent source or a project helper file could not be captured, or code the agent uses is not stored: a declared `helper_modules` entry, or a loaded module outside the project that is not installed (an editable install, an extra `sys.path` entry; installed means below a `site-packages` folder or the prefix of the running interpreter, not merely in a folder of that name). Only digests of those are kept. A loaded module counts as stored only when its own file is, not another with the same bytes. A declared `helper_modules` entry whose name is a file of the project needs that file stored; any other name is matched by its digest alone, as there is no path to compare. When the agent itself comes from an installed package, that package's loaded modules count as not stored too (other installed packages are dependencies and are listed in `environment/packages.json`). |
+| `AGENT_SOURCE_UNAVAILABLE` | The agent source or a project helper file could not be captured, or code the agent uses is not stored: a declared `helper_modules` entry, or a loaded module outside the project that is not installed (an editable install, an extra `sys.path` entry, a zip file, also one inside the project; installed means below a `site-packages` folder or the prefix of the running interpreter, not merely in a folder of that name; a module of the standard-library folder that the standard library does not have is not part of it). It also covers code defined beside the agent and its scorers in a `__main__` that has no file (a notebook, an interactive session, `python -c`): a function or class there is not stored, and it is listed only as `__main__`, without names or source. Only digests of the others are kept. A file whose name a restore could not write on every platform (a reserved device name such as `CON.py`, a colon, a trailing dot or space) is not stored either: the snapshot is `partial` and lists it under a neutral name. A loaded module counts as stored only when its own file is, not another with the same bytes. A declared `helper_modules` entry whose name is a file of the project needs that file stored; any other name is matched by its digest alone, as there is no path to compare. When the agent itself comes from an installed package, that package's loaded modules count as not stored too (other installed packages are dependencies and are listed in `environment/packages.json`). |
 | `AGENT_STATE_UNAVAILABLE` | Partial arguments, closure cells, defaults or attributes cannot be stored as they are. |
 | `PROMPTS_NOT_CAPTURED` / `TOOLS_NOT_CAPTURED` | Not declared with `declare_agent_assets` (declare `{}` for none), declared only as a digest, or not JSON. |
 | `DATASET_NOT_CAPTURED`, `EVALUATOR_NOT_CAPTURED`, `CONFIG_SPACE_NOT_CAPTURED`, `TRIALS_NOT_CAPTURED`, `SETTINGS_NOT_CAPTURED` | That input could not be stored. `TRIALS_NOT_CAPTURED` also means a trial score is not a finite number. `EVALUATOR_NOT_CAPTURED` also covers the state of a scorer (below), and a scorer that comes from an installed package, whose other modules are not stored. `TRIALS_NOT_CAPTURED` also means the examples some trial evaluated, or which trial won, are not known. `SETTINGS_NOT_CAPTURED` also means the run used an option that is not stored, such as constraints, a promotion gate, a budget, a resume source, a surrogate evaluator, a callback of your own or custom model pricing from the environment, or that the algorithm that ran is not `grid` or `random` (a cloud-guided run), and covers the runtime, package and install-metadata parts. |
@@ -260,7 +270,7 @@ from traigent.snapshot import lookup_run
 from traigent.snapshot.backends import LocalDirStore
 
 found = lookup_run(LocalDirStore("/data/snapshots"), run_id)
-found.start  # None, or snapshot_id, status, reasons and integrity
+found.start  # None, or snapshot_id, status and reasons, as recorded
 found.end    # None for a run that failed before finishing
 ```
 
@@ -270,8 +280,9 @@ Each snapshot a run publishes also gets a small record in the same store, at
 connected run, its server ID (`server_run_id`, otherwise `null`) and whether the
 record is under that ID (`under_server_id`). The server ID is written only to
 your own store.
-`lookup_run` validates it, checks the snapshot it names, and never reports the
-run as more complete than that snapshot. **The index is only as trustworthy as
+`lookup_run` validates it and reads the manifest it names, not the parts: it
+reports what was recorded, plus what the manifest lists as missing. It does not
+check integrity; `verify_snapshot` and a restore do. **The index is only as trustworthy as
 whoever can write to your store**: records are unsigned and a snapshot does not
 name its run, so a writer can point a run at another snapshot. If you need more
 than that, keep the snapshot ID (`result.snapshot_ref`) yourself. The first record of a phase stays, and a run
@@ -285,6 +296,8 @@ the snapshot is stored, but the run ID does not find it.
 A snapshot can be `complete` and the result still differ, because nothing sees:
 
 - module globals or class attributes changed while the run goes on;
+- plain values of a notebook or interactive session, such as a prompt string set
+  in another cell: they are not stored, and nothing reports it;
 - environment variables your agent reads itself (only a fixed list of the SDK's
   limits is stored);
 - a change made and undone between the captures at the start and at the end;
@@ -302,8 +315,10 @@ Every module of the project loaded in the process is captured. Two agents of one
 project that run in one process therefore appear in each other's snapshot, and a
 store shared by a team then holds both.
 
-One part holds at most 256 MiB. A larger file or dataset is not stored and the
-snapshot is `partial`.
+One part holds at most 256 MiB, or the store's `max_object_bytes` when that is
+less (50 MiB for GitHub). A larger file or dataset is recorded as `TOO_LARGE`,
+the rest of the snapshot is stored, and the snapshot is `partial`. Certificate
+mode refuses instead when a part exceeds the store's limit.
 
 A snapshot stores source files as they are on disk. A stored file modified
 after `traigent` was first imported, whose bytecode file (`__pycache__`) does not
@@ -315,6 +330,8 @@ An edit in the same second that keeps the file's size is not seen.
 Capturing does not run your objects' code. State that can only be read by running
 it (behind `__getattr__` or `__getattribute__`, or held in a container base
 class) is reported as `AGENT_STATE_UNAVAILABLE` or `EVALUATOR_NOT_CAPTURED`.
+One exception: when a function's module has an import loader of your own and no
+source file on disk, Python asks that loader for the source.
 
 ## What a v1 snapshot does and does not say
 
@@ -327,7 +344,10 @@ digest does not let anyone who sees it confirm a guess about the content.
 ## Capture and store
 
 ```python
+import time
+
 from traigent.snapshot import (
+    CAPTURE_PHASE_SECONDS,
     EvaluatorInputs,
     build_execution_snapshot,
     publish_snapshot,
@@ -348,7 +368,8 @@ snapshot = build_execution_snapshot(
 )
 
 store = LocalDirStore("/data/snapshots")
-ref = publish_snapshot(store, snapshot)  # SnapshotRef(manifest_digest, locator)
+deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
+ref = publish_snapshot(store, snapshot, deadline=deadline)  # SnapshotRef
 assert verify_snapshot(store, ref.manifest_digest).integrity == "ok"
 ```
 
@@ -385,6 +406,18 @@ requires `boto3>=1.35.2`, the first release whose `PutObject` accepts
 | `GCSStore(bucket, prefix)` | `traigent[snapshot-gcs]` | `gs://<bucket>/<prefix>` | `if_generation_match=0` |
 | `AzureBlobStore(container_client, prefix)` or `AzureBlobStore.from_account(account_url, container, credential, prefix)` | `traigent[snapshot-azure]` | `azblob://<account host>/<container>/<prefix>` | `upload_blob(overwrite=False)` |
 | `GitHubStore(repo, branch, prefix)` | none (uses `requests`) | `github+v2://<owner>/<repo>@<branch>[/<prefix>]` (a `/` in the branch is `%2F`, e.g. `github+v2://acme/agents@feature%2Ffix/snapshots`) | Contents API `PUT` without `sha` |
+
+"Not there" and "could not look" are different answers: `read` returns `None`
+only when the object is surely absent. A missing folder, bucket, container or
+repository raises. Two backends need a list permission for this:
+
+- **Google Cloud Storage** needs `storage.objects.list` as well as
+  `storage.objects.get` and `storage.objects.create`: a missing bucket and a
+  missing object answer the same way, so reading an absent name lists it to tell
+  them apart.
+- **S3** needs `s3:ListBucket` on the bucket as well as `s3:GetObject` and
+  `s3:PutObject`: without it S3 answers `403` for an absent name, so the read
+  raises instead of returning `None`.
 
 Every backend refuses to overwrite: if the object already exists with the same
 bytes the write is a no-op, with different bytes it raises `CONFLICT`. Locators
@@ -441,6 +474,8 @@ Safety rules:
   rereads and backoff) sleeps at most 60 seconds in total, after which
   `BACKEND_UNAVAILABLE` is raised. A plain permission `403` is `AUTH`. Every
   request has a 30 second timeout.
+- **A deadline bounds everything.** No wait or request goes past the caller's
+  deadline; the call then raises `DEADLINE_EXCEEDED`.
 - **A 404 on an object is checked.** After a missing-object `404` the store
   re-checks the branch: a deleted branch or lost repository access raises
   `NOT_FOUND` instead of reading as "object absent".
@@ -450,6 +485,141 @@ Safety rules:
   sent. The URL checked is the prepared URL that is actually sent. The token is never stored, shown
   in `repr` or put in an error. For GitHub Enterprise pass
   `api_url="https://<host>/api/v3"` (HTTPS required).
+
+## Bring your own storage
+
+`snapshot_store` takes any object with these three members. There is no base
+class to inherit.
+
+| Member | What it must do |
+|--------|-----------------|
+| `max_object_bytes` | The largest object the store takes, a positive integer, or `None`. A part over it is left out of the snapshot and listed as `TOO_LARGE`. |
+| `create_if_absent(key, data, *, deadline)` | Write `data` under `key` unless the name is taken, atomically. Return `CreateResult.CREATED`, or `EXISTED_IDENTICAL` when the same bytes are there; raise `CONFLICT` for other bytes. A name never changes its bytes. |
+| `read(key, *, max_bytes, deadline)` | Return the bytes, or `None` only when the store can be reached and surely holds no such name. Raise if it could not look. Raise `TOO_LARGE` for more than `max_bytes`, before holding the whole object in memory. |
+
+Keys are relative names such as `blobs/sha256/<hex>`; add your own prefix.
+`deadline` is a `time.monotonic()` value: stop waiting when it passes and raise
+`DEADLINE_EXCEEDED`. Errors are `SnapshotStoreError` with a closed code; anything
+else a store raises is reported as `backend_unavailable`, and none of its text is
+kept. Calls can come from several threads at once. An eventually consistent
+backend does not qualify: what was written must be readable at once.
+
+A complete store in one SQLite file:
+
+```python
+import contextlib
+import sqlite3
+import time
+from pathlib import Path
+
+from traigent.snapshot import CreateResult, SnapshotErrorCode, SnapshotStoreError
+
+
+class SqliteStore:
+    """Snapshots in one SQLite file."""
+
+    max_object_bytes = 32 * 1024 * 1024
+
+    def __init__(self, path):
+        self._uri = Path(path).resolve().as_uri()
+        with self._open(time.monotonic() + 30, mode="rwc") as database:
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS objects "
+                "(name TEXT PRIMARY KEY, data BLOB NOT NULL)"
+            )
+
+    @contextlib.contextmanager
+    def _open(self, deadline, mode="rw"):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise SnapshotStoreError(SnapshotErrorCode.DEADLINE_EXCEEDED)
+        try:
+            # mode=rw: a file that has gone is an error, not an empty store.
+            database = sqlite3.connect(
+                f"{self._uri}?mode={mode}", uri=True, timeout=left
+            )
+            try:
+                with database:  # one transaction
+                    yield database
+            finally:
+                database.close()
+        except sqlite3.Error:  # its text can name the file
+            raise SnapshotStoreError(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
+
+    def create_if_absent(self, key, data, *, deadline):
+        with self._open(deadline) as database:
+            written = database.execute(
+                "INSERT OR IGNORE INTO objects VALUES (?, ?)", (key, data)
+            ).rowcount
+            if written:
+                return CreateResult.CREATED
+            (held,) = database.execute(
+                "SELECT data = ? FROM objects WHERE name = ?", (data, key)
+            ).fetchone()
+        if held:
+            return CreateResult.EXISTED_IDENTICAL
+        raise SnapshotStoreError(SnapshotErrorCode.CONFLICT)
+
+    def read(self, key, *, max_bytes, deadline):
+        with self._open(deadline) as database:
+            row = database.execute(
+                "SELECT length(data), CASE WHEN length(data) <= ? THEN data END "
+                "FROM objects WHERE name = ?",
+                (max_bytes, key),
+            ).fetchone()
+        if row is None:
+            return None
+        if row[0] > max_bytes:
+            raise SnapshotStoreError(SnapshotErrorCode.TOO_LARGE)
+        return row[1]
+```
+
+Pass the object to a run, and to the functions that read:
+
+```python
+from traigent.snapshot import lookup_run
+from traigent.snapshot.checkout import checkout_snapshot
+
+
+@traigent.optimize(..., execution={"snapshot_store": SqliteStore("snapshots.db")})
+def my_agent(question): ...
+
+
+result = my_agent.optimize_sync(max_trials=10)
+
+store = SqliteStore("snapshots.db")
+lookup_run(store, result.optimization_id)
+checkout_snapshot(result.optimization_id, store=store, to="restored")
+```
+
+The SDK ships the tests a store has to pass (they need `pytest`):
+
+```python
+from traigent.snapshot.conformance import SnapshotStoreConformance
+
+
+class TestSqliteStore(SnapshotStoreConformance):
+    def make_store(self, tmp_path):
+        return SqliteStore(tmp_path / "snapshots.db")
+
+    def make_absence_unclear(self, store, monkeypatch):
+        monkeypatch.setattr(store, "_uri", store._uri + ".gone")
+```
+
+Limits of a store of your own:
+
+- The SDK cannot prove that a store is atomic or private. Run the tests above;
+  where the data goes and who can read it is up to you, and the content is in
+  clear text.
+- The SDK stops waiting for a call at its deadline, also for a store that
+  ignores it, and makes no further call of that phase. It cannot interrupt the
+  call itself, which may finish in the background: a write it then makes must
+  still never change the bytes a name holds.
+- The shipped tests cannot check a store that is slow in the middle of a call.
+- The commands (`traigent checkout`, `traigent snapshot-diff`) take addresses
+  of the built-in stores only. Use the Python functions, which take your object,
+  and `result.snapshot_ref.locator` is `None` unless the store has a
+  `locator()`.
 
 ## Restore a snapshot: `traigent checkout`
 
@@ -793,13 +963,6 @@ transport failures always raise and are never reported as "missing".
 Republishing the same snapshot writes nothing new. Rebuilding produces a new
 snapshot (the manifest has a new `nonce` and `created_at`), but unchanged parts
 are stored once.
-
-## Idempotent puts
-
-`SnapshotArtifactStore(store).put(snapshot, idem_key)` adapts the store to the
-SDK's `ArtifactStore` port. The same key with the same snapshot returns the
-same reference; the same key with a different snapshot raises
-`SnapshotStoreError(CONFLICT)`. The key is stored only as a SHA-256 hash.
 
 ## Errors
 

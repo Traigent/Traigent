@@ -27,6 +27,11 @@ from traigent.prompts.errors import (
     PromptPaginationError,
     error_from_problem,
 )
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    loads_json_depth_safe,
+    read_response_text,
+)
 from traigent.utils.env_config import raise_if_backend_offline
 from traigent.utils.exceptions import (
     AuthenticationError,
@@ -460,11 +465,15 @@ class PromptManagementClient:
             with open_no_redirect(  # nosec B310 - no-redirect opener, caller-configured endpoint
                 http_request, timeout=self.config.request_timeout
             ) as response:
-                body = response.read().decode("utf-8") if response else ""
-                return json.loads(body) if body else {}
+                body = read_response_text(response) if response else ""
+                return loads_json_depth_safe(body) if body else {}
         except error.HTTPError as exc:
             try:
-                body = exc.read().decode("utf-8") if exc.fp else ""
+                body = (
+                    read_response_text(exc, truncate=True, errors="replace")
+                    if exc.fp
+                    else ""
+                )
             finally:
                 exc.close()
             self._raise_for_response(exc, body)
@@ -487,8 +496,8 @@ class PromptManagementClient:
         content_type = (headers.get("Content-Type") if headers else None) or ""
         if content_type.split(";")[0].strip().lower() == PROBLEM_CONTENT_TYPE:
             try:
-                problem = json.loads(body)
-            except ValueError:
+                problem = loads_json_depth_safe(body)
+            except (ValueError, ResponseDepthError):
                 problem = None
             if isinstance(problem, dict):
                 raise error_from_problem(exc.code, problem) from exc

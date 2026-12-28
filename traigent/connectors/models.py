@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from inspect import isfunction, ismethod
 from pathlib import Path
 from types import FunctionType, MethodType
@@ -75,7 +75,7 @@ class DatasetItem:
 class ExternalRef:
     kind: str
     identifier: str
-    connection_token: str
+    connection_token: str = field(repr=False)
     platform_id: str
 
     def __post_init__(self) -> None:

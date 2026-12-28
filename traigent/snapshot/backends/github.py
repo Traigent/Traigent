@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import json
 import os
 import re
 import threading
@@ -17,7 +16,13 @@ from urllib3.util import parse_url
 
 from traigent.labels.transport_gate import gate_session
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
-from traigent.snapshot.store import CreateResult, require_secure_endpoint, validate_key
+from traigent.snapshot.store import (
+    CreateResult,
+    require_secure_endpoint,
+    seconds_left,
+    validate_key,
+)
+from traigent.utils.bounded_read import loads_json_depth_safe
 
 __all__ = ["GitHubStore"]
 
@@ -60,14 +65,22 @@ def _header_float(response: Any, name: str) -> float | None:
 
 
 class _WaitBudget:
-    """Seconds one public operation may spend sleeping, across all its requests."""
+    """What one public operation may spend, across all its requests.
 
-    __slots__ = ("remaining",)
+    ``deadline`` is the caller's; ``remaining`` bounds the seconds spent sleeping.
+    """
 
-    def __init__(self) -> None:
+    __slots__ = ("deadline", "remaining")
+
+    def __init__(self, deadline: float) -> None:
+        self.deadline = deadline
         self.remaining = _MAX_TOTAL_WAIT_SECONDS
 
     def spend(self, seconds: float) -> None:
+        if seconds >= seconds_left(self.deadline):
+            raise _error(
+                SnapshotErrorCode.DEADLINE_EXCEEDED
+            ) from None  # no-echo-ok: closed code
         if seconds > self.remaining:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         self.remaining -= seconds
@@ -159,7 +172,7 @@ class GitHubStore:
         self._write_lock = threading.Lock()
 
     def __repr__(self) -> str:
-        return self.locator()
+        return "<GitHubStore>"  # never where it is: ``locator()`` says that, when asked
 
     def locator(self) -> str:
         # "/" inside a branch is %2F so the locator parses unambiguously.
@@ -260,7 +273,14 @@ class GitHubStore:
         return prepared
 
     def _send_once(
-        self, method: str, url: str, accept: str, **kwargs: Any
+        self,
+        method: str,
+        url: str,
+        accept: str,
+        *,
+        deadline: float,
+        max_bytes: int | None = None,
+        **kwargs: Any,
     ) -> tuple[Any, bytes]:
         """One request, following same-origin redirects only."""
         for _ in range(_MAX_REDIRECTS + 1):
@@ -274,12 +294,16 @@ class GitHubStore:
                 )
                 # _prepare has already refused any URL that is not a string.
                 response = self._session.get_adapter(prepared.url or "").send(
-                    prepared, timeout=_TIMEOUT_SECONDS, **settings
+                    prepared,
+                    timeout=min(_TIMEOUT_SECONDS, seconds_left(deadline)),
+                    **settings,
                 )
             except (requests.RequestException, ValueError):
                 raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
             if response.status_code not in _REDIRECT_STATUS:
-                return response, self._body(response)
+                # A limit is on the object asked for, not on an error answer.
+                limit = max_bytes if response.status_code == 200 else None
+                return response, self._body(response, limit, deadline)
             location = response.headers.get("Location")
             response.close()
             if not isinstance(location, str) or not location:
@@ -301,15 +325,24 @@ class GitHubStore:
         raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
 
     @staticmethod
-    def _body(response: Any) -> bytes:
+    def _body(response: Any, max_bytes: int | None, deadline: float) -> bytes:
+        most = _MAX_READ_BYTES if max_bytes is None else max_bytes
         chunks: list[bytes] = []
         total = 0
         try:
+            # The size GitHub reports refuses the object before it is fetched.
+            size = _header_float(response, "Content-Length")
+            encoded = response.headers.get("Content-Encoding")
+            if max_bytes is not None and not encoded and (size or 0) > max_bytes:
+                raise _error(
+                    SnapshotErrorCode.TOO_LARGE
+                ) from None  # no-echo-ok: closed code
             for chunk in response.iter_content(65536):
                 total += len(chunk)
-                if total > _MAX_READ_BYTES:
+                if total > most:
                     raise _error(SnapshotErrorCode.TOO_LARGE) from None
                 chunks.append(chunk)
+                seconds_left(deadline)
         except requests.RequestException:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         finally:
@@ -327,7 +360,9 @@ class GitHubStore:
         """Send with rate-limit backoff; return ``(status, body)`` for 2xx/404/409/422."""
         url = f"{self._api_url}{path}"
         for attempt in range(_MAX_RATE_ATTEMPTS):
-            response, body = self._send_once(method, url, accept, **kwargs)
+            response, body = self._send_once(
+                method, url, accept, deadline=budget.deadline, **kwargs
+            )
             status = response.status_code
             wait = self._wait_seconds(response, body)
             if wait is not None:
@@ -361,7 +396,8 @@ class GitHubStore:
         if status != 200:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         try:
-            info = json.loads(body)
+            # ResponseDepthError (pathological nesting) is a ValueError
+            info = loads_json_depth_safe(body)
         except ValueError:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         if not isinstance(info, dict):
@@ -384,14 +420,20 @@ class GitHubStore:
     def _contents_path(self, key: str) -> str:
         return f"/repos/{self._repo}/contents/{quote(self._path(key), safe='/')}"
 
-    def read(self, key: str) -> bytes | None:
-        return self._read(key, _WaitBudget())
+    def read(self, key: str, *, max_bytes: int, deadline: float) -> bytes | None:
+        return self._read(key, _WaitBudget(deadline), max_bytes)
 
-    def _read(self, key: str, budget: _WaitBudget) -> bytes | None:
+    def _read(self, key: str, budget: _WaitBudget, max_bytes: int) -> bytes | None:
         path = self._contents_path(key)
+        seconds_left(budget.deadline)
         self._ensure_ready(budget)
         status, body = self._request(
-            "GET", path, budget, accept=_RAW_ACCEPT, params={"ref": self._branch}
+            "GET",
+            path,
+            budget,
+            accept=_RAW_ACCEPT,
+            params={"ref": self._branch},
+            max_bytes=max_bytes,
         )
         if status == 404:
             # GitHub also answers 404 for a deleted branch or lost access:
@@ -402,7 +444,9 @@ class GitHubStore:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         return body
 
-    def create_if_absent(self, key: str, data: bytes) -> CreateResult:
+    def create_if_absent(
+        self, key: str, data: bytes, *, deadline: float
+    ) -> CreateResult:
         path = self._contents_path(key)
         data = bytes(data)
         if len(data) > _MAX_PART_BYTES:
@@ -412,23 +456,51 @@ class GitHubStore:
             "content": base64.b64encode(data).decode("ascii"),
             "branch": self._branch,
         }
-        budget = _WaitBudget()
-        with self._write_lock:
-            self._ensure_ready(budget)
-            for attempt in range(_MAX_CONFLICT_RETRIES + 1):
-                status, _ = self._request("PUT", path, budget, json=payload)
-                if status in (200, 201):
-                    return CreateResult.CREATED
-                if status == 404:
-                    raise _error(SnapshotErrorCode.NOT_FOUND) from None
-                existing = self._read(key, budget)
-                if existing is not None:
-                    if existing == data:
-                        return CreateResult.EXISTED_IDENTICAL
-                    raise _error(SnapshotErrorCode.CONFLICT) from None
-                if status != 409 or attempt >= _MAX_CONFLICT_RETRIES:
-                    break
-                pause = float(2**attempt)  # branch advanced: back off, retry
-                budget.spend(pause)
-                self._sleep(pause)
+        budget = _WaitBudget(deadline)
+        wait = min(seconds_left(deadline), threading.TIMEOUT_MAX)
+        if not self._write_lock.acquire(timeout=wait):
+            raise _error(
+                SnapshotErrorCode.DEADLINE_EXCEEDED
+            ) from None  # no-echo-ok: closed code
+        try:
+            return self._create(key, path, data, payload, budget)
+        finally:
+            self._write_lock.release()
+
+    def _create(
+        self,
+        key: str,
+        path: str,
+        data: bytes,
+        payload: dict[str, str],
+        budget: _WaitBudget,
+    ) -> CreateResult:
+        self._ensure_ready(budget)
+        for attempt in range(_MAX_CONFLICT_RETRIES + 1):
+            status, _ = self._request("PUT", path, budget, json=payload)
+            if status in (200, 201):
+                return CreateResult.CREATED
+            if status == 404:
+                raise _error(
+                    SnapshotErrorCode.NOT_FOUND
+                ) from None  # no-echo-ok: closed code
+            try:
+                existing = self._read(key, budget, len(data))
+            except SnapshotStoreError as error:
+                if error.code is not SnapshotErrorCode.TOO_LARGE:
+                    raise
+                raise _error(
+                    SnapshotErrorCode.CONFLICT
+                ) from None  # no-echo-ok: closed code
+            if existing is not None:
+                if existing == data:
+                    return CreateResult.EXISTED_IDENTICAL
+                raise _error(
+                    SnapshotErrorCode.CONFLICT
+                ) from None  # no-echo-ok: closed code
+            if status != 409 or attempt >= _MAX_CONFLICT_RETRIES:
+                break
+            pause = float(2**attempt)  # branch advanced: back off, retry
+            budget.spend(pause)
+            self._sleep(pause)
         raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None

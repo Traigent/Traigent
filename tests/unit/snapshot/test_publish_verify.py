@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -10,11 +9,11 @@ from typing import Any
 import pytest
 
 from tests.unit.snapshot import helpers
+from tests.unit.snapshot.helpers import WRITE
 from traigent.snapshot import (
     CreateResult,
     EvaluatorInputs,
     ExecutionSnapshot,
-    SnapshotArtifactStore,
     SnapshotErrorCode,
     SnapshotStoreError,
     build_execution_snapshot,
@@ -23,6 +22,8 @@ from traigent.snapshot import (
     verify_snapshot,
 )
 from traigent.snapshot.backends import LocalDirStore
+from traigent.snapshot.completeness import snapshot_reasons
+from traigent.snapshot.manifest import canonical_manifest_bytes
 
 
 class CountingStore:
@@ -33,14 +34,14 @@ class CountingStore:
         self.created: list[str] = []
         self.max_object_bytes = inner.max_object_bytes
 
-    def create_if_absent(self, key: str, data: bytes) -> CreateResult:
-        result = self.inner.create_if_absent(key, data)
+    def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> CreateResult:
+        result = self.inner.create_if_absent(key, data, **kwargs)
         if result is CreateResult.CREATED:
             self.created.append(key)
         return result
 
-    def read(self, key: str) -> bytes | None:
-        return self.inner.read(key)
+    def read(self, key: str, **kwargs: Any) -> bytes | None:
+        return self.inner.read(key, **kwargs)
 
     def locator(self) -> str:
         return self.inner.locator()
@@ -69,7 +70,7 @@ def blob_path(store: LocalDirStore, snapshot: ExecutionSnapshot, part: str) -> P
 def test_publish_then_verify_then_load(
     store: LocalDirStore, snapshot: ExecutionSnapshot
 ) -> None:
-    ref = publish_snapshot(store, snapshot)
+    ref = publish_snapshot(store, snapshot, **WRITE)
     assert ref.manifest_digest == snapshot.manifest_digest
     report = verify_snapshot(store, ref.manifest_digest)
     assert report.integrity == "ok" and report.ok
@@ -83,16 +84,16 @@ class OrderRecordingStore(CountingStore):
         super().__init__(inner)
         self.order: list[str] = []
 
-    def create_if_absent(self, key: str, data: bytes) -> CreateResult:
+    def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> CreateResult:
         self.order.append(key)
-        return super().create_if_absent(key, data)
+        return super().create_if_absent(key, data, **kwargs)
 
 
 def test_manifest_is_written_last(
     store: LocalDirStore, snapshot: ExecutionSnapshot
 ) -> None:
     recording = OrderRecordingStore(store)
-    publish_snapshot(recording, snapshot)
+    publish_snapshot(recording, snapshot, **WRITE)
     order = recording.order
     assert order[-1].endswith("manifest.json") and len(order) > 1
     assert not any(key.endswith("manifest.json") for key in order[:-1])
@@ -102,10 +103,10 @@ def test_republish_same_snapshot_creates_zero_new_objects(
     store: LocalDirStore, snapshot: ExecutionSnapshot
 ) -> None:
     counting = CountingStore(store)
-    publish_snapshot(counting, snapshot)
+    publish_snapshot(counting, snapshot, **WRITE)
     first = len(counting.created)
     assert first > 0
-    publish_snapshot(counting, snapshot)
+    publish_snapshot(counting, snapshot, **WRITE)
     assert len(counting.created) == first
 
 
@@ -116,7 +117,7 @@ def test_rebuild_gets_new_manifest_but_blobs_dedupe(store: LocalDirStore) -> Non
     }
     first = build_execution_snapshot(**kwargs)
     counting = CountingStore(store)
-    publish_snapshot(counting, first)
+    publish_snapshot(counting, first, **WRITE)
     before = len(counting.created)
     import datetime as dt
 
@@ -124,14 +125,14 @@ def test_rebuild_gets_new_manifest_but_blobs_dedupe(store: LocalDirStore) -> Non
         **kwargs, clock=lambda: dt.datetime(2030, 1, 1, tzinfo=dt.UTC)
     )
     assert later.manifest_digest != first.manifest_digest
-    publish_snapshot(counting, later)
+    publish_snapshot(counting, later, **WRITE)
     assert len(counting.created) == before + 1  # only the new manifest
 
 
 def test_tampered_blob_is_part_corrupt(
     store: LocalDirStore, snapshot: ExecutionSnapshot
 ) -> None:
-    ref = publish_snapshot(store, snapshot)
+    ref = publish_snapshot(store, snapshot, **WRITE)
     blob_path(store, snapshot, "config/config.json").write_bytes(b'{"temperature":9}')
     report = verify_snapshot(store, ref.manifest_digest)
     assert report.integrity == "part_corrupt"
@@ -145,7 +146,7 @@ def test_tampered_blob_is_part_corrupt(
 def test_same_size_tamper_is_detected(
     store: LocalDirStore, snapshot: ExecutionSnapshot
 ) -> None:
-    ref = publish_snapshot(store, snapshot)
+    ref = publish_snapshot(store, snapshot, **WRITE)
     path = blob_path(store, snapshot, "config/config.json")
     original = path.read_bytes()
     path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
@@ -155,7 +156,7 @@ def test_same_size_tamper_is_detected(
 def test_deleted_blob_is_part_missing(
     store: LocalDirStore, snapshot: ExecutionSnapshot
 ) -> None:
-    ref = publish_snapshot(store, snapshot)
+    ref = publish_snapshot(store, snapshot, **WRITE)
     blob_path(store, snapshot, "dataset/examples.jsonl").unlink()
     report = verify_snapshot(store, ref.manifest_digest)
     assert report.integrity == "part_missing"
@@ -168,7 +169,7 @@ def test_deleted_blob_is_part_missing(
 def test_replaced_manifest_is_manifest_mismatch(
     store: LocalDirStore, snapshot: ExecutionSnapshot
 ) -> None:
-    ref = publish_snapshot(store, snapshot)
+    ref = publish_snapshot(store, snapshot, **WRITE)
     other = build_execution_snapshot(config={"different": True})
     root = Path(store.locator()[len("file://") :])
     hexdigest = ref.manifest_digest[len("sha256:") :]
@@ -183,7 +184,7 @@ def test_replaced_manifest_is_manifest_mismatch(
 def test_wrong_digest_asked_for_is_not_found(
     store: LocalDirStore, snapshot: ExecutionSnapshot
 ) -> None:
-    publish_snapshot(store, snapshot)
+    publish_snapshot(store, snapshot, **WRITE)
     with pytest.raises(SnapshotStoreError) as caught:
         verify_snapshot(store, "sha256:" + "0" * 64)
     assert caught.value.code is SnapshotErrorCode.NOT_FOUND
@@ -193,7 +194,7 @@ def test_wrong_digest_asked_for_is_not_found(
 
 def test_completeness_partial_lists_reasons(store: LocalDirStore) -> None:
     partial = build_execution_snapshot(config={"a": 1})
-    ref = publish_snapshot(store, partial)
+    ref = publish_snapshot(store, partial, **WRITE)
     report = verify_snapshot(store, ref.manifest_digest)
     assert report.integrity == "ok" and report.completeness == "partial"
     reasons = dict(report.unavailable)
@@ -232,10 +233,10 @@ class FlakyStore(CountingStore):
         self.code = code
         self.broken = False
 
-    def read(self, key: str) -> bytes | None:
+    def read(self, key: str, **kwargs: Any) -> bytes | None:
         if self.broken and "blobs/" in key:
             raise SnapshotStoreError(self.code, backend="fake")
-        return super().read(key)
+        return super().read(key, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -245,7 +246,7 @@ def test_transport_or_auth_error_raises_never_part_missing(
     store: LocalDirStore, snapshot: ExecutionSnapshot, code: SnapshotErrorCode
 ) -> None:
     flaky = FlakyStore(store, code)
-    ref = publish_snapshot(flaky, snapshot)
+    ref = publish_snapshot(flaky, snapshot, **WRITE)
     flaky.broken = True
     with pytest.raises(SnapshotStoreError) as caught:
         verify_snapshot(flaky, ref.manifest_digest)
@@ -261,88 +262,57 @@ def test_publish_refuses_inconsistent_snapshot(
     bad_parts["config/config.json"] = b'{"temperature":9}'
     bad = ExecutionSnapshot(snapshot.manifest_bytes, bad_parts)
     with pytest.raises(SnapshotStoreError) as caught:
-        publish_snapshot(store, bad)
+        publish_snapshot(store, bad, **WRITE)
     assert caught.value.code is SnapshotErrorCode.CORRUPT
     missing = {k: v for k, v in snapshot.parts.items() if k != "config/config.json"}
     with pytest.raises(SnapshotStoreError):
-        publish_snapshot(store, ExecutionSnapshot(snapshot.manifest_bytes, missing))
+        publish_snapshot(
+            store, ExecutionSnapshot(snapshot.manifest_bytes, missing), **WRITE
+        )
     extra = {**snapshot.parts, "agent/extra.txt": b"x"}
     with pytest.raises(SnapshotStoreError):
-        publish_snapshot(store, ExecutionSnapshot(snapshot.manifest_bytes, extra))
+        publish_snapshot(
+            store, ExecutionSnapshot(snapshot.manifest_bytes, extra), **WRITE
+        )
 
 
 def test_publish_blob_conflict_is_reported(
     store: LocalDirStore, snapshot: ExecutionSnapshot
 ) -> None:
     sha = snapshot.manifest["parts"]["config/config.json"]["sha256"][len("sha256:") :]
-    store.create_if_absent(f"blobs/sha256/{sha}", b"poisoned")
+    store.create_if_absent(f"blobs/sha256/{sha}", b"poisoned", **WRITE)
     with pytest.raises(SnapshotStoreError) as caught:
-        publish_snapshot(store, snapshot)
+        publish_snapshot(store, snapshot, **WRITE)
     assert caught.value.code is SnapshotErrorCode.CONFLICT
 
 
-# ---------------------------------------------------------------- idempotency
+def test_verify_counts_a_stored_diff_as_present(tmp_path: Path) -> None:
+    repo, agent = helpers.make_git_agent(tmp_path, "snapagent_verify_diff")
+    try:
+        (repo / "other.txt").write_text("one\n", encoding="utf-8")
+        helpers.git(repo, "add", "other.txt")
+        helpers.git(repo, "commit", "-q", "-m", "other")
+        (repo / "other.txt").write_text("two\n", encoding="utf-8")
+        snapshot = build_execution_snapshot(agent=agent, capture_dirty_diff=True)
+    finally:
+        sys.modules.pop("snapagent_verify_diff", None)
+    assert "agent/git_diff.patch" in snapshot.parts
+    store = LocalDirStore(tmp_path / "store")
+    ref = publish_snapshot(store, snapshot, **WRITE)
+    report = verify_snapshot(store, ref.manifest_digest)
+    assert report.integrity == "ok"
+    assert "UNCOMMITTED_CODE_NOT_CAPTURED" not in report.reasons
+    assert report.reasons == snapshot_reasons(snapshot.manifest, snapshot.parts)
 
 
-def test_idempotency_same_key_same_digest_same_ref(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
+def test_a_manifest_too_large_to_restore_is_not_stored(
+    tmp_path: Path, snapshot: ExecutionSnapshot
 ) -> None:
-    artifacts = SnapshotArtifactStore(store)
-    first = artifacts.put(snapshot, "run-1")
-    second = artifacts.put(snapshot, "run-1")
-    assert first == second
-    record = store.read("idem/" + hashlib.sha256(b"run-1").hexdigest())
-    assert record == snapshot.manifest_digest.encode()
-
-
-def test_idempotency_same_key_different_digest_conflicts(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
-) -> None:
-    artifacts = SnapshotArtifactStore(store)
-    artifacts.put(snapshot, "run-1")
-    other = build_execution_snapshot(config={"other": 1})
+    manifest = {**snapshot.manifest, "sdk_version": "x" * (8 * 1024 * 1024)}
+    large = ExecutionSnapshot(canonical_manifest_bytes(manifest), snapshot.parts)
+    store = LocalDirStore(tmp_path / "store")
     with pytest.raises(SnapshotStoreError) as caught:
-        artifacts.put(other, "run-1")
-    assert caught.value.code is SnapshotErrorCode.CONFLICT
-    # the conflicting snapshot was not published
-    assert store.read(f"snapshots/{other.manifest_digest[7:]}/manifest.json") is None
-
-
-def test_idempotency_key_is_hashed_in_the_store(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
-) -> None:
-    SnapshotArtifactStore(store).put(snapshot, "SECRET-KEY-NAME")
-    root = Path(store.locator()[len("file://") :])
-    assert "SECRET-KEY-NAME" not in "".join(str(p) for p in root.rglob("*"))
-    with pytest.raises(ValueError):
-        SnapshotArtifactStore(store).put(snapshot, "")
-
-
-def test_artifact_store_get_roundtrip(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
-) -> None:
-    artifacts = SnapshotArtifactStore(store)
-    ref = artifacts.put(snapshot, "k")
-    loaded = artifacts.get(ref)
-    assert loaded.manifest_digest == snapshot.manifest_digest
-    assert dict(loaded.parts) == dict(snapshot.parts)
-    assert store.locator() in repr(artifacts)
-
-
-def test_artifact_store_get_validates_bytes(
-    store: LocalDirStore, snapshot: ExecutionSnapshot
-) -> None:
-    artifacts = SnapshotArtifactStore(store)
-    ref = artifacts.put(snapshot, "k")
-    blob_path(store, snapshot, "config/config.json").write_bytes(b"{}")
-    with pytest.raises(SnapshotStoreError) as caught:
-        artifacts.get(ref)
-    assert caught.value.code is SnapshotErrorCode.CORRUPT
-
-
-def test_satisfies_artifact_store_port_shape() -> None:
-    from traigent.connectors.ports import ArtifactStore
-
-    assert {"put", "get"} <= set(
-        dir(SnapshotArtifactStore)
-    ) and ArtifactStore is not None
+        publish_snapshot(store, large, **WRITE)
+    assert caught.value.code is SnapshotErrorCode.TOO_LARGE
+    assert caught.value.part == "manifest"
+    assert not [p for p in (tmp_path / "store").rglob("*") if p.is_file()]

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import decimal
 import math
+import reprlib
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
@@ -29,13 +30,49 @@ SUPPORTED_ADJUST_METHODS: tuple[AdjustMethod, ...] = (
 TieBreaker = Literal["min_abs_deviation", "custom"]
 
 
+def _short(text: Any, limit: int = 80) -> str:
+    """Truncate a spec-supplied value echoed into an error message.
+
+    Control characters (NUL, newlines, ...) are escaped repr-style so a value
+    cannot reach the message raw.
+    """
+    shown: str = text if isinstance(text, str) else str(text)
+    clipped = len(shown) > limit
+    shown = shown[:limit]
+    if not shown.isprintable():
+        shown = "".join(
+            ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii")
+            for ch in shown
+        )
+    return shown + "..." if clipped else shown
+
+
+_VALUE_REPR = reprlib.Repr()
+_VALUE_REPR.maxlevel = 4
+_VALUE_REPR.maxlist = _VALUE_REPR.maxtuple = _VALUE_REPR.maxset = 16
+_VALUE_REPR.maxdict = 8
+_VALUE_REPR.maxstring = _VALUE_REPR.maxother = 80
+_VALUE_REPR.maxlong = 40
+
+
+def _vr(value: Any) -> str:
+    """Repr of a spec-supplied value for error text, bounded in size AND work.
+
+    ``repr`` walks the whole unfolded tree, so an aliased value would cost
+    exponential time and memory just to format a message.
+    """
+    try:
+        return _short(_VALUE_REPR.repr(value), 200)
+    except Exception:  # noqa: BLE001 - formatting must never mask the real error
+        return f"<{type(value).__name__}>"
+
+
 def validate_adjust_method(adjust: Any) -> AdjustMethod:
     """Validate and normalize a promotion-policy adjustment method."""
     if not isinstance(adjust, str) or adjust not in SUPPORTED_ADJUST_METHODS:
         allowed = ", ".join(SUPPORTED_ADJUST_METHODS)
-        raise ValueError(
-            f"Unsupported promotion_policy.adjust {adjust!r}; "
-            f"expected one of: {allowed}"
+        raise ValueError(  # no-echo-ok: own list of allowed methods
+            f"Unsupported promotion_policy.adjust; expected one of: {allowed}"
         )
     return cast(AdjustMethod, adjust)
 
@@ -285,7 +322,7 @@ class RequireCalibration:
         invalid = [k for k in self.hash_covered_context if k not in CTX_EXT_KEYS]
         if invalid:
             raise ValueError(
-                f"hash_covered_context keys {invalid!r} are not extension keys; "
+                f"hash_covered_context keys {_short(repr(invalid), 200)} are not extension keys; "  # no-echo-ok: key names from the caller's own spec
                 "the mandatory core is not module-configurable"
             )
         if len(self.hash_covered_context) != len(set(self.hash_covered_context)):
@@ -389,7 +426,7 @@ class PromotionPolicy:
         for name, epsilon in self.min_effect.items():
             if epsilon < 0:
                 raise ValueError(
-                    f"min_effect for '{name}' must be non-negative, got {epsilon}"
+                    f"min_effect for '{_short(name)}' must be non-negative, got {epsilon}"  # no-echo-ok: objective name and a number from the caller's spec
                 )
 
     def get_epsilon(self, objective_name: str, default: float | None = None) -> float:
@@ -416,7 +453,8 @@ class PromotionPolicy:
             return default
         raise ValueError(
             f"PromotionPolicy.min_effect has no entry for objective "
-            f"'{objective_name}' (present keys: {sorted(self.min_effect)}). "
+            f"'{_short(objective_name)}' (present keys: "  # no-echo-ok: objective names from the caller's spec
+            f"{_short(sorted(self.min_effect), 200)}). "
             "Every objective needs an explicit min_effect; a missing one is "
             "not treated as 0.0."
         )
@@ -743,7 +781,9 @@ def _optional_budget_int(data: dict[str, Any], key: str) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
-        raise ValueError(f"exploration.budgets.{key} must be an integer, got {value!r}")
+        raise ValueError(  # no-echo-ok: budget field name and a bool or float
+            f"exploration.budgets.{key} must be an integer, got {_short(repr(value))}"
+        )
     return int(value)
 
 
@@ -845,9 +885,9 @@ def _coerce_int_bound(tvar_name: str, value: Any, which: str) -> int:
         TypeError: If the value is not a valid numeric type.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(
-            f"TVAR '{tvar_name}' int range bounds must be integers, "
-            f"got {which}={value!r}"
+        raise ValueError(  # no-echo-ok: TVAR name, bound name and type name
+            f"TVAR '{_short(tvar_name)}' int range bounds must be integers, "
+            f"got {type(value).__name__} for {which}"
         )
     if isinstance(value, int):
         return value
@@ -857,9 +897,9 @@ def _coerce_int_bound(tvar_name: str, value: Any, which: str) -> int:
         )
     if value.is_integer():
         return int(value)
-    raise ValueError(
-        f"TVAR '{tvar_name}' int range bounds must be integers "
-        f"(no truncation), got {which}={value!r}"
+    raise ValueError(  # no-echo-ok: TVAR name, bound name and a float
+        f"TVAR '{_short(tvar_name)}' int range bounds must be integers "
+        f"(no truncation), got {which}={_short(repr(value))}"
     )
 
 
@@ -881,8 +921,8 @@ def _parse_range_domain(
     """Parse range domain specification."""
     range_val = domain_data["range"]
     if not (isinstance(range_val, list) and len(range_val) == 2):
-        raise ValueError(
-            f"TVAR '{tvar_name}' range must be [min, max], got {range_val}"
+        raise ValueError(  # no-echo-ok: TVAR name from the caller's spec
+            f"TVAR '{_short(tvar_name)}' range must be [min, max]"
         )
 
     range_tuple: tuple[int, int] | tuple[float, float]
@@ -892,7 +932,15 @@ def _parse_range_domain(
             _coerce_int_bound(tvar_name, range_val[1], "max"),
         )
     else:
-        range_tuple = (float(range_val[0]), float(range_val[1]))
+        try:
+            lo, hi = float(range_val[0]), float(range_val[1])
+        except (TypeError, ValueError, OverflowError):
+            lo = hi = math.nan
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            raise ValueError(  # no-echo-ok: TVAR name from the caller's spec
+                f"TVAR '{_short(tvar_name)}' range bounds must be finite numbers"
+            )
+        range_tuple = (lo, hi)
 
     return DomainSpec(
         kind="range",
@@ -1031,7 +1079,7 @@ def _range_component_values(label: str, comp: dict[str, Any]) -> list[Any]:
 
 def _tuple_component_values(name: str, idx: int, comp: Any) -> list[Any]:
     """Resolve one canonical tuple component into its finite domain values."""
-    label = f"TVAR '{name}' tuple component {idx}"
+    label = f"TVAR '{_short(name)}' tuple component {idx}"
     if isinstance(comp, list):
         return list(comp)
     if not isinstance(comp, dict):
@@ -1056,7 +1104,8 @@ def _enumerate_tuple_components(name: str, components: Any) -> list[Any]:
     """Cartesian product of canonical TVL ``components`` domains (as tuples)."""
     if not isinstance(components, list) or not components:
         raise ValueError(
-            f"TVAR '{name}' tuple domain must define a non-empty 'components' list"
+            f"TVAR '{_short(name)}' tuple domain must define a non-empty "  # no-echo-ok: TVAR name from the caller's spec
+            "'components' list"
         )
     import itertools
 
@@ -1065,12 +1114,14 @@ def _enumerate_tuple_components(name: str, components: Any) -> list[Any]:
     for idx, comp in enumerate(components):
         vals = _tuple_component_values(name, idx, comp)
         if not vals:
-            raise ValueError(f"TVAR '{name}' tuple component {idx} has empty domain")
+            raise ValueError(  # no-echo-ok: TVAR name and component index
+                f"TVAR '{_short(name)}' tuple component {idx} has empty domain"
+            )
         axes.append(vals)
         size *= len(vals)
         if size > _MAX_TUPLE_PRODUCT:
             raise ValueError(
-                f"TVAR '{name}' tuple product size exceeds limit "
+                f"TVAR '{_short(name)}' tuple product size exceeds limit "  # no-echo-ok: TVAR name and own limit
                 f"{_MAX_TUPLE_PRODUCT}; reduce component domains"
             )
     return [tuple(combo) for combo in itertools.product(*axes)]
@@ -1134,8 +1185,8 @@ def parse_domain_spec(
         if result is not None:
             return result
 
-    raise ValueError(
-        f"TVAR '{tvar_name}' has invalid domain specification: {domain_data}"
+    raise ValueError(  # no-echo-ok: TVAR name from the caller's spec
+        f"TVAR '{_short(tvar_name)}' has invalid domain specification"
     )
 
 

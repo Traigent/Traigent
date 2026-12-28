@@ -65,7 +65,7 @@ def _capture_urlopen(monkeypatch):
         captured["method"] = http_req.get_method()
         captured["project"] = http_req.get_header("X-project-id")
         cm = MagicMock()
-        cm.__enter__.return_value = MagicMock(read=lambda: body)
+        cm.__enter__.return_value = MagicMock(read=lambda amount=-1: body)
         cm.__exit__.return_value = False
         return cm
 

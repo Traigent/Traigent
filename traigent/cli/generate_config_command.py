@@ -14,6 +14,8 @@ from typing import Any
 
 import click
 
+from traigent.utils.secure_path import write_text_nofollow
+
 
 def _require_finite_budget(
     _ctx: click.Context, _param: click.Parameter, value: float
@@ -203,6 +205,11 @@ def _apply_generated_config(
         )
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
+    except OSError as exc:
+        # E.g. the .bak path is a symlink/hard link: refused, source untouched.
+        raise click.ClickException(
+            f"Could not write {path}: {exc}"
+        ) from exc  # no-echo-ok: local file path and file-system error text
     click.echo(f"Applied @traigent.optimize() to {function_name} in {modified}")
     if not no_backup:
         click.echo(f"Backup saved to {path.with_suffix('.py.bak')}")
@@ -335,9 +342,20 @@ def _output_tvl(result, path: Path):
 
     spec = result.to_tvl_spec(module_name=safe_source.stem)
     tvl_path = safe_source.with_suffix(".tvl.yml")
-    # nosec - safe_source is constrained to TRAIGENT_CONFIG_BASE_DIR above
-    # (line 238); tvl_path is derived via with_suffix on a validated path.
-    tvl_path.write_text(yaml.dump(spec, default_flow_style=False, sort_keys=False))
+    # The derived name is deterministic: never write through a symlink planted
+    # there (no-follow, confined to the validated base directory).
+    try:
+        write_text_nofollow(
+            tvl_path,
+            yaml.dump(spec, default_flow_style=False, sort_keys=False),
+            overwrite=True,
+            root=base_dir,
+            mode=None,
+        )
+    except OSError as exc:
+        raise click.ClickException(
+            f"Could not write {tvl_path}: {exc}"
+        ) from exc  # no-echo-ok: local file path and file-system error text
     click.echo(f"TVL spec written to: {tvl_path}")
 
 

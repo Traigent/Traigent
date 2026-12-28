@@ -12,6 +12,7 @@ import argparse
 import base64
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -21,14 +22,58 @@ from urllib.parse import quote, urlparse
 
 import requests
 
+from traigent.utils.secure_path import unlink_nofollow, write_text_nofollow
 from traigent.utils.url_segments import quote_path_segment
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 GUIDED_RUNNER = SCRIPT_DIR / "guided_optimize_and_observe.py"
-TOKEN_CACHE_PATH = Path(
-    os.getenv("LANGFUSE_CORE_E2E_TOKEN_CACHE", "/tmp/langfuse_core_e2e_token.json")
-)
+
+
+def _default_token_cache_path() -> Path:
+    """Per-user cache file in a dedicated ``traigent/walkthrough`` directory.
+
+    The demo creates that directory ``0700`` itself and validates only it, so a
+    shared ``~/.cache/traigent`` (e.g. ``0775`` under ``umask 002``) does not
+    prevent caching. Never a shared, predictable /tmp name.
+    """
+    cache_home = os.getenv("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return (
+        Path(cache_home) / "traigent" / "walkthrough" / "langfuse_core_e2e_token.json"
+    )
+
+
+# Shared, predictable name used by earlier versions (mode 0644 by default).
+LEGACY_TOKEN_CACHE_PATH = Path("/tmp/langfuse_core_e2e_token.json")
+
+# None means the per-user default, resolved lazily (no Path.home() at import).
+_env_cache = os.getenv("LANGFUSE_CORE_E2E_TOKEN_CACHE")
+TOKEN_CACHE_PATH: Path | None = Path(_env_cache) if _env_cache else None
+
+
+def _is_legacy_cache_path(path: Path) -> bool:
+    """True when ``path`` names the legacy shared file (parent resolved, as macOS /tmp)."""
+    try:
+        candidate = path.expanduser()
+        return (
+            candidate.parent.resolve() / candidate.name
+            == LEGACY_TOKEN_CACHE_PATH.parent.resolve() / LEGACY_TOKEN_CACHE_PATH.name
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
+def _token_cache_path() -> Path:
+    path = TOKEN_CACHE_PATH or _default_token_cache_path()
+    if _is_legacy_cache_path(path):
+        raise RuntimeError(
+            f"LANGFUSE_CORE_E2E_TOKEN_CACHE={path} is the legacy shared token "
+            "cache, which is deleted on load; choose a path in a private "
+            "directory instead."
+        )
+    return path
+
+
 ALLOWED_OUTPUT_ROOTS = (REPO_ROOT, Path("/tmp"))
 ALLOWED_BACKEND_HOSTS = {"localhost", "127.0.0.1", "::1"}
 ALLOWED_BACKEND_SUFFIXES = (".traigent.ai", ".traigent.dev")
@@ -209,12 +254,98 @@ def _decode_jwt_expiration(token: str) -> int | None:
         return None
 
 
-def _load_cached_bearer_token() -> str | None:
-    if not TOKEN_CACHE_PATH.exists():
+def _is_private_owned(info: os.stat_result, *, max_mode: int) -> bool:
+    """True when ``info`` is owned by this user and has no group/other access
+    beyond ``max_mode``'s complement (POSIX; always True where unsupported)."""
+    if not hasattr(os, "geteuid"):
+        return True
+    return info.st_uid == os.geteuid() and not (info.st_mode & max_mode)
+
+
+def _read_private_token_cache() -> bytes | None:
+    """Read the cache only if it is a regular, owner-only file we own."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        cache_path = _token_cache_path()
+    except (OSError, RuntimeError) as exc:  # no resolvable home directory
+        print(f"Token cache unavailable: {exc}", file=sys.stderr)
         return None
     try:
-        payload = json.loads(TOKEN_CACHE_PATH.read_text(encoding="utf-8"))
+        fd = os.open(cache_path, flags)
+    except OSError:
+        return None  # missing, or a symlink: not trusted
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not _is_private_owned(
+            info, max_mode=0o077
+        ):
+            print(
+                f"Ignoring token cache {cache_path}: not a private "
+                "regular file owned by this user.",
+                file=sys.stderr,
+            )
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
+
+
+def _remove_legacy_token_cache() -> None:
+    """Delete the old shared ``/tmp`` token cache, which may hold a live bearer token.
+
+    Removed only when it is a regular file (``lstat``, never a symlink) owned
+    by this user, and without following a link at any level; anything else is
+    left alone with a warning. Never raises.
+    """
+    # Resolve the parent only (e.g. macOS /tmp -> /private/tmp); the final
+    # component is never resolved, so a symlinked cache file is still left alone.
+    configured = LEGACY_TOKEN_CACHE_PATH
+    real_parent = configured.parent.resolve()
+    legacy = real_parent / configured.name
+    try:
+        info = legacy.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        print(f"Could not inspect legacy token cache {legacy}: {exc}", file=sys.stderr)
+        return
+    owned = not hasattr(os, "geteuid") or info.st_uid == os.geteuid()
+    if not stat.S_ISREG(info.st_mode) or not owned:
+        print(
+            f"Legacy token cache {legacy} is not a regular file owned by you; "
+            "left in place. Remove it manually if it is yours.",
+            file=sys.stderr,
+        )
+        return
+    try:
+        unlink_nofollow(legacy, root=real_parent)
+    except OSError as exc:
+        print(f"Could not remove legacy token cache {legacy}: {exc}", file=sys.stderr)
+        return
+    print(
+        f"Removed legacy token cache {legacy} (tokens are now cached per user).",
+        file=sys.stderr,
+    )
+
+
+def _load_cached_bearer_token() -> str | None:
+    try:
+        _token_cache_path()
+    except (OSError, RuntimeError) as exc:
+        # Refused configuration (legacy path) or no resolvable home: do not
+        # run the legacy cleanup, which would delete a configured cache.
+        print(f"Token cache unavailable: {exc}", file=sys.stderr)
+        return None
+    _remove_legacy_token_cache()
+    raw = _read_private_token_cache()
+    if raw is None:
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
     except Exception:
+        return None
+    if not isinstance(payload, dict):
         return None
 
     token = payload.get("token")
@@ -233,9 +364,39 @@ def _load_cached_bearer_token() -> str | None:
 
 
 def _store_cached_bearer_token(token: str) -> None:
+    """Best-effort: an unusable cache warns and the in-memory token is used."""
+    try:
+        _write_token_cache(token)
+    except (OSError, RuntimeError) as exc:
+        print(f"Token cache not written: {exc}", file=sys.stderr)
+
+
+def _write_token_cache(token: str) -> None:
     expires_at = _decode_jwt_expiration(token)
-    TOKEN_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN_CACHE_PATH.write_text(
+    cache_dir = _token_cache_path().parent
+    cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = cache_dir.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError(
+            f"Token cache directory is not a plain directory: {cache_dir}"
+        )
+    if not _is_private_owned(info, max_mode=0o022):
+        raise RuntimeError(
+            f"Token cache directory {cache_dir} must be owned by you and not "
+            "group/world-writable; set LANGFUSE_CORE_E2E_TOKEN_CACHE to a file "
+            "in a private directory."
+        )
+    # Owner-only file, written without following a symlink at the final name.
+    # Pin the checked directory: resolve, require it to be the lstat'd inode,
+    # and have the writer verify the root it opens is that same directory.
+    real_dir = cache_dir.resolve()
+    real_info = os.stat(real_dir)
+    if (real_info.st_dev, real_info.st_ino) != (info.st_dev, info.st_ino):
+        raise RuntimeError(
+            f"Token cache directory changed while it was being checked: {cache_dir}"
+        )
+    write_text_nofollow(
+        real_dir / _token_cache_path().name,
         json.dumps(
             {
                 "token": token,
@@ -245,7 +406,10 @@ def _store_cached_bearer_token(token: str) -> None:
             indent=2,
             sort_keys=True,
         ),
-        encoding="utf-8",
+        overwrite=True,
+        root=real_dir,
+        mode=0o600,
+        expected_root_id=(info.st_dev, info.st_ino),
     )
 
 

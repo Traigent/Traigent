@@ -1249,7 +1249,7 @@ def _header_ci(req, name):
 class _FakeResponse:
     status = 200
 
-    def read(self):
+    def read(self, amount=-1):
         return b'{"data": {"ok": true}}'
 
     def __enter__(self):

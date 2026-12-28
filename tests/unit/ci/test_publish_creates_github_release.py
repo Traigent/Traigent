@@ -22,14 +22,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+from strict_workflow_yaml import load_workflow
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _WORKFLOW_PATH = _REPO_ROOT / ".github" / "workflows" / "publish.yml"
 
 
 def _workflow() -> dict[str, Any]:
-    workflow = yaml.safe_load(_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    workflow = load_workflow(_WORKFLOW_PATH.read_text(encoding="utf-8"))
     assert isinstance(workflow, dict)
     return workflow
 
@@ -71,7 +71,7 @@ def test_release_job_also_runs_for_a_workflow_dispatch_pypi_publish() -> None:
     # Same production-publish test the upstream step already uses, so the
     # release job can never drift narrower (or wider) than it again.
     assert publish_step["if"] == (
-        "startsWith(github.ref, 'refs/tags/v') || "
+        "(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || "
         "(github.event_name == 'workflow_dispatch' && inputs.environment == 'pypi')"
     )
     assert "startsWith(github.ref, 'refs/tags/v')" in publish_step["if"]
@@ -209,7 +209,7 @@ def test_release_condition_is_exactly_the_intended_expression() -> None:
     assert _normalized_release_condition() == (
         "always() && needs.publish.result == 'success' && "
         "needs.verify-publication.result == 'success' && "
-        "(startsWith(github.ref, 'refs/tags/v') || "
+        "((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || "
         "(github.event_name == 'workflow_dispatch' && inputs.environment == 'pypi'))"
     )
 
@@ -280,7 +280,7 @@ def _on_main_guard_script() -> str:
     return guard["run"]
 
 
-GUARD_SHA = "0123456789abcdef0123456789abcdef01234567"
+GUARD_SHA = "0123456789abcdef0123456789abcdef01234567"  # pragma: allowlist secret
 
 
 def _run_on_main_guard(tmp_path: Path, gh_stdout: str, gh_exit: int = 0):
@@ -399,8 +399,8 @@ def test_on_main_guard_fails_closed_on_an_empty_status(tmp_path) -> None:
 # repointing it. Name parity is not commit identity.
 # ---------------------------------------------------------------------------
 
-PUBLISHED_SHA = "0123456789abcdef0123456789abcdef01234567"
-OTHER_SHA = "fedcba9876543210fedcba9876543210fedcba98"
+PUBLISHED_SHA = "0123456789abcdef0123456789abcdef01234567"  # pragma: allowlist secret
+OTHER_SHA = "fedcba9876543210fedcba9876543210fedcba98"  # pragma: allowlist secret
 
 
 def _tag_identity_script() -> str:
@@ -491,7 +491,7 @@ def test_tag_guard_peels_an_annotated_tag_before_comparing(tmp_path) -> None:
             "git/ref/tags": json.dumps(
                 {
                     "object": {
-                        "sha": "aaaabbbbccccddddeeeeffff0000111122223333",
+                        "sha": "aaaabbbbccccddddeeeeffff0000111122223333",  # pragma: allowlist secret
                         "type": "tag",
                     }
                 }

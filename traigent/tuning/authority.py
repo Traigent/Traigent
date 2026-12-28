@@ -67,7 +67,7 @@ class ApproverAuthority:
 
     approvers: frozenset[str]
     mode: str = LOCAL_TRUSTED
-    authenticator: Authenticator | None = field(default=None, compare=False)
+    authenticator: Authenticator | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "approvers", frozenset(self.approvers))

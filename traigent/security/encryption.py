@@ -43,6 +43,7 @@ from ..utils.secure_path import (
     validate_path,
 )
 from .credentials import SecurityError
+from .fingerprint import keyed_fingerprint, resolve_key, validate_key
 
 logger = get_logger(__name__)
 
@@ -417,8 +418,28 @@ class EncryptionManager:
 class PIIDetector:
     """Detects and classifies Personally Identifiable Information."""
 
-    def __init__(self) -> None:
-        """Initialize PII detector with patterns."""
+    def __init__(self, pseudonym_key: bytes | str | None = None) -> None:
+        """Initialize PII detector with patterns.
+
+        Args:
+            pseudonym_key: Random secret (>= 32 bytes with >= 8 distinct byte
+                values; the check cannot measure entropy) keying
+                ``pseudonymize_text``; an invalid value raises ``ValueError``
+                here. Defaults to the ``TRAIGENT_PSEUDONYM_KEY`` environment
+                variable, resolved lazily on each pseudonymization that finds
+                PII (so a changed variable takes effect and a malformed one
+                raises there).
+                If neither is set a random per-process key is used and
+                pseudonyms are NOT stable or joinable across processes or
+                restarts.
+        """
+        self._pseudonym_key: bytes | None = (
+            None
+            if pseudonym_key is None
+            else validate_key(pseudonym_key, "pseudonym_key")
+        )
+        # (key_tag, cache) pair, replaced as one unit when the active key changes.
+        self._pseudonym_cache: tuple[str, dict[str, str]] = ("", {})
         self.patterns = self._compile_pii_patterns()
         self.custom_patterns: dict[str, re.Pattern[str]] = {}
 
@@ -605,10 +626,24 @@ class PIIDetector:
 
         return [(s, e, max(group, key=rank)) for s, e, group in merged]
 
+    def _pseudonym_token(
+        self, pii_type: PIIType, value: str, key: bytes | None = None
+    ) -> str:
+        return keyed_fingerprint(
+            value,
+            f"pii:{pii_type.value}",
+            key=key if key is not None else self._pseudonym_key,
+        )
+
     def pseudonymize_text(
         self, text: str, pii_types: list[PIIType] | None = None
     ) -> str:
         """Pseudonymize detected PII in text with consistent fake identifiers.
+
+        Pseudonyms are keyed (HMAC-SHA256) with a secret and domain-separated per
+        PII type, so low-entropy values (SSN, phone, card) cannot be recovered by
+        enumeration without the key. Without a configured key (see ``__init__``)
+        they are stable only within one process.
 
         Args:
             text: Text to pseudonymize
@@ -617,11 +652,19 @@ class PIIDetector:
         Returns:
             Text with PII replaced by consistent pseudonyms
         """
-        if not hasattr(self, "_pseudonym_cache"):
-            self._pseudonym_cache: dict[str, Any] = {}
-
         pseudonymized_text = text
         pii_matches = self.detect_pii(text)
+        if pii_matches:
+            active_key = resolve_key(self._pseudonym_key)
+            key_tag = hashlib.sha256(active_key).hexdigest()[:16]
+            # One (tag, dict) pair swapped atomically on key change: never serve
+            # from a dict whose tag differs from the active key; a late insert by
+            # another thread lands in the orphaned old dict, which is dropped.
+            pair = self._pseudonym_cache
+            if pair[0] != key_tag:
+                pair = (key_tag, {})
+                self._pseudonym_cache = pair
+            cache = pair[1]
 
         # Filter by PII types if specified
         if pii_types:
@@ -636,14 +679,14 @@ class PIIDetector:
             if match.confidence > 0.5:
                 # Generate consistent pseudonym for this value
                 cache_key = f"{match.pii_type.value}_{match.value}"
-                if cache_key not in self._pseudonym_cache:
+                if cache_key not in cache:
                     # Generate a unique identifier for this value
-                    value_hash = hashlib.sha256(match.value.encode()).hexdigest()[:8]
-                    self._pseudonym_cache[cache_key] = (
-                        f"[{match.pii_type.value.upper()}_{value_hash}]"
+                    value_hash = self._pseudonym_token(
+                        match.pii_type, match.value, active_key
                     )
+                    cache[cache_key] = f"[{match.pii_type.value.upper()}_{value_hash}]"
 
-                replacement = self._pseudonym_cache[cache_key]
+                replacement = cache[cache_key]
                 pseudonymized_text = (
                     pseudonymized_text[: match.start_pos]
                     + replacement

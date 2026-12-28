@@ -101,9 +101,24 @@ class _FakePost:
         self._body = body if body is not None else {}
         self.calls: list[dict] = []
 
-    def __call__(self, url, *, json=None, headers=None, timeout=None):  # noqa: A002
+    def __call__(
+        self,
+        url,
+        *,
+        json=None,  # noqa: A002
+        headers=None,
+        timeout=None,
+        stream=False,
+        allow_redirects=True,
+    ):
         self.calls.append(
-            {"url": url, "json": json, "headers": headers, "timeout": timeout}
+            {
+                "url": url,
+                "json": json,
+                "headers": headers,
+                "timeout": timeout,
+                "allow_redirects": allow_redirects,
+            }
         )
         return _FakeResponse(self.status_code, self._body)
 
@@ -113,8 +128,18 @@ class _FakeResponse:
         self.status_code = status_code
         self._body = body
 
+    headers: dict = {}
+
     def json(self) -> object:
         return self._body
+
+    def iter_content(self, _size: int):
+        import json as _json
+
+        yield _json.dumps(self._body).encode()
+
+    def close(self) -> None:
+        return None
 
 
 @pytest.fixture(autouse=True)
@@ -537,7 +562,7 @@ def test_token_endpoint_non_200_raises(monkeypatch, status):
     with pytest.raises(NousAuthError) as exc:
         get_nous_api_key()
     assert str(status) in str(exc.value)
-    assert "https://token.example/refresh" in str(exc.value)
+    assert "token.example" not in str(exc.value)  # the configured URL is not shown
     assert fake_post.calls, "the token endpoint should have been called"
 
 

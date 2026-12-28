@@ -20,6 +20,7 @@ from traigent.wrapper.errors import BadRequestError
 MAX_CONFIG_PROPERTIES = 200
 MAX_TUNABLE_ID_LENGTH = 256
 MAX_TIMEOUT_MS = 600000
+MAX_SESSION_ID_LENGTH = 256
 
 _UUID_RE = re.compile(
     r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"
@@ -68,6 +69,17 @@ def _check_common(request: dict[str, Any]) -> None:
         raise _fail("tunable_id is required and must be a string of 1-256 characters")
 
 
+def validate_session_id(value: Any) -> None:
+    """Require a session id to be a string of 1-256 characters (fixed message)."""
+    if not isinstance(value, str) or not 0 < len(value) <= MAX_SESSION_ID_LENGTH:
+        raise _fail("session_id must be a string of 1-256 characters")
+
+
+def _check_session_id(request: dict[str, Any]) -> None:
+    if request.get("session_id") is not None:
+        validate_session_id(request["session_id"])
+
+
 def _check_config(config: Any) -> None:
     if not isinstance(config, dict):
         raise _fail("config must be an object")
@@ -91,6 +103,7 @@ def _check_item_ids(items: Any, label: str) -> None:
 def validate_execute_request(request: dict[str, Any]) -> None:
     """Validate an ``/execute`` body; raises BadRequestError on any violation."""
     _check_common(request)
+    _check_session_id(request)
     if "config" not in request:
         raise _fail("config is required")
     _check_config(request["config"])
@@ -104,6 +117,7 @@ def validate_evaluate_request(request: dict[str, Any]) -> None:
     optional; when present it must still be an object within the size cap.
     """
     _check_common(request)
+    _check_session_id(request)
     if request.get("config") is not None:
         _check_config(request["config"])
     _check_item_ids(request.get("evaluations"), "evaluations")

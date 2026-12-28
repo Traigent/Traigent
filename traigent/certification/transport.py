@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Protocol, cast
 from urllib.parse import urlparse, urlunparse
 
+from traigent.utils.bounded_read import json_from_response
 from traigent.utils.exception_pickling import PicklableExceptionMixin
 
 __all__ = ["BackendG1Transport", "G1RequestError", "G1Response", "G1Transport"]
@@ -110,11 +111,12 @@ class BackendG1Transport:
                 json=payload,
                 timeout=(5.0, float(getattr(self._client, "timeout", 30.0))),
                 allow_redirects=False,
+                stream=True,  # body is read through the response cap
             )
             observe_requests_response(response)
             status = int(response.status_code)
             try:
-                parsed = response.json()
+                parsed = json_from_response(response)
             except ValueError:
                 parsed = None
         except TransportGateRefusal:

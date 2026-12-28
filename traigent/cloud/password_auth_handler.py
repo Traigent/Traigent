@@ -27,6 +27,10 @@ from traigent.cloud._credential_post import (
 from traigent.cloud.url_security import validate_cloud_base_url_async
 from traigent.core.constants import MAX_RETRIES
 from traigent.labels.transport_gate import TransportGateRefusal, gate_session
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.exceptions import NonRetryableError, RateLimitError
 from traigent.utils.optimization_only_egress import OptimizationOnlyRefusal
 
@@ -363,15 +367,15 @@ class PasswordAuthHandler:
         if response.status == 401:
             raise invalid_credentials_error("Invalid credentials")
         if response.status == 429:
-            await response.text()
+            await async_text_from_response(response, truncate=True)
             raise RateLimitError("Backend authentication rate limited")
         if response.status != 200:
-            await response.text()
+            await async_text_from_response(response, truncate=True)
             raise RuntimeError(
                 f"Backend authentication failed with HTTP {response.status}"
             )
 
-        data = await response.json()
+        data = await async_json_from_response(response)
         if not data.get("success"):
             raise ValueError("Authentication failed")
 

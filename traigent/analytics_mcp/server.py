@@ -296,7 +296,11 @@ def create_server() -> Any:
         description=(
             "Render a canonical analytics payload (a run_pareto or "
             "run_correlations document from the backend) to a PNG/SVG file on "
-            "disk and return the path. Renders pixels from the payload's "
+            "disk and return the path. output_path must stay inside the server's "
+            "configured chart directory (TRAIGENT_CHART_DIR) or, when unset, the "
+            "server's current working directory (missing directories are not created, "
+            "symlinks are refused); omit it for a default name there. Renders "
+            "pixels from the payload's "
             "numbers; never recomputes analytics. kind must be 'run_pareto' or "
             "'run_correlations'."
         )

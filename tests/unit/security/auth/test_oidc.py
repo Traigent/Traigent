@@ -207,6 +207,22 @@ class TestOIDCAuthProviderInitialization:
         assert provider.token_endpoint is None
         assert provider.userinfo_endpoint is None
 
+    @pytest.mark.parametrize(
+        "bad",
+        [0, -5, "x", True, float("nan"), float("inf"), float("-inf"), 10**400],
+    )
+    @patch("traigent.security.auth.oidc.PyJWKClient")
+    def test_initialization_rejects_invalid_max_token_age(
+        self, mock_jwks_client: MagicMock, valid_settings: dict[str, str], bad: object
+    ) -> None:
+        """A NaN/inf/non-positive age would disable the freshness check."""
+        from traigent.security.auth.oidc import OIDCAuthProvider
+
+        valid_settings["max_token_age"] = bad  # type: ignore[assignment]
+
+        with pytest.raises(ValueError, match="max_token_age"):
+            OIDCAuthProvider(valid_settings)
+
 
 class TestOIDCAuthProviderAuthentication:
     """Tests for OIDC authentication methods."""
@@ -708,6 +724,7 @@ class TestOIDCAuthProviderAccessToken:
         return {
             "sub": "user-12345",
             "aud": "test-client-id",
+            "iat": now,
             "exp": now + 3600,
             "scope": "read write",
         }
@@ -813,20 +830,19 @@ class TestOIDCAuthProviderTokenRevocation:
         assert token_hash in provider._revoked_tokens
 
     @patch("traigent.security.auth.oidc.PyJWKClient")
-    def test_revoke_token_evicts_old_entries(
+    def test_revoke_token_never_forgets_live_entries(
         self, mock_jwks_client: MagicMock, valid_settings: dict[str, str]
     ) -> None:
-        """Test token revocation evicts old entries when limit exceeded."""
+        """Revocations are not dropped by size while the tokens are unexpired."""
         from traigent.security.auth.oidc import OIDCAuthProvider
 
         provider = OIDCAuthProvider(valid_settings)
 
-        # Add 10001 revoked tokens to trigger eviction
         for i in range(10001):
             provider.revoke_token(f"token-{i}")
 
-        # Set should be reduced to 5000 entries
-        assert len(provider._revoked_tokens) == 5000
+        assert len(provider._revoked_tokens) == 10001
+        assert all(provider._is_revoked(f"token-{i}") for i in range(10001))
 
 
 class TestOIDCAuthProviderClaimsSanitization:

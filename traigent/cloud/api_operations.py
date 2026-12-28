@@ -65,6 +65,10 @@ from traigent.utils.artifact_fingerprints import (
     artifact_fingerprints_to_wire,
     fingerprint_meta_to_wire,
 )
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.crew_declaration import (
     SESSION_CREATE_REDIRECT_REFUSED as _SESSION_CREATE_REDIRECT_REFUSED,
 )
@@ -1281,7 +1285,7 @@ class ApiOperations:
             cache, principal, _keys, used_cache = content_less_ctx
             if used_cache:
                 cache.forget(principal)
-        error_msg = await response.text()
+        error_msg = await async_text_from_response(response, truncate=True)
         self._handle_session_error(response.status, error_msg)
         raise CloudServiceError("Unexpected session creation failure")
 
@@ -1298,7 +1302,7 @@ class ApiOperations:
     ) -> TraigentSessionApiResult:
         """Parse the JSON success payload returned by the session endpoint."""
 
-        result = await response.json()
+        result = await async_json_from_response(response)
         issued_refs: dict[str, str] = {}
         if content_less_ctx is not None:
             issued_refs = self._accept_content_less_response(result, content_less_ctx)
@@ -1471,7 +1475,7 @@ class ApiOperations:
                     timeout=timeout,
                 ) as response:
                     if response.status == 200:
-                        decision = await response.json()
+                        decision = await async_json_from_response(response)
                         if isinstance(decision, dict):
                             return {
                                 "prune": bool(decision.get("prune", False)),
@@ -1479,7 +1483,7 @@ class ApiOperations:
                             }
                         return {"prune": False, "prune_reason": None}
 
-                    error_msg = await response.text()
+                    error_msg = await async_text_from_response(response, truncate=True)
                     logger.debug(
                         "Intermediate report rejected for session %s trial %s: %s",
                         session_id,
@@ -1645,7 +1649,9 @@ class ApiOperations:
                         )
                         return True
                     else:
-                        error_msg = await response.text()
+                        error_msg = await async_text_from_response(
+                            response, truncate=True
+                        )
                         logger.debug(
                             f"Failed to update config run status: {safe_http_error_summary(response.status, error_msg)}"
                         )
@@ -1884,7 +1890,7 @@ class ApiOperations:
                     )
                     return True
                 else:
-                    error_msg = await response.text()
+                    error_msg = await async_text_from_response(response, truncate=True)
                     logger.debug(
                         f"Failed to update config run measures: {safe_http_error_summary(response.status, error_msg)}"
                     )

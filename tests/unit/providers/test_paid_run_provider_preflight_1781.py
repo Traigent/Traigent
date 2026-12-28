@@ -25,6 +25,16 @@ _VALIDATION = "traigent.providers.validation"
 _SECRET = "sk-or-SECRETVALUE123"  # pragma: allowlist secret
 
 
+def _fake(**attrs):
+    """A ``requests`` response double that supports the bounded streaming read."""
+    base = {
+        "headers": {},
+        "iter_content": lambda size: iter([b""]),
+        "close": lambda: None,
+    }
+    return SimpleNamespace(**{**base, **attrs})
+
+
 def _orchestrator(config: dict, models: list[str]) -> OptimizationOrchestrator:
     orch = OptimizationOrchestrator.__new__(OptimizationOrchestrator)
     orch.config = config
@@ -42,7 +52,7 @@ def _openrouter_get(limit_remaining, credits=(10, 1)):
             body = {"data": {"total_credits": credits[0], "total_usage": credits[1]}}
         else:
             body = {"data": {"limit": 10, "limit_remaining": limit_remaining}}
-        return SimpleNamespace(status_code=200, json=lambda: body)
+        return _fake(status_code=200, json=lambda: body)
 
     return fake_get
 
@@ -147,7 +157,7 @@ class TestOpenRouter:
             if exc is not None:
                 get.side_effect = exc
             else:
-                get.return_value = SimpleNamespace(status_code=response)
+                get.return_value = _fake(status_code=response)
             status = ProviderValidator()._check_openrouter()
         return status, get
 
@@ -176,7 +186,7 @@ class TestOpenRouter:
         self, monkeypatch
     ):
         monkeypatch.setenv("OPENROUTER_API_KEY", _SECRET)
-        with patch("requests.get", return_value=SimpleNamespace(status_code=401)):
+        with patch("requests.get", return_value=_fake(status_code=401)):
             with pytest.raises(ProviderValidationError) as exc:
                 preflight_run_providers(["openrouter/openai/gpt-4o"])
         assert "openrouter" in str(exc.value)
@@ -198,7 +208,7 @@ class TestVertexAndFunds:
 
     def _openrouter(self, monkeypatch, body):
         monkeypatch.setenv("OPENROUTER_API_KEY", _SECRET)
-        response = SimpleNamespace(status_code=200, json=lambda: body)
+        response = _fake(status_code=200, json=lambda: body)
         with patch("requests.get", return_value=response):
             return ProviderValidator()._check_openrouter()
 
@@ -219,7 +229,7 @@ class TestVertexAndFunds:
     def test_openrouter_depleted_run_blocks_preflight(self, monkeypatch):
         monkeypatch.setenv("OPENROUTER_API_KEY", _SECRET)
         body = {"data": {"limit": 1, "limit_remaining": -0.5}}
-        response = SimpleNamespace(status_code=200, json=lambda: body)
+        response = _fake(status_code=200, json=lambda: body)
         with patch("requests.get", return_value=response):
             with pytest.raises(ProviderValidationError) as exc:
                 preflight_run_providers(["openrouter/openai/gpt-4o"])
@@ -255,7 +265,7 @@ class TestVertexAndFunds:
         def boom():
             raise ValueError("bad json")
 
-        response = SimpleNamespace(status_code=200, json=boom)
+        response = _fake(status_code=200, json=boom)
         with patch("requests.get", return_value=response):
             status = ProviderValidator()._check_openrouter()
         assert status.valid is True and status.funds == "unknown"
@@ -305,7 +315,7 @@ class TestFundsNotVerifiedWarning:
     ):
         monkeypatch.setenv("OPENROUTER_API_KEY", _SECRET)
         body = {"data": {"limit": 1, "limit_remaining": -0.5}}
-        response = SimpleNamespace(status_code=200, json=lambda: body)
+        response = _fake(status_code=200, json=lambda: body)
         with patch("requests.get", return_value=response):
             with caplog.at_level("WARNING", logger=_VALIDATION):
                 with pytest.raises(ProviderValidationError):

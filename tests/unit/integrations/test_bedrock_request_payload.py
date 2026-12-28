@@ -155,9 +155,14 @@ def test_unsupported_family_rejected_before_any_request(model_id: str) -> None:
 class _AsyncBody:
     def __init__(self, payload: dict) -> None:
         self._raw = json.dumps(payload).encode()
+        self._pos = 0
 
-    async def read(self) -> bytes:
-        return self._raw
+    async def read(self, amt: int | None = None) -> bytes:
+        # short reads (at most 32 bytes per call), b"" at EOF, like aiohttp
+        step = 32 if amt is None else min(amt, 32)
+        chunk = self._raw[self._pos : self._pos + step]
+        self._pos += len(chunk)
+        return chunk
 
 
 class _AsyncEvents:

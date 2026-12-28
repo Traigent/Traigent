@@ -10,7 +10,6 @@ refuses to hand out rerun arguments unless you say you accept that.
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import warnings
@@ -25,6 +24,7 @@ from traigent.snapshot.manifest import (
     ExecutionSnapshot,
     digest_of,
     parse_manifest,
+    unsafe_path_reason,
 )
 from traigent.snapshot.restore import (
     CHECKOUT_FILE,
@@ -32,7 +32,6 @@ from traigent.snapshot.restore import (
     RECORDS_FILE,
     RECORDS_FORMAT,
     escape_text,
-    unsafe_path_reason,
 )
 from traigent.snapshot.run_capture import _effective_limits
 from traigent.snapshot.values import (
@@ -40,6 +39,7 @@ from traigent.snapshot.values import (
     rebuild_config_space,
     rebuild_settings,
 )
+from traigent.utils.bounded_read import loads_json_depth_safe, loads_stored_json
 
 __all__ = ["InputsError", "RestoredInputs", "load_inputs"]
 
@@ -219,7 +219,7 @@ def _read(folder: Path, relative: str) -> bytes | None:
 def _manifest(folder: Path) -> tuple[bytes, dict[str, Any]]:
     """The restored manifest, checked against the snapshot ID of the checkout."""
     try:
-        marker = json.loads(_read(folder, CHECKOUT_FILE) or b"")
+        marker = loads_json_depth_safe(_read(folder, CHECKOUT_FILE) or b"")
         data = _read(folder, MANIFEST_FILE)
         if data is None or digest_of(data) != marker["snapshot_id"]:
             raise ValueError("manifest")
@@ -273,7 +273,7 @@ def _settings_gaps(settings: dict[str, Any]) -> list[str]:
 def _recorded_gaps(folder: Path, snapshot_id: str) -> list[str]:
     """The gaps :data:`RECORDS_FILE` records; an unreadable file is a gap."""
     try:
-        record = json.loads(_read(folder, RECORDS_FILE) or b"")
+        record = loads_json_depth_safe(_read(folder, RECORDS_FILE) or b"")
         reasons = record["reasons"]
         unread = record["companion_unread"]
         if (
@@ -310,7 +310,7 @@ def _limit_gaps(stored: Any) -> list[str]:
 def _rows(data: bytes) -> Any:
     from traigent.evaluators.base import Dataset, EvaluationExample
 
-    rows = [decode_value(json.loads(line)) for line in data.split(b"\n") if line]
+    rows = [decode_value(loads_stored_json(line)) for line in data.split(b"\n") if line]
     return Dataset(
         [
             EvaluationExample(
@@ -381,7 +381,7 @@ def load_inputs(folder: str | os.PathLike[str] = ".") -> RestoredInputs:
             return None
 
     def as_json(path: str) -> Any:
-        return lambda: json.loads(parts[path])
+        return lambda: loads_stored_json(parts[path])
 
     dataset = value(
         capture.DATASET_PATH,
@@ -401,7 +401,7 @@ def load_inputs(folder: str | os.PathLike[str] = ".") -> RestoredInputs:
     if capture.CONFIG_PATH in parts:
         best = value(
             capture.CONFIG_PATH,
-            lambda: decode_value(json.loads(parts[capture.CONFIG_PATH])),
+            lambda: decode_value(loads_stored_json(parts[capture.CONFIG_PATH])),
             "the best configuration",
         )
     declared = {}
@@ -411,13 +411,13 @@ def load_inputs(folder: str | os.PathLike[str] = ".") -> RestoredInputs:
             declared[kind] = found
     state = value(
         capture.BOUND_STATE_PATH,
-        lambda: decode_value(json.loads(parts[capture.BOUND_STATE_PATH])),
+        lambda: decode_value(loads_stored_json(parts[capture.BOUND_STATE_PATH])),
         "the values bound to the agent",
     )
     evaluator_state = {
         path: value(
             path,
-            lambda path=path: decode_value(json.loads(parts[path])),
+            lambda path=path: decode_value(loads_stored_json(parts[path])),
             "the values a scorer carried",
         )
         for path in sorted(parts)

@@ -42,10 +42,25 @@ def _disable_llm_mock_for_bedrock_client_tests(
     clear_captured_responses()
 
 
+class _ShortReadAsyncBody:
+    """aiohttp-like body: each ``read(n)`` returns at most 4 KiB, ``b""`` at EOF."""
+
+    def __init__(self, data: bytes, per_call: int = 4096) -> None:
+        self._data = data
+        self._pos = 0
+        self._per_call = per_call
+
+    async def read(self, amt: int | None = None) -> bytes:
+        step = self._per_call if amt is None else min(amt, self._per_call)
+        chunk = self._data[self._pos : self._pos + step]
+        self._pos += len(chunk)
+        return chunk
+
+
 def _mock_invoke_client(payload: dict) -> MagicMock:
     mock_client = MagicMock()
     mock_client.invoke_model.return_value = {
-        "body": MagicMock(read=lambda: json.dumps(payload).encode())
+        "body": MagicMock(read=lambda amt=None: json.dumps(payload).encode())
     }
     return mock_client
 
@@ -356,7 +371,7 @@ class TestBedrockChatClientInvoke:
         mock_client = MagicMock()
         mock_response = {
             "body": MagicMock(
-                read=lambda: json.dumps(
+                read=lambda amt=None: json.dumps(
                     {
                         "content": [{"type": "text", "text": "Response text"}],
                         "usage": {"input_tokens": 5, "output_tokens": 10},
@@ -390,7 +405,7 @@ class TestBedrockChatClientInvoke:
         mock_client = MagicMock()
         mock_response = {
             "body": MagicMock(
-                read=lambda: json.dumps(
+                read=lambda amt=None: json.dumps(
                     {
                         "content": [{"type": "text", "text": "Test"}],
                     }
@@ -664,7 +679,7 @@ class TestBedrockChatClientInvokeAI21:
         mock_client = MagicMock()
         mock_response = {
             "body": MagicMock(
-                read=lambda: json.dumps(
+                read=lambda amt=None: json.dumps(
                     {
                         "choices": [{"message": {"content": "AI21 response"}}],
                         "usage": {"input_tokens": 8, "output_tokens": 12},
@@ -701,7 +716,7 @@ class TestBedrockChatClientInvokeAI21:
         mock_client = MagicMock()
         mock_response = {
             "body": MagicMock(
-                read=lambda: json.dumps(
+                read=lambda amt=None: json.dumps(
                     {
                         "outputText": "Fallback text",
                         "tokenUsage": {"input": 5, "output": 7},
@@ -953,14 +968,14 @@ class TestBedrockChatClientAsyncInvoke:
         mock_session.client.return_value = mock_client_context
 
         # Mock invoke response
-        mock_body = AsyncMock()
-        mock_body.read = AsyncMock(
-            return_value=json.dumps(
+        mock_body = _ShortReadAsyncBody(
+            json.dumps(
                 {
                     "content": [{"type": "text", "text": "Async response"}],
                     "usage": {"input_tokens": 7, "output_tokens": 14},
                 }
-            ).encode()
+            ).encode(),
+            per_call=16,
         )
 
         mock_client.invoke_model = AsyncMock(return_value={"body": mock_body})

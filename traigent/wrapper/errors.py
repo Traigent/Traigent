@@ -130,6 +130,18 @@ class ServiceUnavailableError(HybridAPIError):
         )
 
 
+class InvalidRequestError(BadRequestError, ValueError):
+    """A request the service rejects with a client-actionable message.
+
+    Still a ``ValueError`` for existing callers; being a ``HybridAPIError`` it
+    reaches the client as ``400 INVALID_REQUEST`` with its message intact, unlike
+    a bare ``ValueError`` whose text is withheld.
+    """
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message, error_code="INVALID_REQUEST", details=details)
+
+
 class InvalidInputsError(BadRequestError, ValueError):
     """The ``inputs`` array is missing or has the wrong shape (``INVALID_INPUTS``)."""
 
@@ -159,3 +171,21 @@ class UnknownTunableIdError(HybridAPIError, ValueError):
             error_code="UNKNOWN_TUNABLE_ID",
             details=details,
         )
+
+
+class ServerMisconfigurationError(HybridAPIError, ValueError):
+    """The service is set up wrongly (HTTP 500); the fault is the server's, not the client's.
+
+    Raised for a missing handler or an invalid tunables declaration. The client
+    only ever sees the constant message; pass the specifics to the server log
+    where it is raised. Still a ``ValueError`` for existing callers.
+    """
+
+    def __init__(self, detail: str | None = None) -> None:
+        super().__init__(
+            "Internal server error",
+            status_code=500,
+            error_code="INTERNAL_ERROR",
+        )
+        # Server-side only: never in str() or the response details.
+        self.detail = detail

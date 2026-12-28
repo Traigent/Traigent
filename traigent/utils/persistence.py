@@ -44,7 +44,12 @@ from ..utils.optimization_result_persistence import (
     encode_result_fields,
     verify_envelope_version,
 )
-from ..utils.secure_path import safe_open, validate_path
+from ..utils.private_files import mkdir_private, open_private
+from ..utils.secure_path import (
+    PathTraversalError,
+    safe_open,
+    validate_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -498,7 +503,7 @@ class PersistenceManager:
             base_dir: Base directory for storing optimization results
         """
         self.base_dir = Path(base_dir).expanduser().resolve()
-        self.base_dir.mkdir(exist_ok=True)
+        mkdir_private(self.base_dir, parents=False)
 
     def _resolve_path(self, path: Path, must_exist: bool = False) -> Path:
         return cast(Path, validate_path(path, self.base_dir, must_exist=must_exist))
@@ -518,7 +523,7 @@ class PersistenceManager:
         )
         temp_path = self._resolve_path(temp_path)
         try:
-            with safe_open(temp_path, self.base_dir, mode="w") as f:
+            with open_private(temp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
             temp_path.replace(validated_path)  # Atomic rename on POSIX
         finally:
@@ -538,7 +543,10 @@ class PersistenceManager:
         )
         temp_path = self._resolve_path(temp_path)
         try:
-            with gzip.open(temp_path, "wt") as f:
+            with (
+                open_private(temp_path, "wb") as raw,
+                gzip.open(raw, "wt") as f,
+            ):
                 json.dump(data, f, indent=2)
             temp_path.replace(validated_path)  # Atomic rename on POSIX
         finally:
@@ -557,7 +565,10 @@ class PersistenceManager:
             f"{validated_path.suffix}.tmp.{os.getpid()}"
         )
         try:
-            with gzip.open(temp_path, "wb") as f:
+            with (
+                open_private(temp_path, "wb") as raw,
+                gzip.open(raw, "wb") as f,
+            ):
                 pickle.dump(data, f)
             temp_path.replace(validated_path)  # Atomic rename on POSIX
         finally:
@@ -1075,7 +1086,20 @@ class PersistenceManager:
         Returns:
             True if deleted successfully, False if not found
         """
-        result_dir = self.base_dir / name
+        # Only a single plain name (on this platform) is accepted: separators,
+        # '.', '..' and absolute names are rejected before any path is built,
+        # so no intermediate component can alias another result.
+        if name in {"", ".", ".."} or Path(name).name != name:
+            raise PathTraversalError("Result name must be a single plain name")
+        result_dir = self._resolve_path(self.base_dir / name)
+        entry = self.base_dir / name
+        if entry.is_symlink() or (
+            hasattr(entry, "is_junction") and entry.is_junction()
+        ):
+            # An alias would make this delete a different result.
+            raise PathTraversalError(
+                "Result name must not be a symbolic link or junction"
+            )
 
         if not result_dir.exists():
             return False

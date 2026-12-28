@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import importlib.machinery
 import importlib.util
 import inspect
 import os
@@ -54,6 +55,7 @@ import sysconfig
 import textwrap
 import threading
 import types
+import zipimport
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,6 +75,7 @@ _SHA256_PREFIX = "sha256:"
 logger = get_logger(__name__)
 
 __all__ = [
+    "callable_layers",
     "AgentBuildBase",
     "AgentSourceSurvey",
     "GitOutputTooLarge",
@@ -92,6 +95,7 @@ __all__ = [
     "installed_package_modules",
     "is_bytecode_cache",
     "innermost_callable",
+    "loaded_module_digest",
     "loaded_outside_files",
 ]
 
@@ -306,6 +310,11 @@ def _unwrap_chain(func: Any) -> list[Any]:
                 nxt = candidate
         current = nxt
     return chain
+
+
+def callable_layers(func: Any) -> list[Any]:
+    """``func`` and what it wraps, outermost first; no user code is run."""
+    return _unwrap_chain(func)
 
 
 def _innermost(func: Any) -> Any:
@@ -673,41 +682,145 @@ def _loaded_project_files(project_root: Path) -> dict[str, Path]:
 def loaded_outside_files(project_root: Path) -> dict[str, Path]:
     """``module name -> path`` of loaded code that the project scan cannot see.
 
-    Every loaded ``.py`` module outside ``project_root`` that is not the
-    standard library, in a real installed-package location (the interpreter's
-    prefixes and site folders) or the SDK: editable installs and extra ``sys.path`` entries. Modules with
-    no real source file (namespace, zipped, notebook cells) are not listed.
+    Every loaded module with a file (source, bytecode or compiled extension)
+    that is not the standard library, in a real installed-package location (the
+    interpreter's prefixes and site folders) or the SDK, and is not a source
+    file below ``project_root``: editable installs, extra ``sys.path`` entries
+    and modules imported from an archive, also one inside the project. The path
+    of the latter is inside the archive, so it is not a file. A file in the
+    standard-library folder counts as standard library only if the module or the
+    file has a standard name.
+    Modules with no file (namespace, notebook cells) are not listed.
     """
     paths = sysconfig.get_paths()
     stdlib = {paths[key] for key in ("stdlib", "platstdlib")}
-    stdlib |= {os.path.realpath(path) for path in stdlib}
+    if os.name == "nt":  # the standard library's extension modules
+        stdlib.add(os.path.join(sys.base_exec_prefix, "DLLs"))
+    stdlib_folders = _with_real_paths(stdlib)
     # The SDK distribution's other top-level package.
-    bases = stdlib | {str(_SDK_ROOT.parent / "traigent_validation")}
+    sdk_other = str(_SDK_ROOT.parent / "traigent_validation")
+    suffixes = tuple(importlib.machinery.all_suffixes())
+    sources = tuple(importlib.machinery.SOURCE_SUFFIXES)
     directories: dict[str, str] = {}
     root = str(project_root)
     locations = _install_locations()
     found: dict[str, Path] = {}
     for name, module in sys.modules.copy().items():
         filename = getattr(module, "__file__", None)
-        if not isinstance(filename, str) or not filename.endswith(".py"):
+        if not isinstance(filename, str) or not filename.endswith(suffixes):
             continue
         try:
             resolved = _resolved_file(filename, directories)
             # Both names: a distribution may link a stdlib file elsewhere.
             names = (os.path.abspath(filename), resolved)
+            archive = None
             if not os.path.isfile(resolved):
-                continue
+                archive = _containing_file(resolved)
+                if archive is None:  # a made-up file name, or a file since removed
+                    continue
         except (OSError, RuntimeError, ValueError):
             continue
-        if _relative_text(resolved, root) is not None or any(
+        if any(
             _is_sdk(path)
             or _is_installed(path, locations)
-            or any(_relative_text(path, base) is not None for base in bases)
+            or _relative_text(path, sdk_other) is not None
             for path in names
+        ):
+            continue
+        folders = stdlib_folders
+        if archive is not None and _is_standard_zip(archive):
+            folders = (archive,)
+        if any(
+            _is_standard_file(path, folders)
+            or (_is_below(path, folders) and _is_standard_name(name, module))
+            for path in names
+        ):
+            continue
+        # The project scan stores the source files below the root.
+        if (
+            archive is None
+            and resolved.endswith(sources)
+            and _relative_text(resolved, root) is not None
         ):
             continue
         found[name] = Path(resolved)
     return dict(sorted(found.items()))
+
+
+def _containing_file(path: str) -> str | None:
+    """The file that ``path`` lies inside, as for a module imported from a zip."""
+    parent = os.path.dirname(path)
+    while parent != os.path.dirname(parent):
+        if os.path.isfile(parent):
+            return parent
+        if os.path.isdir(parent):
+            return None
+        parent = os.path.dirname(parent)
+    return None
+
+
+def _is_standard_name(name: str, module: Any) -> bool:
+    """Whether a module is the standard library's, or the interpreter's own."""
+    if name == "__main__":  # ``python -m``: the module's real name
+        name = getattr(getattr(module, "__spec__", None), "name", None) or name
+    top = name.partition(".")[0]
+    return (
+        top in sys.stdlib_module_names
+        or top.startswith("_sysconfigdata")  # generated when Python was built
+        or top == "sitecustomize"  # run at start-up by the distribution
+    )
+
+
+def _is_standard_file(path: str, folders: tuple[str, ...]) -> bool:
+    """Whether ``path`` is a standard-library module's file, by its place.
+
+    A package may load one under a name of its own (``zipp`` does).
+    """
+    for folder in folders:
+        relative = _relative_text(path, folder)
+        if relative is None:
+            continue
+        parts = relative.split(os.sep)
+        if parts[0] == "lib-dynload":  # the compiled modules
+            parts = parts[1:]
+        if parts and parts[0].partition(".")[0] in sys.stdlib_module_names:
+            return True
+    return False
+
+
+def _is_standard_zip(archive: str) -> bool:
+    """Whether ``archive`` is the interpreter's zipped standard library."""
+    version = f"python{sys.version_info.major}{sys.version_info.minor}.zip"
+    prefixes = _with_real_paths({sys.base_prefix, sys.base_exec_prefix})
+    return os.path.basename(archive) == version and _is_below(archive, prefixes)
+
+
+def loaded_module_digest(name: str, path: Path) -> str | None:
+    """The digest of a module :func:`loaded_outside_files` listed.
+
+    A module inside a zip file is read with the interpreter's own zip importer.
+    No other loader is called, as it is the user's code: ``None`` then.
+    """
+    try:
+        return _file_digest(path)
+    except OSError:
+        pass
+    module = sys.modules.get(name)
+    # Stored attributes only: no module ``__getattr__`` or property runs.
+    loader = static_attr(module, "__loader__")
+    filename = static_attr(module, "__file__")
+    if (
+        type(loader) is not zipimport.zipimporter
+        or type(filename) is not str
+        or not filename.endswith(tuple(importlib.machinery.SOURCE_SUFFIXES))
+    ):
+        return None
+    try:
+        # The class's method: an instance may carry one of its own.
+        data = zipimport.zipimporter.get_data(loader, filename)
+    except Exception:  # a damaged archive fails in several ways
+        return None
+    return _SHA256_PREFIX + hashlib.sha256(data).hexdigest()
 
 
 def installed_package_modules(function: Any) -> dict[str, Path]:

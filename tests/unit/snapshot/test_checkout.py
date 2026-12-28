@@ -24,6 +24,7 @@ from click.testing import CliRunner
 
 import traigent
 from tests.unit.snapshot import helpers
+from tests.unit.snapshot.helpers import WRITE
 from traigent.cli.main import cli
 from traigent.core.run_snapshot_links import read_parent_run_ref
 from traigent.evaluators.base import Dataset, EvaluationExample
@@ -144,6 +145,7 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> Any:
         snapshot_id=result.snapshot_ref.manifest_digest,
         status=result.snapshot_status,
         reasons=result.snapshot_reasons,
+        **WRITE,
     )
     yield Mock(
         store=store,
@@ -197,9 +199,9 @@ def _craft(
             "size": len(data),
             "media_type": "text/plain",
         }
-        store.create_if_absent(blob_key(digest_of(data)), data)
+        store.create_if_absent(blob_key(digest_of(data)), data, **WRITE)
     encoded = canonical_manifest_bytes(manifest)
-    store.create_if_absent(manifest_key(digest_of(encoded)), encoded)
+    store.create_if_absent(manifest_key(digest_of(encoded)), encoded, **WRITE)
     return digest_of(encoded)
 
 
@@ -428,9 +430,9 @@ def test_manifest_over_the_fixed_size_is_refused(
     run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     size = len(load_snapshot(run.store, run.end).manifest_bytes)
-    monkeypatch.setattr(checkout_module, "_MAX_MANIFEST_BYTES", size - 1)
+    monkeypatch.setattr(checkout_module, "MAX_MANIFEST_BYTES", size - 1)
     _refused(tmp_path, run.end, run.store, "larger than it may be")
-    monkeypatch.setattr(checkout_module, "_MAX_MANIFEST_BYTES", size)
+    monkeypatch.setattr(checkout_module, "MAX_MANIFEST_BYTES", size)
     checkout_snapshot(run.end, store=run.locator, to=tmp_path / "ok")
 
 
@@ -1161,6 +1163,7 @@ def _index(store: LocalDirStore, run_id: str, snapshot_id: str, **claim: Any) ->
         status="complete",
         reasons=(),
         **claim,
+        **WRITE,
     )
 
 
@@ -1263,6 +1266,7 @@ def test_records_naming_two_connected_runs_are_refused(
         status="complete",
         reasons=(),
         server_run_id=OTHER_UUID,
+        **WRITE,
     )
 
     _refused(tmp_path, "my-id", store, "two different connected runs")
@@ -1292,6 +1296,7 @@ def test_the_index_cannot_make_a_run_look_more_complete(
         snapshot_id=run.end,
         status="partial",
         reasons=("NO_LOCKFILE",),
+        **WRITE,
     )
 
     result = checkout_snapshot("my-run", store=store.locator(), to=tmp_path / "r")
@@ -1360,6 +1365,7 @@ def test_a_reason_only_a_record_knows_is_a_gap_of_the_rerun(
                 snapshot_id=snapshot_id,
                 status="partial" if noted else "complete",
                 reasons=noted,
+                **WRITE,
             )
 
     checkout_snapshot(target, store=store.locator(), to=tmp_path / "r")

@@ -18,6 +18,7 @@ from tests.unit.snapshot.fakes_github import (
     FakeGitHubSession,
     FakeResponse,
 )
+from tests.unit.snapshot.helpers import READ, WRITE
 from traigent.snapshot import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.backends import AzureBlobStore, GCSStore, GitHubStore
 
@@ -129,7 +130,7 @@ def test_bc1_f1_redirect_parser_differential_never_reaches_another_host(
     session = requests.Session()
     session.mount("https://", adapter)
     store, _ = store_over(session)
-    assert code_of(lambda: store.read("blobs/x")) is (
+    assert code_of(lambda: store.read("blobs/x", **READ)) is (
         SnapshotErrorCode.UNSAFE_DESTINATION
     )
     hosts = {parse_url(r.url or "").host for r in adapter.seen}
@@ -143,7 +144,7 @@ def test_bc1_f1_valid_same_host_redirect_is_sent_exactly_as_validated() -> None:
     session = requests.Session()
     session.mount("https://", adapter)
     store, _ = store_over(session)
-    assert store.read("blobs/x") == b""  # the redirect target answers 200
+    assert store.read("blobs/x", **READ) == b""  # the redirect target answers 200
     last = adapter.seen[-1]
     assert parse_url(last.url or "").host == API_HOST
     assert (last.url or "").startswith(
@@ -166,7 +167,7 @@ def test_bc1_f1_the_prepared_url_is_what_gets_validated_and_nothing_is_sent() ->
     session = DifferentialSession()
     session.mount("https://", adapter)
     store, _ = store_over(session)
-    assert code_of(lambda: store.read("blobs/x")) is (
+    assert code_of(lambda: store.read("blobs/x", **READ)) is (
         SnapshotErrorCode.UNSAFE_DESTINATION
     )
     assert adapter.seen == []
@@ -183,7 +184,7 @@ SECONDARY = (
 def warmed(session: FakeGitHubSession | None = None) -> Any:
     session = session or FakeGitHubSession()
     store, clock = store_over(session)
-    store.read("blobs/warm")
+    store.read("blobs/warm", **READ)
     return store, session, clock
 
 
@@ -191,7 +192,7 @@ def test_bc2_f2_headerless_secondary_403_waits_the_documented_minute() -> None:
     store, session, clock = warmed()
     session.files[("main", "snaps/blobs/x")] = b"data"
     session.queue.append(FakeResponse(403, SECONDARY))
-    assert store.read("blobs/x") == b"data"
+    assert store.read("blobs/x", **READ) == b"data"
     assert clock.slept == [60.0]
 
 
@@ -199,14 +200,14 @@ def test_bc2_f2_headerless_429_waits_the_documented_minute() -> None:
     store, session, clock = warmed()
     session.files[("main", "snaps/blobs/x")] = b"data"
     session.queue.append(FakeResponse(429))
-    assert store.read("blobs/x") == b"data"
+    assert store.read("blobs/x", **READ) == b"data"
     assert clock.slept == [60.0]
 
 
 def test_bc2_f2_second_secondary_limit_exceeds_the_budget_and_fails() -> None:
     store, session, clock = warmed()
     session.queue.extend([FakeResponse(403, SECONDARY), FakeResponse(403, SECONDARY)])
-    assert code_of(lambda: store.read("blobs/x")) is (
+    assert code_of(lambda: store.read("blobs/x", **READ)) is (
         SnapshotErrorCode.BACKEND_UNAVAILABLE
     )
     assert sum(clock.slept) <= 60
@@ -217,7 +218,7 @@ def test_bc2_f2_ordinary_permission_403_is_still_auth() -> None:
     session.queue.append(
         FakeResponse(403, b'{"message":"Resource not accessible by personal token"}')
     )
-    assert code_of(lambda: store.read("blobs/x")) is SnapshotErrorCode.AUTH
+    assert code_of(lambda: store.read("blobs/x", **READ)) is SnapshotErrorCode.AUTH
     assert clock.slept == []
 
 
@@ -251,7 +252,7 @@ def test_bc3_f3_cold_read_shares_one_wait_budget_across_its_requests() -> None:
         {("GET", "repo"), ("GET", "branch"), ("GET", "contents")}, 40
     )
     store, clock = store_over(session)
-    assert code_of(lambda: store.read("blobs/x")) is (
+    assert code_of(lambda: store.read("blobs/x", **READ)) is (
         SnapshotErrorCode.BACKEND_UNAVAILABLE
     )
     assert sum(clock.slept) <= 60
@@ -261,7 +262,7 @@ def test_bc3_f3_create_with_conflict_reread_shares_the_budget() -> None:
     session = LimitFirstUse({("GET", "repo"), ("GET", "contents")}, 40)
     session.files[("main", "snaps/blobs/x")] = b"other"
     store, clock = store_over(session)
-    assert code_of(lambda: store.create_if_absent("blobs/x", b"mine")) is (
+    assert code_of(lambda: store.create_if_absent("blobs/x", b"mine", **WRITE)) is (
         SnapshotErrorCode.BACKEND_UNAVAILABLE
     )
     assert sum(clock.slept) <= 60
@@ -271,7 +272,7 @@ def test_bc3_f3_conflict_backoff_counts_against_the_budget() -> None:
     session = LimitFirstUse({("GET", "repo")}, 55)
     session.put_conflicts = 3  # backoff 1 + 2 + 4 would take the total to 62
     store, clock = store_over(session)
-    assert code_of(lambda: store.create_if_absent("blobs/x", b"1")) is (
+    assert code_of(lambda: store.create_if_absent("blobs/x", b"1", **WRITE)) is (
         SnapshotErrorCode.BACKEND_UNAVAILABLE
     )
     assert sum(clock.slept) <= 60
@@ -280,10 +281,10 @@ def test_bc3_f3_conflict_backoff_counts_against_the_budget() -> None:
 def test_bc3_f3_budget_is_per_operation_not_per_store() -> None:
     session = LimitFirstUse({("GET", "repo")}, 40)
     store, clock = store_over(session)
-    store.read("blobs/a")  # 40s spent in this operation
+    store.read("blobs/a", **READ)  # 40s spent in this operation
     session.limited.add(("GET", "contents"))
     session.retry_after = 40
-    store.read("blobs/b")  # a new operation gets a fresh budget
+    store.read("blobs/b", **READ)  # a new operation gets a fresh budget
     assert clock.slept == [40.0, 40.0]
 
 
@@ -368,28 +369,34 @@ def test_bc4_f4_missing_extra_hints_are_preserved(
 def test_bc5_f5_deleted_branch_after_warm_read_is_not_found_not_missing() -> None:
     store, session, _ = warmed()
     session.branches.clear()
-    assert code_of(lambda: store.read("blobs/absent")) is SnapshotErrorCode.NOT_FOUND
+    assert (
+        code_of(lambda: store.read("blobs/absent", **READ))
+        is SnapshotErrorCode.NOT_FOUND
+    )
 
 
 def test_bc5_f5_lost_repository_access_is_not_found_not_missing() -> None:
     store, session, _ = warmed()
     session.repo_exists = False
-    assert code_of(lambda: store.read("blobs/absent")) is SnapshotErrorCode.NOT_FOUND
+    assert (
+        code_of(lambda: store.read("blobs/absent", **READ))
+        is SnapshotErrorCode.NOT_FOUND
+    )
 
 
 def test_bc5_f5_missing_file_on_a_live_branch_is_still_none() -> None:
     store, session, _ = warmed()
-    assert store.read("blobs/absent") is None
+    assert store.read("blobs/absent", **READ) is None
     assert "main" in session.branches
 
 
 def test_bc5_f5_store_recovers_after_the_branch_returns() -> None:
     store, session, _ = warmed()
     session.branches.clear()
-    code_of(lambda: store.read("blobs/absent"))
+    code_of(lambda: store.read("blobs/absent", **READ))
     session.branches.add("main")
     session.files[("main", "snaps/blobs/x")] = b"back"
-    assert store.read("blobs/x") == b"back"
+    assert store.read("blobs/x", **READ) == b"back"
 
 
 # ------------------------------------ FIX R2 P2: IPv6 literals in prepared URLs
@@ -442,7 +449,7 @@ def test_fix_r2_p2_ipv6_api_origin_is_sent_not_refused(
     session.mount("http://", adapter)
     session.mount("https://", adapter)
     store, _ = store_over(session, api_url=api_url, allow_insecure_local=insecure_local)
-    assert store.read("blobs/x") is None  # the 404 is an honest absence
+    assert store.read("blobs/x", **READ) is None  # the 404 is an honest absence
     assert adapter.seen, "the IPv6 origin must reach the transport"
     assert {parse_url(r.url or "").host for r in adapter.seen} == {bracketed}
 
@@ -463,7 +470,7 @@ def test_fix_r2_p2_ipv6_origin_still_refuses_userinfo_and_backslash(
     store, _ = store_over(
         session, api_url="http://[::1]:8080", allow_insecure_local=True
     )
-    assert code_of(lambda: store.read("blobs/x")) is (
+    assert code_of(lambda: store.read("blobs/x", **READ)) is (
         SnapshotErrorCode.UNSAFE_DESTINATION
     )
     assert "evil.example" not in {parse_url(r.url or "").host for r in adapter.seen}
@@ -478,7 +485,7 @@ def test_fix_r3_p3_response_hook_value_error_is_not_an_unsafe_destination() -> N
     session.mount("https://", adapter)
     session.hooks["response"].append(lambda response, **_kwargs: int("bad telemetry"))
     store, _ = store_over(session)
-    assert store.read("blobs/x") is None  # the 404 is an honest absence
+    assert store.read("blobs/x", **READ) is None  # the 404 is an honest absence
     assert {parse_url(r.url or "").host for r in adapter.seen} == {API_HOST}
 
 
@@ -487,7 +494,7 @@ def test_fix_r3_p3_unparseable_location_is_refused_and_never_requested() -> None
     session = requests.Session()
     session.mount("https://", adapter)
     store, _ = store_over(session)
-    assert code_of(lambda: store.read("blobs/x")) is (
+    assert code_of(lambda: store.read("blobs/x", **READ)) is (
         SnapshotErrorCode.UNSAFE_DESTINATION
     )
     contents = [r.url for r in adapter.seen if "/contents/" in (r.url or "")]

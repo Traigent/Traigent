@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 import traigent
-from tests.unit.snapshot.helpers import load_module
+from tests.unit.snapshot.helpers import WRITE, load_module
 from tests.unit.snapshot.test_run_capture import _dataset, _optimized, _run
 from traigent.api.types import TrialResult, TrialStatus
 from traigent.snapshot import publish_snapshot, verify_snapshot
@@ -77,7 +77,7 @@ def test_no_name_from_uncommitted_code_is_stored(
         )
     finally:
         sys.modules.pop(module_name, None)
-    publish_snapshot(store, snapshot)
+    publish_snapshot(store, snapshot, **WRITE)
     stored = _everything(tmp_path / "store")
     names = (agent_name, scorer_name, custom_name, "marksourceless54")
     assert [name for name in names if name.encode() in stored] == []
@@ -290,6 +290,6 @@ def test_a_winner_without_trials_is_reported(
 ) -> None:
     snapshot = build_execution_snapshot(config=config, trials=trials)
     assert ("TRIALS_NOT_CAPTURED" in snapshot_status(snapshot)[1]) is reported
-    publish_snapshot(store, snapshot)
+    publish_snapshot(store, snapshot, **WRITE)
     checked = verify_snapshot(store, snapshot.manifest_digest)
     assert ("TRIALS_NOT_CAPTURED" in checked.reasons) is reported

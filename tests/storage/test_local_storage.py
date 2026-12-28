@@ -348,6 +348,24 @@ class TestLocalStorageManager:
         assert exported_data["function_name"] == "export_test"
         assert len(exported_data["trials"]) == 1
 
+    def test_export_session_file_is_owner_only_under_permissive_umask(self):
+        """The exported session can hold trial data: 0600 whatever the umask."""
+        import os
+        import stat
+
+        session_id = self.storage.create_session("export_mode")
+        self.storage.add_trial_result(session_id, {"x": 1}, 0.8)
+        export_path = Path(self.temp_dir) / "exported_mode.json"
+
+        old_umask = os.umask(0o022)
+        try:
+            result = self.storage.export_session(session_id, str(export_path), "json")
+        finally:
+            os.umask(old_umask)
+
+        assert result is True
+        assert stat.S_IMODE(export_path.stat().st_mode) == 0o600
+
     def test_export_session_unsupported_format(self):
         """Test exporting session with unsupported format."""
         session_id = self.storage.create_session("export_test")

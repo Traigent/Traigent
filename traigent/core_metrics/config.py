@@ -17,13 +17,13 @@ class CoreMetricsConfig:
     """Configuration for SDK-side core metrics and export requests."""
 
     backend_origin: str = field(default_factory=BackendConfig.get_backend_url)
-    api_key: str | None = field(default_factory=BackendConfig.get_api_key)
+    api_key: str | None = field(default_factory=BackendConfig.get_api_key, repr=False)
     tenant_id: str | None = field(
         default_factory=lambda: read_optional_env(TENANT_ENV_VAR)
     )
     project_id: str | None = field(default_factory=read_optional_project_env)
     request_timeout: float = 10.0
-    extra_headers: dict[str, str] = field(default_factory=dict)
+    extra_headers: dict[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         backend_origin = self.backend_origin.rstrip("/")

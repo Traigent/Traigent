@@ -7,18 +7,23 @@ are intact is a separate question.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import Any
 
 from traigent.snapshot import capture
 from traigent.snapshot.manifest import UnavailableReason
+from traigent.utils.bounded_read import loads_stored_json
 
 __all__ = ["REASON_CODES", "REASON_PARTS", "snapshot_reasons", "status_of"]
 
 INPUT_CHANGED = "INPUT_CHANGED_DURING_RUN"
 
-#: Every code ``result.snapshot_reasons`` may hold. Closed list.
+#: ``result.snapshot_reasons`` only: the run has no start snapshot. Never stored
+#: and never sent, where the missing start record says the same.
+START_NOT_CAPTURED = "START_NOT_CAPTURED"
+
+#: The codes of a snapshot, a run record and a link. Closed list;
+#: ``result.snapshot_reasons`` may also hold :data:`START_NOT_CAPTURED`.
 REASON_CODES = frozenset(
     {
         "AGENT_SOURCE_UNAVAILABLE",
@@ -46,6 +51,7 @@ REASON_PARTS = (capture.GIT_PATH, capture.SETTINGS_PATH, capture.TRIALS_PATH)
 _UNAVAILABLE_CODES = {
     capture.CALLABLE_PATH: "AGENT_SOURCE_UNAVAILABLE",
     capture.BOUND_STATE_PATH: "AGENT_STATE_UNAVAILABLE",
+    capture.UNSTORED_CODE_PATH: "AGENT_SOURCE_UNAVAILABLE",
     "agent/assets/prompts.json": "PROMPTS_NOT_CAPTURED",
     "agent/assets/tool_definitions.json": "TOOLS_NOT_CAPTURED",
     capture.DATASET_PATH: "DATASET_NOT_CAPTURED",
@@ -89,11 +95,15 @@ def _unavailable_code(path: str, reason: str) -> str | None:
     return None
 
 
-def _content_reasons(parts: Mapping[str, bytes]) -> set[str]:
+def _content_reasons(
+    manifest_parts: Mapping[str, Any], parts: Mapping[str, bytes]
+) -> set[str]:
     reasons: set[str] = set()
     if capture.GIT_PATH in parts:
-        git = json.loads(parts[capture.GIT_PATH])
-        if git["uncommitted_files_excluded"] and capture.GIT_DIFF_PATH not in parts:
+        git = loads_stored_json(parts[capture.GIT_PATH])
+        # The manifest says what is stored; the caller need not have read it.
+        diff = manifest_parts.get(capture.GIT_DIFF_PATH, {})
+        if git["uncommitted_files_excluded"] and "sha256" not in diff:
             reasons.add("UNCOMMITTED_CODE_NOT_CAPTURED")
         if None in (
             git["uncommitted_files_excluded"],
@@ -104,7 +114,7 @@ def _content_reasons(parts: Mapping[str, bytes]) -> set[str]:
         if git["untracked_files_excluded"]:
             reasons.add("UNTRACKED_FILES_NOT_CAPTURED")
     if capture.SETTINGS_PATH in parts:
-        settings = json.loads(parts[capture.SETTINGS_PATH])
+        settings = loads_stored_json(parts[capture.SETTINGS_PATH])
         if settings.get("random_seed") is None:
             reasons.add("NO_SEED")
         if settings.get("omitted_options"):
@@ -116,7 +126,9 @@ def _content_reasons(parts: Mapping[str, bytes]) -> set[str]:
             reasons.add(INPUT_CHANGED)
     if capture.TRIALS_PATH in parts:
         rows = [
-            json.loads(line) for line in parts[capture.TRIALS_PATH].split(b"\n") if line
+            loads_stored_json(line)
+            for line in parts[capture.TRIALS_PATH].split(b"\n")
+            if line
         ]
         # Which examples each trial used, and which trial won, must be known.
         if any(row["examples"] is None or row["selected"] is None for row in rows):
@@ -156,7 +168,7 @@ def snapshot_reasons(
             reasons.add(code)
     if capture.SOURCE_GAPS.intersection(manifest["snapshot_coverage"]["agent_gaps"]):
         reasons.add("AGENT_SOURCE_UNAVAILABLE")
-    reasons.update(_content_reasons(parts))
+    reasons.update(_content_reasons(manifest["parts"], parts))
     # A winner comes from a trial: with one, an empty list of trials is a gap.
     winner = manifest["parts"].get(capture.CONFIG_PATH)
     if parts.get(capture.TRIALS_PATH) == b"" and winner is not None:

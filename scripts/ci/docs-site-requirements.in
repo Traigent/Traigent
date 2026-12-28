@@ -1,0 +1,3 @@
+# Hash-locked docs build tooling for .github/workflows/docs-site.yml. Regenerate:
+#   uv pip compile --python-version 3.12 --generate-hashes --universal scripts/ci/docs-site-requirements.in -o scripts/ci/docs-site-requirements.txt
+mkdocs-material

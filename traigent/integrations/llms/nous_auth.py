@@ -43,10 +43,16 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from traigent.labels.transport_gate import preflight_requests
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    closing_response,
+    loads_json_depth_safe,
+    read_requests_json,
+)
 from traigent.utils.exceptions import TraigentError
 
 logger = logging.getLogger(__name__)
@@ -134,7 +140,7 @@ class NousAuthError(TraigentError):
 class _TokenState:
     """In-process cache of a minted access JWT and its absolute expiry."""
 
-    jwt: str
+    jwt: str = field(repr=False)
     expires_at: float
     refresh_binding: str
 
@@ -418,12 +424,16 @@ def _request_new_token(
         json={"refresh_token": refresh_token},
         headers={"Content-Type": "application/json"},
         timeout=timeout,
+        stream=True,
+        # A redirect would replay the refresh token to wherever it points.
+        allow_redirects=False,
     )
-    if response.status_code != 200:
-        raise NousAuthError(
-            f"Nous token endpoint {token_url} returned HTTP {response.status_code}."
-        )
-    data = response.json()
+    with closing_response(response):
+        if response.status_code != 200:
+            raise NousAuthError(  # no-echo-ok: HTTP status number only
+                f"Nous token endpoint returned HTTP {response.status_code}."
+            )
+        data = read_requests_json(response)
     if not isinstance(data, dict):
         raise NousAuthError(
             f"Nous token endpoint {token_url} returned a non-object JSON body."
@@ -490,8 +500,8 @@ def _decode_jwt_exp(token: str) -> int | None:
     padding = "=" * (-len(payload_segment) % 4)
     try:
         decoded = base64.urlsafe_b64decode(payload_segment + padding)
-        claims = json.loads(decoded)
-    except ValueError:
+        claims = loads_json_depth_safe(decoded)
+    except (ValueError, ResponseDepthError):
         # Malformed base64 (``binascii.Error``), non-UTF-8 bytes / non-JSON
         # payload (``ValueError`` / ``json.JSONDecodeError``): treat as "no
         # decodable exp" and return None so the caller fails loud with a clean
