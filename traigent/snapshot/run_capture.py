@@ -48,6 +48,7 @@ from traigent.snapshot.runs import SERVER_RUN_RE, record_run_snapshot
 from traigent.snapshot.store import (
     CAPTURE_PHASE_SECONDS,
     SnapshotRef,
+    call_within,
     publish_snapshot,
 )
 from traigent.snapshot.values import encode_value
@@ -746,6 +747,12 @@ def open_default_store(local_storage_path: str | None) -> LocalDirStore:
     A folder that is itself a symbolic link is refused (``OSError``): content
     must not follow it elsewhere.
     """
+    # A folder on a network share can stall in any of these calls.
+    deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
+    return call_within(lambda: _open_default(local_storage_path, deadline), deadline)
+
+
+def _open_default(local_storage_path: str | None, deadline: float) -> LocalDirStore:
     folder = default_snapshot_folder(local_storage_path)
     if folder.is_symlink():
         raise OSError("the default snapshot folder is a symbolic link")
@@ -753,7 +760,6 @@ def open_default_store(local_storage_path: str | None) -> LocalDirStore:
     _make_private(folder)
     # Not read first: a special file at that name must not block the run.
     if not os.path.lexists(folder / ".gitignore"):
-        deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
         store.create_if_absent(".gitignore", b"*\n", deadline=deadline)
     return store
 

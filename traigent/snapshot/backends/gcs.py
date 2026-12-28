@@ -8,7 +8,6 @@ from typing import Any
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.store import (
     CreateResult,
-    call_within,
     require_secure_endpoint,
     seconds_left,
     validate_key,
@@ -145,7 +144,7 @@ class GCSStore:
             return bytes(sink.data)
 
         try:
-            return call_within(fetch, deadline)
+            return fetch()
         except _Full:
             raise _error(SnapshotErrorCode.TOO_LARGE) from None
         except SnapshotStoreError:
@@ -163,15 +162,12 @@ class GCSStore:
         """
         timeout = min(_TIMEOUT_SECONDS, seconds_left(deadline))
 
-        def look() -> None:
+        try:
             list(
                 self._client.list_blobs(
                     self._bucket_name, prefix=full, max_results=1, timeout=timeout
                 )
             )
-
-        try:
-            call_within(look, deadline)
         except SnapshotStoreError:
             raise
         except Exception as error:
@@ -184,11 +180,8 @@ class GCSStore:
         data = bytes(data)
         timeout = min(_TIMEOUT_SECONDS, seconds_left(deadline))
         try:
-            call_within(
-                lambda: self._bucket.blob(full).upload_from_string(
-                    data, if_generation_match=0, timeout=timeout
-                ),
-                deadline,
+            self._bucket.blob(full).upload_from_string(
+                data, if_generation_match=0, timeout=timeout
             )
             return CreateResult.CREATED
         except SnapshotStoreError:

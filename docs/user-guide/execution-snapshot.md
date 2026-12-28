@@ -609,8 +609,11 @@ Limits of a store of your own:
 - The SDK cannot prove that a store is atomic or private. Run the tests above;
   where the data goes and who can read it is up to you, and the content is in
   clear text.
-- The SDK passes the deadline but does not interrupt a call. A store that
-  ignores it delays your run.
+- The SDK stops waiting for a call at its deadline, also for a store that
+  ignores it, and makes no further call of that phase. It cannot interrupt the
+  call itself, which may finish in the background: a write it then makes must
+  still never change the bytes a name holds.
+- The shipped tests cannot check a store that is slow in the middle of a call.
 - The commands (`traigent checkout`, `traigent snapshot-diff`) take addresses
   of the built-in stores only. Use the Python functions, which take your object,
   and `result.snapshot_ref.locator` is `None` unless the store has a

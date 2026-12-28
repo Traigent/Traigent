@@ -11,7 +11,6 @@ from urllib.parse import urlsplit
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.store import (
     CreateResult,
-    call_within,
     read_stream,
     require_secure_endpoint,
     seconds_left,
@@ -218,14 +217,15 @@ class S3Store:
         if self._probed or not self._custom_endpoint:
             return
         key = f"{self._prefix}/.probe/{uuid.uuid4().hex}".lstrip("/")
+        seconds_left(deadline)
         try:
-            call_within(lambda: self._put(key, b"probe"), deadline)
+            self._put(key, b"probe")
         except SnapshotStoreError:
             raise
         except Exception as error:
             raise _translate(error) from None
         try:
-            call_within(lambda: self._put(key, b"probe"), deadline)
+            self._put(key, b"probe")
         except SnapshotStoreError:
             raise
         except Exception as error:
@@ -261,7 +261,8 @@ class S3Store:
                     close()
 
         try:
-            return call_within(fetch, deadline)
+            seconds_left(deadline)
+            return fetch()
         except SnapshotStoreError:
             raise
         except Exception as error:
@@ -279,7 +280,7 @@ class S3Store:
         seconds_left(deadline)
         self._probe(deadline)
         try:
-            call_within(lambda: self._put(full, data), deadline)
+            self._put(full, data)
             return CreateResult.CREATED
         except SnapshotStoreError:
             raise

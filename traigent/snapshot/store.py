@@ -143,13 +143,17 @@ def seconds_left(deadline: float) -> float:
 
 
 def call_within[T](call: Callable[[], T], deadline: float) -> T:
-    """``call()``, waited for no longer than ``deadline``.
+    """``call()``, waited for until ``deadline`` and no longer.
 
-    For client libraries that retry or wait beyond any timeout they are given.
-    A call that is given up finishes in the background; a write it then makes
-    holds the bytes the caller sent, under the same name.
+    It runs on a thread of its own, with the caller's context variables, because
+    a file system, a client library or a store may not stop when the time is up.
+    A call that is given up raises ``DEADLINE_EXCEEDED`` here and may still
+    finish in the background; a write it then makes holds the bytes the caller
+    sent, under the same name. The deadline has passed by then, so every later
+    call under it is refused before it starts: a phase leaves at most one such
+    thread behind.
     """
-    left = seconds_left(deadline)
+    seconds_left(deadline)
     done: list[tuple[bool, Any]] = []
     context = contextvars.copy_context()
 
@@ -161,7 +165,8 @@ def call_within[T](call: Callable[[], T], deadline: float) -> T:
 
     worker = threading.Thread(target=run, name="traigent-snapshot-store", daemon=True)
     worker.start()
-    worker.join(min(left, threading.TIMEOUT_MAX))
+    while not done and (left := deadline - time.monotonic()) > 0:
+        worker.join(min(left, threading.TIMEOUT_MAX))
     if not done:
         raise SnapshotStoreError(SnapshotErrorCode.DEADLINE_EXCEEDED)
     succeeded, value = done[0]
@@ -196,10 +201,11 @@ def _closed(error: Exception) -> SnapshotStoreError:
 def store_create(
     store: SnapshotStore, key: str, data: bytes, *, deadline: float
 ) -> None:
-    """``store.create_if_absent``, with a closed error whatever the store raises."""
-    seconds_left(deadline)
+    """``store.create_if_absent``, bounded by ``deadline``; its error is closed."""
     try:
-        store.create_if_absent(key, data, deadline=deadline)
+        call_within(
+            lambda: store.create_if_absent(key, data, deadline=deadline), deadline
+        )
     except Exception as error:
         raise _closed(error) from None
 
@@ -207,10 +213,11 @@ def store_create(
 def store_read(
     store: SnapshotStore, key: str, *, max_bytes: int, deadline: float
 ) -> bytes | None:
-    """``store.read``, with a closed error whatever the store raises."""
-    seconds_left(deadline)
+    """``store.read``, bounded by ``deadline``; its error is closed."""
     try:
-        data = store.read(key, max_bytes=max_bytes, deadline=deadline)
+        data = call_within(
+            lambda: store.read(key, max_bytes=max_bytes, deadline=deadline), deadline
+        )
         if data is not None and len(data) > max_bytes:
             raise SnapshotStoreError(SnapshotErrorCode.TOO_LARGE)
     except Exception as error:
@@ -329,12 +336,13 @@ def _require_digest(value: str) -> str:
     return value
 
 
-def _locator_of(store: SnapshotStore) -> str | None:
+def _locator_of(store: SnapshotStore, deadline: float) -> str | None:
     locator = getattr(store, "locator", None)
     if not callable(locator):
         return None
     try:
-        address = locator()
+        # The snapshot is stored by now: a moment is left to ask for its address.
+        address = call_within(locator, max(deadline, time.monotonic() + 1.0))
     except Exception:  # silent-ok: an address is optional
         return None
     return address if isinstance(address, str) else None
@@ -381,7 +389,7 @@ def publish_snapshot(
         snapshot.manifest_bytes,
         deadline=deadline,
     )
-    return SnapshotRef(snapshot.manifest_digest, _locator_of(store))
+    return SnapshotRef(snapshot.manifest_digest, _locator_of(store, deadline))
 
 
 #: ``(key, max_bytes) -> bytes | None``: one store's reads under one deadline.

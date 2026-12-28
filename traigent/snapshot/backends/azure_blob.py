@@ -9,7 +9,6 @@ from urllib.parse import urlsplit
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.store import (
     CreateResult,
-    call_within,
     require_secure_endpoint,
     seconds_left,
     validate_key,
@@ -184,7 +183,7 @@ class AzureBlobStore:
             return bytes(data)
 
         try:
-            return call_within(fetch, deadline)
+            return fetch()
         except SnapshotStoreError:
             raise
         except Exception as error:
@@ -201,12 +200,7 @@ class AzureBlobStore:
         data = bytes(data)
         limits = _timeouts(deadline)
         try:
-            call_within(
-                lambda: self._container.upload_blob(
-                    full, data, overwrite=False, **limits
-                ),
-                deadline,
-            )
+            self._container.upload_blob(full, data, overwrite=False, **limits)
             return CreateResult.CREATED
         except SnapshotStoreError:
             raise
