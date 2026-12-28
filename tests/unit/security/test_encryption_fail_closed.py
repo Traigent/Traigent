@@ -21,7 +21,7 @@ def test_encryption_module_imports_cleanly_with_cryptography_installed():
     module = importlib.import_module("traigent.security.encryption")
     # CRYPTO_AVAILABLE flag must be true and Fernet must be the real class.
     assert getattr(module, "CRYPTO_AVAILABLE", False) is True
-    fernet_cls = getattr(module, "Fernet")
+    fernet_cls = module.Fernet
     # Real Fernet lives in cryptography.fernet — module path check is a
     # cheap proxy for "this is not the in-file mock class".
     assert fernet_cls.__module__.startswith("cryptography.")

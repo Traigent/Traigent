@@ -39,6 +39,7 @@ except ImportError:
 
 from ...api.types import OptimizationResult, TrialResult
 from ...core.objective_directions import resolve_objective_orientation
+from ...security.redaction import redact_mapping_for_log
 from ...utils.callbacks import OptimizationCallback
 from ...utils.discrete_domains import (
     discrete_cardinality_for_config_param,
@@ -138,14 +139,14 @@ class TraigentWandBTracker:
             name=run_name,
             tags=all_tags,
             notes=self.notes,
-            config=run_config,
+            config=redact_mapping_for_log(run_config),
             reinit=True,
         )
 
         # Log configuration space as artifact
         config_file = "configuration_space.json"
         with open(config_file, "w") as f:
-            json.dump(configuration_space, f, indent=2)
+            json.dump(redact_mapping_for_log(configuration_space), f, indent=2)
 
         try:
             wandb.save(config_file)
@@ -183,8 +184,10 @@ class TraigentWandBTracker:
         status_value = trial.status.value
         duration_value = float(trial.duration)
 
-        config_values = self._mapping_or_warn(
-            trial_id, getattr(trial, "config", None), "config", "config"
+        config_values = redact_mapping_for_log(
+            self._mapping_or_warn(
+                trial_id, getattr(trial, "config", None), "config", "config"
+            )
         )
         metric_values = self._mapping_or_warn(
             trial_id, getattr(trial, "metrics", None), "metrics", "metric"
@@ -218,9 +221,9 @@ class TraigentWandBTracker:
             logger.warning("Failed to log trial data to W&B: %s", exc, exc_info=False)
 
         # Create trial artifact
-        sanitized_config = {
-            name: self._loggable_param(value) for name, value in config_values.items()
-        }
+        sanitized_config = redact_mapping_for_log(
+            {name: self._loggable_param(value) for name, value in config_values.items()}
+        )
         sanitized_metrics = {
             name: value
             for name, value in metric_values.items()
@@ -359,7 +362,9 @@ class TraigentWandBTracker:
 
         # Log best configuration and metrics
         if result.best_config:
-            for param_name, param_value in result.best_config.items():
+            for param_name, param_value in redact_mapping_for_log(
+                result.best_config
+            ).items():
                 summary_data[f"best_config/{param_name}"] = param_value
 
         if result.best_metrics:
@@ -372,7 +377,7 @@ class TraigentWandBTracker:
 
         # Log metadata
         if result.metadata:
-            for key, value in result.metadata.items():
+            for key, value in redact_mapping_for_log(result.metadata).items():
                 summary_data[f"metadata/{key}"] = value
 
         # Log summary
@@ -380,16 +385,16 @@ class TraigentWandBTracker:
 
         # Save complete result as artifact
         result_data = {
-            "best_config": result.best_config,
+            "best_config": redact_mapping_for_log(result.best_config),
             "best_metrics": result.best_metrics,
             "total_trials": len(result.trials),
             "duration": result.duration,
             "status": result.status.value,
-            "metadata": result.metadata,
+            "metadata": redact_mapping_for_log(result.metadata),
             "trial_summary": [
                 {
                     "trial_id": t.trial_id,
-                    "config": t.config,
+                    "config": redact_mapping_for_log(t.config),
                     "metrics": t.metrics,
                     "duration": t.duration,
                     "status": t.status.value,

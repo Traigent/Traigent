@@ -50,6 +50,12 @@ try:
 except ImportError:
     AIOHTTP_AVAILABLE = False
 
+from traigent.utils.bounded_read import (
+    ResponseTooLargeError,
+    json_from_response,
+    read_error_text_safely,
+)
+
 from ..config.backend_config import (
     BackendConfig,
     EndpointNotConfiguredError,
@@ -88,7 +94,9 @@ _BACKEND_NAME_SPACES = re.compile(r"\s+")
 
 def _http_error_text(response: Any) -> str:
     """Error text for a failed POST (a 3xx never reaches here: the send refuses it)."""
-    return safe_http_error_summary(int(response.status_code), response.text)
+    return safe_http_error_summary(
+        int(response.status_code), read_error_text_safely(response)
+    )
 
 
 def build_experiment_url(
@@ -1963,8 +1971,9 @@ class SyncManager:
     @staticmethod
     def _response_json(response: requests.Response) -> Any:
         try:
-            return response.json()
-        except ValueError:
+            return json_from_response(response)
+        # silent-ok: unreadable (malformed, too deep or oversize) body means "no payload"; callers treat a missing payload as such and the HTTP status is reported separately
+        except (ValueError, ResponseTooLargeError):
             return None
 
     @staticmethod

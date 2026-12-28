@@ -185,7 +185,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient._normalize_interaction_policy_payload",
         "raise",
-        "116ff660cb9f2489",  # pragma: allowlist secret
+        "f48ebc28560af6f9",  # pragma: allowlist secret
     ): (
         1,
         "missing-field names of the backend's fixed policy schema",
@@ -194,7 +194,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient._normalize_interaction_policy_payload",
         "raise",
-        "f48ebc28560af6f9",  # pragma: allowlist secret
+        "116ff660cb9f2489",  # pragma: allowlist secret
     ): (
         1,
         "missing-field names of the backend's fixed policy schema",
@@ -213,6 +213,21 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
             "issuance', :2825 BEST_CONFIG_PUBLISH). The transport exception is caught "
             "without being formatted, and raise_detached clears __cause__ and __context__, "
             "so no URL, header, host or exception text reaches the message"
+        ),
+    ),
+    (
+        "backend_client.py",
+        "BackendIntegratedClient._protected_request",
+        "raise",
+        "aab18fd60cd2ac6e",  # pragma: allowlist secret
+    ): (
+        1,
+        (
+            "oversize-success-body text via raise_detached: the message is the operation "
+            "argument (the same SDK-owned constants as the transport-failure site above) "
+            "plus ' failed (ResponseTooLargeError)'. The exception is caught without being "
+            "formatted and raise_detached clears __cause__ and __context__, so no body, "
+            "URL or header text reaches the message"
         ),
     ),
     (
@@ -255,19 +270,19 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient.fetch_agent_head_generation_sync",
         "raise",
-        "6f55993be6b06f50",  # pragma: allowlist secret
+        "17fbe89a8b9503f7",  # pragma: allowlist secret
     ): (
         1,
-        "safe_http_error_summary only",
+        "safe_http_error_summary only (the capped, truncated body, read by read_error_text_safely, feeds only its closed-code lookup and is never echoed)",
     ),
     (
         "backend_client.py",
         "BackendIntegratedClient.fetch_best_config_sync",
         "raise",
-        "e87ccba7dd5cfa32",  # pragma: allowlist secret
+        "aa16581e4343578a",  # pragma: allowlist secret
     ): (
         1,
-        "safe_http_error_summary only",
+        "safe_http_error_summary only (the capped, truncated body, read by read_error_text_safely, feeds only its closed-code lookup and is never echoed)",
     ),
     (
         "backend_client.py",
@@ -282,19 +297,19 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient._read_interaction_policy_response",
         "raise",
-        "133fb1c23887193a",  # pragma: allowlist secret
+        "f7b05c75e4e5c392",  # pragma: allowlist secret
     ): (
         1,
-        "safe_http_error_summary only",
+        "safe_http_error_summary only (the capped, truncated body feeds only its closed-code lookup and is never echoed)",
     ),
     (
         "backend_client.py",
         "BackendIntegratedClient.publish_best_config_sync",
         "raise",
-        "6bfcf7d826ede328",  # pragma: allowlist secret
+        "4b7b48d424df8d12",  # pragma: allowlist secret
     ): (
         1,
-        "safe_http_error_summary only",
+        "safe_http_error_summary only (the capped, truncated body, read by read_error_text_safely, feeds only its closed-code lookup and is never echoed)",
     ),
     (
         "backend_client.py",
@@ -331,12 +346,12 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient._post_example_feature_chunk",
         "log",
-        "c75e5e53c2f77164",  # pragma: allowlist secret
+        "34a4ed68f1a2638b",  # pragma: allowlist secret
     ): (
         1,
         (
             "rejected-chunk warning: run id plus safe_http_error_summary only "
-            "(session_types.py:206: status code and a closed error code, never the "
+            "(session_types.py:231: status code and a closed error code, never the "
             "backend message or body text)"
         ),
     ),
@@ -383,7 +398,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "_raise_for_transient_backend_response",
         "raise",
-        "0f6af51f4325c271",  # pragma: allowlist secret
+        "3cbdab9fd7e62c5c",  # pragma: allowlist secret
     ): (
         1,
         "operation literal + safe_http_error_summary (status code and fixed summary only)",

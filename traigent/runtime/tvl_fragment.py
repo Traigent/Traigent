@@ -42,6 +42,7 @@ from traigent.runtime.model import (
     normalise_environment,
     positive_finite,
 )
+from traigent.utils.exceptions import TVLValidationError
 
 MONITORS_1 = "monitors[1]"
 
@@ -500,16 +501,19 @@ def load_fragment(
     on_event: Callable[[RuntimeEvent], None] | None = None,
 ) -> RuntimeRequirement:
     """Read a fragment file with the safe YAML loader and parse it."""
+    # Lazy: ``import traigent.runtime`` must not pull in the TVL spec loader.
+    from traigent.tvl.spec_loader import _safe_load_yaml
+
     target = Path(path)
     doc: Any = None
     failed = False
     try:
         if target.stat().st_size > _MAX_FRAGMENT_BYTES:
             raise RuntimeRequirementError(E_FRAGMENT, "<file>")
-        doc = yaml.safe_load(target.read_text(encoding="utf-8"))
+        doc = _safe_load_yaml(target.read_text(encoding="utf-8"), source="the fragment")
     except RuntimeRequirementError:
         raise
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, TVLValidationError):
         failed = True
     # Raised outside the except block: a YAML error message quotes source text, and
     # leaving it as __context__ would carry that text into any traceback or log.

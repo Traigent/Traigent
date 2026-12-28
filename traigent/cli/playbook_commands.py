@@ -18,6 +18,7 @@ from traigent.playbook.model import STAGE_ORDER, Stage, StageStatus
 from traigent.playbook.scaffold import scaffold_playbook
 from traigent.playbook.staleness import compute_staleness
 from traigent.playbook.validator import validate_playbook
+from traigent.utils.secure_path import write_text_nofollow
 
 console = Console()
 _PLAYBOOK_SUFFIXES = {".yaml", ".yml"}
@@ -49,7 +50,12 @@ def init_playbook(
     path: Path,
 ) -> None:
     """Create an initial agent build playbook."""
-    resolved_path = _resolve_playbook_path(path, must_exist=False)
+    if path.expanduser().is_symlink():
+        # `resolve()` would silently follow a planted link (even a dangling one).
+        raise click.ClickException(  # no-echo-ok: local playbook path only
+            f"refusing to create a playbook through a symbolic link: {path}"
+        )
+    resolved_path = _resolve_playbook_path(path, must_exist=False, follow_final=False)
     if resolved_path.exists():
         raise click.ClickException(
             f"agent build playbook already exists: {resolved_path}"
@@ -59,10 +65,18 @@ def init_playbook(
             f"parent directory does not exist: {resolved_path.parent}"
         )
 
-    resolved_path.write_text(
-        scaffold_playbook(name=name, agent_type=agent_type, entrypoint=entrypoint),
-        encoding="utf-8",
-    )
+    try:
+        write_text_nofollow(
+            resolved_path,
+            scaffold_playbook(name=name, agent_type=agent_type, entrypoint=entrypoint),
+            overwrite=False,
+            root=resolved_path.parent,
+            mode=None,
+        )
+    except OSError as exc:
+        raise click.ClickException(
+            f"could not create {resolved_path}: {exc}"
+        ) from exc  # no-echo-ok: local playbook path and OS file error only
     click.echo(f"created agent build playbook: {resolved_path}")
 
 
@@ -134,9 +148,20 @@ def _stage_status(stage: Stage | None) -> str:
     return stage.status.value
 
 
-def _resolve_playbook_path(path: Path, *, must_exist: bool) -> Path:
-    """Resolve an explicit playbook file path and validate basic file semantics."""
-    resolved_path = path.expanduser().resolve()
+def _resolve_playbook_path(
+    path: Path, *, must_exist: bool, follow_final: bool = True
+) -> Path:
+    """Resolve an explicit playbook file path and validate basic file semantics.
+
+    With ``follow_final=False`` only the parent is resolved and the file name is
+    kept as given, so a link planted at the final component stays visible to the
+    no-follow open that creates the file.
+    """
+    if follow_final:
+        resolved_path = path.expanduser().resolve()
+    else:
+        expanded = path.expanduser()
+        resolved_path = expanded.parent.resolve() / expanded.name
     if resolved_path.suffix.lower() not in _PLAYBOOK_SUFFIXES:
         raise click.ClickException(
             "agent build playbook path must end with .yaml or .yml"

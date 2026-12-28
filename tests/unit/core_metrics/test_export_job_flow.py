@@ -31,8 +31,11 @@ class _Resp:
     def __exit__(self, *args):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, amount: int = -1) -> bytes:
+        if amount < 0:
+            amount = len(self._body)
+        chunk, self._body = self._body[:amount], self._body[amount:]
+        return chunk
 
 
 @pytest.fixture(autouse=True)

@@ -10,6 +10,7 @@ from typing import Any
 
 from traigent.api.types import TrialResult
 from traigent.optimizers.base import BaseOptimizer
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.discrete_domains import (
     discrete_values_for_config_param,
     sample_stepped_float,
@@ -133,7 +134,9 @@ class RandomSearchOptimizer(BaseOptimizer):
         )
         self._trial_count += 1
 
-        logger.debug(f"Suggesting random trial {self._trial_count}: {config}")
+        logger.debug(  # no-echo-ok: local log; credentials masked
+            f"Suggesting random trial {self._trial_count}: {redact_mapping_for_log(config)}"
+        )
 
         return config
 

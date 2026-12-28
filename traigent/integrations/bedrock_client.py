@@ -21,6 +21,14 @@ from collections.abc import AsyncGenerator, Generator, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from traigent.utils.bounded_read import (
+    ResponseTooLargeError,
+    check_text_size,
+    loads_json_depth_safe,
+    max_response_bytes,
+    read_response_bytes,
+)
+
 _JSON_CONTENT_TYPE = "application/json"
 
 
@@ -146,6 +154,50 @@ def _base_model_id(model_id: str | None) -> str:
 def _is_ai21(model_id: str | None) -> bool:
     """True for AI21 Jamba (chat-completions schema) model ids."""
     return _base_model_id(model_id).startswith("ai21.jamba")
+
+
+def _load_body(raw_body: Any) -> Any:
+    """Parse an ``invoke_model`` body through the response cap, depth-safely.
+
+    A streaming body is read at most ``cap + 1`` bytes; a plain string/bytes body
+    is size-checked before parsing.
+    """
+    if hasattr(raw_body, "read"):
+        try:
+            return loads_json_depth_safe(read_response_bytes(raw_body))
+        finally:
+            close = getattr(raw_body, "close", None)
+            if callable(close):
+                close()
+    check_text_size(raw_body)
+    return loads_json_depth_safe(raw_body)
+
+
+_ASYNC_READ_CHUNK = 65536
+
+
+async def _read_async_capped(raw_body: Any) -> bytes:
+    """Capped read of an aioboto3 streaming body.
+
+    ``read(n)`` on an aiohttp-backed body may return fewer than ``n`` bytes, so the
+    body is read in chunks until EOF and the running total is checked against the
+    cap; one ``read(limit + 1)`` is never assumed to return everything.
+    """
+    limit = max_response_bytes()
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = bytes(await raw_body.read(_ASYNC_READ_CHUNK))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ResponseTooLargeError(  # no-echo-ok: byte limit only
+                f"Bedrock response exceeded the {limit}-byte limit",
+                details={"max_bytes": limit},
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _build_request_payload(
@@ -345,10 +397,7 @@ class BedrockChatClient:
 
         # `body` can be streaming-like; ensure we read and parse JSON
         raw_body = resp.get("body")
-        if hasattr(raw_body, "read"):
-            data = json.loads(raw_body.read())
-        else:
-            data = json.loads(raw_body)
+        data = _load_body(raw_body)
 
         text = _extract_text_from_messages_response(data)
         usage = data.get("usage") if isinstance(data, Mapping) else None
@@ -383,10 +432,7 @@ class BedrockChatClient:
             body=json.dumps(payload),
         )
         raw_body = resp.get("body")
-        if hasattr(raw_body, "read"):
-            data = json.loads(raw_body.read())
-        else:
-            data = json.loads(raw_body)
+        data = _load_body(raw_body)
 
         text, usage = _ai21_text_and_usage(data)
         return BedrockChatResponse(text=text, raw=data, usage=usage, model=model_id)
@@ -544,10 +590,10 @@ class BedrockChatClient:
             )
             raw_body = resp.get("body")
             if hasattr(raw_body, "read"):
-                body_bytes = await raw_body.read()
-                data = json.loads(body_bytes)
+                body_bytes = await _read_async_capped(raw_body)
+                data = loads_json_depth_safe(body_bytes)
             else:
-                data = json.loads(raw_body)
+                data = _load_body(raw_body)
 
         if _is_ai21(model_id):
             text, usage = _ai21_text_and_usage(data)

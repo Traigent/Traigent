@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from strict_workflow_yaml import load_workflow
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _workflow(name: str) -> dict[str, Any]:
-    workflow = yaml.safe_load(
+    workflow = load_workflow(
         (_REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
     )
     assert isinstance(workflow, dict)
@@ -68,7 +68,14 @@ def test_release_review_keeps_live_redis_compatibility_contract() -> None:
     integration = workflow["jobs"]["tests_integration"]
     assert integration["services"]["redis"]["image"] == "redis:7-alpine"
     install = _step(integration, "Install test deps")["run"]
-    assert 'pip install "redis>=8,<9"' in install
+    assert (
+        "pip install --require-hashes --no-deps -r scripts/ci/release-review-tools.txt"
+        in install
+    )
+    lock = (_REPO_ROOT / "scripts" / "ci" / "release-review-tools.txt").read_text(
+        encoding="utf-8"
+    )
+    assert re.search(r"^redis==8\.\d+\.\d+ ", lock, flags=re.M)
     verify = _step(integration, "Verify redis-py 8")["run"]
     assert "print" in verify and "major == 8" in verify
     run = _step(integration, "Run integration tests")["run"]

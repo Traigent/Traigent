@@ -13,6 +13,7 @@ import click
 
 from ..cloud.sync_manager import SyncManager
 from ..config.types import TraigentConfig
+from ..security.redaction import redact_mapping_for_log
 from ..storage.local_storage import TERMINAL_SESSION_STATUSES, LocalStorageManager
 from ..utils.incentives import show_upgrade_hint
 from ..utils.logging import get_logger
@@ -146,17 +147,17 @@ def _echo_session_json(session: Any) -> None:
         "status": session.status,
         "total_trials": session.total_trials,
         "completed_trials": session.completed_trials,
-        "best_config": session.best_config,
+        "best_config": redact_mapping_for_log(session.best_config),
         "best_score": session.best_score,
         "baseline_score": session.baseline_score,
-        "optimization_config": session.optimization_config,
+        "optimization_config": redact_mapping_for_log(session.optimization_config),
         "trials": [
             {
                 "trial_id": trial.trial_id,
-                "config": trial.config,
+                "config": redact_mapping_for_log(trial.config),
                 "score": trial.score,
                 "timestamp": trial.timestamp,
-                "error": trial.error,
+                "error": redact_mapping_for_log(trial.error),
             }
             for trial in (session.trials or [])
         ],
@@ -204,7 +205,7 @@ def _echo_session_detailed(
 
     if session.best_config:
         click.echo("\n🎯 Best Configuration:")
-        for key, value in session.best_config.items():
+        for key, value in redact_mapping_for_log(session.best_config).items():
             click.echo(f"  {key}: {value}")
 
     if session.trials:
@@ -224,7 +225,7 @@ def _echo_session_summary(
     _echo_best_score_lines(session)
 
     if session.best_config:
-        click.echo(f"Best Config: {session.best_config}")
+        click.echo(f"Best Config: {redact_mapping_for_log(session.best_config)}")
 
     # Show context-specific upgrade hints for completed local sessions.
     if config.is_local_mode() and session.status == "completed":

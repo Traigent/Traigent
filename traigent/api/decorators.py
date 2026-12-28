@@ -113,6 +113,7 @@ from traigent.core.optimized_function import (
 )
 from traigent.defaults import DEFAULT_MAX_TRIALS
 from traigent.evaluators.base import Dataset, EvaluationExample
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.tvl.options import TVLOptions
 from traigent.tvl.promotion_gate import PromotionGate
 from traigent.tvl.spec_loader import TVLSpecArtifact, load_tvl_spec
@@ -304,7 +305,7 @@ class HybridAPIOptions(BaseModel):
     keep_alive: bool = True
     heartbeat_interval: float = Field(default=30.0, gt=0)
     timeout: float | None = None
-    auth_header: str | None = None
+    auth_header: str | None = Field(default=None, repr=False)
     auto_discover_tvars: bool = False
 
 
@@ -1102,12 +1103,14 @@ def _warn_degenerate_configuration_space(
     func_name = getattr(func, "__name__", repr(func))
     # Sort by ``str`` so a non-string parameter name cannot raise here; that is
     # the validator's error to report, not this advisory warning's.
-    pinned = {
-        name: next(iter(values))
-        for name, values in sorted(
-            configuration_space.items(), key=lambda kv: str(kv[0])
-        )
-    }
+    pinned = redact_mapping_for_log(
+        {
+            name: next(iter(values))
+            for name, values in sorted(
+                configuration_space.items(), key=lambda kv: str(kv[0])
+            )
+        }
+    )
     message = (
         f"@traigent.optimize: the configuration_space for '{func_name}' pins every "
         f"tuned variable to a single value ({pinned}), so it enumerates exactly one "
@@ -1485,7 +1488,7 @@ class LegacyOptimizeArgs:
     hybrid_api_keep_alive: bool | None = None
     hybrid_api_heartbeat_interval: float | None = None
     hybrid_api_timeout: float | None = None
-    hybrid_api_auth_header: str | None = None
+    hybrid_api_auth_header: str | None = field(default=None, repr=False)
     hybrid_api_auto_discover_tvars: bool | None = None
     cloud_fallback_policy: str | None = None
     local_storage_path: str | None = None

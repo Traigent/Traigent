@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ..security.redaction import redact_mapping_for_log
 from ..utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -713,7 +714,9 @@ class LoggingCallback(OptimizationCallback):
 
     def on_trial_start(self, trial_number: int, config: dict[str, Any]) -> None:
         """Called when a trial starts."""
-        self._log(f"Trial {trial_number} started: config={config}")
+        self._log(
+            f"Trial {trial_number} started: config={redact_mapping_for_log(config)}"
+        )
 
     def on_trial_complete(self, trial: TrialResult, progress: ProgressInfo) -> None:
         """Called when a trial completes."""
@@ -871,19 +874,39 @@ class StatisticsCallback(OptimizationCallback):
         return importance
 
 
+def _redacted_config(config: Any) -> dict[str, Any]:
+    """``config`` with credential-named values masked, always a dict.
+
+    ``redact_mapping_for_log`` fails closed by returning its marker string; a caller
+    that needs ``.items()`` / ``.get()`` gets that marker under one key instead.
+    """
+    redacted = redact_mapping_for_log(config)
+    return redacted if isinstance(redacted, dict) else {"config": redacted}
+
+
 def _format_trial_config(config: dict[str, Any]) -> str:
-    """Format the details shown when a trial starts."""
+    """Format the details shown when a trial starts (credential values masked)."""
     config_parts = []
 
-    # Prioritize showing model/approach/method first
-    primary_param = (
-        config.get("model") or config.get("approach") or config.get("method")
-    )
+    # Read the caller's config in the characterised order (primary lookups, then one
+    # ``items()``) and mask only what was read, so redaction never touches the original.
+    primary_key = None
+    primary_param = None
+    for candidate in ("model", "approach", "method"):
+        primary_param = config.get(candidate)
+        if primary_param:
+            primary_key = candidate
+            break
+    items = dict(config.items())
+    if primary_key is not None:
+        masked = _redacted_config({primary_key: primary_param})
+        # A failed walk keys its marker under "config": show that, never the raw value.
+        primary_param = masked.get(primary_key, masked.get("config"))
     if primary_param:
         config_parts.append(str(primary_param))
 
     # Add other important parameters
-    for key, value in config.items():
+    for key, value in _redacted_config(items).items():
         if key not in ["model", "approach", "method"] and value is not None:
             # Format the value nicely
             if isinstance(value, float):
@@ -1037,7 +1060,9 @@ class SimpleProgressCallback(OptimizationCallback):
         if self.show_details and result.best_score is not None:
             self._output(f"🏆 Best score: {result.best_score:.3f}")
             if result.best_config:
-                self._output(f"⚙️  Best config: {result.best_config}")
+                self._output(
+                    f"⚙️  Best config: {redact_mapping_for_log(result.best_config)}"
+                )
 
 
 @dataclass
@@ -1518,7 +1543,7 @@ class DetailedProgressCallback(OptimizationCallback):
         _safe_print(f"🎯 Objectives: {_sanitize_user_labels(objectives)}")
         _safe_print("🔧 Configuration Space:")
 
-        for param, values in config_space.items():
+        for param, values in _redacted_config(config_space).items():
             _safe_print(f"   • {param}: {values}")
 
         if self.total_trials > 0:
@@ -1540,7 +1565,7 @@ class DetailedProgressCallback(OptimizationCallback):
 
         if self.show_config_details:
             _safe_print("   Configuration:")
-            for key, value in config.items():
+            for key, value in _redacted_config(config).items():
                 if isinstance(value, float):
                     _safe_print(f"     • {key}: {value:.2f}")
                 else:
@@ -1630,7 +1655,7 @@ class DetailedProgressCallback(OptimizationCallback):
     def _print_config(self, config: dict[str, Any]) -> None:
         """Print the best configuration."""
         _safe_print("⚙️  Best Configuration:")
-        for key, value in config.items():
+        for key, value in _redacted_config(config).items():
             formatted = f"{value:.2f}" if isinstance(value, float) else str(value)
             _safe_print(f"   • {key}: {formatted}")
 

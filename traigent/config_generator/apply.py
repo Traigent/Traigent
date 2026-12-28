@@ -9,12 +9,12 @@ from __future__ import annotations
 import ast
 import os
 import re
-import shutil
 import tokenize
 from collections.abc import Sequence
 from pathlib import Path
 
 from traigent.config_generator.types import AutoConfigResult
+from traigent.utils.secure_path import write_bytes_nofollow
 
 # Optional base directory override for path containment checks (S2083).
 # If unset, the current working directory is treated as the trusted base.
@@ -87,7 +87,9 @@ def apply_config(
     function_name:
         Which function to decorate. Required.
     backup:
-        If ``True``, create a ``.py.bak`` copy before modifying.
+        If ``True``, create a ``.py.bak`` copy before modifying. The copy keeps
+        the source's permission bits (not its mtime) and is refused (``OSError``,
+        source untouched) if the ``.bak`` name is a symlink or hard link.
 
     Returns
     -------
@@ -151,7 +153,15 @@ def apply_config(
     # Write back
     if backup:
         backup_path = safe_path.parent / f"{safe_path.name}.bak"
-        shutil.copy2(safe_path, backup_path)
+        # `.bak` is a deterministic name next to the source: never write
+        # through a pre-planted symlink there (no-follow, keeps source mode).
+        write_bytes_nofollow(
+            backup_path,
+            safe_path.read_bytes(),
+            overwrite=True,
+            root=_get_safe_base_dir(),
+            mode=safe_path.stat().st_mode & 0o777,
+        )
 
     safe_path.write_text("".join(lines), encoding=source_encoding)  # NOSONAR(S2083)
     return safe_path

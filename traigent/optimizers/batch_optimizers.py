@@ -14,6 +14,7 @@ import math
 import numbers
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -25,6 +26,10 @@ from traigent.invokers.base import BaseInvoker, InvocationResult
 from traigent.optimizers.base import BaseOptimizer
 from traigent.optimizers.random import RandomSearchOptimizer
 from traigent.optimizers.results import BatchResult, BatchTrial
+from traigent.security.redaction import (
+    redact_credential_text,
+    redact_mapping_for_log,
+)
 from traigent.utils.batch_processing import AdaptiveBatchSizer
 from traigent.utils.logging import get_logger
 from traigent.utils.trial_costs import is_cost_unmeasured
@@ -269,7 +274,15 @@ class ParallelBatchOptimizer(BaseOptimizer):
                             break
 
                     except Exception as e:
-                        logger.exception(f"Trial failed for config {config}: {e}")
+                        logger.error(  # no-echo-ok: local log; credentials masked
+                            "Trial failed for config %s: %s",
+                            redact_mapping_for_log(config),
+                            redact_credential_text(str(e)),
+                        )
+                        logger.debug(  # no-echo-ok: local debug log; code locations and source lines, no values
+                            "Failure traceback frames: %s",
+                            "".join(traceback.format_tb(e.__traceback__)),
+                        )
                         # Create failed trial
                         failed_trial = BatchTrial(
                             configuration=config,
@@ -329,7 +342,9 @@ class ParallelBatchOptimizer(BaseOptimizer):
         if eligible and trial.score > best_score:
             best_score = trial.score
             best_config = config
-            logger.info(f"New best score: {best_score:.4f} with config: {config}")
+            logger.info(  # no-echo-ok: local log; credentials masked
+                f"New best score: {best_score:.4f} with config: {redact_mapping_for_log(config)}"
+            )
 
         return best_score, best_config, trials_without_improvement
 
@@ -426,7 +441,15 @@ class ParallelBatchOptimizer(BaseOptimizer):
             )
 
         except Exception as e:
-            logger.exception(f"Trial failed for config {config}: {e}")
+            logger.error(  # no-echo-ok: local log; credentials masked
+                "Trial failed for config %s: %s",
+                redact_mapping_for_log(config),
+                redact_credential_text(str(e)),
+            )
+            logger.debug(  # no-echo-ok: local debug log; code locations and source lines, no values
+                "Failure traceback frames: %s",
+                "".join(traceback.format_tb(e.__traceback__)),
+            )
             return BatchTrial(
                 configuration=config,
                 score=float("-inf"),
@@ -743,7 +766,15 @@ class MultiObjectiveBatchOptimizer(BaseOptimizer):
             )
 
         except Exception as e:
-            logger.exception(f"Multi-objective trial {trial_idx} failed: {e}")
+            logger.error(  # no-echo-ok: local log; credentials masked
+                "Multi-objective trial %s failed: %s",
+                trial_idx,
+                redact_credential_text(str(e)),
+            )
+            logger.debug(  # no-echo-ok: local debug log; code locations and source lines, no values
+                "Failure traceback frames: %s",
+                "".join(traceback.format_tb(e.__traceback__)),
+            )
             return BatchTrial(
                 configuration=config,
                 score=float("-inf"),
@@ -1175,7 +1206,15 @@ class AdaptiveBatchOptimizer(BaseOptimizer):
             )
 
         except Exception as e:
-            logger.exception(f"Adaptive trial {trial_idx} failed: {e}")
+            logger.error(  # no-echo-ok: local log; credentials masked
+                "Adaptive trial %s failed: %s",
+                trial_idx,
+                redact_credential_text(str(e)),
+            )
+            logger.debug(  # no-echo-ok: local debug log; code locations and source lines, no values
+                "Failure traceback frames: %s",
+                "".join(traceback.format_tb(e.__traceback__)),
+            )
             return BatchTrial(
                 configuration=config,
                 score=float("-inf"),

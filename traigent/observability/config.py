@@ -527,9 +527,9 @@ class ObservabilityConfig:
     """
 
     backend_origin: str = field(default_factory=_default_backend_origin)
-    api_key: str | None = field(default_factory=BackendConfig.get_api_key)
+    api_key: str | None = field(default_factory=BackendConfig.get_api_key, repr=False)
     jwt_token: str | None = field(
-        default_factory=lambda: os.getenv("TRAIGENT_JWT_TOKEN")
+        default_factory=lambda: os.getenv("TRAIGENT_JWT_TOKEN"), repr=False
     )
     tenant_id: str | None = field(
         default_factory=lambda: read_optional_env(TENANT_ENV_VAR)
@@ -561,7 +561,7 @@ class ObservabilityConfig:
     default_execution_context: dict[str, str | None] = field(
         default_factory=_read_default_execution_context
     )
-    extra_headers: dict[str, str] = field(default_factory=dict)
+    extra_headers: dict[str, str] = field(default_factory=dict, repr=False)
     # Appended last so existing positional construction keeps its meaning.
     per_trace_timeout: float = 0.2
     warn_on_undelivered_at_exit: bool = True

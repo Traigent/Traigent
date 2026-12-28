@@ -30,6 +30,7 @@ from traigent.api.types import TrialResult
 from traigent.cloud.models import OptimizationSessionStatus as OptimizationSessionStatus
 from traigent.config.types import TraigentConfig
 from traigent.evaluators.base import EvaluationExample
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.discrete_domains import sample_range_dict
 from traigent.utils.exceptions import OptimizationError, ServiceError
 from traigent.utils.logging import get_logger
@@ -956,7 +957,9 @@ class MockRemoteService(RemoteOptimizationService):
             if remote_context:
                 config["_remote_context"] = remote_context
 
-            logger.debug(f"Mock service suggested config for {session_id}: {config}")
+            logger.debug(  # no-echo-ok: local log; credentials masked
+                f"Mock service suggested config for {session_id}: {redact_mapping_for_log(config)}"
+            )
             self._update_metrics(request_start, True)
             return config
 

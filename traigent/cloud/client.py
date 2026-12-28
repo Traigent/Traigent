@@ -53,6 +53,10 @@ from traigent.utils.artifact_fingerprints import (
     artifact_fingerprints_to_wire,
     fingerprint_meta_to_wire,
 )
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.crew_declaration import (
     SESSION_CREATE_REDIRECT_REFUSED as _SESSION_CREATE_REDIRECT_REFUSED,
 )
@@ -774,26 +778,16 @@ def _get_status_code(response: Any) -> int:
 
 
 async def _get_json_response(response: Any) -> dict[str, Any] | None:
-    """Extract JSON from response if available."""
-    json_method = getattr(response, "json", None)
-    if callable(json_method):
-        result = json_method()
-        return cast(
-            dict[str, Any],
-            await result if asyncio.iscoroutine(result) else result,
-        )
+    """Extract JSON from response if available (size-capped and depth-safe)."""
+    if callable(getattr(response, "json", None)):
+        return cast(dict[str, Any], await async_json_from_response(response))
     return None
 
 
 async def _get_error_text(response: Any) -> str:
-    """Extract error text from response."""
-    text_method = getattr(response, "text", None)
-    if callable(text_method):
-        result = text_method()
-        if asyncio.iscoroutine(result):
-            text: str = await result
-            return text
-        return str(result)
+    """Extract error text from response (an oversize body is truncated)."""
+    if callable(getattr(response, "text", None)):
+        return str(await async_text_from_response(response, truncate=True))
     return ""
 
 
@@ -1403,7 +1397,7 @@ class TraigentCloudClient(BaseTraigentClient):
                     url, json=request_data, headers=headers
                 ) as response:
                     if response.status == 200:
-                        return await response.json()
+                        return await async_json_from_response(response)
                     elif response.status == 429:
                         # Rate limited - convert to retryable error
                         retry_after = response.headers.get("Retry-After")
@@ -1412,7 +1406,9 @@ class TraigentCloudClient(BaseTraigentClient):
                             retry_after=int(retry_after) if retry_after else None,
                         )
                     else:
-                        error_text = await response.text()
+                        error_text = await async_text_from_response(
+                            response, truncate=True
+                        )
                         raise CloudServiceError(
                             safe_http_error_summary(response.status, error_text)
                         )
@@ -1764,7 +1760,7 @@ class TraigentCloudClient(BaseTraigentClient):
                     )
                     return False
 
-                error_text = await response.text()
+                error_text = await async_text_from_response(response, truncate=True)
                 logger.warning(
                     "Failed to delete session %s: %s",
                     session_id,
@@ -1822,12 +1818,12 @@ class TraigentCloudClient(BaseTraigentClient):
                 url, params=params, headers=headers
             ) as response:
                 if response.status != 200:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     raise CloudServiceError(
                         f"Failed to list sessions: "
                         f"{safe_http_error_summary(response.status, error_text)}"
                     )
-                data = await response.json()
+                data = await async_json_from_response(response)
         except aiohttp.ClientError as exc:
             await self._reset_http_session("list_sessions network error")
             raise_detached(
@@ -1988,7 +1984,7 @@ class TraigentCloudClient(BaseTraigentClient):
                 _SESSION_CREATE_REDIRECT_REFUSED
             )  # no-echo-ok: module constant fixed text
         if response.status == 201:
-            data = await response.json()
+            data = await async_json_from_response(response)
             if content_less_ctx is not None:
                 issued = content_less_module.accept_response(data, content_less_ctx)
                 if issued:
@@ -2020,7 +2016,7 @@ class TraigentCloudClient(BaseTraigentClient):
 
     @staticmethod
     async def _raise_session_creation_response_error(response: Any) -> NoReturn:
-        error_text = await response.text()
+        error_text = await async_text_from_response(response, truncate=True)
         detail = SessionCreationFailureDetail.from_http_response(
             response.status, error_text
         )
@@ -2085,10 +2081,10 @@ class TraigentCloudClient(BaseTraigentClient):
                 url, json=request_data, headers=headers
             ) as response:
                 if response.status == 200:
-                    data = await response.json()
+                    data = await async_json_from_response(response)
                     return self._deserialize_next_trial_response(data)
                 elif response.status == 403:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     self._raise_ownership_error(
                         session_id,
                         "Retrieving the next trial",
@@ -2096,7 +2092,7 @@ class TraigentCloudClient(BaseTraigentClient):
                         error_text,
                     )
                 else:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     if is_project_context_required_response(
                         response.status, error_text
                     ):
@@ -2182,7 +2178,7 @@ class TraigentCloudClient(BaseTraigentClient):
                 url, json=request_data, headers=headers
             ) as response:
                 if response.status == 403:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     self._raise_ownership_error(
                         session_id,
                         "Submitting trial results",
@@ -2190,7 +2186,7 @@ class TraigentCloudClient(BaseTraigentClient):
                         error_text,
                     )
                 elif response.status not in [200, 201, 204]:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     if is_project_context_required_response(
                         response.status, error_text
                     ):
@@ -2241,13 +2237,13 @@ class TraigentCloudClient(BaseTraigentClient):
                 url, json=request_data, headers=headers
             ) as response:
                 if response.status == 200:
-                    data = await response.json()
+                    data = await async_json_from_response(response)
                     result = self._deserialize_finalization_response(data)
                     # Optimization session is complete; ownership cache can be released
                     self._session_owners.pop(session_id, None)
                     return result
                 elif response.status == 403:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     self._raise_ownership_error(
                         session_id,
                         "Finalizing the session",
@@ -2255,7 +2251,7 @@ class TraigentCloudClient(BaseTraigentClient):
                         error_text,
                     )
                 else:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     if is_project_context_required_response(
                         response.status, error_text
                     ):
@@ -2621,12 +2617,12 @@ class TraigentCloudClient(BaseTraigentClient):
                 timeout=aiohttp.ClientTimeout(total=300),  # 5 minute timeout
             ) as response:
                 if response.status == 200:
-                    data = await response.json()
+                    data = await async_json_from_response(response)
                     return self._deserialize_agent_optimization_response(data)
                 elif response.status in {401, 403}:
                     raise AuthenticationError(self._AUTH_FAILURE_MESSAGE)
                 else:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     raise CloudServiceError(
                         f"Failed to start agent optimization: {safe_http_error_summary(response.status, error_text)}"
                     )
@@ -2707,10 +2703,10 @@ class TraigentCloudClient(BaseTraigentClient):
                 timeout=aiohttp.ClientTimeout(total=120),  # 2 minute timeout
             ) as response:
                 if response.status == 200:
-                    data = await response.json()
+                    data = await async_json_from_response(response)
                     return self._deserialize_agent_execution_response(data)
                 else:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     raise CloudServiceError(
                         f"Failed to execute agent: {safe_http_error_summary(response.status, error_text)}"
                     )
@@ -2756,10 +2752,10 @@ class TraigentCloudClient(BaseTraigentClient):
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as response:
                 if response.status == 200:
-                    data = await response.json()
+                    data = await async_json_from_response(response)
                     return self._deserialize_agent_optimization_status(data)
                 else:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     raise CloudServiceError(
                         f"Failed to get optimization status: {safe_http_error_summary(response.status, error_text)}"
                     )
@@ -2805,9 +2801,11 @@ class TraigentCloudClient(BaseTraigentClient):
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as response:
                 if response.status == 200:
-                    return cast(dict[str, Any], await response.json())
+                    return cast(
+                        dict[str, Any], await async_json_from_response(response)
+                    )
                 else:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     raise CloudServiceError(
                         f"Failed to cancel optimization: {safe_http_error_summary(response.status, error_text)}"
                     )

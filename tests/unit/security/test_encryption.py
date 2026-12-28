@@ -1,6 +1,7 @@
 """Tests for encryption and data protection systems"""
 
 import base64
+import hashlib
 import json
 import os
 import tempfile
@@ -11,6 +12,7 @@ import pytest
 from traigent.security.credentials import SecurityError
 from traigent.security.encryption import (
     DataClassification,
+    DataClassifier,
     DataProtectionManager,
     EncryptionKeyNotFoundError,
     EncryptionManager,
@@ -305,6 +307,12 @@ class TestEncryptionManager:
             encryption_manager.decrypt(malformed)
 
 
+_KEY1 = hashlib.sha256(b"k1").hexdigest().encode()
+_KEY_A = hashlib.sha256(b"a").hexdigest().encode()
+_KEY_B = hashlib.sha256(b"b").hexdigest().encode()
+_ENV_KEY = hashlib.sha256(b"env").hexdigest()
+
+
 class TestPIIDetector:
     """Test PIIDetector class"""
 
@@ -399,6 +407,110 @@ class TestPIIDetector:
         # Same email should produce same pseudonym
         pseudonymized2 = detector.pseudonymize_text(text)
         assert pseudonymized == pseudonymized2
+
+    def test_pseudonym_is_keyed_not_plain_sha256(self):
+        import hashlib
+
+        detector = PIIDetector(pseudonym_key=_KEY1)
+        out = detector.pseudonymize_text("ssn 123-45-6789")
+        plain = hashlib.sha256(b"123-45-6789").hexdigest()
+        assert plain[:8] not in out
+        pseudo_tag = out.split("[SSN_")[1].rstrip("]")
+        assert len(pseudo_tag) >= 16
+        assert not plain.startswith(pseudo_tag)
+
+    def test_pseudonym_depends_on_key_and_is_stable_per_key(self):
+        text = "ssn 123-45-6789"
+        a1 = PIIDetector(pseudonym_key=_KEY_A).pseudonymize_text(text)
+        a2 = PIIDetector(pseudonym_key=_KEY_A).pseudonymize_text(text)
+        b = PIIDetector(pseudonym_key=_KEY_B).pseudonymize_text(text)
+        assert a1 == a2
+        assert a1 != b
+
+    def test_pseudonym_domain_separated_per_type(self):
+        detector = PIIDetector(pseudonym_key=_KEY1)
+        t_ssn = detector._pseudonym_token(PIIType.SSN, "123456789")
+        t_phone = detector._pseudonym_token(PIIType.PHONE, "123456789")
+        assert t_ssn != t_phone
+
+    def test_pseudonym_key_from_env_and_validation(self, monkeypatch):
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", _ENV_KEY)
+        text = "ssn 123-45-6789"
+        assert PIIDetector().pseudonymize_text(text) == PIIDetector(
+            pseudonym_key=_ENV_KEY
+        ).pseudonymize_text(text)
+        with pytest.raises(ValueError):
+            PIIDetector(pseudonym_key=b"short")
+        with pytest.raises(ValueError):
+            PIIDetector(pseudonym_key=b"\x00" * 32)
+        with pytest.raises(ValueError):
+            PIIDetector(pseudonym_key="passwordpasswordpasswordpassword")
+        with pytest.raises(ValueError):
+            PIIDetector(pseudonym_key="01234567" + "89abcdef")  # 16 bytes: too short
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", "short")
+        with pytest.raises(ValueError):
+            PIIDetector().pseudonymize_text(text)
+
+    def test_bad_env_key_does_not_break_non_pseudonym_paths(self, monkeypatch):
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", "short")
+        detector = PIIDetector()
+        assert detector.detect_pii("mail a@example.com")
+        assert detector.anonymize_text("mail a@example.com")
+        classifier = DataClassifier()
+        classifier.classify_data("mail a@example.com", {})
+        with pytest.raises(ValueError):
+            detector.pseudonymize_text("ssn 123-45-6789")
+
+    def test_process_key_created_once_under_threads(self, monkeypatch):
+        import threading
+
+        from traigent.security import fingerprint
+
+        monkeypatch.delenv("TRAIGENT_PSEUDONYM_KEY", raising=False)
+        monkeypatch.setattr(fingerprint, "_process_key", None)
+        keys = []
+        barrier = threading.Barrier(16)
+
+        def worker():
+            barrier.wait()
+            keys.append(fingerprint.resolve_key())
+
+        threads = [threading.Thread(target=worker) for _ in range(16)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert len(keys) == 16 and len(set(keys)) == 1
+
+    def test_default_pseudonym_not_recomputable_from_value(self):
+        """Default construction (no key): tag must not be derivable from the value."""
+        import hashlib
+        import os
+        import subprocess
+        import sys
+
+        value = "123-45-6789"
+        out = PIIDetector().pseudonymize_text(f"ssn {value}")
+        pseudo_tag = out.split("[SSN_")[1].rstrip("]")
+        assert pseudo_tag != hashlib.sha256(value.encode()).hexdigest()[:8]
+        assert len(pseudo_tag) >= 24
+
+        code = (
+            "from traigent.security.encryption import PIIDetector;"
+            "print(PIIDetector().pseudonymize_text('ssn 123-45-6789'))"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "TRAIGENT_PSEUDONYM_KEY"}
+        runs = {
+            subprocess.run(
+                [sys.executable, "-c", code],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            for _ in range(2)
+        }
+        assert len(runs) == 2, "independent processes must not share pseudonyms"
 
     def test_selective_anonymization(self):
         """Test selective PII anonymization"""
@@ -882,3 +994,163 @@ class TestEncryptionFailsClosedWithoutCrypto:
                 RuntimeError, match="requires the 'cryptography' package"
             ):
                 em.decrypt(encrypted)
+
+
+def test_empty_env_key_treated_as_unset(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", "")
+    out = PIIDetector().pseudonymize_text("ssn 123-45-6789")
+    assert "[SSN_" in out
+
+
+def test_cache_not_stale_after_env_key_change(monkeypatch):
+    detector = PIIDetector()
+    text = "ssn 123-45-6789"
+    monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", _KEY_A.decode())
+    first = detector.pseudonymize_text(text)
+    monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", _KEY_B.decode())
+    second = detector.pseudonymize_text(text)
+    assert first != second
+    assert second == PIIDetector(pseudonym_key=_KEY_B.decode()).pseudonymize_text(text)
+
+
+def test_pii_detector_explicit_key_beats_env_key(monkeypatch):
+    text = "ssn 123-45-6789"
+    monkeypatch.delenv("TRAIGENT_PSEUDONYM_KEY", raising=False)
+    only_b = PIIDetector(pseudonym_key=_KEY_B).pseudonymize_text(text)
+    only_a = PIIDetector(pseudonym_key=_KEY_A).pseudonymize_text(text)
+    monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", _KEY_A.decode())
+    out = PIIDetector(pseudonym_key=_KEY_B).pseudonymize_text(text)
+    assert out == only_b
+    assert out != only_a
+
+
+_LONE_SURROGATE = "\ud800" * 40
+_AUDIT_SECRET = "StrongAuditSecretKey123!@#ABC4567890"  # pragma: allowlist secret
+
+
+def test_validate_key_non_utf8_str_raises_without_key_bytes():
+    from traigent.security.fingerprint import validate_key
+
+    with pytest.raises(ValueError, match="must be valid UTF-8 text") as ei:
+        validate_key(_LONE_SURROGATE, "pseudonym_key")
+    assert "ud800" not in str(ei.value).lower() and "\ud800" not in str(ei.value)
+    assert ei.value.__cause__ is None and ei.value.__suppress_context__
+
+
+def test_validate_key_accepts_exactly_the_minimum_distinct_bytes():
+    from traigent.security.fingerprint import MIN_DISTINCT_BYTES, validate_key
+
+    assert MIN_DISTINCT_BYTES == 8
+    at_limit = bytes(range(MIN_DISTINCT_BYTES)) * 4  # 32 bytes, 8 distinct
+    assert validate_key(at_limit, "pseudonym_key") == at_limit
+    below = bytes(range(MIN_DISTINCT_BYTES - 1)) * 5  # 35 bytes, 7 distinct
+    with pytest.raises(ValueError, match="distinct byte values"):
+        validate_key(below, "pseudonym_key")
+
+
+def test_pii_detector_non_utf8_str_key_raises_value_error():
+    with pytest.raises(ValueError, match="pseudonym_key must be valid UTF-8 text"):
+        PIIDetector(pseudonym_key=_LONE_SURROGATE)
+
+
+def _patch_env_key(monkeypatch, value):
+    real_get = os.environ.get
+
+    def fake_get(name, default=None):
+        if name == "TRAIGENT_PSEUDONYM_KEY":
+            return value
+        return real_get(name, default)
+
+    monkeypatch.setattr(os.environ, "get", fake_get)
+
+
+def test_audit_logger_non_utf8_env_key_raises_value_error(monkeypatch):
+    from traigent.security.audit import AuditLogger
+
+    _patch_env_key(monkeypatch, _LONE_SURROGATE)
+    with pytest.raises(ValueError, match="must be valid UTF-8 text") as ei:
+        AuditLogger(secret_key=_AUDIT_SECRET)
+    assert "\ud800" not in str(ei.value)
+
+
+def test_random_process_key_logged_once_without_key_material(monkeypatch, caplog):
+    import logging
+
+    from traigent.security import fingerprint
+
+    monkeypatch.delenv("TRAIGENT_PSEUDONYM_KEY", raising=False)
+    monkeypatch.setattr(fingerprint, "_process_key", None)
+    with caplog.at_level(logging.INFO):
+        fingerprint.resolve_key()
+        key = fingerprint.resolve_key()
+    msgs = [r for r in caplog.records if "TRAIGENT_PSEUDONYM_KEY" in r.getMessage()]
+    assert len(msgs) == 1
+    assert msgs[0].levelno == logging.INFO
+    assert key.hex() not in msgs[0].getMessage()
+
+
+def test_pseudonym_cache_no_error_or_foreign_output_under_concurrent_key_change(
+    monkeypatch,
+):
+    """No error and no foreign output under concurrent key flips.
+
+    The post-join assert is a smoke check; freshness is proven by
+    ``test_cache_not_stale_after_env_key_change``.
+    """
+    import threading
+
+    detector = PIIDetector()
+    keys = [_KEY_A.decode(), _KEY_B.decode()]
+    text = "ssn 123-45-6789"
+    expected = {k: PIIDetector(pseudonym_key=k).pseudonymize_text(text) for k in keys}
+    stop = threading.Event()
+    bad = []
+    errors: list[BaseException] = []
+
+    def flipper():
+        i = 0
+        while not stop.is_set():
+            monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", keys[i % 2])
+            i += 1
+
+    def worker():
+        try:
+            for _ in range(300):
+                out = detector.pseudonymize_text(text)
+                if out not in expected.values():
+                    bad.append(out)
+        except BaseException as e:  # noqa: BLE001 - surfaced by the assert below
+            errors.append(e)
+
+    monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", keys[0])
+    flip = threading.Thread(target=flipper)
+    workers = [threading.Thread(target=worker) for _ in range(8)]
+    flip.start()
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    stop.set()
+    flip.join()
+    assert not errors
+    assert not bad
+    monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", keys[1])
+    assert detector.pseudonymize_text(text) == expected[keys[1]]
+
+
+def test_pseudonym_cache_initialised_in_init():
+    assert PIIDetector()._pseudonym_cache[1] == {}
+
+
+def test_pseudonym_cache_bounded_across_key_rotations(monkeypatch):
+    detector = PIIDetector()
+    values = [f"{100 + i:03d}-45-6789" for i in range(100)]
+    text = " ".join(f"ssn {v}" for v in values)
+    for n in range(50):
+        key = hashlib.sha256(f"rotation-{n}".encode()).hexdigest()
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", key)
+        out = detector.pseudonymize_text(text)
+        cache = detector._pseudonym_cache
+        entries = cache[1] if isinstance(cache, tuple) else cache
+        assert len(entries) <= 100
+    assert out == PIIDetector(pseudonym_key=key).pseudonymize_text(text)

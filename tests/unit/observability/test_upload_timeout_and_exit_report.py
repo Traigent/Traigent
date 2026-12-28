@@ -32,7 +32,7 @@ class _Resp:
     def __exit__(self, *a):
         return False
 
-    def read(self):
+    def read(self, amount=-1):
         return b""
 
 

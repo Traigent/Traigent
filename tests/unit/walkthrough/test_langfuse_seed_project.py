@@ -84,6 +84,294 @@ def test_run_phase_passes_explicit_project_id_to_subprocess(monkeypatch, tmp_pat
     assert captured["env"]["TRAIGENT_PROJECT_ID"] == "explicit-id"
 
 
+def _jwt(exp: int) -> str:
+    import base64
+
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode()
+    return f"h.{payload.rstrip('=')}.s"
+
+
+def test_token_cache_is_private_and_roundtrips(monkeypatch, tmp_path):
+    import os
+    import stat
+    import time
+
+    cache = tmp_path / "priv" / "tok.json"
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", cache)
+    monkeypatch.delenv("TRAIGENT_JWT_TOKEN", raising=False)
+    old = os.umask(0o022)
+    try:
+        token = _jwt(int(time.time()) + 3600)
+        seed._store_cached_bearer_token(token)
+    finally:
+        os.umask(old)
+
+    assert stat.S_IMODE(cache.stat().st_mode) == 0o600
+    assert stat.S_IMODE(cache.parent.stat().st_mode) == 0o700
+    assert seed._load_cached_bearer_token() == token
+
+
+def test_token_cache_default_is_per_user_not_tmp():
+    default = seed._default_token_cache_path()
+    assert not str(default).startswith("/tmp/")
+    assert default.name == "langfuse_core_e2e_token.json"
+    assert default.parent.name == "walkthrough"
+    assert default.parent.parent.name == "traigent"
+
+
+def test_token_cache_default_works_with_group_writable_traigent_dir(
+    monkeypatch, tmp_path
+):
+    """umask 002 + pre-existing 0775 ~/.cache/traigent still gets a 0600 cache."""
+    import os
+    import stat
+    import time
+
+    cache_home = tmp_path / "cache"
+    shared = cache_home / "traigent"
+    shared.mkdir(parents=True)
+    shared.chmod(0o775)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", None)
+    monkeypatch.delenv("TRAIGENT_JWT_TOKEN", raising=False)
+    old = os.umask(0o002)
+    try:
+        token = _jwt(int(time.time()) + 3600)
+        seed._store_cached_bearer_token(token)
+    finally:
+        os.umask(old)
+    cache = shared / "walkthrough" / "langfuse_core_e2e_token.json"
+    assert stat.S_IMODE(cache.stat().st_mode) == 0o600
+    assert stat.S_IMODE(cache.parent.stat().st_mode) == 0o700
+    assert seed._load_cached_bearer_token() == token
+
+
+def test_token_cache_configured_as_legacy_path_is_refused_not_deleted(
+    monkeypatch, tmp_path, capsys
+):
+    legacy = tmp_path / "legacy_tok.json"
+    legacy.write_text("{}")
+    monkeypatch.setattr(seed, "LEGACY_TOKEN_CACHE_PATH", legacy)
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", legacy)
+
+    assert seed._load_cached_bearer_token() is None
+    assert legacy.exists()
+    assert "legacy shared token cache" in capsys.readouterr().err
+    seed._store_cached_bearer_token("x.y.z")
+    assert legacy.read_text() == "{}"
+    assert "legacy shared token cache" in capsys.readouterr().err
+
+
+def test_token_cache_symlink_not_written_through(monkeypatch, tmp_path, capsys):
+    import time
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    cache_dir = tmp_path / "priv"
+    cache_dir.mkdir(mode=0o700)
+    cache = cache_dir / "tok.json"
+    cache.symlink_to(victim)
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", cache)
+
+    seed._store_cached_bearer_token(_jwt(int(time.time()) + 3600))
+
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert seed._load_cached_bearer_token() is None
+
+
+def test_token_cache_world_readable_file_not_trusted(monkeypatch, tmp_path):
+    import time
+
+    cache = tmp_path / "tok.json"
+    token = _jwt(int(time.time()) + 3600)
+    cache.write_text(
+        json.dumps({"token": token, "expires_at": int(time.time()) + 3600}),
+        encoding="utf-8",
+    )
+    cache.chmod(0o644)
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", cache)
+    monkeypatch.delenv("TRAIGENT_JWT_TOKEN", raising=False)
+
+    assert seed._load_cached_bearer_token() is None
+
+
+def test_token_cache_group_writable_dir_refused(monkeypatch, tmp_path, capsys):
+    import time
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", shared / "tok.json")
+
+    seed._store_cached_bearer_token(_jwt(int(time.time()) + 3600))
+    assert "group/world-writable" in capsys.readouterr().err
+    assert not (shared / "tok.json").exists()
+
+
+def test_token_cache_load_without_home_is_a_miss(monkeypatch, capsys):
+    from pathlib import Path
+
+    def _no_home():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", None)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", staticmethod(_no_home))
+
+    assert seed._load_cached_bearer_token() is None
+    assert "Token cache unavailable" in capsys.readouterr().err
+
+
+def test_legacy_tmp_token_cache_removed_on_first_load(monkeypatch, tmp_path, capsys):
+    legacy = tmp_path / "legacy_token.json"
+    legacy.write_text('{"token": "t"}', encoding="utf-8")
+    monkeypatch.setattr(seed, "LEGACY_TOKEN_CACHE_PATH", legacy)
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", tmp_path / "priv" / "tok.json")
+
+    assert seed._load_cached_bearer_token() is None
+
+    assert not legacy.exists()
+    assert "Removed legacy token cache" in capsys.readouterr().err
+
+
+def test_legacy_tmp_token_cache_symlink_is_left_alone(monkeypatch, tmp_path, capsys):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    legacy = tmp_path / "legacy_token.json"
+    legacy.symlink_to(victim)
+    monkeypatch.setattr(seed, "LEGACY_TOKEN_CACHE_PATH", legacy)
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", tmp_path / "priv" / "tok.json")
+
+    seed._load_cached_bearer_token()
+
+    assert legacy.is_symlink()
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert "left in place" in capsys.readouterr().err
+
+
+def test_legacy_tmp_token_cache_not_owned_is_left_alone(monkeypatch, tmp_path, capsys):
+    import os
+
+    legacy = tmp_path / "legacy_token.json"
+    legacy.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(seed, "LEGACY_TOKEN_CACHE_PATH", legacy)
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", tmp_path / "priv" / "tok.json")
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(legacy).st_uid + 1)
+
+    seed._remove_legacy_token_cache()
+
+    assert legacy.exists()
+    assert "left in place" in capsys.readouterr().err
+
+
+def test_legacy_tmp_token_cache_removed_under_symlinked_parent(
+    monkeypatch, tmp_path, capsys
+):
+    """macOS-style /tmp -> /private/tmp: the parent is a symlink, the file is real."""
+    real_dir = tmp_path / "private_tmp"
+    real_dir.mkdir()
+    (tmp_path / "tmp").symlink_to(real_dir)
+    (real_dir / "legacy_token.json").write_text('{"token": "t"}', encoding="utf-8")
+    monkeypatch.setattr(
+        seed, "LEGACY_TOKEN_CACHE_PATH", tmp_path / "tmp" / "legacy_token.json"
+    )
+
+    seed._remove_legacy_token_cache()
+
+    err = capsys.readouterr().err
+    assert not (real_dir / "legacy_token.json").exists()
+    assert "Removed legacy token cache" in err
+    assert "Could not remove" not in err
+
+
+def test_legacy_tmp_token_cache_symlink_final_component_under_symlinked_parent(
+    monkeypatch, tmp_path, capsys
+):
+    real_dir = tmp_path / "private_tmp"
+    real_dir.mkdir()
+    (tmp_path / "tmp").symlink_to(real_dir)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    (real_dir / "legacy_token.json").symlink_to(victim)
+    monkeypatch.setattr(
+        seed, "LEGACY_TOKEN_CACHE_PATH", tmp_path / "tmp" / "legacy_token.json"
+    )
+
+    seed._remove_legacy_token_cache()
+
+    assert (real_dir / "legacy_token.json").is_symlink()
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert "left in place" in capsys.readouterr().err
+
+
+def test_token_cache_dir_swapped_after_lstat_is_refused(monkeypatch, tmp_path, capsys):
+    import os
+    import time
+    from pathlib import Path
+    from unittest import mock
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    victim = tmp_path / "victim"
+    victim.mkdir(mode=0o700)
+    cache_dir = shared / "cache"
+    cache_dir.mkdir(mode=0o700)
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", cache_dir / "tok.json")
+    real_lstat = Path.lstat
+    swapped: list[int] = []
+
+    def lstat_then_swap(self, *args, **kwargs):
+        result = real_lstat(self, *args, **kwargs)
+        if self == cache_dir and not swapped:
+            swapped.append(1)
+            os.rename(cache_dir, shared / "moved")
+            os.symlink(victim, cache_dir)
+        return result
+
+    with mock.patch.object(Path, "lstat", lstat_then_swap):
+        seed._store_cached_bearer_token(_jwt(int(time.time()) + 3600))
+
+    assert swapped
+    assert list(victim.iterdir()) == []
+    assert list((shared / "moved").iterdir()) == []
+
+
+def test_token_cache_ancestor_swapped_at_writer_open_is_refused(monkeypatch, tmp_path):
+    """Swap an ancestor for a link to a real look-alike directory exactly at the
+    writer's open of the root: only the pinned (dev, ino) catches it."""
+    import os
+    import time
+    from unittest import mock
+
+    base = tmp_path.resolve()
+    shared = base / "shared"
+    shared.mkdir()
+    cache_dir = shared / "cache"
+    cache_dir.mkdir(mode=0o700)
+    decoy = base / "evil" / "cache"
+    decoy.mkdir(parents=True)
+    decoy.chmod(0o700)
+    monkeypatch.setattr(seed, "TOKEN_CACHE_PATH", cache_dir / "tok.json")
+    real_open = os.open
+    swapped: list[int] = []
+
+    def hook(path, *args, **kwargs):
+        if not swapped and "dir_fd" not in kwargs and str(path) == str(cache_dir):
+            swapped.append(1)
+            os.rename(shared, base / "shared.moved")
+            os.symlink(base / "evil", shared)
+        return real_open(path, *args, **kwargs)
+
+    with (
+        mock.patch("os.open", hook),
+        mock.patch("os.supports_dir_fd", set(os.supports_dir_fd) | {hook}),
+    ):
+        seed._store_cached_bearer_token(_jwt(int(time.time()) + 3600))
+
+    assert swapped
+    assert list(decoy.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     "fixture",
     ["seed_observability_fixture", "seed_tool_calling_multistep_trace_fixture"],

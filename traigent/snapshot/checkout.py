@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from traigent.snapshot.completeness import INPUT_CHANGED
-from traigent.snapshot.errors import SnapshotStoreError
+from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.locator import (
     SnapshotLocatorError,
     local_store_path,
@@ -53,6 +53,7 @@ from traigent.snapshot.store import (
     blob_key,
     load_snapshot,
     manifest_key,
+    read_capped,
 )
 from traigent.utils.snapshot_default import default_snapshot_folder
 
@@ -301,12 +302,16 @@ class _BoundedStore:
         self.limits: dict[str, int] = {}
 
     def read(self, key: str) -> bytes | None:
+        # A capped store stops at the limit; one without the option is checked after.
         limit = self.limits.get(key, self._default)
-        # A store without a bounded read holds a hostile object in memory once.
-        bounded = getattr(self._store, "_read_bounded", None)
-        data: bytes | None = (
-            self._store.read(key) if bounded is None else bounded(key, limit)
-        )
+        try:
+            data = read_capped(self._store, key, limit)
+        except SnapshotStoreError as error:
+            if error.code is not SnapshotErrorCode.TOO_LARGE:
+                raise
+            raise CheckoutError(
+                "a stored object is larger than it may be; nothing was written"
+            ) from None
         if data is not None and len(data) > limit:
             raise CheckoutError(
                 "a stored object is larger than it may be; nothing was written"

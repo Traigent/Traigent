@@ -45,7 +45,10 @@ from traigent.evaluators.metrics_tracker import (
     is_reserved_metric_key,
 )
 from traigent.identity.examples import result_identity_fields
-from traigent.security.redaction import redact_sensitive_text
+from traigent.security.redaction import (
+    redact_mapping_for_log,
+    redact_sensitive_text,
+)
 from traigent.utils.env_config import is_truthy
 from traigent.utils.error_handler import APIKeyError
 from traigent.utils.error_handler import TraigentError as FriendlyTraigentError
@@ -5832,8 +5835,8 @@ class SimpleScoringEvaluator(BaseEvaluator):
         if sample_lease is None:
             sample_lease = execution_budget_lease
 
-        logger.info(
-            f"Starting simple scoring evaluation with {len(dataset.examples)} examples, config: {config}"
+        logger.info(  # no-echo-ok: local log; credentials masked
+            f"Starting simple scoring evaluation with {len(dataset.examples)} examples, config: {redact_mapping_for_log(config)}"
         )
 
         self._warn_context_mode_metadata_defaulted_params(

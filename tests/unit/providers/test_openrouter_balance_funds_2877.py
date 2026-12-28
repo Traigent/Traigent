@@ -19,8 +19,18 @@ _KEY = "https://openrouter.ai/api/v1/key"
 _CREDITS = "https://openrouter.ai/api/v1/credits"
 
 
+def _fake(**attrs):
+    """A ``requests`` response double that supports the bounded streaming read."""
+    base = {
+        "headers": {},
+        "iter_content": lambda size: iter([b""]),
+        "close": lambda: None,
+    }
+    return SimpleNamespace(**{**base, **attrs})
+
+
 def _resp(body, status=200):
-    return SimpleNamespace(status_code=status, json=lambda: body)
+    return _fake(status_code=status, json=lambda: body)
 
 
 def _check(monkeypatch, key_resp, credits_resp=None, credits_exc=None):

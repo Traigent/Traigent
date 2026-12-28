@@ -9,7 +9,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
-from traigent.snapshot.store import CreateResult, require_secure_endpoint, validate_key
+from traigent.snapshot.store import (
+    MAX_STORE_READ_BYTES,
+    CreateResult,
+    require_secure_endpoint,
+    validate_key,
+)
 
 __all__ = ["S3Store"]
 
@@ -102,6 +107,15 @@ def _resolve_sse(
         if not isinstance(kms_key_id, str) or _KMS_KEY_RE.fullmatch(kms_key_id) is None:
             raise ValueError("invalid SSE KMS key id")
     return sse, kms_key_id
+
+
+def _read_limit(max_bytes: int | None) -> int:
+    """Per-read cap: the caller's expected size, never above the store ceiling."""
+    return (
+        MAX_STORE_READ_BYTES
+        if max_bytes is None
+        else min(max_bytes, MAX_STORE_READ_BYTES)
+    )
 
 
 class S3Store:
@@ -232,29 +246,35 @@ class S3Store:
         except Exception:
             return
 
-    def read(self, key: str) -> bytes | None:
-        return self._read_bounded(key, None)
-
-    def _read_bounded(self, key: str, limit: int | None) -> bytes | None:
-        """The object, or only its first ``limit + 1`` bytes when it is larger."""
+    def read(self, key: str, *, max_bytes: int | None = None) -> bytes | None:
         full = self._full(key)
+        limit = _read_limit(max_bytes)
         try:
             response = self._client.get_object(Bucket=self._bucket, Key=full)
             body = response["Body"]
             try:
-                if limit is None:
-                    return bytes(body.read())
+                declared = response.get("ContentLength")
+                if isinstance(declared, int) and declared > limit:
+                    raise _error(
+                        SnapshotErrorCode.TOO_LARGE
+                    )  # no-echo-ok: closed error code only
                 data = bytearray()
-                while len(data) <= limit:
+                while len(data) <= limit:  # a stream may return short reads
                     chunk = body.read(limit + 1 - len(data))
                     if not chunk:
                         break
                     data += chunk
+                if len(data) > limit:
+                    raise _error(
+                        SnapshotErrorCode.TOO_LARGE
+                    )  # no-echo-ok: closed error code only
                 return bytes(data)
             finally:
                 close = getattr(body, "close", None)
                 if callable(close):
                     close()
+        except SnapshotStoreError:
+            raise
         except Exception as error:
             if _error_code(error) in _NOT_FOUND_CODES:
                 return None
@@ -272,7 +292,15 @@ class S3Store:
         except Exception as error:
             if _error_code(error) not in _PRECONDITION_CODES:
                 raise _translate(error) from None
-        existing = self.read(key)
+        try:
+            existing = self.read(key, max_bytes=len(data))
+        except SnapshotStoreError as error:
+            if error.code is SnapshotErrorCode.TOO_LARGE:
+                # larger than the bytes being stored, so certainly not identical
+                raise _error(
+                    SnapshotErrorCode.CONFLICT
+                ) from None  # no-echo-ok: closed error code only
+            raise
         if existing is None:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE)
         if existing == data:

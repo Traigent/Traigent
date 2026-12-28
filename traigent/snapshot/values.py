@@ -10,11 +10,11 @@ non-text key or a non-finite number is refused: nothing is converted.
 
 from __future__ import annotations
 
-import json
 import math
 from typing import Any
 
 from traigent.snapshot.manifest import ExecutionSnapshot
+from traigent.utils.bounded_read import loads_stored_json
 
 __all__ = [
     "decode_value",
@@ -72,16 +72,23 @@ def _part(snapshot: ExecutionSnapshot, path: str) -> Any:
     data = snapshot.parts.get(path)
     if data is None:
         raise ValueError("the snapshot does not hold this part")
-    return json.loads(data.decode("utf-8"))
+    return loads_stored_json(data.decode("utf-8"))
+
+
+def _decode_part(data: Any) -> Any:
+    try:
+        return decode_value(data)
+    except RecursionError:
+        raise ValueError("stored JSON is nested too deeply to read back") from None
 
 
 def rebuild_config_space(snapshot: ExecutionSnapshot) -> dict[str, Any]:
     """The configuration space of ``snapshot``, with its types and order."""
-    return dict(decode_value(_part(snapshot, "config/config_space.json")))
+    return dict(_decode_part(_part(snapshot, "config/config_space.json")))
 
 
 def rebuild_settings(snapshot: ExecutionSnapshot) -> dict[str, Any]:
     """The run settings of ``snapshot``; its stored options as they were passed."""
     settings = dict(_part(snapshot, "run/settings.json"))
-    settings["options"] = decode_value(settings["options"])
+    settings["options"] = _decode_part(settings["options"])
     return settings

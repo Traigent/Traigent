@@ -717,6 +717,7 @@ def test_requests_path_sends_exactly_the_checked_bytes(
         response = _requests.Response()
         response.status_code = 200
         response._content = b"{}"
+        response._content_consumed = True
         response.request = request
         return response
 

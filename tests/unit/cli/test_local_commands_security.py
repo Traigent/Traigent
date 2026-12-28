@@ -56,3 +56,47 @@ def test_export_session_rejects_path_outside_storage(tmp_path, monkeypatch):
     assert result.exit_code != 0
     assert "Output path must reside within the local storage directory" in result.output
     assert not outside_path.exists()
+
+
+def test_show_json_masks_credentials_in_trial_configs(tmp_path):
+    """The JSON view masks trial configs as it masks the best config."""
+    secret = "sk-proj-" + "Z" * 40  # pragma: allowlist secret
+    storage_root = tmp_path / "storage"
+    storage = LocalStorageManager(str(storage_root))
+    session_id = storage.create_session("demo_function")
+    storage.add_trial_result(session_id, {"api_key": secret, "temperature": 0.5}, 1.0)
+    storage.finalize_session(session_id)
+
+    result = CliRunner().invoke(
+        local_commands,
+        ["show", session_id, "--format", "json"],
+        env={"TRAIGENT_RESULTS_FOLDER": str(storage_root)},
+    )
+
+    assert result.exit_code == 0
+    printed_secret = secret in result.output
+    assert not printed_secret, "a trial config credential was printed"
+    assert '"temperature": 0.5' in result.output
+
+
+def test_show_json_masks_credentials_in_trial_errors(tmp_path):
+    """A provider error that echoes a key is masked like the trial config."""
+    secret = "sk-proj-" + "Z" * 40  # pragma: allowlist secret
+    storage_root = tmp_path / "storage"
+    storage = LocalStorageManager(str(storage_root))
+    session_id = storage.create_session("demo_function")
+    storage.add_trial_result(
+        session_id, {"temperature": 0.5}, None, error=f"401 for key {secret} rejected"
+    )
+    storage.finalize_session(session_id)
+
+    result = CliRunner().invoke(
+        local_commands,
+        ["show", session_id, "--format", "json"],
+        env={"TRAIGENT_RESULTS_FOLDER": str(storage_root)},
+    )
+
+    assert result.exit_code == 0
+    printed_secret = secret in result.output
+    assert not printed_secret, "a credential in a trial error was printed"
+    assert "rejected" in result.output

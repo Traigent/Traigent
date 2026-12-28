@@ -29,7 +29,7 @@ class TransportResponse:
     status: int
     body: bytes = b""
     retry_after: float | None = None
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 class Transport(Protocol):

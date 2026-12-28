@@ -7,7 +7,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
-from traigent.snapshot.store import CreateResult, require_secure_endpoint, validate_key
+from traigent.snapshot.store import (
+    MAX_STORE_READ_BYTES,
+    CreateResult,
+    require_secure_endpoint,
+    validate_key,
+)
 
 __all__ = ["AzureBlobStore"]
 
@@ -16,6 +21,7 @@ _CONTAINER_RE = re.compile(r"[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,61}[a-z0-9]")
 _TIMEOUT_SECONDS = 30
 _AUTH_STATUS = frozenset({401, 403})
 _NOT_FOUND_STATUS = frozenset({404})
+_RANGE_NOT_SATISFIABLE = 416
 _EXISTS_STATUS = frozenset({409})
 _IMPORT_HINT = (
     "AzureBlobStore.from_account needs azure-storage-blob: pip install "
@@ -75,7 +81,8 @@ class AzureBlobStore:
     ``ContainerClient``; ``repr`` is the locator.
     """
 
-    max_object_bytes: int | None = None
+    # refuse on publish what a read could not return (see MAX_STORE_READ_BYTES)
+    max_object_bytes: int | None = MAX_STORE_READ_BYTES
 
     def __init__(
         self,
@@ -140,23 +147,43 @@ class AzureBlobStore:
         validate_key(key)
         return f"{self._prefix}/{key}" if self._prefix else key
 
-    def read(self, key: str) -> bytes | None:
-        return self._read_bounded(key, None)
-
-    def _read_bounded(self, key: str, limit: int | None) -> bytes | None:
-        """The object, or a start longer than ``limit`` when it is larger."""
+    def read(self, key: str, *, max_bytes: int | None = None) -> bytes | None:
         full = self._full(key)
+        limit = (
+            MAX_STORE_READ_BYTES
+            if max_bytes is None
+            else min(max_bytes, MAX_STORE_READ_BYTES)
+        )
         try:
-            downloader = self._container.download_blob(full, timeout=_TIMEOUT_SECONDS)
-            if limit is None:
-                return bytes(downloader.readall())
-            data = bytearray()
-            for chunk in downloader.chunks():
-                data += chunk
-                if len(data) > limit:
-                    break
-            return bytes(data)
+            # Ranged download of at most ``limit + 1`` bytes, then a size check.
+            downloader = self._container.download_blob(
+                full,
+                offset=0,
+                length=limit + 1,
+                timeout=_TIMEOUT_SECONDS,
+                # Never inflate a Content-Encoding the service reports: the size
+                # check below counts wire bytes, so a decompressed read would
+                # bypass it.
+                decompress=False,
+            )
+            declared = getattr(downloader, "size", None)
+            if isinstance(declared, int) and declared > limit:
+                raise _error(
+                    SnapshotErrorCode.TOO_LARGE
+                )  # no-echo-ok: closed error code only
+            data = bytes(downloader.readall())
+            if len(data) > limit:
+                raise _error(
+                    SnapshotErrorCode.TOO_LARGE
+                )  # no-echo-ok: closed error code only
+            return data
+        except SnapshotStoreError:
+            raise
         except Exception as error:
+            if _status(error) == _RANGE_NOT_SATISFIABLE:
+                return (
+                    b""  # a range from byte 0 is unsatisfiable only for an empty blob
+                )
             if _is_not_found(error):
                 return None
             raise _translate(error) from None
@@ -172,7 +199,15 @@ class AzureBlobStore:
         except Exception as error:
             if not _is_exists(error):
                 raise _translate(error) from None
-        existing = self.read(key)
+        try:
+            existing = self.read(key, max_bytes=len(data))
+        except SnapshotStoreError as error:
+            if error.code is SnapshotErrorCode.TOO_LARGE:
+                # larger than the bytes being stored, so certainly not identical
+                raise _error(
+                    SnapshotErrorCode.CONFLICT
+                ) from None  # no-echo-ok: closed error code only
+            raise
         if existing is None:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         if existing == data:

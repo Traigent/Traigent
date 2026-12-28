@@ -12,6 +12,8 @@ import pytest
 from tests.unit.snapshot import fakes, helpers
 from traigent.identity import agent_build
 from traigent.snapshot import (
+    SnapshotErrorCode,
+    SnapshotStoreError,
     build_execution_snapshot,
     capture,
     publish_snapshot,
@@ -60,10 +62,11 @@ def test_a_bounded_read_stops_soon_after_the_limit(
     pytest.importorskip(needs)
     store = make(tmp_path)
     store.create_if_absent(_KEY, b"a" * 100_000)
-    assert store._read_bounded(_KEY, 100_000) == b"a" * 100_000
-    cut = store._read_bounded(_KEY, 10)
-    assert 10 < len(cut) <= 70_000
-    assert store._read_bounded("blobs/none", 10) is None
+    assert store.read(_KEY, max_bytes=100_000) == b"a" * 100_000
+    with pytest.raises(SnapshotStoreError) as info:
+        store.read(_KEY, max_bytes=10)
+    assert info.value.code is SnapshotErrorCode.TOO_LARGE
+    assert store.read("blobs/none", max_bytes=10) is None
 
 
 def test_checkout_does_not_read_an_oversized_object_whole(
@@ -79,10 +82,13 @@ def test_checkout_does_not_read_an_oversized_object_whole(
     blob.chmod(0o600)
     blob.write_bytes(data + b" " * 1_000_000)
 
-    def whole(self: Any, key: str) -> bytes:
-        raise AssertionError("checkout read an object without a limit")
+    real = LocalDirStore.read
 
-    monkeypatch.setattr(LocalDirStore, "read", whole)
+    def capped_only(self: Any, key: str, *, max_bytes: int | None = None) -> Any:
+        assert max_bytes is not None, "checkout read an object without a limit"
+        return real(self, key, max_bytes=max_bytes)
+
+    monkeypatch.setattr(LocalDirStore, "read", capped_only)
     with pytest.raises(CheckoutError, match="larger than it may be"):
         checkout_snapshot(
             ref.manifest_digest, store=store.locator(), to=tmp_path / "out"

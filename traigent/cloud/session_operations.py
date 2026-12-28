@@ -52,6 +52,10 @@ from traigent.core.session_types import (
 )
 from traigent.labels.transport_gate import client_origins, gate_session, mark_explicit
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.env_config import is_backend_offline, resolve_environment_label
 from traigent.utils.exceptions import ValidationError as ValidationException
 from traigent.utils.logging import get_logger
@@ -1807,7 +1811,7 @@ class SessionOperations:
                 f"✅ Finalized session {session_id} via backend API"
             )  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
             try:
-                payload = await response.json()
+                payload = await async_json_from_response(response)
                 if not isinstance(payload, dict):
                     logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                         "Backend finalize returned non-dict body: %r",
@@ -1821,7 +1825,7 @@ class SessionOperations:
                 # payload to preserve.
                 return {}
         elif response.status == 403:
-            error_text = await response.text()
+            error_text = await async_text_from_response(response, truncate=True)
             self._raise_ownership_error(
                 session_id,
                 "Finalizing session via backend API",
@@ -1831,7 +1835,7 @@ class SessionOperations:
             raise AssertionError("unreachable")  # _raise_ownership_error never returns
         elif response.status == 422 and (
             SessionCreationFailureDetail.from_http_response(
-                422, await response.text()
+                422, await async_text_from_response(response, truncate=True)
             ).is_project_context_required
         ):
             # Closed refusal: surface it, never degrade to None.
@@ -1845,7 +1849,7 @@ class SessionOperations:
                 "failed: HTTP 401 Unauthorized. Re-authenticate and retry."
             )
         else:
-            error_text = await response.text()
+            error_text = await async_text_from_response(response, truncate=True)
             logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 f"Backend finalization endpoint returned {safe_http_error_summary(response.status, error_text)}"
             )
@@ -1999,7 +2003,7 @@ class SessionOperations:
                     )
                     return False
                 if response.status == 403:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     self._raise_ownership_error(
                         session_id,
                         "Deleting session via backend API",
@@ -2010,7 +2014,7 @@ class SessionOperations:
                         "unreachable"
                     )  # _raise_ownership_error never returns
 
-                error_text = await response.text()
+                error_text = await async_text_from_response(response, truncate=True)
                 logger.warning(
                     "Failed to delete session %s: %s",
                     session_id,

@@ -19,7 +19,7 @@ curl -s http://localhost:9000/api/system/status | python3 -c "import sys,json; p
 ## First-Time Setup
 
 1. **Access the UI**: http://localhost:9000
-2. **Login**: admin / admin (you'll be prompted to change password)
+2. **Login**: admin / admin (you'll be prompted to change password; do this immediately - the UI is published on 127.0.0.1 only, so it is not reachable from other machines)
 3. **Create a project token**:
    - Go to: My Account → Security → Generate Tokens
    - Name: `traigent-local`
@@ -123,3 +123,9 @@ sudo sysctl -w vm.max_map_count=262144
 - **RAM**: ~2-4GB for SonarQube + ~512MB for PostgreSQL
 - **Disk**: ~1GB for Docker images + analysis data
 - **CPU**: Minimal when idle, spikes during analysis
+
+## Security defaults
+
+- Port 9000 is bound to `127.0.0.1` only. Do not change it to `0.0.0.0` or a bare `9000:9000`.
+- The database is not published; it is reachable only on the private compose network. Override its password with `SONAR_DB_PASSWORD` (set it before the first `docker compose up`; an existing database volume keeps the password it was created with, so run `make sonar-local-clean` first to change it).
+- Image tags are pinned by digest; bump them deliberately when upgrading.

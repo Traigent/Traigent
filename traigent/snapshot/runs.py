@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from traigent.snapshot.completeness import REASON_CODES, status_of
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.manifest import is_valid_digest
-from traigent.snapshot.store import SnapshotStore, verify_snapshot
+from traigent.snapshot.store import SnapshotStore, read_capped, verify_snapshot
+from traigent.utils.bounded_read import loads_json_depth_safe
 
 __all__ = [
     "SERVER_RUN_RE",
@@ -119,7 +120,7 @@ def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...], str | None, b
     try:
         if len(data) > _MAX_RECORD_BYTES:
             raise ValueError("too large")
-        record = json.loads(data.decode("utf-8"))
+        record = loads_json_depth_safe(data.decode("utf-8"))
         # Canonical bytes only: a duplicated or reordered member cannot pass.
         if set(record) != _FIELDS or _encode(record) != data:
             raise ValueError("shape")
@@ -145,7 +146,14 @@ def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...], str | None, b
 
 
 def _phase(store: SnapshotStore, run_id: str, phase: str) -> RunSnapshot | None:
-    data = store.read(_key(run_id, phase))
+    try:
+        data = read_capped(store, _key(run_id, phase), _MAX_RECORD_BYTES)
+    except SnapshotStoreError as error:
+        if error.code is SnapshotErrorCode.TOO_LARGE:
+            raise SnapshotStoreError(  # no-echo-ok: closed code and fixed part name
+                SnapshotErrorCode.CORRUPT, part="run_record"
+            ) from None
+        raise
     if data is None:
         return None
     snapshot_id, recorded, server, under = _parse(data, phase)

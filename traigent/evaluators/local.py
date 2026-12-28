@@ -46,6 +46,7 @@ from traigent.evaluators.metrics_tracker import (
     enforce_user_metric_ceiling,
     extract_llm_metrics,
 )
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.exceptions import EvaluationError
 from traigent.utils.langchain_interceptor import (
     capture_scope,
@@ -3225,7 +3226,7 @@ class LocalEvaluator(BaseEvaluator):
             "resolved. Each trial's empty_output_rate metric records the "
             "per-config rate.",
             rate * 100.0,
-            config,
+            redact_mapping_for_log(config),  # no-echo-ok: local log; credentials masked
             EMPTY_OUTPUT_RATE_WARNING_THRESHOLD * 100.0,
         )
 
@@ -3260,7 +3261,7 @@ class LocalEvaluator(BaseEvaluator):
             "Each trial's truncated_output_rate metric records the "
             "per-config rate.",
             rate * 100.0,
-            config,
+            redact_mapping_for_log(config),  # no-echo-ok: local log; credentials masked
         )
 
     def _compute_accuracy_aggregated(
@@ -3864,7 +3865,7 @@ class LocalEvaluator(BaseEvaluator):
 
         logger.info(
             f"Starting {'detailed ' if self.detailed else ''}evaluation with {len(dataset.examples)} examples, "
-            f"config: {config}"
+            f"config: {redact_mapping_for_log(config)}"  # no-echo-ok: local log; credentials masked
         )
 
         # Initialize metrics tracker
