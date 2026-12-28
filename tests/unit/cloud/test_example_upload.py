@@ -327,7 +327,7 @@ async def _answer(text: str, config=None) -> str:
     return "ok"
 
 
-async def _run(**decorator: Any) -> Any:
+async def _run(cap: int | None = None, **decorator: Any) -> Any:
     calls.clear()
     decorator.setdefault("evaluation", EvaluationOptions(dataset_id="my-set"))
     decorator.setdefault("eval_dataset", _dataset())
@@ -337,7 +337,8 @@ async def _run(**decorator: Any) -> Any:
         injection_mode="parameter",
         **decorator,
     )(_answer)
-    return await wrapped.optimize(algorithm="grid", max_trials=1)
+    capped = {} if cap is None else {"max_examples": cap}
+    return await wrapped.optimize(algorithm="grid", max_trials=1, **capped)
 
 
 def _creates() -> list[dict[str, Any]]:
@@ -514,7 +515,7 @@ async def test_the_rows_reported_by_the_run_are_the_rows_uploaded(wire, monkeypa
 
     [create] = _creates()
     uploaded = {r["row"]: r["input"] for r in create["json"][eu.FIELD]["rows"]}
-    assert sorted(uploaded) == [0, 1, 2, 3]
+    assert sorted(uploaded) == [0, 1, 2, 3, 4, 5]
     assert [url for _method, url, _kwargs in wire.requests if "results" in url], [
         (method, url) for method, url, _kwargs in wire.requests
     ]
@@ -531,6 +532,61 @@ async def test_the_rows_reported_by_the_run_are_the_rows_uploaded(wire, monkeypa
         f"{CANARY}-in-1",
     ]
     assert sorted(seen) == [f"{CANARY}-in-1", f"{CANARY}-in-3"]
+
+
+@pytest.mark.asyncio
+async def test_a_capped_run_uploads_the_whole_dataset_it_reports(wire):
+    await _run(cap=4, upload_examples=True, eval_dataset=_dataset(6))
+
+    [create] = _creates()
+    block = create["json"][eu.FIELD]
+    assert block["row_count"] == 6
+    assert [(row["row"], row["input"]) for row in block["rows"]] == [
+        (i, f"{CANARY}-in-{i}") for i in range(6)
+    ]
+    reports = [
+        kwargs["json"]["example_manifest"]
+        for _method, _url, kwargs in wire.requests
+        if "example_manifest" in (kwargs.get("json") or {})
+    ]
+    assert reports
+    assert {report["dataset_row_count"] for report in reports} == {block["row_count"]}
+    # The run itself stays capped.
+    assert len(calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_a_prefix_of_a_larger_dataset_is_refused_before_any_request(wire):
+    full = _dataset(6)
+    prefix = Dataset(full.examples[:4], name="prefix")
+    mark_derived(prefix, full, range(4))
+    with pytest.raises(ConfigurationError, match="selection"):
+        await _run(upload_examples=True, eval_dataset=prefix)
+    assert wire.requests == []
+    assert calls == []
+
+
+def _held_out_last(dataset: Dataset) -> None:
+    held = Dataset(dataset.examples[-1:], name="held")
+    declare_split(held, "test")
+
+
+def _unsendable_last(dataset: Dataset) -> None:
+    dataset.examples[-1].input_data = f"{CANARY}\x00"
+
+
+@pytest.mark.parametrize(
+    "spoil, match",
+    [(_unsendable_last, "NUL character: rows 5"), (_held_out_last, "held-out")],
+)
+@pytest.mark.asyncio
+async def test_a_row_beyond_the_cap_is_checked_too(wire, spoil, match):
+    dataset = _dataset(6)
+    spoil(dataset)
+    with pytest.raises(ConfigurationError, match=match):
+        await _run(cap=4, upload_examples=True, eval_dataset=dataset)
+    assert wire.requests == []
+    assert calls == []
 
 
 @pytest.mark.asyncio

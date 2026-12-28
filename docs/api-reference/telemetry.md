@@ -74,7 +74,9 @@ the portal can show your examples:
   false is a configuration error.
 - **What is sent**, once, when a connected run starts: for each row its 0-based
   position, its input and its expected output. No ids, metadata or tags. A
-  missing expected output is left out.
+  missing expected output is left out. A run capped with `max_examples` still
+  uploads the whole dataset, so the limits and refusals here apply to all of
+  its rows.
 - **JSON text form.** Strings are sent as they are. Any other value is sent as
   JSON text with sorted keys, no spaces and UTF-8 not escaped. NaN and infinity
   are refused.

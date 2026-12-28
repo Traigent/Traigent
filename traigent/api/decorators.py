@@ -3494,7 +3494,9 @@ def optimize(  # NOSONAR(S107)
             it the SDK does not upload the evaluation examples' texts (what a
             connected run sends: docs/api-reference/telemetry.md). When
             on, the start of a connected run sends each row's position, input and
-            expected output (nothing else: no ids, metadata or tags). Any place
+            expected output (nothing else: no ids, metadata or tags). A run capped
+            with ``max_examples`` still uploads the whole dataset, so the limits
+            and refusals below apply to all of its rows. Any place
             that says off wins: ``False`` here, or a false environment value. It needs an explicit
             ``EvaluationOptions(dataset_id=...)`` and is refused with
             ``content_less``, privacy mode, ``optimization_only``, held-out test

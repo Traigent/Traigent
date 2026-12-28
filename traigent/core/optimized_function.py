@@ -5070,10 +5070,10 @@ Remediation:
 
         # Phase 3: Prepare dataset. ``call_dataset`` is this call's per-call
         # override (#2541), passed explicitly rather than through shared state.
-        dataset = self._load_dataset(call_dataset)
+        full_dataset = self._load_dataset(call_dataset)
         dataset, max_total_examples_value, samples_include_pruned_value = (
             prepare_optimization_dataset(
-                dataset,
+                full_dataset,
                 algorithm_kwargs,
                 max_examples=getattr(self, "max_examples", None),
                 max_total_examples=getattr(self, "max_total_examples", None),
@@ -5082,7 +5082,7 @@ Remediation:
         )
         if max_total_examples_value is not None:
             self.max_total_examples = max_total_examples_value
-        # Built from the capped dataset: its positions are the run's row numbers.
+        # Built from the dataset before the cap: the reports number its rows.
         upload_argument: dict[str, Any] = {}
         if upload_requested and (no_egress or example_upload.nothing_leaves()):
             example_upload.log_nothing_uploaded()
@@ -5090,7 +5090,7 @@ Remediation:
             api_base = example_upload.run_api_base()
             example_upload.check_backend(api_base)
             upload_argument["upload"] = example_upload.build_upload(
-                dataset, self.upload_examples, api_base
+                full_dataset, self.upload_examples, api_base
             )
 
         # Phase 3.5: cost coverage preflight before any cloud or local trial dispatch.

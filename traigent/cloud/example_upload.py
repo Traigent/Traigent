@@ -3,7 +3,8 @@
 Off by default: no example text leaves the machine. When on, the typed
 ``POST /api/v1/sessions`` of a connected run carries the closed
 ``evaluation_examples`` block: ``row_count`` and, per example, ``row`` (0-based
-position in the dataset the run uses), ``input`` and ``expected_output``.
+position in the run's full dataset, before any cap), ``input`` and
+``expected_output``.
 Nothing else of an example is sent.
 
 A create that carried the block counts only when the answer's
@@ -307,7 +308,7 @@ def _numbers(rows: list[int]) -> str:
 def build_upload(
     dataset: Any, option: bool | None = None, api_base: str = ""
 ) -> ExampleUpload:
-    """The block for ``dataset``, the dataset the run uses. Refuses, never trims."""
+    """The block for ``dataset``, the run's full dataset. Refuses, never trims."""
     if contains_held_out(dataset):
         raise ConfigurationError(
             "upload_examples cannot upload a dataset that is, or contains, held-out "
@@ -315,7 +316,7 @@ def build_upload(
         )
     count = len(dataset.examples)
     mapping = dataset_rows(dataset)
-    if mapping is None or mapping[0] != list(range(count)):
+    if mapping != (list(range(count)), count):
         raise ConfigurationError(
             "upload_examples needs a dataset whose rows are numbered from 0 as the "
             "run reports them; this one is a selection or reordering of a larger "
@@ -323,7 +324,7 @@ def build_upload(
         )
     if not 1 <= count <= MAX_ROWS:
         raise ConfigurationError(  # no-echo-ok: row counts only
-            f"upload_examples accepts 1 to {MAX_ROWS} rows; this run uses {count}."
+            f"upload_examples accepts 1 to {MAX_ROWS} rows; this dataset has {count}."
         )
     rows: list[tuple[str, str | None]] = []
     problems: dict[str, list[int]] = {}
