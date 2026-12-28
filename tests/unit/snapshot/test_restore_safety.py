@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import py_compile
 import subprocess
 import sys
+import sysconfig
 import types
 import zipfile
 from collections.abc import Iterator
@@ -38,6 +40,7 @@ from traigent.snapshot import (
 )
 from traigent.snapshot.backends import LocalDirStore
 from traigent.snapshot.checkout import checkout_snapshot
+from traigent.snapshot.completeness import snapshot_reasons
 from traigent.snapshot.diff import compare_scores, compare_snapshots
 from traigent.snapshot.inputs import InputsError, _settings_gaps, load_inputs
 from traigent.snapshot.manifest import digest_of
@@ -265,27 +268,120 @@ def test_modules_that_other_tests_left_loaded_do_not_count(
     assert _grid(project, store, max_trials=2).snapshot_status == "partial"
 
 
-def test_installed_zipped_and_namespace_modules_are_not_outside_code(
+def test_installed_and_namespace_modules_are_not_outside_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Path
 ) -> None:
     installed = tmp_path / "env" / "lib" / "site-packages"
     installed.mkdir(parents=True)
     (installed / "sidelib_installed.py").write_text("V = 1\n", encoding="utf-8")
     (outside / "sidelib_namespace").mkdir()
-    archive = tmp_path / "bundle.zip"
-    with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.writestr("sidelib_zipped.py", "V = 1\n")
     # The folder name alone does not make it installed: this is the prefix.
     monkeypatch.setattr(sys, "prefix", str(tmp_path / "env"))
-    for entry in (installed, archive):
-        monkeypatch.syspath_prepend(str(entry))
-    for name in ("sidelib_installed", "sidelib_namespace", "sidelib_zipped"):
+    monkeypatch.syspath_prepend(str(installed))
+    for name in ("sidelib_installed", "sidelib_namespace"):
         __import__(name)
 
     found = loaded_outside_files(tmp_path / "project")
 
     assert not [n for n in found if n.startswith("sidelib") or n in ("json", "os")]
     assert "traigent" not in found
+
+
+def _zip(path: Path, **modules: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as bundle:
+        for name, source in modules.items():
+            bundle.writestr(f"{name}.py", source)
+    return path
+
+
+@pytest.mark.parametrize("where", ["elsewhere/bundle.zip", "project/bundle.zip"])
+def test_a_module_from_a_zip_is_named_with_its_source_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Path, where: str
+) -> None:
+    repo, agent = helpers.make_git_agent(tmp_path, "snapagent_zip")
+    archive = _zip(
+        repo / "bundle.zip" if where.startswith("project") else tmp_path / where,
+        sidelib_zipped="V = 1\n",
+    )
+    monkeypatch.syspath_prepend(str(archive))
+    try:
+        __import__("sidelib_zipped")
+        snapshot = build_execution_snapshot(agent=agent)
+    finally:
+        sys.modules.pop("snapagent_zip", None)
+
+    modules = json.loads(snapshot.parts["agent/unstored_code.json"])["modules"]
+    assert modules["sidelib_zipped"] == digest_of(b"V = 1\n")
+    assert "AGENT_SOURCE_UNAVAILABLE" in snapshot_reasons(
+        snapshot.manifest, snapshot.parts
+    )
+
+
+def test_a_zipped_module_without_readable_source_is_still_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Path
+) -> None:
+    source = tmp_path / "sidelib_compiled.py"
+    source.write_text("V = 1\n", encoding="utf-8")
+    archive = tmp_path / "compiled.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        compiled = py_compile.compile(str(source), str(tmp_path / "c.pyc"))
+        bundle.write(str(compiled), "sidelib_compiled.pyc")
+    source.unlink()
+    monkeypatch.syspath_prepend(str(archive))
+    __import__("sidelib_compiled")
+
+    found = loaded_outside_files(tmp_path / "project")
+
+    from traigent.identity.agent_build import loaded_module_digest
+
+    path = found["sidelib_compiled"]
+    assert loaded_module_digest("sidelib_compiled", path) is None
+
+
+def test_the_standard_and_installed_zips_are_not_outside_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Path
+) -> None:
+    version = f"python{sys.version_info.major}{sys.version_info.minor}.zip"
+    monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "python"))
+    standard = _zip(tmp_path / "python" / "lib" / version, sidelib_std="V = 1\n")
+    monkeypatch.setattr(
+        sys, "stdlib_module_names", sys.stdlib_module_names | {"sidelib_std"}
+    )
+    installed = _zip(
+        tmp_path / "python" / "lib" / "site-packages" / "egg.zip",
+        sidelib_egg="V = 1\n",
+    )
+    for archive in (standard, installed):
+        monkeypatch.syspath_prepend(str(archive))
+    __import__("sidelib_std")
+    __import__("sidelib_egg")
+
+    found = loaded_outside_files(tmp_path / "project")
+
+    assert not [name for name in found if name.startswith("sidelib")]
+
+
+def test_the_standard_library_folder_alone_does_not_make_a_module_standard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Path
+) -> None:
+    paths = sysconfig.get_paths()
+    monkeypatch.setattr(
+        sysconfig, "get_paths", lambda: {**paths, "platstdlib": str(outside)}
+    )
+    for name in ("sidelib_dropped", "sidelib_known", "_sysconfigdata_sidelib"):
+        (outside / f"{name}.py").write_text("V = 1\n", encoding="utf-8")
+        __import__(name)
+    monkeypatch.setattr(
+        sys, "stdlib_module_names", sys.stdlib_module_names | {"sidelib_known"}
+    )
+    try:
+        found = loaded_outside_files(tmp_path / "project")
+    finally:
+        sys.modules.pop("_sysconfigdata_sidelib", None)
+
+    assert "sidelib_dropped" in found
+    assert not {"sidelib_known", "_sysconfigdata_sidelib", "json", "os"} & set(found)
 
 
 # -- limits ------------------------------------------------------------------------

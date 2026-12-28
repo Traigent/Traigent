@@ -41,6 +41,7 @@ from traigent.identity.agent_build import (
     innermost_callable,
     installed_package_modules,
     is_bytecode_cache,
+    loaded_module_digest,
     loaded_outside_files,
     sdk_version,
     survey_agent_sources,
@@ -680,10 +681,7 @@ def _capture_unstored_code(
     for name, path in sorted(unseen.items()):
         if path.resolve() in stored_paths:
             continue
-        try:
-            modules[name] = _file_digest(path)
-        except OSError:
-            modules[name] = None
+        modules[name] = loaded_module_digest(name, path)
     if not declared and not modules:
         return False
     parts.add_json(UNSTORED_CODE_PATH, {"declared": declared, "modules": modules})
