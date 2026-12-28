@@ -679,3 +679,212 @@ def test_other_ways_of_starting_a_run_stay_off(
     clone = copy.copy(agent)
     assert clone.optimize_sync(algorithm="grid", max_trials=1).snapshot_ref is None
     assert not folder.exists()
+
+
+# ---- wrapping an optimized function again
+
+
+def _again(inner: Any, **execution: Any) -> Any:
+    return _optimized(inner, **execution)
+
+
+def test_wrapping_again_keeps_snapshots_off(folder: Path) -> None:
+    again = _again(_again(_optimized(snapshot_store=False)))
+    result = again.optimize_sync(algorithm="grid", max_trials=2, random_seed=7)
+    _succeeded(result)
+    assert result.snapshot_status is None
+    assert not folder.exists()
+
+
+def test_wrapping_again_keeps_the_given_store(tmp_path: Path, folder: Path) -> None:
+    store = LocalDirStore(tmp_path / "given")
+    result = _again(_optimized(snapshot_store=store)).optimize_sync(
+        algorithm="grid", max_trials=2, random_seed=7
+    )
+    assert result.snapshot_ref.locator == store.locator()
+    assert not folder.exists()
+
+
+def test_an_outer_snapshot_store_wins(tmp_path: Path, folder: Path) -> None:
+    inner = LocalDirStore(tmp_path / "inner")
+    outer = LocalDirStore(tmp_path / "outer")
+    result = _again(
+        _optimized(snapshot_store=inner), snapshot_store=outer
+    ).optimize_sync(algorithm="grid", max_trials=2, random_seed=7)
+    assert result.snapshot_ref.locator == outer.locator()
+    assert (
+        _again(_optimized(snapshot_store=inner), snapshot_store=False).snapshot_store
+        is False
+    )
+    assert _again(_optimized(snapshot_store=False), snapshot_store=outer).snapshot_store
+
+
+def test_wrapping_again_keeps_uncommitted_files_out() -> None:
+    inner = _optimized(snapshot_uncommitted_files=False)
+    assert _again(inner).snapshot_uncommitted_files is False
+    assert (
+        _again(inner, snapshot_uncommitted_files=True).snapshot_uncommitted_files
+        is True
+    )
+
+
+def test_wrapping_again_keeps_privacy_off_the_disk(folder: Path) -> None:
+    result = _again(_optimized(privacy_enabled=True)).optimize_sync(
+        algorithm="grid", max_trials=2, random_seed=7
+    )
+    assert result.snapshot_status is None
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("value", ["1", "true", "YES", " on "])
+def test_privacy_mode_turns_the_default_off(
+    monkeypatch: pytest.MonkeyPatch, folder: Path, value: str
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", value)
+    result = _run()
+    _succeeded(result)
+    assert result.snapshot_status is None
+    assert not folder.exists()
+
+
+def test_privacy_mode_keeps_a_given_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", "true")
+    store = LocalDirStore(tmp_path / "given")
+    assert _run(snapshot_store=store).snapshot_ref.locator == store.locator()
+
+
+def test_privacy_mode_off_leaves_the_default_on(
+    monkeypatch: pytest.MonkeyPatch, folder: Path
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", "false")
+    assert _run().snapshot_ref is not None
+    assert folder.exists()
+
+
+# ---- privacy asked for on an outer layer, and certificate settings
+
+
+def _nothing_is_written(function: Any, *stores: Path) -> None:
+    result = function.optimize_sync(algorithm="grid", max_trials=2, random_seed=7)
+    _succeeded(result)
+    assert result.snapshot_status is None
+    assert not [path for store in stores for path in store.rglob("*") if path.is_file()]
+
+
+def test_outer_privacy_wins_over_an_inherited_store(
+    tmp_path: Path, folder: Path
+) -> None:
+    inner = _optimized(snapshot_store=LocalDirStore(tmp_path / "given"))
+    outer = _again(inner, privacy_enabled=True)
+    _nothing_is_written(outer, tmp_path / "given", folder)
+
+
+@pytest.mark.parametrize("private_layer", [1, 2])
+def test_outer_privacy_wins_over_three_layers(
+    tmp_path: Path, folder: Path, private_layer: int
+) -> None:
+    function = _optimized(snapshot_store=LocalDirStore(tmp_path / "given"))
+    for layer in (1, 2):
+        extra = {"privacy_enabled": True} if layer == private_layer else {}
+        function = _again(function, **extra)
+    _nothing_is_written(function, tmp_path / "given", folder)
+
+
+def test_privacy_set_after_wrapping_wins_over_an_inherited_store(
+    tmp_path: Path, folder: Path
+) -> None:
+    outer = _again(_optimized(snapshot_store=LocalDirStore(tmp_path / "given")))
+    outer.privacy_enabled = True
+    _nothing_is_written(outer, tmp_path / "given", folder)
+
+
+def test_a_store_given_with_privacy_is_still_used_when_wrapped(tmp_path: Path) -> None:
+    store = LocalDirStore(tmp_path / "given")
+    function = _again(_optimized(snapshot_store=store, privacy_enabled=True))
+    result = function.optimize_sync(algorithm="grid", max_trials=2, random_seed=7)
+    assert result.snapshot_ref.locator == store.locator()
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("TRAIGENT_PRIVACY_MODE", "true"),
+        ("TRAIGENT_SNAPSHOTS", "off"),
+        ("TRAIGENT_LOG_EXAMPLE_CONTENT", "false"),
+    ],
+)
+def test_an_inherited_store_follows_the_variables_as_the_inner_one_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    store = LocalDirStore(tmp_path / "given")
+    for function in (
+        _optimized(snapshot_store=store),
+        _again(_optimized(snapshot_store=store)),
+    ):
+        result = function.optimize_sync(algorithm="grid", max_trials=2, random_seed=7)
+        assert result.snapshot_ref.locator == store.locator()
+
+
+def _certified(tmp_path: Path) -> Any:
+    return _optimized(
+        snapshot_store=LocalDirStore(tmp_path / "given"),
+        snapshot_certificate=True,
+        snapshot_g1_deadline_days=5,
+    )
+
+
+def _certificate(function: Any) -> tuple[Any, Any]:
+    return function.snapshot_certificate, function.snapshot_g1_deadline_days
+
+
+def test_an_inherited_store_brings_the_certificate_settings(tmp_path: Path) -> None:
+    outer = _again(_again(_certified(tmp_path)))
+    assert _certificate(outer) == (True, 5)
+    assert type(outer._new_snapshot_run()).__name__ == "SnapshotRun"
+    assert _certificate(_again(_certified(tmp_path), snapshot_certificate=False)) == (
+        False,
+        None,
+    )
+    own = LocalDirStore(tmp_path / "own")
+    assert _certificate(_again(_certified(tmp_path), snapshot_store=own)) == (
+        False,
+        None,
+    )
+
+
+def test_outer_privacy_wins_over_an_inherited_certificate(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    outer = _again(_certified(tmp_path), privacy_enabled=True)
+    assert outer._new_snapshot_run() is None
+    assert _warnings(caplog, "certificate") == 1
+
+
+@pytest.mark.parametrize("value", ["ture", "enabled", "2", "offf"])
+def test_an_unclear_privacy_mode_turns_the_default_off(
+    monkeypatch: pytest.MonkeyPatch,
+    folder: Path,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", value)
+    caplog.set_level(logging.DEBUG)
+    assert _run().snapshot_status is None
+    assert not folder.exists()
+    assert not snapshot_default.default_snapshots_enabled()
+    assert not [
+        record
+        for record in caplog.records
+        if value in record.getMessage() and "PRIVACY" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("value", ["", "0", " False ", "NO", "off"])
+def test_a_clearly_off_privacy_mode_leaves_the_default_on(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("TRAIGENT_PRIVACY_MODE", value)
+    assert snapshot_default.default_snapshots_enabled()

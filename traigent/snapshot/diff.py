@@ -11,6 +11,7 @@ and they never make an input differ. Neither does git, which is context
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from typing import Any, cast
 from traigent.snapshot import capture
 from traigent.snapshot.completeness import snapshot_reasons
 from traigent.snapshot.manifest import ExecutionSnapshot, UnavailableReason
+from traigent.snapshot.restore import committed_not_stored
 
 __all__ = [
     "GROUPS",
@@ -44,6 +46,7 @@ GROUPS = (
     "environment",
     "install metadata",
     "trials",
+    "committed files",
     "other",
 )
 _MAX_LISTED = 20
@@ -361,6 +364,86 @@ def _only_results_are_unknown(snapshot: ExecutionSnapshot) -> bool:
     return bool(rows) and all(row["examples"] is not None for row in rows)
 
 
+def _commit_of(snapshot: ExecutionSnapshot) -> str | None:
+    try:
+        commit = json.loads(snapshot.parts[capture.GIT_PATH])["commit"]
+    except (KeyError, ValueError, TypeError, RecursionError):
+        return None
+    return commit if isinstance(commit, str) else None
+
+
+def _stored_blob(snapshot: ExecutionSnapshot, path: str, length: int) -> str | None:
+    """The git blob ID of the project file ``path`` as the snapshot holds it."""
+    for prefix in (
+        "agent/source/",
+        capture.EVALUATOR_SOURCE_PREFIX,
+        capture.PROJECT_PREFIX,
+        f"{capture.LOCK_PATH}/",
+    ):
+        data = snapshot.parts.get(f"{prefix}{path}")
+        if data is not None:
+            kind = "sha1" if length == 40 else "sha256"
+            blob = b"blob %d\0" % len(data) + data
+            return hashlib.new(kind, blob, usedforsecurity=False).hexdigest()
+    return None
+
+
+def _compare_committed(
+    left: ExecutionSnapshot, right: ExecutionSnapshot
+) -> GroupDiff | None:
+    """The files of the two commits that the snapshots do not both hold.
+
+    ``None`` when there is nothing to say: one commit, or no such files.
+    """
+    commits = _commit_of(left), _commit_of(right)
+    if commits[0] == commits[1]:
+        return None
+    group = "committed files"
+    first, second = committed_not_stored(left), committed_not_stored(right)
+    if None in commits:
+        # Nothing to compare when the one commit has every file stored.
+        known = first if commits[1] is None else second
+        if known is not None and not known.count:
+            return None
+        return GroupDiff(group, "cannot tell", ("one run recorded no commit",))
+    if first is None or second is None:
+        why = "a snapshot has no list of the committed files it does not hold"
+        return GroupDiff(group, "cannot tell", (why,))
+    if not first.count and not second.count:
+        return None
+    sides = (
+        (dict(first.files), first, left, "first"),
+        (dict(second.files), second, right, "second"),
+    )
+    differs: list[str] = []
+    unknown: list[str] = []
+    for name in sorted(sides[0][0].keys() | sides[1][0].keys()):
+        blobs = [side[0].get(name) for side in sides]
+        if None in blobs:
+            here = 0 if blobs[1] is None else 1
+            _, other_list, other, _ = sides[1 - here]
+            held = _stored_blob(other, name, len(cast(str, blobs[here])))
+            if held is None and not other_list.cut:
+                differs.append(f"{name} only in the {sides[here][3]} commit")
+                continue
+            blobs[1 - here] = held
+        if None in blobs:
+            unknown.append(f"{name} cannot be compared")
+        elif blobs[0] != blobs[1]:
+            differs.append(f"{name} differs")
+    if first.cut or second.cut:
+        unknown.append("the list of committed files is cut")
+    if len(differs) > _MAX_LISTED:
+        differs[_MAX_LISTED:] = [f"and {len(differs) - _MAX_LISTED} more"]
+    unknown = unknown[-_MAX_LISTED:]
+    if differs:
+        rest = [f"cannot tell: {detail}" for detail in unknown]
+        return GroupDiff(group, "differs", (*differs, *rest))
+    if unknown:
+        return GroupDiff(group, "cannot tell", tuple(unknown))
+    return GroupDiff(group, "same")
+
+
 def compare_snapshots(
     left: ExecutionSnapshot,
     right: ExecutionSnapshot,
@@ -432,8 +515,11 @@ def compare_snapshots(
     if unread_companions:
         cannot_tell("settings", _OTHER_SNAPSHOT)
 
+    committed = _compare_committed(left, right)
     found = []
     for group in GROUPS:
+        if committed is not None and group == committed.group:
+            found.append(committed)
         note = (_MOVED,) if group in moved else ()
         if group in differs:
             rest = [f"cannot tell: {detail}" for detail in unknown.get(group, [])]

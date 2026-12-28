@@ -77,9 +77,16 @@ class LocalDirStore:
         return path
 
     def read(self, key: str) -> bytes | None:
+        return self._read_bounded(key, None)
+
+    def _read_bounded(self, key: str, limit: int | None) -> bytes | None:
+        """The object, or only its first ``limit + 1`` bytes when it is larger."""
         path = self._path(key)
         try:
-            return path.read_bytes()
+            if limit is None:
+                return path.read_bytes()
+            with path.open("rb") as handle:
+                return handle.read(limit + 1)
         except (FileNotFoundError, NotADirectoryError):
             return None
         except PermissionError:

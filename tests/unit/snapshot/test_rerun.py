@@ -677,6 +677,10 @@ def test_the_readme_commands_give_an_unchanged_rerun_without_the_repository(
     subprocess.run(["sh", "-c", block], cwd=restored, check=True, timeout=60)
 
     code = tmp_path / "rerun"
+    # The dataset comes along, outside what is committed.
+    dataset = code / "restored-dataset" / "examples.jsonl"
+    assert dataset.read_bytes() == (restored / "dataset/examples.jsonl").read_bytes()
+    assert not helpers.git(code, "ls-files", "restored-dataset").strip()
     same = _command_diff(store, first, _record(code, store))
     assert same.exit_code == 0, same.output
     # A connected rerun started here sends the parent with its start link.
@@ -889,3 +893,10 @@ def test_an_unknown_winner_is_a_result_and_unknown_examples_are_not(
         assert unknown.exit_code == same.exit_code, unknown.output
         assert "trials: same" in unknown.output
     assert "trials: cannot tell" in run(no_examples, no_examples).output
+
+
+def test_the_guide_commands_take_the_dataset_along() -> None:
+    guide = Path(__file__).parents[3] / "docs/user-guide/execution-snapshot.md"
+    block = guide.read_text(encoding="utf-8").split("mkdir ../rerun &&")[1]
+    block = block.split("```")[0]
+    assert "cp dataset/examples.jsonl ../rerun/restored-dataset/" in block

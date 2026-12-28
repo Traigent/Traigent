@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 SNAPSHOTS_ENV = "TRAIGENT_SNAPSHOTS"
 _ON = frozenset({"", "on", "1", "true", "yes"})
 _OFF = frozenset({"off", "0", "false", "no"})
+#: Values of ``TRAIGENT_PRIVACY_MODE`` that clearly leave it off.
+_PRIVACY_OFF = _OFF | {""}
 _warned = False
 _announced_content_off = False
 
@@ -37,13 +39,18 @@ def _content_opted_out() -> bool:
 def default_snapshots_enabled() -> bool:
     """Whether a run with no ``snapshot_store`` is snapshotted.
 
-    Turning ``TRAIGENT_LOG_EXAMPLE_CONTENT`` off turns the default off too,
+    ``TRAIGENT_PRIVACY_MODE`` turns the default off, as ``privacy_enabled=True``
+    does, unless its value is clearly off. Turning ``TRAIGENT_LOG_EXAMPLE_CONTENT`` off turns the default off too,
     whatever ``TRAIGENT_SNAPSHOTS`` says. A value of ``TRAIGENT_SNAPSHOTS`` that is not recognised counts as off: a
     mistyped opt-out must not store content.
     """
     global _announced_content_off, _warned
     value = os.getenv(SNAPSHOTS_ENV, "").strip().lower()
     if value in _ON:
+        # Anything not clearly off counts: a typo must not store content.
+        privacy = os.getenv("TRAIGENT_PRIVACY_MODE", "").strip().lower()
+        if privacy not in _PRIVACY_OFF:
+            return False
         if not _content_opted_out():
             return True
         if not _announced_content_off:

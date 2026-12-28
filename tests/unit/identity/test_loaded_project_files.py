@@ -122,3 +122,49 @@ def test_one_capture_scans_each_root_once_and_the_next_scans_again(
         agent_build._scanned_project_files(tmp_path, scans)
         agent_build._scanned_project_files(tmp_path, scans)
     assert seen == [tmp_path, tmp_path]
+
+
+def _load(monkeypatch: pytest.MonkeyPatch, *paths: Path) -> None:
+    modules: dict[str, Any] = {}
+    for index, path in enumerate(paths):
+        module = types.ModuleType(f"folder_case_{index}")
+        module.__file__ = str(path)
+        modules[module.__name__] = module
+    monkeypatch.setattr(sys, "modules", {**sys.modules, **modules})
+
+
+@pytest.mark.parametrize("name", sorted(agent_build._EXCLUDED_PATH_PARTS))
+def test_a_project_below_a_folder_of_an_excluded_name_is_scanned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    root = tmp_path.resolve() / name / "project"
+    _load(
+        monkeypatch,
+        _file(root / "agent.py"),
+        _file(root / "pkg" / "helper.py"),
+        _file(root / name / "lib" / "dependency.py"),
+        _file(root / "env" / "lib" / "site-packages" / "installed.py"),
+    )
+    assert set(agent_build._loaded_project_files(root)) == {
+        "agent.py",
+        "pkg/helper.py",
+    }
+
+
+def test_only_a_real_installed_location_hides_an_outside_module(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    base = tmp_path.resolve()
+    prefix = base / "venv"
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    _load(
+        monkeypatch,
+        _file(prefix / "lib" / "site-packages" / "installed.py"),
+        _file(prefix / "ext" / "below_prefix.py"),
+        _file(base / "elsewhere" / "venv" / "plain_folder.py"),
+        _file(base / "elsewhere" / "site-packages" / "other.py"),
+        Path(pytest.__file__),
+    )
+    found = agent_build.loaded_outside_files(base / "project")
+    names = {name for name in found if name.startswith("folder_case_")}
+    assert names == {"folder_case_1", "folder_case_2", "folder_case_3"}

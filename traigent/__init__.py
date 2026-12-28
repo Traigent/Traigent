@@ -46,6 +46,9 @@ import sys
 import warnings
 from importlib import import_module
 
+# Read by execution snapshots, so it is taken before anything else is imported.
+from traigent import _import_time as _import_time
+
 _logger = logging.getLogger(__name__)
 
 

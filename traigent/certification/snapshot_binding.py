@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from traigent.certification.bind import BindError, check_g1_readiness
 from traigent.certification.client_evidence import (
@@ -33,6 +33,7 @@ from traigent.snapshot.run_capture import (
     input_states,
     inputs_changed,
     snapshot_status,
+    status_as_indexed,
     usable_server_run_id,
     with_start_gaps,
 )
@@ -120,12 +121,13 @@ class SnapshotRun:
     )
     _server_run_id: str | None = field(default=None, repr=False)
     #: Strict mode takes S1 only on the returned result, so it sends no end link.
+    _start_indexed: bool = field(default=True, repr=False)
     sends_end_link: ClassVar[bool] = False
 
     def index_start(self, run_id: str, server_run_id: Any = None) -> None:
         """Index the S0 snapshot under the run's ID and its server ID."""
         self._server_run_id = usable_server_run_id(server_run_id)
-        index_run_snapshot(
+        self._start_indexed = index_run_snapshot(
             self.store,
             run_id,
             "start",
@@ -250,7 +252,7 @@ class SnapshotRun:
         )
         result.client_evidence_path = path
         self.index_start(result.optimization_id, self._server_run_id)
-        index_run_snapshot(
+        indexed = index_run_snapshot(
             self.store,
             result.optimization_id,
             "end",
@@ -258,6 +260,12 @@ class SnapshotRun:
             result.snapshot_status,
             result.snapshot_reasons,
             server_run_id=self._server_run_id,
+        )
+        result.snapshot_start_status = status_as_indexed(
+            cast(str, result.snapshot_start_status), self._start_indexed
+        )
+        result.snapshot_status = status_as_indexed(
+            cast(str, result.snapshot_status), self._start_indexed and indexed
         )
         if self.g1_required:
             logger.warning(BIND_GUIDANCE)

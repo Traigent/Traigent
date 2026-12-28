@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from typing import Any
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
@@ -44,6 +45,22 @@ def _translate(error: BaseException) -> SnapshotStoreError:
     if _status(error) in _NOT_FOUND_STATUS:
         return _error(SnapshotErrorCode.NOT_FOUND)
     return _error(SnapshotErrorCode.BACKEND_UNAVAILABLE)
+
+
+class _Full(Exception):
+    """The download is already longer than allowed."""
+
+
+class _Sink:
+    def __init__(self, limit: int) -> None:
+        self.data = bytearray()
+        self._limit = limit
+
+    def write(self, chunk: bytes) -> int:
+        self.data += chunk
+        if len(self.data) > self._limit:
+            raise _Full
+        return len(chunk)
 
 
 class GCSStore:
@@ -114,11 +131,19 @@ class GCSStore:
         return f"{self._prefix}/{key}" if self._prefix else key
 
     def read(self, key: str) -> bytes | None:
+        return self._read_bounded(key, None)
+
+    def _read_bounded(self, key: str, limit: int | None) -> bytes | None:
+        """The object, or a start longer than ``limit`` when it is larger."""
         full = self._full(key)
         try:
-            return bytes(
-                self._bucket.blob(full).download_as_bytes(timeout=_TIMEOUT_SECONDS)
-            )
+            blob = self._bucket.blob(full)
+            if limit is None:
+                return bytes(blob.download_as_bytes(timeout=_TIMEOUT_SECONDS))
+            sink = _Sink(limit)
+            with suppress(_Full):
+                blob.download_to_file(sink, timeout=_TIMEOUT_SECONDS)
+            return bytes(sink.data)
         except Exception as error:
             if _status(error) in _NOT_FOUND_STATUS and not _is_auth_failure(error):
                 return None

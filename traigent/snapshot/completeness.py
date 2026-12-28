@@ -98,6 +98,7 @@ def _content_reasons(parts: Mapping[str, bytes]) -> set[str]:
         if None in (
             git["uncommitted_files_excluded"],
             git["untracked_files_excluded"],
+            git.get(capture.COMMITTED_NOT_STORED, {}),
         ):
             reasons.add("GIT_UNAVAILABLE")
         if git["untracked_files_excluded"]:

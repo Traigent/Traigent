@@ -523,7 +523,6 @@ def test_ordinary_paths_are_accepted() -> None:
         "agent/source/trail.",
         "agent/source/.git/config",
         "agent/source/" + "n" * 256,
-        "Agent/other.py",
         "README.md",
     ],
 )

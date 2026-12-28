@@ -81,6 +81,11 @@ class FakeGCSBlob:
             raise exceptions.PreconditionFailed("object exists")
         client.objects[self._name] = bytes(data)
 
+    def download_to_file(self, sink: Any, **kwargs: Any) -> None:
+        data = self.download_as_bytes(**kwargs)
+        for start in range(0, len(data), 65536):
+            sink.write(data[start : start + 65536])
+
     def download_as_bytes(self, **_kwargs: Any) -> bytes:
         from google.api_core import exceptions
 
@@ -125,6 +130,10 @@ class FakeAzureDownloader:
 
     def readall(self) -> bytes:
         return self._data
+
+    def chunks(self) -> Any:
+        for start in range(0, len(self._data), 65536):
+            yield self._data[start : start + 65536]
 
 
 class FakeAzureContainer:
