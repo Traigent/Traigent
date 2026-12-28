@@ -216,3 +216,47 @@ def test_a_capture_that_runs_out_of_time_does_not_stop_the_run(
     assert run.start_link() is None
     assert not store.objects
     assert store.reads == []
+
+
+def _two_phase_run(store: DictStore) -> str:
+    """A run with a start and an end snapshot, found by its ID."""
+    for phase, temperature in (("start", 1), ("end", 2)):
+        snapshot = build_execution_snapshot(
+            dataset=[{"input": {"q": "a"}, "expected": "b"}],
+            config={"t": temperature},
+            capture_git_metadata=False,
+            trials=None if phase == "start" else [],
+            trials_pending=phase == "start",
+        )
+        ref = publish_snapshot(store, snapshot, **WRITE)
+        record_run_snapshot(
+            store,
+            "my-run",
+            phase,
+            snapshot_id=ref.manifest_digest,
+            status="complete",
+            reasons=(),
+            **WRITE,
+        )
+    store.reads.clear()
+    return "my-run"
+
+
+def test_looking_up_a_run_reads_no_part() -> None:
+    store = _Copied()
+    run_id = _two_phase_run(store)
+    found = lookup_run(store, run_id)
+    assert found.start is not None and found.end is not None
+    assert store.reads
+    assert all(
+        key.startswith("runs/") or key.endswith("/manifest.json") for key in store.reads
+    )
+    assert len(store.reads) == len(set(store.reads))
+
+
+def test_a_checkout_reads_each_object_once(tmp_path: Path) -> None:
+    store = _Copied()
+    run_id = _two_phase_run(store)
+    checkout.checkout_snapshot(run_id, store=store, to=tmp_path / "out")
+    assert any(key.startswith("blobs/") for key in store.reads)
+    assert len(store.reads) == len(set(store.reads))
