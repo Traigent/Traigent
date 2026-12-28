@@ -5,6 +5,7 @@ from __future__ import annotations
 import heapq
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import jwt
@@ -617,7 +618,11 @@ class TestRetentionBoundaries:
             timedelta = dt.timedelta
             timezone = dt.timezone
 
+        fake_time = SimpleNamespace(**{**vars(time), "time": lambda: clock.now})
+
+        # Older pyotp reads the clock through datetime, newer pyotp through time.
         monkeypatch.setattr(pyotp_totp, "datetime", FakeDatetimeModule())
+        monkeypatch.setattr(pyotp_totp, "time", fake_time, raising=False)
         monkeypatch.setattr(totp_module, "datetime", FakeDatetime)
         secret = pyotp.random_base32()
         base = clock.now
