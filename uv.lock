@@ -5960,7 +5960,7 @@ wheels = [
 
 [[package]]
 name = "traigent"
-version = "0.37.2"
+version = "0.37.3.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
