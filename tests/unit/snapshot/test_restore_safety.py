@@ -10,6 +10,7 @@ import sys
 import sysconfig
 import types
 import zipfile
+import zipimport
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -313,6 +314,53 @@ def test_a_module_from_a_zip_is_named_with_its_source_digest(
 
     modules = json.loads(snapshot.parts["agent/unstored_code.json"])["modules"]
     assert modules["sidelib_zipped"] == digest_of(b"V = 1\n")
+    assert "AGENT_SOURCE_UNAVAILABLE" in snapshot_reasons(
+        snapshot.manifest, snapshot.parts
+    )
+
+
+def test_no_loader_of_the_users_runs_during_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Path
+) -> None:
+    calls: list[str] = []
+
+    class Loader:
+        def get_data(self, path: str) -> bytes:
+            calls.append(path)
+            return b"V = 1\n"
+
+    class Subclass(zipimport.zipimporter):
+        def get_data(self, path: str) -> bytes:
+            calls.append(path)
+            return b"V = 1\n"
+
+    repo, agent = helpers.make_git_agent(tmp_path, "snapagent_loader")
+    archive = _zip(tmp_path / "bundle.zip", sidelib_other="V = 1\n")
+    own = _zip(tmp_path / "own.zip", sidelib_own="V = 1\n")
+    replaced = zipimport.zipimporter(str(own))
+    replaced.get_data = Loader().get_data  # type: ignore[method-assign]
+    loaders = {
+        "sidelib_custom": Loader(),
+        "sidelib_subclass": Subclass(str(archive)),
+        "sidelib_own": replaced,
+    }
+    for name, loader in loaders.items():
+        module = types.ModuleType(name)
+        held = own if name == "sidelib_own" else archive
+        module.__file__ = str(held / f"{name}.py")
+        module.__loader__ = loader
+        monkeypatch.setitem(sys.modules, name, module)
+    try:
+        snapshot = build_execution_snapshot(agent=agent)
+    finally:
+        sys.modules.pop("snapagent_loader", None)
+
+    assert calls == []
+    modules = json.loads(snapshot.parts["agent/unstored_code.json"])["modules"]
+    assert modules["sidelib_custom"] is None
+    assert modules["sidelib_subclass"] is None
+    # The importer itself reads the file, not what the instance was given.
+    assert modules["sidelib_own"] == digest_of(b"V = 1\n")
     assert "AGENT_SOURCE_UNAVAILABLE" in snapshot_reasons(
         snapshot.manifest, snapshot.parts
     )

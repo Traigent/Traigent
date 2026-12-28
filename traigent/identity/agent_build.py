@@ -55,6 +55,7 @@ import sysconfig
 import textwrap
 import threading
 import types
+import zipimport
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -775,25 +776,27 @@ def _is_standard_zip(archive: str) -> bool:
 def loaded_module_digest(name: str, path: Path) -> str | None:
     """The digest of a module :func:`loaded_outside_files` listed.
 
-    A module inside an archive is read through its loader. ``None`` when
-    neither way gives its source.
+    A module inside a zip file is read with the interpreter's own zip importer.
+    No other loader is called, as it is the user's code: ``None`` then.
     """
     try:
         return _file_digest(path)
     except OSError:
         pass
     module = sys.modules.get(name)
-    filename = getattr(module, "__file__", None)
-    get_data = getattr(getattr(module, "__loader__", None), "get_data", None)
+    # Stored attributes only: no module ``__getattr__`` or property runs.
+    loader = static_attr(module, "__loader__")
+    filename = static_attr(module, "__file__")
     if (
-        get_data is None
-        or not isinstance(filename, str)
+        type(loader) is not zipimport.zipimporter
+        or type(filename) is not str
         or not filename.endswith(tuple(importlib.machinery.SOURCE_SUFFIXES))
     ):
         return None
     try:
-        data = get_data(filename)
-    except Exception:  # a loader may fail in its own way
+        # The class's method: an instance may carry one of its own.
+        data = zipimport.zipimporter.get_data(loader, filename)
+    except Exception:  # a damaged archive fails in several ways
         return None
     return _SHA256_PREFIX + hashlib.sha256(data).hexdigest()
 
