@@ -22,6 +22,7 @@ from traigent.snapshot import (
     publish_snapshot,
     verify_snapshot,
 )
+from traigent.snapshot.run_capture import snapshot_status
 from traigent.snapshot.store import blob_key
 
 
@@ -63,7 +64,9 @@ def run_scenario(
     ref = publish_snapshot(counting, snapshot, **WRITE)
     first_created = len(counting.created)
     report = verify_snapshot(store, ref.manifest_digest)
-    assert report.integrity == "ok" and report.completeness == "complete", report
+    assert report.integrity == "ok" and not report.problems, report
+    # No lock file, settings or trials: the snapshot itself says what is missing.
+    assert (report.completeness, report.reasons) == snapshot_status(snapshot), report
 
     counting.created.clear()
     assert (
