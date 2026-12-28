@@ -13,7 +13,6 @@ import logging
 import signal
 import socket
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -590,7 +589,11 @@ class _Interrupted:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         self.interrupt: Any = None
+        self.loop: Any = None
         self.release = threading.Event()
+        self.waited_out = False
+        # Longer than ``_open`` stays open: only an interrupt ends the wait early.
+        monkeypatch.setattr(completion, "IDENTITY_COMPLETION_REQUEST_SECONDS", 40.0)
         self.backend = _Backend(monkeypatch, on_complete=self._open)
         self.local_finalizes: list[Any] = []
         self.traces: list[Any] = []
@@ -604,6 +607,7 @@ class _Interrupted:
 
         async def _submit_traces(orchestrator: Any, session_id: Any) -> Any:
             self.traces.append(session_id)
+            self.loop = asyncio.get_running_loop()
             return await submit_traces(orchestrator, session_id)
 
         monkeypatch.setattr(
@@ -636,7 +640,7 @@ class _Interrupted:
 
     def _open(self) -> None:
         self.interrupt()
-        self.release.wait(8)
+        self.waited_out = not self.release.wait(30)
 
     def assert_finalized_once(self) -> None:
         assert self.backend.events == [
@@ -650,8 +654,8 @@ class _Interrupted:
         assert len(self.traces) == 1
         assert [r.status for r in self.completed] == [OptimizationStatus.COMPLETED]
 
-    def assert_completed(self, result: Any, started: float) -> None:
-        assert time.monotonic() - started < 7  # the request was not waited out
+    def assert_completed(self, result: Any) -> None:
+        assert not self.waited_out
         assert result.status == OptimizationStatus.COMPLETED
         assert result.stop_reason != "user_cancelled"
         assert result.metadata["identity_record_state"] == "unknown"
@@ -691,9 +695,8 @@ def test_cancelling_the_wait_leaves_an_async_run_completed(
         run.interrupt = lambda: loop.call_soon_threadsafe(task.cancel)
         return await task
 
-    started = time.monotonic()
     try:
-        run.assert_completed(asyncio.run(_main()), started)
+        run.assert_completed(asyncio.run(_main()))
     finally:
         run.release.set()
 
@@ -706,23 +709,22 @@ def test_ctrl_c_during_the_wait_leaves_a_sync_run_completed(
     run.interrupt = _sigint
     sigint_handler(signal.default_int_handler)
 
-    started = time.monotonic()
     try:
-        run.assert_completed(run.func.optimize_sync(**run.options), started)
+        run.assert_completed(run.func.optimize_sync(**run.options))
     finally:
         run.release.set()
 
 
 @pytest.mark.usefixtures("grant")
 def test_a_keyboard_interrupt_of_the_event_loop_is_still_raised(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sigint_handler: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def _raise(*_args: Any) -> None:
+    def _raise() -> None:
         raise KeyboardInterrupt
 
     run = _Interrupted(monkeypatch, tmp_path)
-    run.interrupt = _sigint
-    sigint_handler(_raise)  # not asyncio's: it is raised out of the loop
+    # From a loop callback, so it is always raised while the run is waiting.
+    run.interrupt = lambda: run.loop.call_soon_threadsafe(_raise)
 
     try:
         with pytest.raises(KeyboardInterrupt):
