@@ -96,7 +96,7 @@
    "field_path": "$.submissions[0].metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_key",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -104,7 +104,7 @@
    "field_path": "$.submissions[0].metrics.cnryMetric_Gx9B_4aWz7Pl3",
    "kind": "metric_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -112,7 +112,7 @@
    "field_path": "$.submissions[1].metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_key",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -120,7 +120,7 @@
    "field_path": "$.submissions[1].metrics.cnryMetric_Gx9B_4aWz7Pl3",
    "kind": "metric_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -128,7 +128,7 @@
    "field_path": "$.submissions[0].metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_value",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -136,7 +136,7 @@
    "field_path": "$.submissions[1].metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_value",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -144,7 +144,7 @@
    "field_path": "$.metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_key",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -152,7 +152,7 @@
    "field_path": "$.search_space.cnryKnob_Dh7S-2bVn4Xe9",
    "kind": "knob_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -160,7 +160,7 @@
    "field_path": "$.metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_value",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -168,7 +168,7 @@
    "field_path": "$.metadata.title",
    "kind": "run_title",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -176,7 +176,7 @@
    "field_path": "$.optimization_config.objectives[0]",
    "kind": "metric_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -184,7 +184,7 @@
    "field_path": "$.problem_statement",
    "kind": "agent_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -192,7 +192,7 @@
    "field_path": "$.search_space.cnryKnob_Dh7S-2bVn4Xe9[0]",
    "kind": "choice_value",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -200,7 +200,7 @@
    "field_path": "$.search_space.cnryKnob_Dh7S-2bVn4Xe9[1]",
    "kind": "prompt_template",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:162"
+   "reference": "CHANGELOG.md:170"
   }
  ]
 }
