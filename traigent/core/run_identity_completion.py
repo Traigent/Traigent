@@ -6,8 +6,9 @@ evaluates its own records, and repeating it returns the stored result. Nothing
 here fails or changes a run, and no server text or id is logged.
 
 Each request runs on its own thread; the whole sequence, waits included, ends
-within ``IDENTITY_COMPLETION_TOTAL_SECONDS``. Cancelling the waiting task stops
-the wait at once.
+within ``IDENTITY_COMPLETION_TOTAL_SECONDS``. A request that has not answered in
+its time may still be running, so it ends the sequence: two requests never
+overlap. Cancelling the waiting task stops the wait at once.
 """
 
 from __future__ import annotations
@@ -63,8 +64,8 @@ async def _attempt(manager: Any, session_id: str, seconds: float) -> _Answer | N
         on_error=lambda: (False, None, None),
     )
     done, _ = await asyncio.wait({asyncio.wrap_future(future)}, timeout=seconds)
-    # No answer in time: the request may have left.
-    return done.pop().result() if done else (True, None, None)
+    # No answer in time: the thread may still send, so this is never retried.
+    return done.pop().result() if done else (True, 0, None)
 
 
 async def complete_identity_record(

@@ -97,9 +97,9 @@ def test_privacy_mode_still_sends_no_block(
     result = _run(tmp_path, snapshot_store=None)
 
     assert result.trials
-    assert all(
-        "content_identity" not in metadata for _, metadata in _sent_metadata(backend)
-    )
+    # Privacy mode submits no trial at all, so there is no block to inspect.
+    assert _sent_metadata(backend) == []
+    assert backend.client._submit_summary_stats.call_args_list == []
     assert "content_identity" not in backend.create_kwargs
     assert "complete" not in backend.events
     assert "identity_record_state" not in result.metadata

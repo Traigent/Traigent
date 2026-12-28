@@ -6003,28 +6003,32 @@ class OptimizationOrchestrator:
         """Ask for the run's identity record once, after an acknowledged finalize.
 
         Only for a normally ended run that declared content identity, outside
-        privacy mode. The state is kept in ``result.metadata``.
+        privacy mode. The state is kept in ``result.metadata``. The run is
+        already finalized here, so a cancel or Ctrl-C only ends this wait: the
+        result stays completed and nothing is finalized twice.
         """
-        try:
-            if (
-                not self._identity_completion_started
-                and self._content_identity_declared
-                and self._finalize_acknowledged
-                and session_id is not None
-                and self._status == OptimizationStatus.COMPLETED
-                and self._stop_reason in COMPLETION_STOP_REASONS
-                and not getattr(self.traigent_config, "privacy_enabled", False)
-            ):
-                self._identity_completion_started = True
+        if (
+            not self._identity_completion_started
+            and self._content_identity_declared
+            and self._finalize_acknowledged
+            and session_id is not None
+            and self._status == OptimizationStatus.COMPLETED
+            and self._stop_reason in COMPLETION_STOP_REASONS
+            and not getattr(self.traigent_config, "privacy_enabled", False)
+        ):
+            self._identity_completion_started = True
+            try:
                 await complete_identity_record(
                     self.backend_session_manager,
                     session_id,
                     self._note_identity_record_state,
                 )
-        finally:
-            # Also for the result built after a cancelled wait.
-            if self._identity_record_state is not None:
-                result.metadata["identity_record_state"] = self._identity_record_state
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                logger.warning(
+                    "Stopped waiting for the identity record; the run is unaffected."
+                )
+        if self._identity_record_state is not None:
+            result.metadata["identity_record_state"] = self._identity_record_state
 
     async def _finalize_optimization(
         self,

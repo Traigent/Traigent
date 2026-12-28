@@ -10,8 +10,10 @@ import asyncio
 import itertools
 import json
 import logging
+import signal
 import socket
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +38,8 @@ from traigent.identity.keys import (
     set_content_identity_keys,
 )
 from traigent.snapshot.backends import LocalDirStore
+from traigent.utils.callbacks import OptimizationCallback
+from traigent.utils.example_manifest import SPLIT_TEST, declare_split
 
 _KEY = "tg_" + "z" * 61  # pragma: allowlist secret
 _RUN_REF = "experiment_run_" + "a1" * 16
@@ -121,6 +125,7 @@ class _Backend:
         *,
         answer: _Response | None = None,
         finalizes: bool = True,
+        on_complete: Any = None,
     ) -> None:
         self.events: list[str] = []
         self.completions: list[tuple[str, dict[str, Any]]] = []
@@ -154,6 +159,8 @@ class _Backend:
             if url.endswith("/identity-binding/complete"):
                 self.events.append("complete")
                 self.completions.append((url, kwargs))
+                if on_complete is not None:
+                    on_complete()
                 return answer or _state("complete")
             link = kwargs["json"]
             self.events.append(f"link:{link['phase']}")
@@ -183,22 +190,30 @@ class _Backend:
         monkeypatch.setattr(requests, "post", _post)
 
 
-def _run(tmp_path: Path, *, agent: Any = None, **execution: Any) -> Any:
+def _agent(
+    tmp_path: Path, *, agent: Any = None, dataset: Any = None, **execution: Any
+) -> Any:
     def _answer(text: str) -> Any:
         if agent is not None:
             agent()
         return with_usage("yes", total_cost=0.0)
 
     decorate = traigent.optimize(
-        eval_dataset=Dataset(
-            [EvaluationExample({"text": "q"}, "yes")], name="identity"
-        ),
+        eval_dataset=dataset
+        or Dataset([EvaluationExample({"text": "q"}, "yes")], name="identity"),
         objectives=["accuracy"],
         configuration_space={"temperature": [0.1, 0.2]},
         scoring_function=lambda prediction, expected: float(prediction == expected),
         execution=execution,
     )
-    return decorate(_answer).optimize_sync(algorithm="grid", max_trials=2)
+    return decorate(_answer)
+
+
+def _run(
+    tmp_path: Path, *, agent: Any = None, dataset: Any = None, **execution: Any
+) -> Any:
+    decorated = _agent(tmp_path, agent=agent, dataset=dataset, **execution)
+    return decorated.optimize_sync(algorithm="grid", max_trials=2)
 
 
 @pytest.mark.usefixtures("grant")
@@ -565,3 +580,203 @@ def test_cancelling_stops_the_wait_at_once() -> None:
     finally:
         stall.release.set()
     assert states == ["unknown"]
+
+
+# ---- an interrupt after the run is finalized
+
+
+class _Interrupted:
+    """A run whose completion request stays open while ``interrupt`` happens."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        self.interrupt: Any = None
+        self.release = threading.Event()
+        self.backend = _Backend(monkeypatch, on_complete=self._open)
+        self.local_finalizes: list[Any] = []
+        self.traces: list[Any] = []
+        self.completed: list[Any] = []
+        finalize_local = BackendSessionManager.finalize_local_session
+        submit_traces = OptimizationOrchestrator._submit_workflow_traces
+
+        def _finalize_local(manager: Any, *args: Any, **kwargs: Any) -> Any:
+            self.local_finalizes.append(args)
+            return finalize_local(manager, *args, **kwargs)
+
+        async def _submit_traces(orchestrator: Any, session_id: Any) -> Any:
+            self.traces.append(session_id)
+            return await submit_traces(orchestrator, session_id)
+
+        monkeypatch.setattr(
+            BackendSessionManager, "finalize_local_session", _finalize_local
+        )
+        monkeypatch.setattr(
+            OptimizationOrchestrator, "_submit_workflow_traces", _submit_traces
+        )
+        completed = self.completed
+
+        class _Completed(OptimizationCallback):
+            def on_optimization_start(self, *_args: Any) -> None:
+                pass
+
+            def on_trial_start(self, *_args: Any) -> None:
+                pass
+
+            def on_trial_complete(self, *_args: Any) -> None:
+                pass
+
+            def on_optimization_complete(self, result: Any) -> None:
+                completed.append(result)
+
+        self.options: dict[str, Any] = {
+            "algorithm": "grid",
+            "max_trials": 2,
+            "callbacks": [_Completed()],
+        }
+        self.func = _agent(tmp_path, snapshot_store=LocalDirStore(tmp_path / "store"))
+
+    def _open(self) -> None:
+        self.interrupt()
+        self.release.wait(8)
+
+    def assert_finalized_once(self) -> None:
+        assert self.backend.events == [
+            "create",
+            "link:start",
+            "link:end",
+            "finalize",
+            "complete",
+        ]
+        assert len(self.local_finalizes) == 1
+        assert len(self.traces) == 1
+        assert [r.status for r in self.completed] == [OptimizationStatus.COMPLETED]
+
+    def assert_completed(self, result: Any, started: float) -> None:
+        assert time.monotonic() - started < 7  # the request was not waited out
+        assert result.status == OptimizationStatus.COMPLETED
+        assert result.stop_reason != "user_cancelled"
+        assert result.metadata["identity_record_state"] == "unknown"
+        notified = self.completed[0]
+        assert result.optimization_id == notified.optimization_id
+        assert [t.trial_id for t in result.trials] == [
+            t.trial_id for t in notified.trials
+        ]
+        self.assert_finalized_once()
+
+
+def _sigint() -> None:
+    signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+
+
+@pytest.fixture
+def sigint_handler() -> Any:
+    previous = signal.getsignal(signal.SIGINT)
+
+    def _install(handler: Any) -> None:
+        assert threading.current_thread() is threading.main_thread()
+        signal.signal(signal.SIGINT, handler)
+
+    yield _install
+    signal.signal(signal.SIGINT, previous)
+
+
+@pytest.mark.usefixtures("grant")
+def test_cancelling_the_wait_leaves_an_async_run_completed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run = _Interrupted(monkeypatch, tmp_path)
+
+    async def _main() -> Any:
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(run.func.optimize(**run.options))
+        run.interrupt = lambda: loop.call_soon_threadsafe(task.cancel)
+        return await task
+
+    started = time.monotonic()
+    try:
+        run.assert_completed(asyncio.run(_main()), started)
+    finally:
+        run.release.set()
+
+
+@pytest.mark.usefixtures("grant")
+def test_ctrl_c_during_the_wait_leaves_a_sync_run_completed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sigint_handler: Any
+) -> None:
+    run = _Interrupted(monkeypatch, tmp_path)
+    run.interrupt = _sigint
+    sigint_handler(signal.default_int_handler)
+
+    started = time.monotonic()
+    try:
+        run.assert_completed(run.func.optimize_sync(**run.options), started)
+    finally:
+        run.release.set()
+
+
+@pytest.mark.usefixtures("grant")
+def test_a_keyboard_interrupt_of_the_event_loop_is_still_raised(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sigint_handler: Any
+) -> None:
+    def _raise(*_args: Any) -> None:
+        raise KeyboardInterrupt
+
+    run = _Interrupted(monkeypatch, tmp_path)
+    run.interrupt = _sigint
+    sigint_handler(_raise)  # not asyncio's: it is raised out of the loop
+
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run.func.optimize_sync(**run.options)
+    finally:
+        run.release.set()
+    run.assert_finalized_once()
+
+
+# ---- never two requests at once
+
+
+def test_an_unanswered_request_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Clock(monkeypatch)  # no real waits between attempts
+    monkeypatch.setattr(completion, "IDENTITY_COMPLETION_REQUEST_SECONDS", 0.1)
+    stall = _Stall()
+    calls: list[float] = []
+    send = stall.send_identity_completion
+
+    def _counted(session_id: str, seconds: float) -> Any:
+        calls.append(seconds)
+        return send(session_id, seconds)
+
+    manager = SimpleNamespace(send_identity_completion=_counted)
+    states: list[str | None] = []
+    try:
+        asyncio.run(
+            completion.complete_identity_record(manager, _SESSION, states.append)
+        )
+        assert len(calls) == 1
+    finally:
+        stall.release.set()
+    assert states == ["unknown"]
+
+
+# ---- held-out data declares no content identity
+
+
+@pytest.mark.usefixtures("grant")
+def test_a_held_out_run_carries_no_content_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    dataset = Dataset([EvaluationExample({"text": "q"}, "yes")], name="identity")
+    declare_split(dataset, SPLIT_TEST)
+    backend = _Backend(monkeypatch)
+
+    result = _run(tmp_path, dataset=dataset, snapshot_store=None)
+
+    assert "content_identity" not in backend.create_kwargs
+    assert result.trials
+    assert all("content_identity" not in trial.metadata for trial in result.trials)
+    calls = backend.client._submit_trial_result_via_session.call_args_list
+    assert len(calls) == len(result.trials)
+    assert all("content_identity" not in c.kwargs["metadata"] for c in calls)
+    assert "complete" not in backend.events

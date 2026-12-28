@@ -638,6 +638,17 @@ def _refuse_redirect_response(response: Any, operation: str) -> None:
             )
 
 
+class _NoTimeLeft(Exception):
+    """A request's time was used up before it could be sent."""
+
+
+def _time_left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _NoTimeLeft
+    return remaining
+
+
 def _identity_completion_url(base_url: str, session_id: str) -> str | None:
     """The completion address of a session; ``None`` when it cannot be built."""
     if session_id in {"", ".", ".."}:
@@ -3930,18 +3941,18 @@ class BackendIntegratedClient:
         headers = self._get_sync_auth_headers(target="backend")
         if isinstance(self.project_id, str) and self.project_id.strip():
             headers["X-Project-Id"] = self.project_id.strip()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False, None, None
         try:
             preflight_requests("POST", url, headers=headers)
             response = requests.post(  # nosec B113 - timeout is provided
                 # Egress is checked again after preflight.
                 self._backend_url_for_send(url, _OP_COMPLETE_IDENTITY_RECORD),
                 headers=headers,
-                timeout=remaining,
+                # Read last: nothing is sent once the time is used up.
+                timeout=_time_left(deadline),
                 allow_redirects=False,
             )
+        except _NoTimeLeft:
+            return False, None, None
         except (CloudEgressBlockedError, TransportGateRefusal):
             raise  # refused before anything left
         except (

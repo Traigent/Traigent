@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
 import requests
 
+from traigent.cloud import backend_client
 from traigent.cloud.auth import AuthManager
 from traigent.cloud.backend_client import BackendIntegratedClient
 from traigent.cloud.client import CloudEgressBlockedError
@@ -126,3 +128,15 @@ def test_optimization_only_allows_the_route_without_a_body_only() -> None:
     assert oo.enforce_outgoing("POST", url, {}, None, explicit=True) is None
     with pytest.raises(oo.OptimizationOnlyRefusal):
         oo.enforce_outgoing("POST", url, {}, b'{"a":"b"}', explicit=True)
+
+
+def test_nothing_is_sent_once_preflight_used_up_the_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, sent = _client(monkeypatch, _Response(200))
+    monkeypatch.setattr(
+        backend_client, "preflight_requests", lambda *_a, **_k: time.sleep(0.1)
+    )
+
+    assert client.request_identity_completion("s-1", 0.05) == (False, None, None)
+    assert sent == []
