@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import time
 from typing import Any
 
@@ -13,6 +14,7 @@ from traigent.cloud.auth import AuthManager
 from traigent.cloud.backend_client import BackendIntegratedClient
 from traigent.cloud.client import CloudEgressBlockedError
 from traigent.utils import optimization_only_egress as oo
+from traigent.utils.bounded_read import MAX_RESPONSE_BYTES_ENV
 
 _KEY = "tg_" + "z" * 61  # pragma: allowlist secret
 
@@ -66,7 +68,7 @@ def test_one_bodyless_post_with_the_project_and_no_redirect(
 
     ((url, kwargs),) = sent
     assert url == f"{client.api_base_url}/sessions/a%2Fb/identity-binding/complete"
-    assert set(kwargs) == {"headers", "timeout", "allow_redirects"}
+    assert set(kwargs) == {"headers", "timeout", "allow_redirects", "stream"}
     assert kwargs["allow_redirects"] is False
     assert 0 < kwargs["timeout"] <= 10.0
     assert kwargs["headers"]["X-Project-Id"] == "proj-1"
@@ -111,6 +113,42 @@ def test_a_transport_error_is_told_apart(
 ) -> None:
     client, _sent = _client(monkeypatch, error)
     assert client.request_identity_completion("s-1", 10.0) == expected
+
+
+def _streamed(status: int, body: bytes) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response.raw = io.BytesIO(body)
+    return response
+
+
+@pytest.mark.parametrize(
+    "status,body,expected",
+    [
+        (200, b'{"record_state": "complete"}', (True, 200, "complete")),
+        (
+            200,
+            b'{"record_state": "complete", "x": "' + b"a" * 4096 + b'"}',
+            (True, 0, None),
+        ),
+        (409, b"a" * 4096, (True, 409, None)),
+        (200, b'{"x":' + b"[" * 400 + b"]" * 400 + b"}", (True, 200, None)),
+    ],
+    ids=["read", "too-large", "too-large-refusal", "too-deep"],
+)
+def test_the_answer_is_read_within_the_response_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    body: bytes,
+    expected: tuple[Any, ...],
+) -> None:
+    monkeypatch.setenv(MAX_RESPONSE_BYTES_ENV, "1024")
+    response = _streamed(status, body)
+    client, sent = _client(monkeypatch, response)
+
+    assert client.request_identity_completion("s-1", 10.0) == expected
+
+    assert sent[0][1]["stream"] is True
 
 
 def test_nothing_is_sent_once_egress_is_forbidden(

@@ -661,8 +661,8 @@ def _identity_completion_url(base_url: str, session_id: str) -> str | None:
 def _identity_record_state(response: Any) -> str | None:
     """``"complete"`` or ``"draft"`` as answered, else ``None``."""
     try:
-        payload = response.json()
-    except (ValueError, RecursionError):
+        payload = json_from_response(response)
+    except ValueError:  # unreadable, or nested too deeply
         return None
     if isinstance(payload, dict) and "success" in payload:
         payload = payload.get("data") if payload["success"] is True else None
@@ -3950,7 +3950,10 @@ class BackendIntegratedClient:
                 # Read last: nothing is sent once the time is used up.
                 timeout=_time_left(deadline),
                 allow_redirects=False,
+                stream=True,  # body is read through the response cap
             )
+            status = int(response.status_code)
+            prebuffer_requests_response(response, truncate=status >= 400)
         except _NoTimeLeft:
             return False, None, None
         except (CloudEgressBlockedError, TransportGateRefusal):
@@ -3966,7 +3969,6 @@ class BackendIntegratedClient:
         except Exception:  # noqa: BLE001 - the request may have left
             return True, 0, None
         observe_requests_response(response)
-        status = int(response.status_code)
         state = _identity_record_state(response) if status in (200, 201) else None
         return True, status, state
 
