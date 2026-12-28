@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import re
-from contextlib import suppress
 from typing import Any
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
-from traigent.snapshot.store import CreateResult, require_secure_endpoint, validate_key
+from traigent.snapshot.store import (
+    CreateResult,
+    call_within,
+    require_secure_endpoint,
+    seconds_left,
+    validate_key,
+)
 
 __all__ = ["GCSStore"]
 
@@ -130,37 +135,73 @@ class GCSStore:
         validate_key(key)
         return f"{self._prefix}/{key}" if self._prefix else key
 
-    def read(self, key: str) -> bytes | None:
-        return self._read_bounded(key, None)
-
-    def _read_bounded(self, key: str, limit: int | None) -> bytes | None:
-        """The object, or a start longer than ``limit`` when it is larger."""
+    def read(self, key: str, *, max_bytes: int, deadline: float) -> bytes | None:
         full = self._full(key)
-        try:
-            blob = self._bucket.blob(full)
-            if limit is None:
-                return bytes(blob.download_as_bytes(timeout=_TIMEOUT_SECONDS))
-            sink = _Sink(limit)
-            with suppress(_Full):
-                blob.download_to_file(sink, timeout=_TIMEOUT_SECONDS)
+        timeout = min(_TIMEOUT_SECONDS, seconds_left(deadline))
+
+        def fetch() -> bytes:
+            sink = _Sink(max_bytes)
+            self._bucket.blob(full).download_to_file(sink, timeout=timeout)
             return bytes(sink.data)
+
+        try:
+            return call_within(fetch, deadline)
+        except _Full:
+            raise _error(SnapshotErrorCode.TOO_LARGE) from None
+        except SnapshotStoreError:
+            raise
         except Exception as error:
             if _status(error) in _NOT_FOUND_STATUS and not _is_auth_failure(error):
+                self._require_bucket(full, deadline)
                 return None
             raise _translate(error) from None
 
-    def create_if_absent(self, key: str, data: bytes) -> CreateResult:
+    def _require_bucket(self, full: str, deadline: float) -> None:
+        """A missing bucket answers 404 too: list the name to tell them apart.
+
+        Needs ``storage.objects.list``; without it an absent object raises.
+        """
+        timeout = min(_TIMEOUT_SECONDS, seconds_left(deadline))
+
+        def look() -> None:
+            list(
+                self._client.list_blobs(
+                    self._bucket_name, prefix=full, max_results=1, timeout=timeout
+                )
+            )
+
+        try:
+            call_within(look, deadline)
+        except SnapshotStoreError:
+            raise
+        except Exception as error:
+            raise _translate(error) from None
+
+    def create_if_absent(
+        self, key: str, data: bytes, *, deadline: float
+    ) -> CreateResult:
         full = self._full(key)
         data = bytes(data)
+        timeout = min(_TIMEOUT_SECONDS, seconds_left(deadline))
         try:
-            self._bucket.blob(full).upload_from_string(
-                data, if_generation_match=0, timeout=_TIMEOUT_SECONDS
+            call_within(
+                lambda: self._bucket.blob(full).upload_from_string(
+                    data, if_generation_match=0, timeout=timeout
+                ),
+                deadline,
             )
             return CreateResult.CREATED
+        except SnapshotStoreError:
+            raise
         except Exception as error:
             if _status(error) not in _PRECONDITION_STATUS:
                 raise _translate(error) from None
-        existing = self.read(key)
+        try:
+            existing = self.read(key, max_bytes=len(data), deadline=deadline)
+        except SnapshotStoreError as error:
+            if error.code is not SnapshotErrorCode.TOO_LARGE:
+                raise
+            raise _error(SnapshotErrorCode.CONFLICT) from None
         if existing is None:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         if existing == data:

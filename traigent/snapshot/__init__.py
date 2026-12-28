@@ -17,8 +17,10 @@ from traigent.snapshot.manifest import (
     LoadedSnapshot,
     UnavailableReason,
 )
-from traigent.snapshot.runs import RunSnapshot, RunSnapshots, lookup_run
+from traigent.snapshot.runs import RunEntries, RunEntry, lookup_run
 from traigent.snapshot.store import (
+    CAPTURE_PHASE_SECONDS,
+    RESTORE_PHASE_SECONDS,
     CreateResult,
     SnapshotArtifactStore,
     SnapshotRef,
@@ -35,12 +37,14 @@ from traigent.snapshot.values import (
 )
 
 __all__ = [
+    "CAPTURE_PHASE_SECONDS",
+    "RESTORE_PHASE_SECONDS",
     "CreateResult",
     "EvaluatorInputs",
     "ExecutionSnapshot",
     "LoadedSnapshot",
-    "RunSnapshot",
-    "RunSnapshots",
+    "RunEntries",
+    "RunEntry",
     "SnapshotArtifactStore",
     "SnapshotErrorCode",
     "SnapshotRef",

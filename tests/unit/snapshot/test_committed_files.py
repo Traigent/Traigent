@@ -14,6 +14,7 @@ from click.testing import CliRunner
 
 import traigent
 from tests.unit.snapshot import helpers
+from tests.unit.snapshot.helpers import WRITE
 from tests.unit.snapshot.test_run_links import _Backend
 from traigent.cli.main import cli
 from traigent.evaluators.base import Dataset, EvaluationExample
@@ -85,7 +86,7 @@ def _reasons(snapshot: ExecutionSnapshot) -> set[str]:
 
 def _publish(tmp_path: Path, snapshot: ExecutionSnapshot) -> str:
     store = LocalDirStore(tmp_path / "store")
-    return publish_snapshot(store, snapshot).manifest_digest
+    return publish_snapshot(store, snapshot, **WRITE).manifest_digest
 
 
 def _cli(tmp_path: Path, *args: str) -> Any:

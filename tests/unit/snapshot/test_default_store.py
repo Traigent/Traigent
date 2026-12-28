@@ -24,6 +24,7 @@ from click.testing import CliRunner
 import traigent
 from tests._git_isolation import scrubbed_git_env
 from tests.unit.snapshot import helpers
+from tests.unit.snapshot.helpers import WRITE
 from tests.unit.snapshot.test_run_links import _Backend
 from traigent.api.decorators import ExecutionOptions
 from traigent.api.functions import with_usage
@@ -507,15 +508,17 @@ def test_an_object_already_stored_is_not_written_again(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     store = LocalDirStore(tmp_path / "s")
-    store.create_if_absent("a/b", b"one")
+    store.create_if_absent("a/b", b"one", **WRITE)
 
     def _no_flush(_fd: int) -> None:
         raise AssertionError("written again")
 
     monkeypatch.setattr(os, "fsync", _no_flush)
-    assert store.create_if_absent("a/b", b"one") == CreateResult.EXISTED_IDENTICAL
+    assert (
+        store.create_if_absent("a/b", b"one", **WRITE) == CreateResult.EXISTED_IDENTICAL
+    )
     with pytest.raises(SnapshotStoreError) as raised:
-        store.create_if_absent("a/b", b"two")
+        store.create_if_absent("a/b", b"two", **WRITE)
     assert raised.value.code == SnapshotErrorCode.CONFLICT
 
 

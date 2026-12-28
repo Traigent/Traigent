@@ -365,11 +365,11 @@ def test_a_failed_start_still_links_and_indexes_the_end(
     class _FirstWriteFails(LocalDirStore):
         failed = False
 
-        def create_if_absent(self, key: str, data: bytes) -> Any:
+        def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> Any:
             if not self.failed:
                 self.failed = True
                 raise OSError("unreachable")
-            return super().create_if_absent(key, data)
+            return super().create_if_absent(key, data, **kwargs)
 
     store = _FirstWriteFails(tmp_path / "store")
     backend = _Backend(monkeypatch)
@@ -723,11 +723,11 @@ def test_a_failed_start_capture_never_ends_complete(
 ) -> None:
     calls: list[int] = []
 
-    def _fail_first(target: Any, snapshot: Any) -> Any:
+    def _fail_first(target: Any, snapshot: Any, **kwargs: Any) -> Any:
         calls.append(1)
         if len(calls) == 1:
             raise OSError("no space")
-        return publish_snapshot(target, snapshot)
+        return publish_snapshot(target, snapshot, **kwargs)
 
     monkeypatch.setattr("traigent.snapshot.run_capture.publish_snapshot", _fail_first)
     backend = _Backend(monkeypatch)

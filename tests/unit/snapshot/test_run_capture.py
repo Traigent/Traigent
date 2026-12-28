@@ -401,7 +401,7 @@ def test_ordinary_identifiers_are_not_credentials() -> None:
 
 
 class _FailingStore(LocalDirStore):
-    def create_if_absent(self, key: str, data: bytes) -> Any:
+    def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> Any:
         raise RuntimeError("STORE-DETAIL-CANARY")
 
 
@@ -530,11 +530,11 @@ def test_a_failed_start_capture_has_an_unavailable_start_status(
 class _FirstWriteFails(LocalDirStore):
     failed = False
 
-    def create_if_absent(self, key: str, data: bytes) -> Any:
+    def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> Any:
         if not self.failed and not key.startswith("."):
             self.failed = True
             raise RuntimeError("STORE-DETAIL-CANARY")
-        return super().create_if_absent(key, data)
+        return super().create_if_absent(key, data, **kwargs)
 
 
 def test_a_failed_start_capture_does_not_block_the_end(

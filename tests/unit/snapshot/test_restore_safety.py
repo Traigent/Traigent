@@ -17,6 +17,7 @@ from click.testing import CliRunner
 
 import traigent
 from tests.unit.snapshot import helpers
+from tests.unit.snapshot.helpers import WRITE
 from tests.unit.snapshot.test_checkout import backend  # noqa: F401 - a fixture
 from tests.unit.snapshot.test_checkout import (
     RUN_REF,
@@ -489,7 +490,7 @@ def test_assets_that_were_never_declared_are_no_gap(
 ) -> None:
     repo, agent = helpers.make_git_agent(tmp_path, "undeclared_agent")
     snapshot = build_execution_snapshot(agent=agent, settings=None)
-    ref = publish_snapshot(store, snapshot)
+    ref = publish_snapshot(store, snapshot, **WRITE)
     checkout_snapshot(
         ref.manifest_digest, store=store.locator(), to=tmp_path / "restored"
     )
@@ -566,6 +567,7 @@ def test_a_start_the_server_link_supplies_is_known(
         status="complete",
         reasons=(),
         server_run_id=RUN_REF,
+        **WRITE,
     )
     _serve(fake, _link("start", start) if linked else None, _link("end", end))
 

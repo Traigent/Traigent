@@ -8,7 +8,12 @@ import uuid
 from pathlib import Path
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
-from traigent.snapshot.store import CreateResult, validate_key
+from traigent.snapshot.store import (
+    CreateResult,
+    read_stream,
+    seconds_left,
+    validate_key,
+)
 
 __all__ = ["LocalDirStore"]
 
@@ -76,26 +81,27 @@ class LocalDirStore:
             raise _error(SnapshotErrorCode.UNSAFE_DESTINATION)
         return path
 
-    def read(self, key: str) -> bytes | None:
-        return self._read_bounded(key, None)
-
-    def _read_bounded(self, key: str, limit: int | None) -> bytes | None:
-        """The object, or only its first ``limit + 1`` bytes when it is larger."""
+    def read(self, key: str, *, max_bytes: int, deadline: float) -> bytes | None:
         path = self._path(key)
+        seconds_left(deadline)
         try:
-            if limit is None:
-                return path.read_bytes()
             with path.open("rb") as handle:
-                return handle.read(limit + 1)
+                return read_stream(handle, max_bytes, deadline)
         except (FileNotFoundError, NotADirectoryError):
+            # Without the folder this cannot tell whether the object exists.
+            if not self._root.is_dir():
+                raise _error(SnapshotErrorCode.NOT_FOUND) from None
             return None
         except PermissionError:
             raise _error(SnapshotErrorCode.AUTH) from None
         except OSError:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
 
-    def create_if_absent(self, key: str, data: bytes) -> CreateResult:
+    def create_if_absent(
+        self, key: str, data: bytes, *, deadline: float
+    ) -> CreateResult:
         dest = self._path(key)
+        seconds_left(deadline)
         try:
             # mkdir(parents=True) would give the parents the umask's mode.
             _private_mkdir(dest.parent)
@@ -108,7 +114,9 @@ class LocalDirStore:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
 
     def _compare(self, dest: Path, data: bytes) -> CreateResult:
-        if dest.read_bytes() == data:
+        with dest.open("rb") as handle:
+            held = handle.read(len(data) + 1)
+        if held == data:
             return CreateResult.EXISTED_IDENTICAL
         raise _error(SnapshotErrorCode.CONFLICT) from None  # no-echo-ok: fixed code
 

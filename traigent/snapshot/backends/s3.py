@@ -9,7 +9,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
-from traigent.snapshot.store import CreateResult, require_secure_endpoint, validate_key
+from traigent.snapshot.store import (
+    CreateResult,
+    call_within,
+    read_stream,
+    require_secure_endpoint,
+    seconds_left,
+    validate_key,
+)
 
 __all__ = ["S3Store"]
 
@@ -36,7 +43,8 @@ _PRECONDITION_CODES = frozenset(
 )
 # Capability probe: only a failed precondition proves IfNoneMatch is enforced.
 _PROBE_PROOF_CODES = frozenset({"PreconditionFailed", "412"})
-_NOT_FOUND_CODES = frozenset({"NoSuchKey", "404", "NotFound"})
+# The only answer that says the object is absent from a bucket that was reached.
+_ABSENT_CODES = frozenset({"NoSuchKey"})
 _AUTH_CODES = frozenset(
     {
         "AccessDenied",
@@ -205,17 +213,21 @@ class S3Store:
             Bucket=self._bucket, Key=full_key, Body=data, IfNoneMatch="*", **extra
         )
 
-    def _probe(self) -> None:
+    def _probe(self, deadline: float) -> None:
         """Refuse a custom endpoint that does not enforce ``IfNoneMatch``."""
         if self._probed or not self._custom_endpoint:
             return
         key = f"{self._prefix}/.probe/{uuid.uuid4().hex}".lstrip("/")
         try:
-            self._put(key, b"probe")
+            call_within(lambda: self._put(key, b"probe"), deadline)
+        except SnapshotStoreError:
+            raise
         except Exception as error:
             raise _translate(error) from None
         try:
-            self._put(key, b"probe")
+            call_within(lambda: self._put(key, b"probe"), deadline)
+        except SnapshotStoreError:
+            raise
         except Exception as error:
             if _error_code(error) not in _PROBE_PROOF_CODES:
                 self._best_effort_delete(key)  # our first PUT created this key
@@ -232,47 +244,54 @@ class S3Store:
         except Exception:
             return
 
-    def read(self, key: str) -> bytes | None:
-        return self._read_bounded(key, None)
-
-    def _read_bounded(self, key: str, limit: int | None) -> bytes | None:
-        """The object, or only its first ``limit + 1`` bytes when it is larger."""
+    def read(self, key: str, *, max_bytes: int, deadline: float) -> bytes | None:
         full = self._full(key)
-        try:
+
+        def fetch() -> bytes:
             response = self._client.get_object(Bucket=self._bucket, Key=full)
             body = response["Body"]
             try:
-                if limit is None:
-                    return bytes(body.read())
-                data = bytearray()
-                while len(data) <= limit:
-                    chunk = body.read(limit + 1 - len(data))
-                    if not chunk:
-                        break
-                    data += chunk
-                return bytes(data)
+                size = response.get("ContentLength")
+                if isinstance(size, int) and size > max_bytes:
+                    raise _error(SnapshotErrorCode.TOO_LARGE)
+                return read_stream(body, max_bytes, deadline)
             finally:
                 close = getattr(body, "close", None)
                 if callable(close):
                     close()
+
+        try:
+            return call_within(fetch, deadline)
+        except SnapshotStoreError:
+            raise
         except Exception as error:
-            if _error_code(error) in _NOT_FOUND_CODES:
+            if _error_code(error) in _ABSENT_CODES:
                 return None
             raise _translate(error) from None
 
-    def create_if_absent(self, key: str, data: bytes) -> CreateResult:
+    def create_if_absent(
+        self, key: str, data: bytes, *, deadline: float
+    ) -> CreateResult:
         full = self._full(key)
         data = bytes(data)
         if len(data) > _MAX_PUT_BYTES:
             raise _error(SnapshotErrorCode.TOO_LARGE)
-        self._probe()
+        seconds_left(deadline)
+        self._probe(deadline)
         try:
-            self._put(full, data)
+            call_within(lambda: self._put(full, data), deadline)
             return CreateResult.CREATED
+        except SnapshotStoreError:
+            raise
         except Exception as error:
             if _error_code(error) not in _PRECONDITION_CODES:
                 raise _translate(error) from None
-        existing = self.read(key)
+        try:
+            existing = self.read(key, max_bytes=len(data), deadline=deadline)
+        except SnapshotStoreError as error:
+            if error.code is not SnapshotErrorCode.TOO_LARGE:
+                raise
+            raise _error(SnapshotErrorCode.CONFLICT) from None
         if existing is None:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE)
         if existing == data:

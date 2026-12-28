@@ -6,7 +6,9 @@ the phase, the snapshot ID, the status, the reason codes and, for a connected
 run, the ID the server knows the run by (``None`` otherwise) with whether that ID
 is the one the record is under. Stores never
 overwrite, so the first record of a phase stays. :func:`lookup_run` needs no
-network beyond the store and never trusts a record over the snapshot it names.
+network beyond the store. It reads the records and the manifests they name, not
+the parts: it reports what was recorded, and a restore or
+:func:`~traigent.snapshot.verify_snapshot` checks integrity.
 """
 
 from __future__ import annotations
@@ -17,15 +19,32 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from traigent.snapshot.completeness import REASON_CODES, status_of
+from traigent.snapshot.completeness import (
+    REASON_CODES,
+    snapshot_reasons,
+    status_of,
+)
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
-from traigent.snapshot.manifest import is_valid_digest
-from traigent.snapshot.store import SnapshotStore, verify_snapshot
+from traigent.snapshot.manifest import (
+    MAX_MANIFEST_BYTES,
+    digest_of,
+    is_valid_digest,
+    parse_manifest,
+)
+from traigent.snapshot.store import (
+    Reader,
+    SnapshotStore,
+    default_deadline,
+    manifest_key,
+    resolve_store,
+    store_create,
+    store_read,
+)
 
 __all__ = [
     "SERVER_RUN_RE",
-    "RunSnapshot",
-    "RunSnapshots",
+    "RunEntries",
+    "RunEntry",
     "lookup_run",
     "record_run_snapshot",
 ]
@@ -52,16 +71,16 @@ _TRIALS = "trials/trials.jsonl"
 
 
 @dataclass(frozen=True)
-class RunSnapshot:
-    """One phase of a run: ``status``/``reasons`` of its record and snapshot.
+class RunEntry:
+    """What is recorded for one phase of a run. Integrity is not checked.
 
-    ``integrity`` is the separate answer of ``verify_snapshot``.
+    ``status``/``reasons`` are those of the record, plus what the snapshot's
+    manifest itself lists as missing.
     """
 
     snapshot_id: str
     status: str
     reasons: tuple[str, ...]
-    integrity: str
     #: What the server knows the run by; ``None`` for a run that was not connected.
     server_run_id: str | None = None
     #: The record was written under the server ID. A ``run_id`` alone does not say:
@@ -70,11 +89,11 @@ class RunSnapshot:
 
 
 @dataclass(frozen=True)
-class RunSnapshots:
+class RunEntries:
     """``None`` for a phase the store holds no record of."""
 
-    start: RunSnapshot | None
-    end: RunSnapshot | None
+    start: RunEntry | None
+    end: RunEntry | None
 
 
 def _key(run_id: str, phase: str) -> str:
@@ -96,6 +115,7 @@ def record_run_snapshot(
     status: str,
     reasons: tuple[str, ...],
     server_run_id: str | None = None,
+    deadline: float,
 ) -> None:
     """Write the index record of one published snapshot."""
     if phase not in _PHASES:
@@ -111,14 +131,12 @@ def record_run_snapshot(
         "server_run_id": server_run_id,
         "under_server_id": server_run_id == run_id,
     }
-    store.create_if_absent(_key(run_id, phase), _encode(record))
+    store_create(store, _key(run_id, phase), _encode(record), deadline=deadline)
 
 
 def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...], str | None, bool]:
     """``(snapshot_id, reasons, server_run_id, under_server_id)`` of a record that is exactly as written."""
     try:
-        if len(data) > _MAX_RECORD_BYTES:
-            raise ValueError("too large")
         record = json.loads(data.decode("utf-8"))
         # Canonical bytes only: a duplicated or reordered member cannot pass.
         if set(record) != _FIELDS or _encode(record) != data:
@@ -144,48 +162,83 @@ def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...], str | None, b
     return record["snapshot_id"], tuple(reasons), server, under
 
 
-def _phase(store: SnapshotStore, run_id: str, phase: str) -> RunSnapshot | None:
-    data = store.read(_key(run_id, phase))
+def _damaged(code: SnapshotErrorCode, part: str) -> SnapshotStoreError:
+    return SnapshotStoreError(code, part=part)
+
+
+def _bounded(read: Reader, key: str, most: int, part: str) -> tuple[bytes | None, bool]:
+    """``(bytes, over)``: an object larger than ``most`` is damaged, not an outage."""
+    try:
+        return read(key, most), False
+    except SnapshotStoreError as error:
+        if error.code is not SnapshotErrorCode.TOO_LARGE:
+            raise
+        return None, True
+
+
+def _phase(
+    read: Reader, run_id: str, phase: str
+) -> tuple[RunEntry | None, SnapshotStoreError | None]:
+    """``(entry, damage)`` of one phase. A failing store raises."""
+    record = _damaged(SnapshotErrorCode.CORRUPT, "run_record")
+    data, over = _bounded(read, _key(run_id, phase), _MAX_RECORD_BYTES, "run_record")
+    if over:
+        return None, record
     if data is None:
-        return None
-    snapshot_id, recorded, server, under = _parse(data, phase)
-    checked = verify_snapshot(store, snapshot_id)
-    before_run = (_TRIALS, "NOT_REQUESTED") in checked.unavailable
-    if checked.integrity != "manifest_mismatch" and before_run != (phase == "start"):
-        raise SnapshotStoreError(  # no-echo-ok: closed code and fixed part name
-            SnapshotErrorCode.CORRUPT, part="run_record"
-        )
-    # The union: a record can never make a snapshot look more complete.
-    reasons = tuple(sorted({*recorded, *checked.reasons}))
-    status = "partial" if checked.completeness == "partial" else status_of(reasons)
-    return RunSnapshot(snapshot_id, status, reasons, checked.integrity, server, under)
+        return None, None
+    try:
+        snapshot_id, recorded, server, under = _parse(data, phase)
+    except SnapshotStoreError as error:
+        return None, error
+    corrupt = _damaged(SnapshotErrorCode.CORRUPT, "manifest")
+    data, over = _bounded(
+        read, manifest_key(snapshot_id), MAX_MANIFEST_BYTES, "manifest"
+    )
+    if over:
+        return None, corrupt
+    if data is None:
+        return None, _damaged(SnapshotErrorCode.NOT_FOUND, "manifest")
+    if digest_of(data) != snapshot_id:
+        return None, corrupt
+    try:
+        manifest = parse_manifest(data)
+    except SnapshotStoreError as error:
+        return None, error
+    trials = manifest["parts"].get(_TRIALS, {})
+    if (trials.get("reason") == "NOT_REQUESTED") != (phase == "start"):
+        return None, record
+    # The union: a record can never hide what the manifest lists as missing.
+    reasons = tuple(sorted({*recorded, *snapshot_reasons(manifest, {})}))
+    return RunEntry(snapshot_id, status_of(reasons), reasons, server, under), None
 
 
 def read_phases(
-    store: SnapshotStore, run_id: str
-) -> tuple[RunSnapshots, dict[str, SnapshotStoreError]]:
+    read: Reader, run_id: str
+) -> tuple[RunEntries, dict[str, SnapshotStoreError]]:
     """Like :func:`lookup_run`, but a damaged phase does not hide the other.
 
-    A phase whose record or snapshot is damaged or missing is ``None`` here,
+    A phase whose record or manifest is damaged or missing is ``None`` here,
     with its error under its name.
     """
-    found: dict[str, RunSnapshot | None] = {}
+    found: dict[str, RunEntry | None] = {}
     damaged: dict[str, SnapshotStoreError] = {}
     for phase in _PHASES:
-        try:
-            found[phase] = _phase(store, run_id, phase)
-        except SnapshotStoreError as exc:
-            if exc.code not in (SnapshotErrorCode.CORRUPT, SnapshotErrorCode.NOT_FOUND):
-                raise
-            found[phase] = None
-            damaged[phase] = exc
-    return RunSnapshots(found["start"], found["end"]), damaged
+        found[phase], error = _phase(read, run_id, phase)
+        if error is not None:
+            damaged[phase] = error
+    return RunEntries(found["start"], found["end"]), damaged
 
 
-def lookup_run(store: SnapshotStore, run_id: str) -> RunSnapshots:
-    """The snapshots ``store`` indexes for ``run_id``.
+def lookup_run(
+    store: SnapshotStore | str | None,
+    run_id: str,
+    *,
+    deadline: float | None = None,
+) -> RunEntries:
+    """The entries ``store`` records for ``run_id``. Integrity is not checked.
 
-    ``run_id`` is ``result.optimization_id`` (or, for a connected run,
+    ``store`` is a store object, a built-in address or ``None`` for the default
+    folder. ``run_id`` is ``result.optimization_id`` (or, for a connected run,
     ``result.experiment_run_id``). A malformed record raises ``CORRUPT`` and a
     record naming a snapshot the store does not hold raises ``NOT_FOUND``.
 
@@ -193,7 +246,12 @@ def lookup_run(store: SnapshotStore, run_id: str) -> RunSnapshots:
     are unsigned and a snapshot does not name its run. If you need more, keep
     the snapshot ID (``result.snapshot_ref``) yourself.
     """
-    found, damaged = read_phases(store, run_id)
+    opened, until = resolve_store(store), default_deadline(deadline)
+
+    def read(key: str, max_bytes: int) -> bytes | None:
+        return store_read(opened, key, max_bytes=max_bytes, deadline=until)
+
+    found, damaged = read_phases(read, run_id)
     for error in damaged.values():
         raise error
     return found

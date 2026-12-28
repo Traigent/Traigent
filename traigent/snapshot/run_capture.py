@@ -15,6 +15,7 @@ import logging
 import math
 import os
 import stat
+import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass
 from functools import partial
@@ -41,9 +42,14 @@ from traigent.snapshot.completeness import (
     snapshot_reasons,
     status_of,
 )
+from traigent.snapshot.errors import SnapshotStoreError
 from traigent.snapshot.manifest import ExecutionSnapshot
 from traigent.snapshot.runs import SERVER_RUN_RE, record_run_snapshot
-from traigent.snapshot.store import SnapshotRef, publish_snapshot
+from traigent.snapshot.store import (
+    CAPTURE_PHASE_SECONDS,
+    SnapshotRef,
+    publish_snapshot,
+)
 from traigent.snapshot.values import encode_value
 from traigent.utils.env_config import (
     is_mock_llm,
@@ -62,6 +68,7 @@ __all__ = [
     "default_snapshot_run",
     "input_states",
     "inputs_changed",
+    "open_default_store",
     "run_settings",
     "snapshot_status",
     "status_as_indexed",
@@ -450,6 +457,8 @@ def index_run_snapshot(
     status: str,
     reasons: tuple[str, ...],
     server_run_id: str | None = None,
+    *,
+    deadline: float,
 ) -> bool:
     """Record ``ref`` in the run index under each ID of the run. Never raises.
 
@@ -470,6 +479,7 @@ def index_run_snapshot(
             status=status,
             reasons=reasons,
             server_run_id=server_run_id,
+            deadline=deadline,
         )
         try:
             try:
@@ -532,6 +542,8 @@ class PlainSnapshotRun:
     start_link_settled: tuple[str | None, int | None] | None = field(
         default=None, repr=False
     )
+    #: What the start phase has left of its time for its index records.
+    _start_left: float = field(default=CAPTURE_PHASE_SECONDS, repr=False)
     #: What the start link is sent with; both phases are indexed under it.
     _server_run_id: str | None = field(default=None, repr=False)
     _start_indexed: bool = field(default=True, repr=False)
@@ -550,6 +562,8 @@ class PlainSnapshotRun:
             self._start_ref,
             *self._start_status,
             server_run_id=self._server_run_id,
+            # Time between the capture and this call is not the store's.
+            deadline=time.monotonic() + self._start_left,
         )
 
     def reset_end(self) -> None:
@@ -570,10 +584,16 @@ class PlainSnapshotRun:
             return None
         return (self._end[1].manifest_digest, self._end[2], self._end[3])
 
-    def _warn_unavailable(self) -> None:
+    def _warn_unavailable(self, error: Exception | None = None) -> None:
         if not self._warned:
-            # Content-free on purpose: no exception text, type or traceback.
-            logger.warning("Execution snapshot unavailable; the run continues.")
+            # Content-free on purpose: no exception text, type or traceback;
+            # of a store error only its closed code.
+            code = ""
+            if isinstance(error, SnapshotStoreError):
+                code = f" ({error.code.value})"
+            logger.warning(  # no-echo-ok: a closed code
+                "Execution snapshot unavailable%s; the run continues.", code
+            )
         self._warned = True
 
     def capture_s0(
@@ -601,15 +621,17 @@ class PlainSnapshotRun:
             settings,
             self.capture_uncommitted_files,
         )
+        deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
         try:
-            self._inputs.max_part_bytes = getattr(self.store, "max_object_bytes", None)
+            self._inputs.max_part_bytes = self.store.max_object_bytes
             start = self._inputs.build()
-            ref = publish_snapshot(self.store, start)
+            ref = publish_snapshot(self.store, start, deadline=deadline)
+            self._start_left = max(0.0, deadline - time.monotonic())
             self._start_states = input_states(start)
             self._start_status = snapshot_status(start)
-        except Exception:
+        except Exception as error:
             # The end is captured and recorded all the same.
-            self._warn_unavailable()
+            self._warn_unavailable(error)
         else:
             self._start_ref = ref
             _announce(self.default_folder)
@@ -625,6 +647,7 @@ class PlainSnapshotRun:
         reasons: tuple[str, ...] = ()
         key: Any = None
         changed = False
+        deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
         try:
             if self._inputs is None:
                 raise RuntimeError("capture_s0 was not called")
@@ -645,15 +668,15 @@ class PlainSnapshotRun:
                     max_part_bytes=self._inputs.max_part_bytes,
                 )
                 changed = True
-            end_ref = publish_snapshot(self.store, end)
+            end_ref = publish_snapshot(self.store, end, deadline=deadline)
             status, reasons = snapshot_status(end)
             # A snapshot without stored settings cannot carry the finding itself.
             if changed:
                 status = "partial"
                 reasons = tuple(sorted({*reasons, INPUT_CHANGED}))
             status, reasons = with_start_gaps(self._start_status[1], (status, reasons))
-        except Exception:
-            self._warn_unavailable()
+        except Exception as error:
+            self._warn_unavailable(error)
             end_ref, status, reasons = None, "unavailable", ()
         else:
             run_id = getattr(result, "optimization_id", None)
@@ -665,6 +688,7 @@ class PlainSnapshotRun:
                 status,
                 reasons,
                 server_run_id=self._server_run_id,
+                deadline=deadline,
             )
         self._end = (key, end_ref, status, reasons)
 
@@ -715,24 +739,35 @@ def _make_private(folder: Path) -> None:
         folder.chmod(0o700)
 
 
+def open_default_store(local_storage_path: str | None) -> LocalDirStore:
+    """The default folder as a store, private and ignored by git.
+
+    A folder that is itself a symbolic link is refused (``OSError``): content
+    must not follow it elsewhere.
+    """
+    folder = default_snapshot_folder(local_storage_path)
+    if folder.is_symlink():
+        raise OSError("the default snapshot folder is a symbolic link")
+    store = LocalDirStore(folder)
+    _make_private(folder)
+    # Not read first: a special file at that name must not block the run.
+    if not os.path.lexists(folder / ".gitignore"):
+        deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
+        store.create_if_absent(".gitignore", b"*\n", deadline=deadline)
+    return store
+
+
 def default_snapshot_run(
     local_storage_path: str | None, capture_uncommitted_files: bool
 ) -> PlainSnapshotRun:
     """The snapshot run of a run given no store. Never raises.
 
     The folder ignores itself in git, so a store inside the project is neither
-    untracked content nor a change of it. A folder that is itself a symbolic
-    link is refused: content must not follow it elsewhere.
+    untracked content nor a change of it.
     """
     try:
-        folder = default_snapshot_folder(local_storage_path)
-        if folder.is_symlink():
-            raise OSError("the default snapshot folder is a symbolic link")
-        store = LocalDirStore(folder)
-        _make_private(folder)
-        # Not read first: a special file at that name must not block the run.
-        if not os.path.lexists(folder / ".gitignore"):
-            store.create_if_absent(".gitignore", b"*\n")
+        store = open_default_store(local_storage_path)
+        folder = str(default_snapshot_folder(local_storage_path))
     except Exception:  # silent-ok: the run says "unavailable" and warns once
         return PlainSnapshotRun(None, capture_uncommitted_files)
-    return PlainSnapshotRun(store, capture_uncommitted_files, str(folder))
+    return PlainSnapshotRun(store, capture_uncommitted_files, folder)

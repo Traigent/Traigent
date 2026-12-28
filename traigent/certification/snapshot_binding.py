@@ -15,6 +15,7 @@ Failures raise :class:`~traigent.utils.exceptions.SnapshotBindingError`.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, cast
@@ -37,6 +38,7 @@ from traigent.snapshot.run_capture import (
     usable_server_run_id,
     with_start_gaps,
 )
+from traigent.snapshot.store import CAPTURE_PHASE_SECONDS
 from traigent.utils.exceptions import SnapshotBindingError
 
 logger = logging.getLogger(__name__)
@@ -108,6 +110,8 @@ class SnapshotRun:
         default=("unavailable", ()), repr=False
     )
     _s0_ref: Any = field(default=None, repr=False)
+    #: What the S0 phase has left of its time for its index records.
+    _s0_left: float = field(default=CAPTURE_PHASE_SECONDS, repr=False)
     _inputs: RunInputs | None = field(default=None, repr=False)
     #: True once S0 passed for an online run: run registration must declare G1.
     g1_required: bool = field(default=False, repr=False)
@@ -134,6 +138,7 @@ class SnapshotRun:
             self._s0_ref,
             *self._s0_status,
             server_run_id=self._server_run_id,
+            deadline=time.monotonic() + self._s0_left,
         )
 
     def reset_end(self) -> None:
@@ -186,8 +191,10 @@ class SnapshotRun:
             or not all(_present(state) for state in evaluators.values())
         ):
             raise SnapshotBindingError("SNAPSHOT_INCOMPLETE")
+        deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
         try:
-            start_ref = publish_snapshot(self.store, snapshot)
+            start_ref = publish_snapshot(self.store, snapshot, deadline=deadline)
+            self._s0_left = max(0.0, deadline - time.monotonic())
         except Exception:
             raise SnapshotBindingError("SNAPSHOT_CAPTURE_FAILED") from None
         if not offline:
@@ -222,8 +229,9 @@ class SnapshotRun:
             raise SnapshotBindingError("SNAPSHOT_INPUT_DRIFT", result=result)
         if not _present(_part_state(snapshot, _CONFIG)):
             raise SnapshotBindingError("SNAPSHOT_INCOMPLETE", result=result)
+        deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
         try:
-            ref = publish_snapshot(self.store, snapshot)
+            ref = publish_snapshot(self.store, snapshot, deadline=deadline)
         except Exception:
             raise SnapshotBindingError(
                 "SNAPSHOT_CAPTURE_FAILED", result=result
@@ -260,6 +268,7 @@ class SnapshotRun:
             result.snapshot_status,
             result.snapshot_reasons,
             server_run_id=self._server_run_id,
+            deadline=deadline,
         )
         result.snapshot_start_status = status_as_indexed(
             cast(str, result.snapshot_start_status), self._start_indexed

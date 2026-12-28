@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.unit.snapshot import helpers
+from tests.unit.snapshot.helpers import READ, WRITE
 from traigent.snapshot import (
     CreateResult,
     EvaluatorInputs,
@@ -32,14 +33,14 @@ class Counting:
         self.created: list[str] = []
         self.max_object_bytes = inner.max_object_bytes
 
-    def create_if_absent(self, key: str, data: bytes) -> CreateResult:
-        result = self.inner.create_if_absent(key, data)
+    def create_if_absent(self, key: str, data: bytes, **kwargs: Any) -> CreateResult:
+        result = self.inner.create_if_absent(key, data, **kwargs)
         if result is CreateResult.CREATED:
             self.created.append(key)
         return result
 
-    def read(self, key: str) -> bytes | None:
-        return self.inner.read(key)
+    def read(self, key: str, **kwargs: Any) -> bytes | None:
+        return self.inner.read(key, **kwargs)
 
     def locator(self) -> str:
         return self.inner.locator()
@@ -59,13 +60,16 @@ def run_scenario(
         declared_assets={"prompts": {"p": "hi"}, "tool_definitions": {}},
     )
     counting = Counting(store)
-    ref = publish_snapshot(counting, snapshot)
+    ref = publish_snapshot(counting, snapshot, **WRITE)
     first_created = len(counting.created)
     report = verify_snapshot(store, ref.manifest_digest)
     assert report.integrity == "ok" and report.completeness == "complete", report
 
     counting.created.clear()
-    assert publish_snapshot(counting, snapshot).manifest_digest == ref.manifest_digest
+    assert (
+        publish_snapshot(counting, snapshot, **WRITE).manifest_digest
+        == ref.manifest_digest
+    )
     assert counting.created == []  # republish: zero new objects
 
     entry = snapshot.manifest["parts"]["config/config.json"]
@@ -76,19 +80,22 @@ def run_scenario(
     assert ("config/config.json", "part_corrupt") in tampered.problems
 
     try:  # the store never overwrites the tampered blob either
-        publish_snapshot(counting, snapshot)
+        publish_snapshot(counting, snapshot, **WRITE)
     except SnapshotStoreError as error:
         assert error.code is SnapshotErrorCode.CONFLICT
     else:
         raise AssertionError("republish over a tampered blob must conflict")
     assert counting.created == []
 
-    assert store.create_if_absent("blobs/scenario-x", b"one") is CreateResult.CREATED
+    assert (
+        store.create_if_absent("blobs/scenario-x", b"one", **WRITE)
+        is CreateResult.CREATED
+    )
     try:
-        store.create_if_absent("blobs/scenario-x", b"two")
+        store.create_if_absent("blobs/scenario-x", b"two", **WRITE)
     except SnapshotStoreError as error:
         assert error.code is SnapshotErrorCode.CONFLICT
     else:
         raise AssertionError("a conflicting create must raise CONFLICT")
-    assert store.read("blobs/scenario-x") == b"one"
+    assert store.read("blobs/scenario-x", **READ) == b"one"
     return {"objects_first_publish": first_created}

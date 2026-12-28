@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from tests.unit.snapshot.fakes import FakeS3Client, client_error
+from tests.unit.snapshot.helpers import WRITE
 from traigent.snapshot import (
     SnapshotErrorCode,
     SnapshotStoreError,
@@ -72,7 +73,9 @@ def test_a1_f1_minimal_manifest_stored_under_its_digest_does_not_verify(
         {"binding": {}, "format": "tes1", "parts": {}, "required_parts": []}
     )
     digest = digest_of(data)
-    store.create_if_absent(f"snapshots/{digest[len('sha256:') :]}/manifest.json", data)
+    store.create_if_absent(
+        f"snapshots/{digest[len('sha256:') :]}/manifest.json", data, **WRITE
+    )
     with pytest.raises(SnapshotStoreError) as caught:
         verify_snapshot(store, digest)
     assert caught.value.code is SnapshotErrorCode.CORRUPT
@@ -186,7 +189,7 @@ def test_a1_f2_publish_is_grounded_in_the_manifest_bytes(tmp_path: Path) -> None
     except (TypeError, AttributeError):
         pass
     store = LocalDirStore(tmp_path / "store")
-    ref = publish_snapshot(store, snapshot)
+    ref = publish_snapshot(store, snapshot, **WRITE)
     verification = verify_snapshot(store, ref.manifest_digest)
     assert verification.integrity == "ok"
     assert ref.manifest_digest == digest_of(snapshot.manifest_bytes)
@@ -248,7 +251,7 @@ def test_a1_f3_real_client_model_accepts_the_conditional_put(
                 "IfNoneMatch": "*",
             },
         )
-        assert store.create_if_absent("blobs/x", b"data").value == "created"
+        assert store.create_if_absent("blobs/x", b"data", **WRITE).value == "created"
         stubber.assert_no_pending_responses()
 
 
@@ -268,7 +271,10 @@ def test_a1_f3_real_client_412_is_read_and_compared(real_s3_client: Any) -> None
             {"Body": StreamingBody(io.BytesIO(b"data"), 4)},
             {"Bucket": "my-bucket", "Key": "blobs/x"},
         )
-        assert store.create_if_absent("blobs/x", b"data").value == "existed_identical"
+        assert (
+            store.create_if_absent("blobs/x", b"data", **WRITE).value
+            == "existed_identical"
+        )
         stubber.assert_no_pending_responses()
 
 
@@ -297,14 +303,14 @@ def test_a1_f4_conflict_409_is_not_capability_evidence(code: str) -> None:
     )
     store = S3Store("my-bucket", "p", client=client)
     with pytest.raises(SnapshotStoreError) as caught:
-        store.create_if_absent("blobs/x", b"1")
+        store.create_if_absent("blobs/x", b"1", **WRITE)
     assert caught.value.code is SnapshotErrorCode.BACKEND_UNAVAILABLE
     assert ("my-bucket", "p/blobs/x") not in client.objects  # nothing real written
     # the first probe PUT created an object; it must not be left behind
     assert not [k for _, k in client.objects if "/.probe/" in k]
     # not remembered as supported: the next call probes again from scratch
     before = len(client.put_calls)
-    store.create_if_absent("blobs/x", b"1")
+    store.create_if_absent("blobs/x", b"1", **WRITE)
     probes = [c for c in client.put_calls[before:] if "/.probe/" in c["Key"]]
     assert len(probes) == 2
 
@@ -312,8 +318,8 @@ def test_a1_f4_conflict_409_is_not_capability_evidence(code: str) -> None:
 def test_a1_f4_412_still_proves_the_capability() -> None:
     client = FakeS3Client("https://minio.example.com")
     store = S3Store("my-bucket", "p", client=client)
-    store.create_if_absent("blobs/x", b"1")
-    store.create_if_absent("blobs/y", b"2")
+    store.create_if_absent("blobs/x", b"1", **WRITE)
+    store.create_if_absent("blobs/y", b"2", **WRITE)
     assert len([c for c in client.put_calls if "/.probe/" in c["Key"]]) == 2
 
 

@@ -147,8 +147,10 @@ fields are not saved with the result.
 
 A snapshot is written before the first trial and again after the last one, before
 a connected run's session is closed, in the run's own process. A slow or stalled
-remote store therefore delays the run, by as long as that store client's own
-timeouts and retries allow. A run that fails has no end snapshot.
+remote store therefore delays the run, by at most 300 seconds for each of the
+two (`traigent.snapshot.CAPTURE_PHASE_SECONDS`). After that the store calls end
+with `deadline_exceeded`, the run goes on, and the result shows the snapshot as
+`unavailable` or `partial`. A run that fails has no end snapshot.
 
 ### What a connected run sends
 
@@ -266,7 +268,7 @@ from traigent.snapshot import lookup_run
 from traigent.snapshot.backends import LocalDirStore
 
 found = lookup_run(LocalDirStore("/data/snapshots"), run_id)
-found.start  # None, or snapshot_id, status, reasons and integrity
+found.start  # None, or snapshot_id, status and reasons, as recorded
 found.end    # None for a run that failed before finishing
 ```
 
@@ -276,8 +278,9 @@ Each snapshot a run publishes also gets a small record in the same store, at
 connected run, its server ID (`server_run_id`, otherwise `null`) and whether the
 record is under that ID (`under_server_id`). The server ID is written only to
 your own store.
-`lookup_run` validates it, checks the snapshot it names, and never reports the
-run as more complete than that snapshot. **The index is only as trustworthy as
+`lookup_run` validates it and reads the manifest it names, not the parts: it
+reports what was recorded, plus what the manifest lists as missing. It does not
+check integrity; `verify_snapshot` and a restore do. **The index is only as trustworthy as
 whoever can write to your store**: records are unsigned and a snapshot does not
 name its run, so a writer can point a run at another snapshot. If you need more
 than that, keep the snapshot ID (`result.snapshot_ref`) yourself. The first record of a phase stays, and a run
@@ -335,7 +338,10 @@ digest does not let anyone who sees it confirm a guess about the content.
 ## Capture and store
 
 ```python
+import time
+
 from traigent.snapshot import (
+    CAPTURE_PHASE_SECONDS,
     EvaluatorInputs,
     build_execution_snapshot,
     publish_snapshot,
@@ -356,7 +362,8 @@ snapshot = build_execution_snapshot(
 )
 
 store = LocalDirStore("/data/snapshots")
-ref = publish_snapshot(store, snapshot)  # SnapshotRef(manifest_digest, locator)
+deadline = time.monotonic() + CAPTURE_PHASE_SECONDS
+ref = publish_snapshot(store, snapshot, deadline=deadline)  # SnapshotRef
 assert verify_snapshot(store, ref.manifest_digest).integrity == "ok"
 ```
 
@@ -393,6 +400,11 @@ requires `boto3>=1.35.2`, the first release whose `PutObject` accepts
 | `GCSStore(bucket, prefix)` | `traigent[snapshot-gcs]` | `gs://<bucket>/<prefix>` | `if_generation_match=0` |
 | `AzureBlobStore(container_client, prefix)` or `AzureBlobStore.from_account(account_url, container, credential, prefix)` | `traigent[snapshot-azure]` | `azblob://<account host>/<container>/<prefix>` | `upload_blob(overwrite=False)` |
 | `GitHubStore(repo, branch, prefix)` | none (uses `requests`) | `github+v2://<owner>/<repo>@<branch>[/<prefix>]` (a `/` in the branch is `%2F`, e.g. `github+v2://acme/agents@feature%2Ffix/snapshots`) | Contents API `PUT` without `sha` |
+
+"Not there" and "could not look" are different answers: `read` returns `None`
+only when the object is surely absent. A missing folder, bucket, container or
+repository raises. For GCS this needs `storage.objects.list`, because a missing
+bucket and a missing object answer the same way.
 
 Every backend refuses to overwrite: if the object already exists with the same
 bytes the write is a no-op, with different bytes it raises `CONFLICT`. Locators
@@ -449,6 +461,8 @@ Safety rules:
   rereads and backoff) sleeps at most 60 seconds in total, after which
   `BACKEND_UNAVAILABLE` is raised. A plain permission `403` is `AUTH`. Every
   request has a 30 second timeout.
+- **A deadline bounds everything.** No wait or request goes past the caller's
+  deadline; the call then raises `DEADLINE_EXCEEDED`.
 - **A 404 on an object is checked.** After a missing-object `404` the store
   re-checks the branch: a deleted branch or lost repository access raises
   `NOT_FOUND` instead of reading as "object absent".

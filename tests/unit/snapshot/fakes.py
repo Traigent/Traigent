@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -33,15 +34,18 @@ class FakeS3Client:
         self.honour = honour_if_none_match
         self.put_calls: list[dict[str, Any]] = []
         self.fail_with: Exception | None = None
+        self._lock = threading.Lock()  # a conditional write is atomic
 
     def put_object(self, **kwargs: Any) -> dict[str, Any]:
         if self.fail_with is not None:
             raise self.fail_with
         self.put_calls.append(kwargs)
         slot = (kwargs["Bucket"], kwargs["Key"])
-        if kwargs.get("IfNoneMatch") == "*" and self.honour and slot in self.objects:
-            raise client_error("PreconditionFailed", 412)
-        self.objects[slot] = bytes(kwargs["Body"])
+        with self._lock:
+            conditional = kwargs.get("IfNoneMatch") == "*" and self.honour
+            if conditional and slot in self.objects:
+                raise client_error("PreconditionFailed", 412)
+            self.objects[slot] = bytes(kwargs["Body"])
         return {}
 
     def get_object(self, **kwargs: Any) -> dict[str, Any]:
@@ -77,9 +81,16 @@ class FakeGCSBlob:
         client.upload_calls.append(
             {"name": self._name, "if_generation_match": if_generation_match, **kwargs}
         )
-        if if_generation_match == 0 and self._name in client.objects and client.honour:
-            raise exceptions.PreconditionFailed("object exists")
-        client.objects[self._name] = bytes(data)
+        if client.bucket_missing:
+            raise exceptions.NotFound("no bucket")
+        with client.lock:
+            if (
+                if_generation_match == 0
+                and self._name in client.objects
+                and client.honour
+            ):
+                raise exceptions.PreconditionFailed("object exists")
+            client.objects[self._name] = bytes(data)
 
     def download_to_file(self, sink: Any, **kwargs: Any) -> None:
         data = self.download_as_bytes(**kwargs)
@@ -91,7 +102,7 @@ class FakeGCSBlob:
 
         if self._client.fail_with is not None:
             raise self._client.fail_with
-        if self._name not in self._client.objects:
+        if self._client.bucket_missing or self._name not in self._client.objects:
             raise exceptions.NotFound("no such object")
         return self._client.objects[self._name]
 
@@ -116,9 +127,20 @@ class FakeGCSClient:
         self.upload_calls: list[dict[str, Any]] = []
         self.fail_with: Exception | None = None
         self.honour = honour
+        self.bucket_missing = False
+        self.lock = threading.Lock()
 
     def bucket(self, _name: str) -> FakeGCSBucket:
         return FakeGCSBucket(self)
+
+    def list_blobs(self, _bucket: str, *, prefix: str = "", **_kwargs: Any) -> Any:
+        from google.api_core import exceptions
+
+        if self.fail_with is not None:
+            raise self.fail_with
+        if self.bucket_missing:
+            raise exceptions.NotFound("no bucket")
+        return [name for name in self.objects if name.startswith(prefix)]
 
 
 # ------------------------------------------------------------------- Azure
@@ -149,6 +171,7 @@ class FakeAzureContainer:
         self.objects: dict[str, bytes] = {}
         self.upload_calls: list[dict[str, Any]] = []
         self.fail_with: Exception | None = None
+        self.lock = threading.Lock()
 
     def upload_blob(
         self, name: str, data: bytes, *, overwrite: bool = False, **kwargs: Any
@@ -158,15 +181,27 @@ class FakeAzureContainer:
         if self.fail_with is not None:
             raise self.fail_with
         self.upload_calls.append({"name": name, "overwrite": overwrite, **kwargs})
-        if name in self.objects and not overwrite:
-            raise ResourceExistsError("blob exists")
-        self.objects[name] = bytes(data)
+        with self.lock:
+            if name in self.objects and not overwrite:
+                raise ResourceExistsError("blob exists")
+            self.objects[name] = bytes(data)
 
-    def download_blob(self, name: str, **_kwargs: Any) -> FakeAzureDownloader:
-        from azure.core.exceptions import ResourceNotFoundError
+    def download_blob(
+        self, name: str, *, offset: int = 0, length: int | None = None, **_kwargs: Any
+    ) -> FakeAzureDownloader:
+        from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 
         if self.fail_with is not None:
             raise self.fail_with
         if name not in self.objects:
-            raise ResourceNotFoundError("no such blob")
-        return FakeAzureDownloader(self.objects[name])
+            absent = ResourceNotFoundError("no such blob")
+            absent.error_code = "BlobNotFound"
+            raise absent
+        data = self.objects[name]
+        if length is not None:
+            if not data:  # a range of an empty blob cannot be satisfied
+                unsatisfiable = HttpResponseError("invalid range")
+                unsatisfiable.status_code = 416
+                raise unsatisfiable
+            data = data[offset : offset + length]
+        return FakeAzureDownloader(data)

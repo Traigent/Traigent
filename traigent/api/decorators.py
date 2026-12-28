@@ -592,12 +592,10 @@ class ExecutionOptions(BaseModel):
     def _validate_snapshot_store(cls, v: Any) -> Any:
         if v is None or v is False:
             return v
-        if not all(
-            callable(getattr(v, name, None))
-            for name in ("create_if_absent", "read", "locator")
-        ):
-            raise ValueError("snapshot_store must be a SnapshotStore, False or None")
-        return v
+        # Imported late: only a run that is given a store needs the package.
+        from traigent.snapshot.store import require_store
+
+        return require_store(v)
 
     @field_validator("snapshot_g1_deadline_days", mode="before")
     @classmethod
