@@ -16,6 +16,7 @@ from pathlib import Path
 
 from traigent.tvl.spec_loader import (
     TVLValidationError,
+    _safe_load_yaml,
     load_tvl_spec,
     validate_tvl_schema,
 )
@@ -58,7 +59,7 @@ def _validate_one_tvl_file(file_path: Path, *, strict: bool, verbose: bool) -> b
         # nosec - CLI tool intentionally reads user-specified files for
         # TVL validation; resolved_path is the user-provided argument.
         with open(resolved_path, encoding="utf-8") as f:
-            raw_data = yaml.safe_load(f)
+            raw_data = _safe_load_yaml(f.read())
 
         if raw_data is None:
             print(f"ERROR: Empty TVL spec: {file_path}", file=sys.stderr)
@@ -83,6 +84,10 @@ def _validate_one_tvl_file(file_path: Path, *, strict: bool, verbose: bool) -> b
             print(f"OK: {file_path}")
         return True
 
+    except TVLValidationError as e:
+        print(f"FAILED: {file_path}", file=sys.stderr)
+        print(f"  - {e}", file=sys.stderr)
+        return False
     except yaml.YAMLError as e:
         print(f"FAILED: {file_path}", file=sys.stderr)
         print(f"  - Invalid YAML: {e}", file=sys.stderr)

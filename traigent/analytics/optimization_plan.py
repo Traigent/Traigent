@@ -17,6 +17,10 @@ from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.config.backend_config import DEFAULT_LOCAL_URL
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    capped_httpx_event_hooks,
+    json_from_response,
+)
 from traigent.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -120,6 +124,7 @@ class OptimizationPlanClient:
                     headers=headers,
                     timeout=self.timeout,
                     follow_redirects=False,
+                    event_hooks=capped_httpx_event_hooks(),
                 )
             )
 
@@ -211,7 +216,7 @@ class OptimizationPlanClient:
         response = await client.post("/api/v1/optimization/plan", json=body)
         response.raise_for_status()
 
-        payload = response.json()
+        payload = json_from_response(response)
         if not isinstance(payload, dict):
             raise ValueError(
                 "Malformed optimization-plan response: expected a JSON object "

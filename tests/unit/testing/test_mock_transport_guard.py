@@ -115,7 +115,7 @@ def test_openai_client_blocked_in_mock_mode() -> None:
     seen, transport = _recording()
     traigent_testing.enable_mock_mode_for_quickstart()
     client = openai.OpenAI(
-        api_key="sk-test",
+        api_key="sk-test",  # pragma: allowlist secret
         max_retries=0,
         http_client=httpx.Client(transport=transport),
     )
@@ -167,7 +167,7 @@ def test_anthropic_client_blocked_in_mock_mode() -> None:
     transport = http_pkg.MockTransport(handler)
     traigent_testing.enable_mock_mode_for_quickstart()
     client = anthropic.Anthropic(
-        api_key="sk-test",
+        api_key="sk-test",  # pragma: allowlist secret
         max_retries=0,
         http_client=http_pkg.Client(transport=transport),
     )
@@ -563,6 +563,8 @@ def test_litellm_completion_with_caller_logging_obj_blocked_in_mock_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     litellm = pytest.importorskip("litellm")
+    from traigent.utils.litellm_interceptor import MockModeBypassError
+
     seen, transport = _recording()
     traigent_testing.enable_mock_mode_for_quickstart()
     monkeypatch.setattr(litellm, "client_session", httpx.Client(transport=transport))
@@ -585,7 +587,8 @@ def test_litellm_completion_with_caller_logging_obj_blocked_in_mock_mode(
     def chain(exc: BaseException) -> bool:
         cur: BaseException | None = exc
         while cur is not None:
-            if isinstance(cur, MockModeTransportBlockedError):
+            # Blocked at the LiteLLM entry (bypass) or at the transport.
+            if isinstance(cur, (MockModeTransportBlockedError, MockModeBypassError)):
                 return True
             cur = cur.__cause__ or cur.__context__
         return False
@@ -600,7 +603,7 @@ def test_litellm_completion_with_caller_logging_obj_blocked_in_mock_mode(
         completion(
             model="gpt-4o-mini",
             messages=[{"role": "user", "content": "hi"}],
-            api_key="sk-test",
+            api_key="sk-test",  # pragma: allowlist secret
             litellm_logging_obj=make_logging(),
             max_retries=0,
             num_retries=0,
@@ -612,7 +615,7 @@ def test_litellm_completion_with_caller_logging_obj_blocked_in_mock_mode(
         await acompletion(
             model="gpt-4o-mini",
             messages=[{"role": "user", "content": "hi"}],
-            api_key="sk-test",
+            api_key="sk-test",  # pragma: allowlist secret
             litellm_logging_obj=make_logging(),
             max_retries=0,
             num_retries=0,

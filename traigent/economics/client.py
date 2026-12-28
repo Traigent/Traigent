@@ -57,6 +57,13 @@ from traigent.economics.result import TelemetryIngestResult
 from traigent.economics.schema import validate_request_or_fail
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    ResponseEncodingError,
+    ResponseTooLargeError,
+    capped_httpx_event_hooks,
+    json_from_response,
+)
 
 try:  # pragma: no cover - exercised only when httpx is absent
     import httpx
@@ -242,6 +249,7 @@ class EconomicsTelemetryClient:
                     # auth credential (X-API-Key / Authorization) to a redirect target.
                     # A redirect surfaces as a transport error instead.
                     follow_redirects=False,
+                    event_hooks=capped_httpx_event_hooks(),
                 )
             )
         return self._client
@@ -520,6 +528,12 @@ class EconomicsTelemetryClient:
                 response = await client.post(
                     TELEMETRY_ENDPOINT, content=content, headers=headers
                 )
+            except (ResponseTooLargeError, ResponseEncodingError):
+                # The response was refused before its body was read; never retried.
+                raise EconomicsResponseError(
+                    "economics telemetry response exceeded the size limit or used "
+                    "an unsupported content encoding"
+                ) from None
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
                 logger.debug(
@@ -568,8 +582,8 @@ class EconomicsTelemetryClient:
             # exception (whose JSONDecodeError.doc carries the raw payload) never
             # rides along as __cause__ or __context__. Never log the body either.
             try:
-                body: Any = response.json()
-            except ValueError:
+                body: Any = json_from_response(response)
+            except (ValueError, ResponseDepthError, ResponseTooLargeError):
                 body = _JSON_PARSE_FAILED
             if body is _JSON_PARSE_FAILED:
                 raise EconomicsResponseError(

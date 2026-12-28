@@ -8,7 +8,6 @@ renamed into place, and nothing restored is ever imported, evaluated or run.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -27,6 +26,7 @@ from traigent.snapshot.manifest import (
     UnavailableReason,
     unsafe_path_reason,
 )
+from traigent.utils.bounded_read import loads_stored_json
 
 __all__ = [
     "CHECKOUT_FILE",
@@ -263,7 +263,7 @@ class CommittedFiles:
 def committed_not_stored(snapshot: ExecutionSnapshot) -> CommittedFiles | None:
     """What ``snapshot`` records of them; ``None`` when it records nothing."""
     try:
-        git = json.loads(snapshot.parts[capture.GIT_PATH])
+        git = loads_stored_json(snapshot.parts[capture.GIT_PATH])
         held = git[capture.COMMITTED_NOT_STORED]
         commit, count = git["commit"], held["count"]
         files = tuple((path, blob) for path, blob in held["files"])
@@ -309,7 +309,7 @@ def _json_part(snapshot: ExecutionSnapshot, path: str) -> dict[str, Any]:
     data = snapshot.parts.get(path)
     if data is None:
         return {}
-    value = json.loads(data)
+    value = loads_stored_json(data)
     return value if isinstance(value, dict) else {}
 
 

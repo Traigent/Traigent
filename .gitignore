@@ -212,7 +212,10 @@ docs/feature_matrices/enterprise_beta_execution_tracker.md
 !qa_samples.jsonl
 !tests/mcp/fixtures/sample_datasets.jsonl
 !scripts/validation/runtime_requirements/live_dataset.jsonl
-optimization_results/
+# Ignore result files at any depth, but keep the DVC pointer the example auto-tune workflows
+# publish (a directory pattern cannot be re-included, hence the /* form).
+**/optimization_results/*
+!/optimization_results/latest.json.dvc
 local_results/
 data/
 temp/

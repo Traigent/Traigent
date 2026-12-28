@@ -7,6 +7,7 @@ from typing import Any
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.store import (
+    MAX_STORE_READ_BYTES,
     CreateResult,
     require_secure_endpoint,
     seconds_left,
@@ -21,6 +22,7 @@ _TIMEOUT_SECONDS = 30
 _PRECONDITION_STATUS = frozenset({412})
 _NOT_FOUND_STATUS = frozenset({404})
 _AUTH_STATUS = frozenset({401, 403})
+_RANGE_NOT_SATISFIABLE = 416
 _IMPORT_HINT = (
     'GCSStore needs google-cloud-storage: pip install "traigent[snapshot-gcs]" '
     "(or pass your own storage client)"
@@ -78,7 +80,8 @@ class GCSStore:
     Credentials stay inside the storage client; ``repr`` is the locator.
     """
 
-    max_object_bytes: int | None = None
+    # refuse on publish what a read could not return (see MAX_STORE_READ_BYTES)
+    max_object_bytes: int | None = MAX_STORE_READ_BYTES
 
     def __init__(
         self,
@@ -139,8 +142,12 @@ class GCSStore:
         timeout = min(_TIMEOUT_SECONDS, seconds_left(deadline))
 
         def fetch() -> bytes:
+            # A range (``end`` is inclusive) over the stored bytes, never inflated:
+            # a small object must not expand past the limit.
             sink = _Sink(max_bytes)
-            self._bucket.blob(full).download_to_file(sink, timeout=timeout)
+            self._bucket.blob(full).download_to_file(
+                sink, start=0, end=max_bytes, raw_download=True, timeout=timeout
+            )
             return bytes(sink.data)
 
         try:
@@ -152,6 +159,10 @@ class GCSStore:
         except SnapshotStoreError:
             raise
         except Exception as error:
+            if _status(error) == _RANGE_NOT_SATISFIABLE:
+                return (
+                    b""  # a range from byte 0 is unsatisfiable only for an empty object
+                )
             if _status(error) in _NOT_FOUND_STATUS and not _is_auth_failure(error):
                 self._require_bucket(full, deadline)
                 return None

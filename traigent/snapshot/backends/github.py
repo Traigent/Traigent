@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import json
 import os
 import re
 import threading
@@ -23,6 +22,7 @@ from traigent.snapshot.store import (
     seconds_left,
     validate_key,
 )
+from traigent.utils.bounded_read import loads_json_depth_safe
 
 __all__ = ["GitHubStore"]
 
@@ -396,7 +396,8 @@ class GitHubStore:
         if status != 200:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         try:
-            info = json.loads(body)
+            # ResponseDepthError (pathological nesting) is a ValueError
+            info = loads_json_depth_safe(body)
         except ValueError:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         if not isinstance(info, dict):

@@ -24,9 +24,12 @@ Design rules enforced here:
 from __future__ import annotations
 
 import math
+import os
 import re
+import stat
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 from traigent.cloud.analytics_client import (
@@ -51,6 +54,7 @@ from traigent.cloud.analytics_client import (
     normalize_decision_intent,
     require_experiment_run_ref,
 )
+from traigent.utils.bounded_read import json_from_response
 from traigent.utils.logging import get_logger
 
 _AGENT_DECISION = "agent decision"
@@ -559,7 +563,7 @@ def _response_payload(response: Any | None) -> Any:
     if response is None:
         return None
     try:
-        return response.json()
+        return json_from_response(response)
     except Exception:
         return None
 
@@ -1147,6 +1151,75 @@ async def analytics_get_example_insights_tool(
     )
 
 
+CHART_DIR_ENV = "TRAIGENT_CHART_DIR"
+
+
+def _chart_output_root() -> str | None:
+    """Configured chart directory (resolved) or None (cwd); see the pinned form."""
+    pinned = _chart_output_root_pinned()
+    return None if pinned is None else pinned[0]
+
+
+def _chart_output_root_pinned() -> tuple[str, tuple[int, int]] | None:
+    """Configured chart directory plus its ``(st_dev, st_ino)``, or None (cwd).
+
+    The returned path is already resolved and its identity was checked against
+    the ``lstat`` that passed the ownership/mode checks, so the writer can
+    refuse a directory swapped in afterwards.
+
+    Created ``0700`` when absent. Refused when it is a symlink, not a
+    directory, uncreatable, or (existing) not owned by this user or
+    group/world-writable, matching the demo token cache. Messages name the
+    setting and the error class only.
+    """
+    configured = os.environ.get(CHART_DIR_ENV, "").strip()
+    if not configured:
+        return None
+    chart_dir = Path(configured).expanduser()
+    if chart_dir.is_symlink():
+        raise ChartDirError(
+            f"{CHART_DIR_ENV} must not be a symlink."
+        )  # no-echo-ok: own env var name only
+    try:
+        chart_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # lstat: never follow a link swapped in after the is_symlink() check.
+        info = chart_dir.lstat()
+    except OSError as exc:
+        raise ChartDirError(  # no-echo-ok: own env var name and exception class name only
+            f"{CHART_DIR_ENV} cannot be used ({type(exc).__name__}); point it at "
+            "a directory you can create or write."
+        ) from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise ChartDirError(
+            f"{CHART_DIR_ENV} must not be a symlink."
+        )  # no-echo-ok: own env var name only
+    if not stat.S_ISDIR(info.st_mode):
+        raise ChartDirError(
+            f"{CHART_DIR_ENV} is not a directory."
+        )  # no-echo-ok: own env var name only
+    if hasattr(os, "geteuid") and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
+        raise ChartDirError(  # no-echo-ok: own env var name only
+            f"{CHART_DIR_ENV} must be owned by you and not group/world-writable."
+        )
+    try:
+        real = chart_dir.resolve()
+        real_info = os.stat(real)
+    except OSError as exc:
+        raise ChartDirError(  # no-echo-ok: own env var name and exception class name only
+            f"{CHART_DIR_ENV} cannot be used ({type(exc).__name__}); point it at "
+            "a directory you can create or write."
+        ) from exc
+    if (real_info.st_dev, real_info.st_ino) != (info.st_dev, info.st_ino):
+        raise ChartDirError(
+            f"{CHART_DIR_ENV} changed while it was being checked."
+        )  # no-echo-ok: own env var name only
+    return str(real), (info.st_dev, info.st_ino)
+
+
+class ChartDirError(OSError):
+    """The configured chart directory is unusable."""
+
+
 def analytics_render_chart_tool(
     payload: dict[str, Any],
     kind: str,
@@ -1170,7 +1243,16 @@ def analytics_render_chart_tool(
     from traigent.analytics.render import ChartRenderError, render_chart
 
     try:
-        path = render_chart(payload, cast(Any, kind), output_path)
+        pinned = _chart_output_root_pinned()
+        path = render_chart(
+            payload,
+            cast(Any, kind),
+            output_path,
+            output_root=None if pinned is None else pinned[0],
+            output_root_id=None if pinned is None else pinned[1],
+        )
+    except ChartDirError as exc:
+        return _failure(str(exc), code="render_failed")
     except ChartRenderError as exc:
         return _failure(str(exc), code="render_failed")
     except Exception as exc:  # noqa: BLE001 - defensive; surface as structured failure

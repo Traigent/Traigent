@@ -7,7 +7,9 @@ from __future__ import annotations
 import ast
 import copy
 import math
+import operator
 import re
+import types
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,6 +25,7 @@ from traigent.utils.logging import get_logger
 from traigent.utils.numeric_validation import validate_positive_int
 
 from .models import (
+    _MAX_TUPLE_PRODUCT,
     ConvergenceCriteria,
     DerivedConstraint,
     DomainSpec,
@@ -36,6 +39,8 @@ from .models import (
     TVarType,
     TVLHeader,
     _real_number,
+    _short,
+    _vr,
     normalize_tvar_type,
     parse_domain_spec,
 )
@@ -214,9 +219,15 @@ def _load_and_parse_yaml(path: Path) -> dict:
         raise TVLValidationError(f"TVL spec not found: {path}")
 
     try:
-        raw_data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw_data = _safe_load_yaml(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise TVLValidationError(  # no-echo-ok: byte offset in the caller's local file only
+            f"TVL spec is not valid UTF-8 (undecodable byte at offset {exc.start})"
+        ) from exc
     except yaml.YAMLError as exc:  # pragma: no cover - defensive guard
-        raise TVLValidationError(f"Failed to parse TVL spec: {exc}") from exc
+        raise TVLValidationError(
+            f"Failed to parse TVL spec: {_exc_text(exc)}"
+        ) from exc  # no-echo-ok: YAML problem and position; it can name an alias or tag
 
     if not isinstance(raw_data, dict):
         raise TVLValidationError("TVL specification must be a mapping")
@@ -350,11 +361,11 @@ def _default_type_issues(name: str, raw_type: str | None, default: Any) -> list[
         return []
     normalized_type = normalize_tvar_type(raw_type)
     if normalized_type == "bool" and not isinstance(default, bool):
-        return [f"TVAR '{name}' default {default!r} must be boolean"]
+        return [f"TVAR '{_short(name)}' default {_vr(default)} must be boolean"]
     if normalized_type == "int" and not _is_int_like(default):
-        return [f"TVAR '{name}' default {default!r} must be an integer"]
+        return [f"TVAR '{_short(name)}' default {_vr(default)} must be an integer"]
     if normalized_type == "float" and not _is_numeric(default):
-        return [f"TVAR '{name}' default {default!r} must be numeric"]
+        return [f"TVAR '{_short(name)}' default {_vr(default)} must be numeric"]
     return []
 
 
@@ -367,13 +378,13 @@ def _validate_choice_membership(
     issues: list[str] = []
     if not isinstance(values, (list, tuple)):
         return [
-            f"TVAR '{name}' declared domain values must be a list, "
+            f"TVAR '{_short(name)}' declared domain values must be a list, "
             f"got {type(values).__name__}"
         ]
 
     normalized_type = normalize_tvar_type(raw_type) if raw_type else None
     if not values and normalized_type != "callable":
-        issues.append(f"TVAR '{name}' declared domain values must be non-empty")
+        issues.append(f"TVAR '{_short(name)}' declared domain values must be non-empty")
 
     # A repeated value is a duplicate configuration in grid search. Compare by
     # type and value so that 1 and True stay distinct; quadratic is fine for
@@ -384,7 +395,9 @@ def _validate_choice_membership(
         key = (type(value), value)
         if key in seen_values:
             if key not in reported:
-                issues.append(f"TVAR '{name}' declared domain repeats {value!r}")
+                issues.append(
+                    f"TVAR '{_short(name)}' declared domain repeats {_vr(value)}"
+                )
                 reported.append(key)
         else:
             seen_values.append(key)
@@ -393,8 +406,8 @@ def _validate_choice_membership(
         issues.extend(_default_type_issues(name, raw_type, default))
     if default is not _MISSING and default not in values:
         issues.append(
-            f"TVAR '{name}' default {default!r} is outside declared domain "
-            f"{list(values)!r}"
+            f"TVAR '{_short(name)}' default {_vr(default)} is outside declared domain "
+            f"{_vr(list(values))}"
         )
 
     return issues
@@ -424,34 +437,37 @@ def _validate_range_membership(
     issues: list[str] = []
     bounds = _range_bounds_from_domain(domain)
     if bounds is None:
-        return [f"TVAR '{name}' range domain must define two bounds"]
+        return [f"TVAR '{_short(name)}' range domain must define two bounds"]
 
     lower, upper = bounds
     if not _is_numeric(lower) or not _is_numeric(upper):
         return [
-            f"TVAR '{name}' range bounds must be numeric, got {lower!r} and {upper!r}"
+            f"TVAR '{_short(name)}' range bounds must be numeric, got {_vr(lower)} and {_vr(upper)}"
         ]
 
     if lower > upper:
         issues.append(
-            f"TVAR '{name}' range lower bound {lower!r} must be <= "
-            f"upper bound {upper!r}"
+            f"TVAR '{_short(name)}' range lower bound {_vr(lower)} must be <= "
+            f"upper bound {_vr(upper)}"
         )
 
     resolution = domain.get("resolution")
     if resolution is not None and (
         not _is_numeric(resolution) or cast(float, resolution) <= 0
     ):
-        issues.append(f"TVAR '{name}' range resolution must be a positive number")
+        issues.append(
+            f"TVAR '{_short(name)}' range resolution must be a positive number"
+        )
     elif (
         resolution is not None
         and raw_type is not None
         and normalize_tvar_type(raw_type) == "int"
-        and not float(resolution).is_integer()
+        and isinstance(resolution, float)
+        and not resolution.is_integer()
     ):
         issues.append(
-            f"TVAR '{name}' int range resolution must be a positive integer, "
-            f"got {resolution!r}"
+            f"TVAR '{_short(name)}' int range resolution must be a positive integer, "
+            f"got {_vr(resolution)}"
         )
 
     if default is _MISSING:
@@ -460,13 +476,13 @@ def _validate_range_membership(
     issues.extend(_default_type_issues(name, raw_type, default))
     if not _is_numeric(default):
         issues.append(
-            f"TVAR '{name}' default {default!r} must be numeric for range domain"
+            f"TVAR '{_short(name)}' default {_vr(default)} must be numeric for range domain"
         )
         return issues
     if default < lower or default > upper:
         issues.append(
-            f"TVAR '{name}' default {default!r} is outside declared domain "
-            f"[{lower!r}, {upper!r}]"
+            f"TVAR '{_short(name)}' default {_vr(default)} is outside declared domain "
+            f"[{_vr(lower)}, {_vr(upper)}]"
         )
 
     return issues
@@ -486,7 +502,9 @@ def _validate_tuple_components(
         return []
     candidate = tuple(default) if isinstance(default, list) else default
     if candidate not in values:
-        return [f"TVAR '{name}' default {default!r} is outside declared tuple domain"]
+        return [
+            f"TVAR '{_short(name)}' default {_vr(default)} is outside declared tuple domain"
+        ]
     return []
 
 
@@ -504,7 +522,7 @@ def _validate_domain_structure(
             if default is _MISSING:
                 return []
             return _default_type_issues(name, raw_type, default)
-        return [f"TVAR '{name}' missing required 'domain' field"]
+        return [f"TVAR '{_short(name)}' missing required 'domain' field"]
 
     if isinstance(domain, (list, tuple)):
         return _validate_choice_membership(name, domain, default, raw_type)
@@ -515,7 +533,7 @@ def _validate_domain_structure(
         )
 
     return [
-        f"TVAR '{name}' domain should be dict, list, or tuple, "
+        f"TVAR '{_short(name)}' domain should be dict, list, or tuple, "
         f"got {type(domain).__name__}"
     ]
 
@@ -533,7 +551,7 @@ def _validate_dict_domain(
     domain_type = domain.get("type")
     if domain_type is not None and domain_type not in valid_types:
         issues.append(
-            f"TVAR '{name}' has invalid domain type '{domain_type}'. "
+            f"TVAR '{_short(name)}' has invalid domain type '{_short(domain_type)}'. "
             f"Valid: {valid_types}"
         )
 
@@ -556,7 +574,7 @@ def _validate_dict_domain(
         return _validate_tuple_components(name, domain, default)
 
     issues.append(
-        f"TVAR '{name}' domain must define one of range, set, values, "
+        f"TVAR '{_short(name)}' domain must define one of range, set, values, "
         "registry, or (tuple types) components"
     )
     return issues
@@ -596,11 +614,11 @@ def _parameter_domain_issues(name: Any, definition: Any) -> list[str]:
             f"Configuration parameter name must be string, got {type(name).__name__}"
         ]
     if not isinstance(definition, dict):
-        return [f"Parameter '{name}' must be defined as a mapping"]
+        return [f"Parameter '{_short(name)}' must be defined as a mapping"]
 
     parameter_type = _legacy_parameter_type(definition)
     if parameter_type is None:
-        return [f"Parameter '{name}' must define 'type', 'values', or 'range'"]
+        return [f"Parameter '{_short(name)}' must define 'type', 'values', or 'range'"]
     if parameter_type in {"categorical", "discrete"}:
         return _validate_choice_membership(
             name,
@@ -620,7 +638,9 @@ def _parameter_domain_issues(name: Any, definition: Any) -> list[str]:
         if "default" in definition:
             return _default_type_issues(name, "bool", definition["default"])
         return []
-    return [f"Unsupported parameter type '{parameter_type}' for '{name}'"]
+    return [
+        f"Unsupported parameter type '{_short(parameter_type)}' for '{_short(name)}'"
+    ]
 
 
 def _validate_configuration_space_domains(
@@ -715,7 +735,7 @@ def _validate_defaults_section(
             continue
         domain = domains.get(name)
         if domain is None:
-            issues.append(f"defaults contains unknown TVAR '{name}'")
+            issues.append(f"defaults contains unknown TVAR '{_short(name)}'")
             continue
         issues.extend(_validate_assignment_against_domain(name, value, domain))
     return issues
@@ -831,7 +851,7 @@ def _validate_tvars_structure(tvars: dict[str, Any]) -> list[str]:
             continue
 
         if not isinstance(tvar_def, dict):
-            issues.append(f"TVAR '{name}' definition must be a dict")
+            issues.append(f"TVAR '{_short(name)}' definition must be a dict")
             continue
 
         raw_type = tvar_def.get("type")
@@ -851,7 +871,7 @@ def _validate_tvar_type_field(name: str, tvar_def: dict[str, Any]) -> list[str]:
     """Validate the 'type' field of a TVAR definition."""
     tvar_type = tvar_def.get("type")
     if not isinstance(tvar_type, str):
-        return [f"TVAR '{name}' missing required 'type' string"]
+        return [f"TVAR '{_short(name)}' missing required 'type' string"]
     normalized_type = normalize_tvar_type(tvar_type)
     valid_types = {"float", "int", "str", "bool", "categorical", "registry"}
     extended_normalized = {"enum", "tuple", "callable"}
@@ -859,7 +879,9 @@ def _validate_tvar_type_field(name: str, tvar_def: dict[str, Any]) -> list[str]:
         tvar_type.lower() not in valid_types
         and normalized_type not in extended_normalized
     ):
-        return [f"TVAR '{name}' has invalid type '{tvar_type}'. Valid: {valid_types}"]
+        return [
+            f"TVAR '{_short(name)}' has invalid type '{_short(tvar_type)}'. Valid: {valid_types}"
+        ]
     return []
 
 
@@ -883,7 +905,7 @@ def _validate_tvars_list_structure(tvars: list[Any]) -> list[str]:
             # Last-wins would silently drop the earlier domain from
             # configuration_space while both entries stay in tvars.
             issues.append(
-                f"duplicate TVAR name '{name}' at tvars[{idx}] "
+                f"duplicate TVAR name '{_short(name)}' at tvars[{idx}] "
                 f"(first declared at tvars[{first_index[name]}])"
             )
         else:
@@ -906,6 +928,11 @@ def _validate_tvars_list_structure(tvars: list[Any]) -> list[str]:
 _VALID_DIRECTIONS = frozenset({"maximize", "minimize"})
 
 
+def _is_member(value: Any, allowed: frozenset[str]) -> bool:
+    """``value in allowed`` for spec-supplied values (lists/maps are unhashable)."""
+    return isinstance(value, str) and value in allowed
+
+
 def _validate_objective_list_entry(i: int, obj: Any) -> list[str]:
     """Validate a single objective entry in list format."""
     if isinstance(obj, str):
@@ -915,8 +942,10 @@ def _validate_objective_list_entry(i: int, obj: Any) -> list[str]:
     issues: list[str] = []
     if "name" not in obj:
         issues.append(f"Objective {i} missing 'name' field")
-    if "direction" in obj and obj["direction"] not in _VALID_DIRECTIONS:
-        issues.append(f"Objective {i} has invalid direction '{obj['direction']}'")
+    if "direction" in obj and not _is_member(obj["direction"], _VALID_DIRECTIONS):
+        issues.append(
+            f"Objective {i} has invalid direction '{_short(obj['direction'])}'"
+        )
     return issues
 
 
@@ -924,8 +953,10 @@ def _validate_objective_dict_entry(name: str, obj_def: Any) -> list[str]:
     """Validate a single objective entry in dict format."""
     if not isinstance(obj_def, dict) or "direction" not in obj_def:
         return []
-    if obj_def["direction"] not in _VALID_DIRECTIONS:
-        return [f"Objective '{name}' has invalid direction '{obj_def['direction']}'"]
+    if not _is_member(obj_def["direction"], _VALID_DIRECTIONS):
+        return [
+            f"Objective '{_short(name)}' has invalid direction '{_short(obj_def['direction'])}'"
+        ]
     return []
 
 
@@ -958,8 +989,10 @@ def _validate_constraint_list_entry(i: int, constraint: Any) -> list[str]:
             f"Constraint {i} should be string or dict, got {type(constraint).__name__}"
         ]
     issues: list[str] = []
-    if "type" in constraint and constraint["type"] not in _VALID_CONSTRAINT_TYPES:
-        issues.append(f"Constraint {i} has invalid type '{constraint['type']}'")
+    if "type" in constraint and not _is_member(
+        constraint["type"], _VALID_CONSTRAINT_TYPES
+    ):
+        issues.append(f"Constraint {i} has invalid type '{_short(constraint['type'])}'")
     ctype = constraint.get("type")
     if ctype in ("structural", "derived") and "require" not in constraint:
         issues.append(f"{ctype.title()} constraint {i} missing 'require' field")
@@ -1003,10 +1036,10 @@ def _positive_number_issues(
         value = value["value"]
     valid_type = isinstance(value, int) if integer else isinstance(value, (int, float))
     if isinstance(value, bool) or not valid_type:
-        return [f"{field} should be {kind}, got {value!r}"]
+        return [f"{field} should be {kind}, got {_vr(value)}"]
     if not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
         bound = "non-negative" if allow_zero else "positive"
-        return [f"{field} should be a {bound} {kind}, got {value!r}"]
+        return [f"{field} should be a {bound} {kind}, got {_vr(value)}"]
     return []
 
 
@@ -1031,11 +1064,11 @@ def _validate_exploration_budgets(budgets: Any) -> list[str]:
             # ExplorationBudgets rejects bool for the integer fields with its own
             # message (#1616); max_spend_usd would otherwise coerce True to 1.0.
             if key == "max_spend_usd":
-                issues.append(f"{field} should be a number, got {value!r}")
+                issues.append(f"{field} should be a number, got {_vr(value)}")
         elif not isinstance(value, (int, float)):
-            issues.append(f"{field} should be a number, got {value!r}")
+            issues.append(f"{field} should be a number, got {_vr(value)}")
         elif key == "max_spend_usd" and not math.isfinite(value):
-            issues.append(f"{field} should be a finite number, got {value!r}")
+            issues.append(f"{field} should be a finite number, got {_vr(value)}")
     return issues
 
 
@@ -1067,7 +1100,7 @@ def _validate_exploration_budget(budget: Any) -> list[str]:
     ):
         issues.append(
             "exploration.budget.samples_include_pruned should be boolean, "
-            f"got {budget['samples_include_pruned']!r}"
+            f"got {_vr(budget['samples_include_pruned'])}"
         )
     return issues
 
@@ -1197,6 +1230,273 @@ def _parse_exploration_section(
     return budget, algorithm, convergence, exploration_budgets, exploration_parallelism
 
 
+# Limits on one tvar definition (or configuration value), counted over the
+# UNFOLDED tree: a node reachable through N references is visited N times, so
+# aliased or self-referencing YAML cannot hide work behind shared nodes.
+#   * strings: at most 1 MiB of characters cumulatively per value, counted per
+#     reference (500 aliases of a 1 MiB string are 500 MiB, not 1 MiB);
+#   * list/tuple/dict containers: at most 65536 visits per value;
+#   * every element (container, scalar or dict key) at most 1 MiB visits per
+#     value, and 2 MiB visits across all the values of one spec or config.
+_MAX_SPEC_STRING_CHARS = 1024 * 1024
+_MAX_SPEC_CONTAINER_VISITS = 65536
+_MAX_SPEC_ELEMENT_VISITS = 1024 * 1024
+_MAX_SPEC_TOTAL_ELEMENT_VISITS = 2 * 1024 * 1024
+_MAX_YAML_MERGED_MAPPING_ENTRIES = 65536
+_MAX_YAML_NESTING_DEPTH = 100
+_YAML_MERGE_LIMIT_MESSAGE = (
+    "A YAML mapping built with merge keys (<<) is limited to "
+    f"{_MAX_YAML_MERGED_MAPPING_ENTRIES} entries, counting each merged reference "
+    "in the whole document"
+)
+_YAML_DEPTH_LIMIT_MESSAGE = (
+    f"YAML nesting in a TVL document is limited to {_MAX_YAML_NESTING_DEPTH} levels"
+)
+
+
+def _check_value_size(
+    value: Any,
+    *,
+    check_ints: bool,
+    total_budget: list[int] | None = None,
+    where: str = "a tvar or configuration value",
+    total_where: str | None = None,
+) -> None:
+    """Bound one tvar/config value, counting every reference to a shared node.
+
+    Iterative (no recursion, no id()-based de-duplication) and it stops at the
+    first breach, so work stays proportional to the limits however the value is
+    aliased. ``total_budget`` is a one-item list of element visits left across
+    several values (see ``_check_values_size``).
+    """
+    stack: list[Any] = [value]
+    chars = 0
+    containers = 0
+    elements = 0
+    while stack:
+        node = stack.pop()
+        elements += 1
+        if isinstance(node, str):
+            chars += len(node)
+            if chars > _MAX_SPEC_STRING_CHARS:
+                raise TVLValidationError(  # no-echo-ok: own description, spec section name and limit only
+                    f"String values in {where} are limited to "
+                    f"{_MAX_SPEC_STRING_CHARS} characters in total, counting each "
+                    "reference to a shared string"
+                )
+        elif isinstance(node, (dict, list, tuple)):
+            containers += 1
+            if containers > _MAX_SPEC_CONTAINER_VISITS:
+                raise TVLValidationError(  # no-echo-ok: own description, spec section name and limit only
+                    f"{where[0].upper()}{where[1:]} is limited to "
+                    f"{_MAX_SPEC_CONTAINER_VISITS} nested lists, tuples or mappings "
+                    "in total, counting each reference to a shared one"
+                )
+            if isinstance(node, dict):
+                stack.extend(node.keys())
+                stack.extend(node.values())
+            else:
+                stack.extend(node)
+            if len(stack) > _MAX_SPEC_ELEMENT_VISITS:
+                raise TVLValidationError(  # no-echo-ok: own description, spec section name and limit only
+                    f"{where[0].upper()}{where[1:]} is limited to "
+                    f"{_MAX_SPEC_ELEMENT_VISITS} elements"
+                )
+        elif (
+            check_ints
+            and isinstance(node, int)
+            and not isinstance(node, bool)
+            and node.bit_length() > _MAX_CONSTRAINT_INT_BITS
+        ):
+            raise TVLValidationError(  # no-echo-ok: own description, spec section name and limit only
+                f"Integer value in {where} is limited to "
+                f"{_MAX_CONSTRAINT_INT_BITS} bits"
+            )
+        if elements > _MAX_SPEC_ELEMENT_VISITS:
+            raise TVLValidationError(  # no-echo-ok: own description, spec section name and limit only
+                f"{where[0].upper()}{where[1:]} is limited to "
+                f"{_MAX_SPEC_ELEMENT_VISITS} elements"
+            )
+        if total_budget is not None:
+            total_budget[0] -= 1
+            if total_budget[0] < 0:
+                scope = total_where or where
+                verb = "are" if scope.endswith("values") else "is"
+                raise TVLValidationError(  # no-echo-ok: own description, spec section name and limit only
+                    f"{scope[0].upper()}{scope[1:]} {verb} limited to "
+                    f"{_MAX_SPEC_TOTAL_ELEMENT_VISITS} elements in total, counting "
+                    "each reference to a shared node"
+                )
+
+
+def _check_values_size(values: Any, *, check_ints: bool) -> None:
+    """``_check_value_size`` over several values sharing one total element budget."""
+    budget = [_MAX_SPEC_TOTAL_ELEMENT_VISITS]
+    for value in values:
+        _check_value_size(
+            value,
+            check_ints=check_ints,
+            total_budget=budget,
+            total_where="tvar definitions and configuration values",
+        )
+
+
+def _reject_oversized_spec_values(data: dict[str, Any]) -> None:
+    """Reject oversized tvar domains/defaults before any constraint sees them.
+
+    Every definition under ``tvars``/``configuration_space``/``defaults`` is
+    bounded over its unfolded tree (see ``_check_value_size``), so shared nodes
+    cannot multiply the work and constraint evaluation stays cheap per value.
+    """
+    items: list[Any] = []
+    for section in ("tvars", "configuration_space", "defaults"):
+        value = data.get(section)
+        if isinstance(value, dict):
+            items.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            items.extend(value)
+        else:
+            items.append(value)
+    _check_values_size(items, check_ints=True)
+
+
+def _construct_bounded_yaml_int(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> int:
+    """``yaml`` int constructor that refuses oversized values before building them.
+
+    YAML hex/octal/binary/sexagesimal/decimal scalars have no digit limit. The
+    scalar text is length-checked first (one char per bit at most, plus prefix
+    and sign), so ``int()`` never sees a string it would reject or grind on.
+    """
+    message = (
+        f"Integer value in a TVL spec is limited to {_MAX_CONSTRAINT_INT_BITS} bits"
+    )
+    if len(str(loader.construct_scalar(node))) > _MAX_CONSTRAINT_INT_BITS + 16:
+        raise TVLValidationError(message)  # no-echo-ok: own constant limit message
+    value = yaml.SafeLoader.construct_yaml_int(loader, node)
+    if value.bit_length() > _MAX_CONSTRAINT_INT_BITS:
+        raise TVLValidationError(message)  # no-echo-ok: own constant limit message
+    return value
+
+
+class _BoundedSafeLoader(yaml.SafeLoader):
+    """``yaml.SafeLoader`` whose integers, merge keys and nesting are bounded.
+
+    The merge budget and the depth counter live on the loader instance, so each
+    document gets its own: merges are counted across the whole document, not per
+    mapping, and a deeply nested document is refused while it is composed rather
+    than by the interpreter's recursion limit.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        super().__init__(stream)
+        self._merged_total = 0
+        self._depth = 0
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        self._depth += 1
+        try:
+            if self._depth > _MAX_YAML_NESTING_DEPTH:
+                raise TVLValidationError(
+                    _YAML_DEPTH_LIMIT_MESSAGE
+                )  # no-echo-ok: own constant limit message
+            return super().compose_node(parent, index)
+        finally:
+            self._depth -= 1
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        # ``<<: [*m, *m, ...]`` copies every pair of ``m`` into the node once per
+        # reference, and a chain of such merges multiplies the pair list at each
+        # level. Count the pairs of every merge source (flattening the sources
+        # first, which is idempotent) BEFORE the parent copies them, so the cost
+        # is proportional to the number of references, not to the merged size.
+        has_merge = False
+        for key_node, value_node in node.value:
+            if key_node.tag != "tag:yaml.org,2002:merge":
+                continue
+            has_merge = True
+            sources = (
+                value_node.value
+                if isinstance(value_node, yaml.SequenceNode)
+                else [value_node]
+            )
+            for source in sources:
+                if isinstance(source, yaml.MappingNode):
+                    self.flatten_mapping(source)
+                    self._merged_total += len(source.value)
+                    if self._merged_total > _MAX_YAML_MERGED_MAPPING_ENTRIES:
+                        raise TVLValidationError(
+                            _YAML_MERGE_LIMIT_MESSAGE
+                        )  # no-echo-ok: own constant limit message
+        super().flatten_mapping(node)
+        # Only mappings built with a merge key are bounded here; a flat mapping
+        # is bounded by the whole-document check after parsing.
+        if has_merge and len(node.value) > _MAX_YAML_MERGED_MAPPING_ENTRIES:
+            raise TVLValidationError(
+                _YAML_MERGE_LIMIT_MESSAGE
+            )  # no-echo-ok: own constant limit message
+
+
+_BoundedSafeLoader.add_constructor("tag:yaml.org,2002:int", _construct_bounded_yaml_int)
+
+
+def _safe_load_yaml(text: str, *, source: str = "the TVL document") -> Any:
+    """Load YAML with bounded integers and merge keys, then bound the document.
+
+    The whole document is measured over its unfolded tree right after parsing
+    (every reference to an aliased node counts), before schema validation,
+    ``extends`` / environment merges or any repr can walk it. This also caps the
+    constraint expression text of one document at 1 MiB, counted per reference.
+    ``source`` names the document in the error message; the top-level section is
+    named too, when it can be identified within the shared budget.
+
+    The text itself is capped at 1 MiB (the same figure as the per-value string
+    cap) before parsing, nesting at 100 levels and merge-key work per document.
+    Residual cost: PyYAML is a pure-Python parser, so an adversarial document
+    that stays inside these caps can still take tens of seconds (about 30 s was
+    measured for 1 MiB of dense flow syntax) to parse; the caps bound memory and
+    recursion, not parser CPU.
+    """
+    if len(text) > _MAX_SPEC_STRING_CHARS:
+        raise TVLValidationError(  # no-echo-ok: own description, spec section name and limit only
+            f"{source[:1].upper()}{source[1:]} is limited to "
+            f"{_MAX_SPEC_STRING_CHARS} characters of text"
+        )
+    try:
+        data = yaml.load(text, Loader=_BoundedSafeLoader)  # nosec B506 - SafeLoader subclass
+    except RecursionError:
+        raise TVLValidationError(
+            _YAML_DEPTH_LIMIT_MESSAGE
+        ) from None  # no-echo-ok: own constant limit message
+    try:
+        _check_value_size(
+            data,
+            check_ints=False,
+            total_budget=[_MAX_SPEC_TOTAL_ELEMENT_VISITS],
+            where=source,
+        )
+    except TVLValidationError as breach:
+        if isinstance(data, dict):
+            # Name the breaching section. The labelling pass shares ONE budget, so
+            # sections that each fit but together breach cost one extra walk at
+            # most (not one walk per section); exhausting it means no single
+            # section is at fault, so the document-level error stands.
+            label_budget = [_MAX_SPEC_TOTAL_ELEMENT_VISITS]
+            for key, value in data.items():
+                try:
+                    _check_value_size(
+                        value,
+                        check_ints=False,
+                        total_budget=label_budget,
+                        where=f"{source}, section '{_short(str(key))}'",
+                    )
+                except TVLValidationError:
+                    if label_budget[0] < 0:
+                        raise breach from None
+                    raise
+        raise
+    return data
+
+
 def load_tvl_spec(
     *,
     spec_path: str | Path,
@@ -1237,6 +1537,7 @@ def load_tvl_spec(
 
     # Resolve spec-level inheritance (extends) before any other processing
     raw_data = _resolve_spec_extends(raw_data, path)
+    _reject_oversized_spec_values(raw_data)
 
     # Canonical tvl-spec 2.0.0 has no multi-environment overlays.
     _reject_noncanonical_root_constructs(raw_data)
@@ -1303,9 +1604,9 @@ def load_tvl_spec(
                 constraint_wrappers.append(compiled_derived)
             except TVLValidationError as exc:
                 # Re-raise with more context about derived constraint
-                raise TVLValidationError(
+                raise TVLValidationError(  # no-echo-ok: constraint index only
                     f"Invalid derived constraint at index {dc.index}: "
-                    f"expression '{dc.require}' is not valid"
+                    "expression is not valid"
                 ) from exc
 
     _warn_derived_constraints_using_environment_context(derived_constraints)
@@ -1402,27 +1703,38 @@ def compile_constraint_expression(
         TVLValidationError: If the expression is invalid or unsafe.
     """
 
+    if len(expression) > _MAX_CONSTRAINT_EXPRESSION_CHARS:
+        raise TVLValidationError(  # no-echo-ok: limit and size only
+            "Constraint expression is limited to "
+            f"{_MAX_CONSTRAINT_EXPRESSION_CHARS} characters "
+            f"(got {len(expression)})"
+        )
     translated = _translate_expression(expression)
     try:
         parsed = ast.parse(translated, mode="eval")
-    except SyntaxError as exc:
-        raise TVLValidationError(
-            f"Invalid constraint expression '{expression}': {exc}"
+    except (SyntaxError, RecursionError, MemoryError) as exc:
+        raise TVLValidationError(  # no-echo-ok: constraint label, Python parser problem text, not the expression
+            f"Invalid constraint expression ({_short(label, 300)}): {_exc_text(exc)}"
         ) from exc
-    _validate_expression_ast(parsed, source=expression)
-    code = compile(parsed, filename=label, mode="eval")
+    _validate_expression_ast(parsed, source=label)
+    parsed = _bound_constraint_operators(parsed)
+    try:
+        code = compile(parsed, filename=label, mode="eval")
+    except (RecursionError, MemoryError) as exc:
+        raise TVLValidationError("Constraint expression is nested too deeply") from exc
 
     def _evaluate(
         config: dict[str, Any], metrics: dict[str, Any] | None = None
     ) -> bool:
+        _check_values_size((config or {}).values(), check_ints=False)
         context = {
             "params": _AttributeView(config or {}),
             "metrics": _AttributeView(metrics or {}),
-            "math": math,
+            "math": _CONSTRAINT_MATH,
             "len": len,
             "min": min,
             "max": max,
-            "sum": sum,
+            "sum": _guarded_sum,
             "abs": abs,
             "any": any,
             "all": all,
@@ -1431,6 +1743,10 @@ def compile_constraint_expression(
         # treat dotted names as FLAT keys (`retriever.k` is one name). Bind
         # each config-key root into the context — reserved names always win.
         _bind_constraint_names(context, config)
+        # Bounded operator helpers (installed last so no tvar can shadow them).
+        context[_GUARDED_MUL] = _guarded_mul
+        context[_GUARDED_MOD] = _guarded_mod
+        context[_GUARDED_ADD] = _guarded_add
         try:
             # SECURITY: This eval() is safe because:
             # 1. Expression is parsed and validated by _validate_expression_ast()
@@ -1439,12 +1755,13 @@ def compile_constraint_expression(
             # 4. Context only exposes params, metrics, and safe math functions
             result = eval(code, {"__builtins__": {}}, context)  # nosec B307
         except Exception as exc:  # pragma: no cover - defensive guard
-            raise TVLValidationError(
-                f"Failed to evaluate constraint '{expression}': {exc}"
+            raise TVLValidationError(  # no-echo-ok: constraint label, own limit text or exception class name
+                f"Failed to evaluate constraint ({_short(label, 300)}): "
+                f"{_exc_text(exc) if isinstance(exc, TVLValidationError) else type(exc).__name__}"
             ) from exc
         if not isinstance(result, bool):
-            raise TVLValidationError(
-                f"Constraint '{expression}' must evaluate to a boolean"
+            raise TVLValidationError(  # no-echo-ok: constraint label only
+                f"Constraint ({_short(label, 300)}) must evaluate to a boolean"
             )
         return bool(result)
 
@@ -1453,15 +1770,20 @@ def compile_constraint_expression(
 
 def _declared_parameter_type(name: str, definition: dict[str, Any]) -> str:
     """Lower-cased declared type, inferred from ``values``/``range`` when absent."""
-    parameter_type = (definition.get("type") or "").lower()
+    raw_type = definition.get("type")
+    if raw_type is not None and not isinstance(raw_type, str):
+        raise TVLValidationError(
+            f"Parameter '{_short(name)}' type must be a string"
+        )  # no-echo-ok: parameter name from the caller's local spec
+    parameter_type = (raw_type or "").lower()
     if parameter_type:
         return parameter_type
     if "values" in definition:
         return "categorical"
     if "range" in definition:
         return "continuous"
-    raise TVLValidationError(
-        f"Parameter '{name}' must define 'type', 'values', or 'range'"
+    raise TVLValidationError(  # no-echo-ok: parameter name from the caller's local spec
+        f"Parameter '{_short(name)}' must define 'type', 'values', or 'range'"
     )
 
 
@@ -1480,7 +1802,9 @@ def _parse_configuration_space(
         if not isinstance(name, str):
             raise TVLValidationError("Configuration parameter names must be strings")
         if not isinstance(definition, dict):
-            raise TVLValidationError(f"Parameter '{name}' must be defined as a mapping")
+            raise TVLValidationError(  # no-echo-ok: parameter name from the caller's local spec
+                f"Parameter '{_short(name)}' must be defined as a mapping"
+            )
         parameter_type = _declared_parameter_type(name, definition)
 
         units_value = definition.get("unit")
@@ -1503,8 +1827,8 @@ def _normalize_parameter(
     if parameter_type in {"categorical", "discrete"}:
         values = definition.get("values")
         if not isinstance(values, list) or not values:
-            raise TVLValidationError(
-                f"Parameter '{name}' must define a non-empty 'values' list"
+            raise TVLValidationError(  # no-echo-ok: parameter name from the caller's local spec
+                f"Parameter '{_short(name)}' must define a non-empty 'values' list"
             )
         return values
 
@@ -1519,8 +1843,8 @@ def _normalize_parameter(
     if parameter_type == "boolean":
         return [True, False]
 
-    raise TVLValidationError(
-        f"Unsupported parameter type '{parameter_type}' for '{name}'"
+    raise TVLValidationError(  # no-echo-ok: parameter name from the caller's local spec
+        f"Unsupported parameter type for '{_short(name)}'"
     )
 
 
@@ -1534,13 +1858,13 @@ def _resolve_registry_domain(
     # setting. Unlike the official TVL reference model's lazy placeholders,
     # callers load such specs by passing ``registry_resolver``.
     if registry_resolver is None:
-        raise TVLValidationError(
-            f"TVAR '{name}' uses a registry domain ('{domain.registry}') "
+        raise TVLValidationError(  # no-echo-ok: TVAR and registry names from the caller's local spec
+            f"TVAR '{_short(name)}' uses a registry domain ('{_short(domain.registry)}') "
             "but no registry_resolver was provided."
         )
     if domain.registry is None:
-        raise TVLValidationError(
-            f"TVAR '{name}' has a registry domain but registry field is None"
+        raise TVLValidationError(  # no-echo-ok: TVAR and registry names from the caller's local spec
+            f"TVAR '{_short(name)}' has a registry domain but registry field is None"
         )
     resolved_values = registry_resolver.resolve(
         domain.registry, filter_expr=domain.filter, version=domain.version
@@ -1550,8 +1874,8 @@ def _resolve_registry_domain(
             f"RegistryResolver.resolve() must return a list; got {type(resolved_values)}"
         )
     if not resolved_values:
-        raise TVLValidationError(
-            f"Registry domain '{domain.registry}' for TVAR '{name}' resolved to no values"
+        raise TVLValidationError(  # no-echo-ok: TVAR and registry names from the caller's local spec
+            f"Registry domain '{_short(domain.registry)}' for TVAR '{_short(name)}' resolved to no values"
         )
     return resolved_values
 
@@ -1573,17 +1897,26 @@ def _parse_single_tvar(
 
     raw_type = decl.get("type")
     if not isinstance(raw_type, str):
-        raise TVLValidationError(f"TVAR '{name}' requires a 'type' string")
+        raise TVLValidationError(
+            f"TVAR '{_short(name)}' requires a 'type' string"
+        )  # no-echo-ok: parameter name from the caller's local spec
 
     tvar_type = normalize_tvar_type(raw_type)
     if tvar_type is None:
-        raise TVLValidationError(f"TVAR '{name}' has unsupported type '{raw_type}'")
+        raise TVLValidationError(  # no-echo-ok: parameter name from the caller's local spec
+            f"TVAR '{_short(name)}' has an unsupported type"
+        )
 
     domain_data = decl.get("domain")
     try:
         domain = parse_domain_spec(name, tvar_type, domain_data)
     except ValueError as exc:
-        raise TVLValidationError(str(exc)) from exc
+        raise TVLValidationError(  # no-echo-ok: TVAR name and exception class name only
+            f"TVAR '{_short(name)}' has an invalid domain specification "
+            f"({type(exc).__name__}); use a list of values, a range [min, max] of "
+            "finite numbers (whole numbers for int), a set, tuple components "
+            f"(at most {_MAX_TUPLE_PRODUCT} combinations) or a registry"
+        ) from exc
 
     unit = decl.get("unit") if isinstance(decl.get("unit"), str) else None
     default = decl.get("default")
@@ -1640,7 +1973,13 @@ def _parse_tvars(
                 name, domain, registry_resolver
             )
         else:
-            configuration_space[name] = domain.to_configuration_space_entry()
+            try:
+                configuration_space[name] = domain.to_configuration_space_entry()
+            except ValueError as exc:
+                raise TVLValidationError(  # no-echo-ok: TVAR name and exception class name only
+                    f"TVAR '{_short(name)}' has an invalid domain; check its range and "
+                    f"resolution ({type(exc).__name__})"
+                ) from exc
 
         if default is not None:
             # YAML spells a tuple default as a list; config-space values are tuples.
@@ -1694,7 +2033,12 @@ def _parse_promotion_policy(policy_data: Any) -> PromotionPolicy | None:
     try:
         return PromotionPolicy.from_dict(policy_data)
     except (ValueError, KeyError) as exc:
-        raise TVLValidationError(f"Invalid promotion_policy: {exc}") from exc
+        raise TVLValidationError(
+            f"Invalid promotion_policy ({type(exc).__name__}); check alpha in (0, 1), "
+            "adjust (none, BH, holm, bonferroni), non-negative min_effect, "
+            "chance_constraints (name; threshold must be in [0, 1]; confidence in "
+            "(0, 1]) and require_calibration"
+        ) from exc  # no-echo-ok: exception class name and own field rules only
 
 
 def _parse_cvar_decls(
@@ -1719,18 +2063,22 @@ def _parse_cvar_decls(
             )
         name = decl["name"]
         if name in seen:
-            raise TVLValidationError(f"CVAR {name!r} is declared multiple times")
+            raise TVLValidationError(  # no-echo-ok: CVAR name from the caller's local spec
+                f"CVAR {_short(name)!r} is declared multiple times"
+            )
         seen.add(name)
         if name in configuration_space:
-            raise TVLValidationError(
-                f"CVAR {name!r} shadows a TVAR — tvars, cvars, and policies "
+            raise TVLValidationError(  # no-echo-ok: CVAR name from the caller's local spec
+                f"CVAR {_short(name)!r} shadows a TVAR — tvars, cvars, and policies "
                 "share one namespace (RFC 0001 §3.7)"
             )
         calibration = decl.get("calibration")
         if not isinstance(calibration, dict) or not isinstance(
             calibration.get("source"), str
         ):
-            raise TVLValidationError(f"CVAR {name!r} requires calibration.source")
+            raise TVLValidationError(  # no-echo-ok: CVAR name from the caller's local spec
+                f"CVAR {_short(name)!r} requires calibration.source"
+            )
     return [dict(decl) for decl in cvars_data]
 
 
@@ -1748,11 +2096,13 @@ def _parse_policy_decls(policies_data: Any) -> list[dict[str, Any]] | None:
             )
         name = decl["name"]
         if name in seen:
-            raise TVLValidationError(f"policy {name!r} is declared multiple times")
+            raise TVLValidationError(  # no-echo-ok: policy name from the caller's local spec
+                f"policy {_short(name)!r} is declared multiple times"
+            )
         seen.add(name)
         if decl.get("kind") != "policy":
-            raise TVLValidationError(
-                f"policy {name!r} kind must be the literal 'policy'"
+            raise TVLValidationError(  # no-echo-ok: policy name from the caller's local spec
+                f"policy {_short(name)!r} kind must be the literal 'policy'"
             )
     return [dict(decl) for decl in policies_data]
 
@@ -1775,7 +2125,9 @@ def _parse_tvl_header(header_data: Any) -> TVLHeader | None:
     try:
         return TVLHeader.from_dict(header_data)
     except ValueError as exc:
-        raise TVLValidationError(f"Invalid tvl header: {exc}") from exc
+        raise TVLValidationError(
+            f"Invalid tvl header: {_exc_text(exc)}"
+        ) from exc  # no-echo-ok: own fixed model messages, no spec values
 
 
 def _parse_environment_snapshot(env_data: Any) -> EnvironmentSnapshot | None:
@@ -1796,7 +2148,9 @@ def _parse_environment_snapshot(env_data: Any) -> EnvironmentSnapshot | None:
     try:
         return EnvironmentSnapshot.from_dict(env_data)
     except ValueError as exc:
-        raise TVLValidationError(f"Invalid environment: {exc}") from exc
+        raise TVLValidationError(
+            f"Invalid environment: {_exc_text(exc)}"
+        ) from exc  # no-echo-ok: own fixed model messages, no spec values
 
 
 def _parse_evaluation_set(eval_data: Any) -> EvaluationSet | None:
@@ -1817,7 +2171,9 @@ def _parse_evaluation_set(eval_data: Any) -> EvaluationSet | None:
     try:
         return EvaluationSet.from_dict(eval_data)
     except ValueError as exc:
-        raise TVLValidationError(f"Invalid evaluation_set: {exc}") from exc
+        raise TVLValidationError(
+            f"Invalid evaluation_set: {_exc_text(exc)}"
+        ) from exc  # no-echo-ok: own fixed model messages, no spec values
 
 
 def _parse_convergence(exploration_data: Any) -> ConvergenceCriteria | None:
@@ -1842,7 +2198,10 @@ def _parse_convergence(exploration_data: Any) -> ConvergenceCriteria | None:
     try:
         return ConvergenceCriteria.from_dict(convergence_data)
     except ValueError as exc:
-        raise TVLValidationError(f"Invalid convergence: {exc}") from exc
+        raise TVLValidationError(
+            f"Invalid convergence ({type(exc).__name__}); window must be an integer "
+            "and threshold a number"
+        ) from exc  # no-echo-ok: exception class name and own field rules only
 
 
 def _parse_exploration_budgets(exploration_data: Any) -> ExplorationBudgets | None:
@@ -1867,7 +2226,12 @@ def _parse_exploration_budgets(exploration_data: Any) -> ExplorationBudgets | No
     try:
         return ExplorationBudgets.from_dict(budgets_data)
     except ValueError as exc:
-        raise TVLValidationError(f"Invalid budgets: {exc}") from exc
+        raise TVLValidationError(
+            f"Invalid budgets ({type(exc).__name__}); exploration.budgets.max_trials "
+            "and max_wallclock_s "
+            "must be integers >= 1 and max_spend_usd "
+            "a number >= 0"
+        ) from exc  # no-echo-ok: exception class name and own field rules only
 
 
 def _parse_exploration_parallelism(exploration_data: Any) -> int | None:
@@ -1905,7 +2269,10 @@ def _normalize_constraint_entry_for_validation(
             return None
 
     # Legacy list format
-    constraint_type = (entry.get("type") or "expression").lower()
+    raw_type = entry.get("type") or "expression"
+    if not isinstance(raw_type, str):
+        return None  # the compile step rejects it with a precise error
+    constraint_type = raw_type.lower()
     if constraint_type == "conditional":
         when_expr = entry.get("when")
         then_expr = entry.get("then")
@@ -1989,17 +2356,38 @@ def _validate_structural_constraints_if_enabled(
     try:
         issues = validate_fn(structural_constraints, available_parameters)
     except Exception as exc:  # pragma: no cover - defensive guard
-        raise TVLValidationError(
-            f"Constraint validator '{validator_name}' failed: {exc}"
+        raise TVLValidationError(  # no-echo-ok: validator plugin name and exception class name only
+            f"Constraint validator '{_short(validator_name)}' failed: "
+            f"{type(exc).__name__}"
         ) from exc
 
-    if issues:
-        rendered = "\n".join(f"- {issue}" for issue in issues)
-        raise TVLValidationError(
+    # Decide on the rendered lines, not on ``bool(issues)``/``len(issues)``: a
+    # plugin object whose ``__bool__`` or ``__len__`` raises must not escape,
+    # and an empty generator is truthy yet has no issue.
+    rendered = ""
+    if issues is not None:
+        try:
+            rendered = _render_validator_issues(issues)
+        except Exception:  # noqa: BLE001 - a hostile plugin result
+            rendered = "- <unprintable issue>"
+    if rendered:
+        raise TVLValidationError(  # no-echo-ok: bounded validator issue lines and parameter names, to the local caller
             "Structural constraint validation failed:\n"
             f"{rendered}\n"
-            f"Available parameters: {sorted(available_parameters)}"
+            f"Available parameters: {_available_parameters_text(available_parameters)}"
         )
+
+
+_MAX_LISTED_PARAMETERS = 50
+
+
+def _available_parameters_text(names: set[str]) -> str:
+    """Sorted parameter names for an error message, capped like the issue lines."""
+    ordered = sorted(names, key=str)
+    listed = [_short(name) for name in ordered[:_MAX_LISTED_PARAMETERS]]
+    hidden = len(ordered) - len(listed)
+    text = repr(listed)
+    return f"{text[:-1]}, ... and {hidden} more]" if hidden > 0 else text
 
 
 def _compile_constraints_unified(
@@ -2093,7 +2481,9 @@ def _parse_derived_constraints(entries: list[Any]) -> list[DerivedConstraint] | 
         try:
             constraint = DerivedConstraint.from_dict(entry, index)
         except ValueError as exc:
-            raise TVLValidationError(str(exc)) from exc
+            raise TVLValidationError(
+                _exc_text(exc)
+            ) from exc  # no-echo-ok: own fixed model messages, no spec values
 
         derived.append(constraint)
 
@@ -2122,13 +2512,15 @@ def _compile_structural_constraints(
         constraint_id = entry.get("id") or f"structural_{index}"
         error_message = (
             entry.get("error_message")
-            or f"Structural constraint {constraint_id} violated"
+            or f"Structural constraint {_short(constraint_id)} violated"
         )
 
         try:
             struct_constraint = StructuralConstraint.from_dict(entry, index)
         except ValueError as exc:
-            raise TVLValidationError(str(exc)) from exc
+            raise TVLValidationError(
+                _exc_text(exc)
+            ) from exc  # no-echo-ok: own fixed model messages, no spec values
 
         # Convert to rule expression
         rule_expr = struct_constraint.to_rule_expression()
@@ -2154,15 +2546,28 @@ def _compile_structural_constraints(
 
 
 def _resolve_range(range_value: Any, name: str) -> tuple[float, float]:
+    bounds: tuple[Any, Any] | None = None
     if isinstance(range_value, (list, tuple)) and len(range_value) == 2:
-        return float(range_value[0]), float(range_value[1])
-    if isinstance(range_value, dict):
+        bounds = (range_value[0], range_value[1])
+    elif isinstance(range_value, dict):
         if "min" in range_value and "max" in range_value:
-            return float(range_value["min"]), float(range_value["max"])
-        if "start" in range_value and "end" in range_value:
-            return float(range_value["start"]), float(range_value["end"])
-    raise TVLValidationError(
-        f"Parameter '{name}' requires a numeric range with min/max values"
+            bounds = (range_value["min"], range_value["max"])
+        elif "start" in range_value and "end" in range_value:
+            bounds = (range_value["start"], range_value["end"])
+    if bounds is not None:
+        cause: Exception | None = None
+        try:
+            lo, hi = float(bounds[0]), float(bounds[1])
+        except (ValueError, TypeError, OverflowError) as exc:
+            cause = exc
+        else:
+            if math.isfinite(lo) and math.isfinite(hi):
+                return lo, hi
+        raise TVLValidationError(  # no-echo-ok: objective name from the caller's local spec
+            f"Parameter '{_short(name)}' range bounds must be finite numbers"
+        ) from cause
+    raise TVLValidationError(  # no-echo-ok: objective name from the caller's local spec
+        f"Parameter '{_short(name)}' requires a numeric range with min/max values"
     )
 
 
@@ -2173,23 +2578,29 @@ def _parse_banded_objective(
     from .models import BandTarget
 
     if not isinstance(band_spec, dict):
-        raise TVLValidationError(f"Objective '{name}' band must be a mapping")
+        raise TVLValidationError(
+            f"Objective '{_short(name)}' band must be a mapping"
+        )  # no-echo-ok: objective name from the caller's local spec
 
     target = band_spec.get("target")
     if target is None:
-        raise TVLValidationError(f"Banded objective '{name}' requires a 'target'")
+        raise TVLValidationError(  # no-echo-ok: objective name from the caller's local spec
+            f"Banded objective '{_short(name)}' requires a 'target'"
+        )
 
     try:
         band_target = BandTarget.from_dict(target)
     except ValueError as exc:
-        raise TVLValidationError(
-            f"Invalid band target for objective '{name}': {exc}"
+        raise TVLValidationError(  # no-echo-ok: objective name and exception class name only
+            f"Invalid band target for objective '{_short(name)}' "
+            f"({type(exc).__name__}); give [low, high] with low < high, "
+            "or center and tol, as numbers"
         ) from exc
 
     test_type = band_spec.get("test", "TOST")
     if test_type != "TOST":
-        raise TVLValidationError(
-            f"Banded objective '{name}' test must be 'TOST', got '{test_type}'"
+        raise TVLValidationError(  # no-echo-ok: objective name from the caller's local spec
+            f"Banded objective '{_short(name)}' test must be 'TOST'"
         )
 
     try:
@@ -2199,8 +2610,8 @@ def _parse_banded_objective(
             "Banded objective alpha must be a real number"
         ) from exc
     if not 0 < alpha < 1:
-        raise TVLValidationError(
-            f"Banded objective '{name}' alpha must be in (0, 1), got {alpha}"
+        raise TVLValidationError(  # no-echo-ok: objective name and a validated number
+            f"Banded objective '{_short(name)}' alpha must be in (0, 1), got {alpha}"
         )
 
     return ObjectiveDefinition(
@@ -2219,13 +2630,19 @@ def _parse_standard_objective(
 ) -> ObjectiveDefinition:
     """Parse a standard objective with direction."""
     raw_direction = entry.get("direction")
+    explicit = str(raw_direction).lower() if raw_direction is not None else None
     try:
-        direction = resolve_objective_orientation(
-            name,
-            str(raw_direction).lower() if raw_direction is not None else None,
-        )
+        direction = resolve_objective_orientation(name, explicit)
     except ValueError as exc:
-        raise TVLValidationError(str(exc)) from exc
+        # The core message echoes the (spec-supplied) objective name and the
+        # direction in full; bound both here so a long name cannot push the
+        # actionable part of the message past the exception-text limit.
+        text = str(exc).replace(repr(name), repr(_short(name)))
+        if explicit is not None:
+            text = text.replace(repr(explicit), "<value not shown>")
+        raise TVLValidationError(  # no-echo-ok: objective name and own help text, direction value removed
+            _exc_text(ValueError(text), keep_newlines=True)
+        ) from exc
     return ObjectiveDefinition(
         name=name,
         orientation=cast(Literal["maximize", "minimize"], direction),
@@ -2379,8 +2796,8 @@ def _compile_conditional_constraint(
     when_expr = entry.get("when")
     then_expr = entry.get("then")
     if not isinstance(when_expr, str) or not isinstance(then_expr, str):
-        raise TVLValidationError(
-            f"Conditional constraint '{constraint_id}' requires 'when' and 'then' expressions"
+        raise TVLValidationError(  # no-echo-ok: constraint id from the caller's local spec
+            f"Conditional constraint '{_short(constraint_id)}' requires 'when' and 'then' expressions"
         )
     when_compiled = compile_constraint_expression(
         when_expr, label=f"{path}:{constraint_id}:when"
@@ -2409,8 +2826,8 @@ def _compile_rule_constraint(
 ) -> tuple[Callable[..., bool], bool]:
     rule_expr = entry.get("rule")
     if not isinstance(rule_expr, str):
-        raise TVLValidationError(
-            f"Constraint '{constraint_id}' requires a string 'rule' expression"
+        raise TVLValidationError(  # no-echo-ok: constraint id from the caller's local spec
+            f"Constraint '{_short(constraint_id)}' requires a string 'rule' expression"
         )
     requires_metrics = _METRICS_PREFIX in rule_expr
     compiled_rule = compile_constraint_expression(
@@ -2440,9 +2857,15 @@ def _compile_constraints(
         if not isinstance(entry, dict):
             raise TVLValidationError("constraint entries must be mappings")
         constraint_id = entry.get("id") or f"constraint_{index}"
-        constraint_type = (entry.get("type") or "expression").lower()
+        raw_constraint_type = entry.get("type") or "expression"
+        if not isinstance(raw_constraint_type, str):
+            raise TVLValidationError(  # no-echo-ok: constraint id and class name only
+                f"Constraint '{_short(constraint_id)}' type must be a string, "
+                f"got {type(raw_constraint_type).__name__}"
+            )
+        constraint_type = raw_constraint_type.lower()
         error_message = (
-            entry.get("error_message") or f"Constraint {constraint_id} violated"
+            entry.get("error_message") or f"Constraint {_short(constraint_id)} violated"
         )
 
         if constraint_type == "conditional":
@@ -2596,8 +3019,15 @@ def _resolve_spec_extends(
             f"'extends' must be a string path, got {type(extends).__name__}"
         )
 
-    # Resolve path relative to current spec
-    base_path = (spec_path.parent / extends).resolve()
+    # Resolve path relative to current spec. ``resolve()`` raises ValueError for
+    # an embedded NUL; an over-long path only fails later, in ``is_file()``
+    # (ENAMETOOLONG), with the whole path in the message.
+    try:
+        base_path = (spec_path.parent / extends).resolve()
+    except (OSError, ValueError) as exc:
+        raise TVLValidationError(  # no-echo-ok: file path in the caller's local spec
+            f"Base spec path cannot be resolved: {_short(extends)}"
+        ) from exc
 
     # Cycle detection
     if base_path in seen_paths:
@@ -2607,18 +3037,39 @@ def _resolve_spec_extends(
     seen_paths.add(spec_path.resolve())
 
     # Load base spec
-    if not base_path.is_file():
-        raise TVLValidationError(
-            f"Base spec not found: {extends} (resolved to {base_path})"
+    try:
+        base_found = base_path.is_file()
+    except (OSError, ValueError) as exc:
+        raise TVLValidationError(  # no-echo-ok: file path in the caller's local spec
+            f"Base spec path cannot be checked: {_short(extends)}"
+        ) from exc
+    if not base_found:
+        raise TVLValidationError(  # no-echo-ok: local file paths only
+            f"Base spec not found: {_short(extends)} (resolved to {_short(base_path, 300)})"
         )
 
     try:
-        base_data = yaml.safe_load(base_path.read_text(encoding="utf-8"))
+        base_data = _safe_load_yaml(
+            base_path.read_text(encoding="utf-8"), source="an extends base spec"
+        )
+    except UnicodeDecodeError as exc:
+        raise TVLValidationError(  # no-echo-ok: local file path and byte offset only
+            f"Base spec {_short(extends)} is not valid UTF-8 "
+            f"(undecodable byte at offset {exc.start})"
+        ) from exc
+    except OSError as exc:
+        raise TVLValidationError(  # no-echo-ok: file path in the caller's local spec
+            f"Base spec cannot be read: {_short(extends)}"
+        ) from exc
     except yaml.YAMLError as exc:
-        raise TVLValidationError(f"Failed to parse base spec {extends}: {exc}") from exc
+        raise TVLValidationError(  # no-echo-ok: local file path and YAML problem, which can name an alias or tag
+            f"Failed to parse base spec {_short(extends)}: {_exc_text(exc)}"
+        ) from exc
 
     if not isinstance(base_data, dict):
-        raise TVLValidationError(f"Base spec {extends} must be a mapping")
+        raise TVLValidationError(
+            f"Base spec {_short(extends)} must be a mapping"
+        )  # no-echo-ok: file path in the caller's local spec
 
     # Recursively resolve base spec's extends
     resolved_base = _resolve_spec_extends(base_data, base_path, seen_paths)
@@ -2854,22 +3305,370 @@ def _is_allowed_constraint_call(func_node: ast.AST) -> bool:
     return False
 
 
+# Longest constraint expression accepted (the longest in the repo is < 100).
+_MAX_CONSTRAINT_EXPRESSION_CHARS = 64 * 1024
+
+# Largest sequence a constraint expression may build by repetition. Legitimate
+# constraints never need more than a handful of elements; the bound is checked
+# on the operands BEFORE the allocation, so it never relies on MemoryError.
+_MAX_CONSTRAINT_SEQUENCE_LEN = 1024
+
+_GUARDED_MUL = "__tvl_mul__"
+_GUARDED_MOD = "__tvl_mod__"
+_GUARDED_ADD = "__tvl_add__"
+_SEQUENCE_TYPES = (str, bytes, bytearray, list, tuple)
+
+
+# Largest integer (in bits) a constraint expression may produce. Checked from
+# the operands' bit lengths BEFORE multiplying, so nesting cannot amplify cost.
+_MAX_CONSTRAINT_INT_BITS = 4096
+
+
+_INT_LIMIT_MSG = (
+    "Integer result in a constraint expression is limited to "
+    f"{_MAX_CONSTRAINT_INT_BITS} bits"
+)
+
+
+_CONTAINER_TYPES = (list, tuple, dict, set, frozenset)
+
+
+def _as_int(value: Any) -> int | None:
+    """The plain ``int`` for any integral operand (``numpy.int64`` too), else None."""
+    if isinstance(value, int):
+        return value
+    if isinstance(value, (float, complex, str, bytes, bytearray)):
+        return None
+    try:
+        return operator.index(value)
+    except TypeError:
+        return None
+
+
+def _int_bits(value: Any) -> int:
+    as_int = _as_int(value)
+    return abs(as_int).bit_length() if as_int is not None else 0
+
+
+def _guarded_mul(left: Any, right: Any) -> Any:
+    """``left * right`` with repetition and integer growth bounded up front."""
+    for seq, raw_count in ((left, right), (right, left)):
+        count = _as_int(raw_count)
+        if isinstance(seq, _SEQUENCE_TYPES) and count is not None:
+            # count <= 1 never grows the sequence, so it is always allowed.
+            if count > 1 and len(seq) * count > _MAX_CONSTRAINT_SEQUENCE_LEN:
+                raise TVLValidationError(  # no-echo-ok: own constant limit only
+                    "Sequence repetition in a constraint expression is limited "
+                    f"to {_MAX_CONSTRAINT_SEQUENCE_LEN} elements"
+                )
+            # Repeating a container of containers aliases it: each level passes
+            # the length cap, yet comparing/hashing the result walks
+            # len**depth elements. Only flat repetition is allowed.
+            if count > 1 and any(isinstance(e, _CONTAINER_TYPES) for e in seq):
+                raise TVLValidationError(
+                    "Repeating a sequence that contains containers is not "
+                    "supported in constraint expressions"
+                )
+    # x * 0 and x * +-1 never grow x, so they are allowed at the cap itself.
+    left_int, right_int = _as_int(left), _as_int(right)
+    trivial = any(i is not None and abs(i) <= 1 for i in (left_int, right_int))
+    if not trivial and _int_bits(left) + _int_bits(right) > _MAX_CONSTRAINT_INT_BITS:
+        raise TVLValidationError(
+            _INT_LIMIT_MSG
+        )  # no-echo-ok: own constant limit message
+    return left * right
+
+
+def _guarded_add(left: Any, right: Any) -> Any:
+    """``left + right`` with concatenation length and integer growth bounded."""
+    if isinstance(left, _SEQUENCE_TYPES) and isinstance(right, _SEQUENCE_TYPES):
+        if len(left) + len(right) > _MAX_CONSTRAINT_SEQUENCE_LEN:
+            raise TVLValidationError(  # no-echo-ok: own constant limit only
+                "Sequence concatenation in a constraint expression is limited "
+                f"to {_MAX_CONSTRAINT_SEQUENCE_LEN} elements"
+            )
+    elif max(_int_bits(left), _int_bits(right)) > _MAX_CONSTRAINT_INT_BITS:
+        raise TVLValidationError(
+            _INT_LIMIT_MSG
+        )  # no-echo-ok: own constant limit message
+    return left + right
+
+
+def _guarded_sum(iterable: Any, /, start: Any = 0) -> Any:
+    """``sum`` that cannot concatenate sequences past the cap or grow big ints.
+
+    Folds through ``_guarded_add`` one item at a time, so the first operand
+    that would breach a cap raises before any further work, and the iterable is
+    never copied. A string/bytes argument is rejected without being walked.
+    """
+    if isinstance(iterable, (str, bytes, bytearray)):
+        raise TVLValidationError(
+            "sum() over a string or bytes is not supported in constraint expressions"
+        )
+    if isinstance(start, _SEQUENCE_TYPES):
+        total = start
+        for item in iterable:
+            total = _guarded_add(total, item)
+        return total
+    # Numeric path: check each operand lazily (the first breach raises before
+    # any further work), then let builtin sum do the arithmetic so float
+    # summation keeps its compensated result.
+    items = []
+    for item in iterable:
+        if isinstance(item, _SEQUENCE_TYPES):
+            raise TVLValidationError(
+                "sum() of sequences needs a sequence start value in constraint "
+                "expressions"
+            )
+        _reject_oversized_int_operands((item,))
+        items.append(item)
+    _reject_oversized_int_operands((start,))
+    return sum(items, start)
+
+
+def _guarded_prod(iterable: Any, /, *, start: Any = 1) -> Any:
+    """``math.prod`` routed pairwise through ``_guarded_mul``.
+
+    Every step gets the sequence-repetition and integer-growth bounds, so a
+    non-numeric operand (``math.prod([1000, 1000, "ab"])``) cannot repeat.
+    """
+    result = start
+    for item in tuple(iterable):
+        result = _guarded_mul(result, item)
+    return result
+
+
+def _guarded_lcm(*values: Any) -> Any:
+    if any(isinstance(v, _SEQUENCE_TYPES) for v in values):
+        raise TVLValidationError("math.lcm in a constraint requires integers")
+    if sum(_int_bits(v) for v in values) > _MAX_CONSTRAINT_INT_BITS:
+        raise TVLValidationError(  # no-echo-ok: own constant limit only
+            "Integer result in a constraint expression is limited to "
+            f"{_MAX_CONSTRAINT_INT_BITS} bits"
+        )
+    return math.lcm(*values)
+
+
+def _guarded_gcd(*values: Any) -> Any:
+    """``math.gcd`` with operand size bounded (cost is quadratic in it)."""
+    _reject_oversized_int_operands(values)
+    return math.gcd(*values)
+
+
+def _reject_oversized_int_operands(values: Any) -> None:
+    for value in values:
+        if _int_bits(value) > _MAX_CONSTRAINT_INT_BITS:
+            raise TVLValidationError(  # no-echo-ok: own constant limit only
+                "Integer operand in a constraint expression is limited to "
+                f"{_MAX_CONSTRAINT_INT_BITS} bits"
+            )
+
+
+# ``math`` as seen by constraints: the stdlib module with the two functions
+# whose integer results grow with their operands replaced by bounded versions.
+_CONSTRAINT_MATH = types.SimpleNamespace(
+    **{n: getattr(math, n) for n in dir(math) if not n.startswith("_")}
+)
+_CONSTRAINT_MATH.prod = _guarded_prod
+_CONSTRAINT_MATH.lcm = _guarded_lcm
+_CONSTRAINT_MATH.gcd = _guarded_gcd
+
+
+def _guarded_mod(left: Any, right: Any) -> Any:
+    """``left % right``; printf-style string formatting is not permitted.
+
+    ``"%99999999d" % 1`` allocates an operand-controlled amount of memory, and
+    constraints have no use for string formatting, so str/bytes on the left is
+    rejected outright (numeric modulo is unaffected).
+    """
+    if isinstance(left, (str, bytes, bytearray)):
+        raise TVLValidationError(
+            "String formatting ('%') is not supported in constraint expressions"
+        )
+    _reject_oversized_int_operands((left, right))
+    return left % right
+
+
+_GUARDED_BINOPS: dict[type, str] = {
+    ast.Mult: _GUARDED_MUL,
+    ast.Mod: _GUARDED_MOD,
+    ast.Add: _GUARDED_ADD,
+}
+
+
+def _bound_constraint_operators(tree: ast.Expression) -> ast.Expression:
+    """Rewrite a VALIDATED tree so ``*``, ``%`` and ``+`` are size-bounded.
+
+    Iterative (children before parents) so long operator chains do not hit the
+    interpreter recursion limit.
+    """
+    nodes = list(ast.walk(tree))
+    # Process deepest nodes first: ast.walk is breadth-first, so reversed order
+    # visits every child before its parent.
+    for parent in reversed(nodes):
+        for field, value in ast.iter_fields(parent):
+            if isinstance(value, ast.BinOp) and type(value.op) in _GUARDED_BINOPS:
+                setattr(parent, field, _guard_binop(value))
+            elif isinstance(value, list):
+                for i, item in enumerate(value):
+                    if isinstance(item, ast.BinOp) and type(item.op) in _GUARDED_BINOPS:
+                        value[i] = _guard_binop(item)
+    return tree
+
+
+def _guard_binop(node: ast.BinOp) -> ast.Call:
+    # Locations are copied per node (ast.fix_missing_locations is recursive).
+    func = ast.copy_location(
+        ast.Name(id=_GUARDED_BINOPS[type(node.op)], ctx=ast.Load()), node
+    )
+    call = ast.Call(func=func, args=[node.left, node.right], keywords=[])
+    return ast.copy_location(call, node)
+
+
+_EXC_TEXT_LIMIT = 500
+_YAML_PART_LIMIT = 200
+
+
+def _yaml_error_text(exc: yaml.MarkedYAMLError) -> str:
+    """Parser diagnostic with its problem and position, not the source snippet.
+
+    ``str(exc)`` leads with context and appends the offending source lines, so
+    a blanket cut loses the part that says what is wrong and where.
+    """
+    parts = [
+        _short(part, _YAML_PART_LIMIT)
+        for part in (exc.context, exc.problem)
+        if isinstance(part, str) and part
+    ]
+    text = "; ".join(parts) or type(exc).__name__
+    mark = exc.problem_mark or exc.context_mark
+    if mark is not None:
+        text += f" (line {mark.line + 1}, column {mark.column + 1})"
+    return text
+
+
+_MAX_VALIDATOR_ISSUES = 20
+
+
+def _render_validator_issues(issues: Any) -> str:
+    """One bounded, escaped line per issue a validator plugin returned.
+
+    Plugin issue text is third-party: it can carry spec bytes, so each one goes
+    through the same escaping and cap as an exception message, a ``__str__``
+    that raises degrades to a placeholder, and the number of lines is capped.
+    """
+    lines: list[str] = []
+    more = 0
+    try:
+        total = len(issues)
+    except Exception:  # noqa: BLE001 - an unsized iterable: count what is read
+        total = None
+    try:
+        for index, issue in enumerate(issues):
+            if index >= _MAX_VALIDATOR_ISSUES:
+                if total is None:
+                    more = -1
+                else:
+                    more = total - _MAX_VALIDATOR_ISSUES
+                break
+            try:
+                text = _exc_text(ValueError(str(issue)))
+            except Exception:  # noqa: BLE001 - a hostile ``__str__``
+                text = "<unprintable issue>"
+            lines.append(f"- {text}")
+    except Exception:  # noqa: BLE001 - a hostile iterator
+        lines.append("- <unprintable issue>")
+    if more > 0:
+        lines.append(f"... and {more} more")
+    elif more < 0:
+        lines.append("... and more")
+    return "\n".join(lines)
+
+
+def _exc_text(exc: BaseException, *, keep_newlines: bool = False) -> str:
+    """Bounded ``str(exc)`` that cannot itself raise.
+
+    ``str(KeyError(<huge int>))`` raises ``ValueError`` (int-to-str digit
+    limit), which would escape the constraint error contract. The limit is
+    generous because the echoed spec values inside a message are bounded where
+    the message is built; this cap only guards against an unbounded remainder.
+    Every control character, newline and tab included, is escaped, so a
+    third-party exception cannot add lines to the message; ``keep_newlines``
+    is for our own multi-line help text only.
+    """
+    try:
+        if isinstance(exc, yaml.MarkedYAMLError):
+            return _yaml_error_text(exc)
+        raw = str(exc)
+        clipped = len(raw) > _EXC_TEXT_LIMIT
+        # Third-party text can carry spec bytes: escape every unprintable
+        # character (C0, DEL, C1, bidi/zero-width format characters, newline
+        # and tab) unless the caller passes our own multi-line help text.
+        keep = "\n\t" if keep_newlines else ""
+        text = "".join(
+            (
+                ch
+                if ch in keep or ch.isprintable()
+                else ch.encode("unicode_escape").decode("ascii")
+            )
+            for ch in raw[:_EXC_TEXT_LIMIT]
+        )
+        return (
+            text[:_EXC_TEXT_LIMIT] + "..."
+            if clipped or len(text) > _EXC_TEXT_LIMIT
+            else text
+        )
+    except Exception:  # noqa: BLE001 - formatting must never mask the real error
+        return type(exc).__name__
+
+
 def _validate_expression_ast(node: ast.AST, source: str) -> None:
+    shown = _short(source, 300)
     for child in ast.walk(node):
         if not isinstance(child, _ALLOWED_AST_NODES):
-            raise TVLValidationError(
-                f"Unsupported expression construct '{type(child).__name__}' in '{source}'"
+            raise TVLValidationError(  # no-echo-ok: class name and constraint label only
+                f"Unsupported expression construct '{type(child).__name__}' "
+                f"in '{shown}'"
             )
         if isinstance(child, ast.Attribute) and child.attr.startswith("__"):
-            raise TVLValidationError(
-                f"Unsafe attribute access '{child.attr}' in '{source}'"
+            raise TVLValidationError(  # no-echo-ok: dunder identifier and constraint label only
+                f"Unsafe attribute access '{_short(child.attr)}' in '{shown}'"
             )
         if isinstance(child, ast.Name) and child.id.startswith("__"):
-            raise TVLValidationError(f"Unsafe identifier '{child.id}' in '{source}'")
+            raise TVLValidationError(  # no-echo-ok: dunder identifier and constraint label only
+                f"Unsafe identifier '{_short(child.id)}' in '{shown}'"
+            )
         if isinstance(child, ast.Call) and not _is_allowed_constraint_call(child.func):
-            raise TVLValidationError(
-                f"Unsupported function call in '{source}'; "
+            raise TVLValidationError(  # no-echo-ok: constraint label only
+                f"Unsupported function call in '{shown}'; "
                 "only len/min/max/sum/abs/any/all and math.<fn> are allowed"
+            )
+        # Integer literals are bounded like computed integers: hex/octal/binary
+        # literals are not subject to Python's decimal digit limit, and
+        # ``%``/``math.gcd`` cost grows with operand size on every evaluation.
+        # bit_length() is O(1); the value is never rendered.
+        if (
+            isinstance(child, ast.Constant)
+            and isinstance(child.value, int)
+            and not isinstance(child.value, bool)
+            and child.value.bit_length() > _MAX_CONSTRAINT_INT_BITS
+        ):
+            raise TVLValidationError(  # no-echo-ok: own constant limit only
+                "Integer literal in a constraint expression is limited to "
+                f"{_MAX_CONSTRAINT_INT_BITS} bits"
+            )
+        # Hash-colliding elements make set/dict/list construction and
+        # comparison quadratic, so display sizes are capped like repetition.
+        if isinstance(child, (ast.Set, ast.List, ast.Tuple)):
+            size = len(child.elts)
+        elif isinstance(child, ast.Dict):
+            size = len(child.keys)
+        else:
+            size = 0
+        if size > _MAX_CONSTRAINT_SEQUENCE_LEN:
+            raise TVLValidationError(  # no-echo-ok: own constant limit only
+                "A list, tuple, set or dict literal in a constraint expression "
+                f"is limited to {_MAX_CONSTRAINT_SEQUENCE_LEN} elements"
             )
 
 

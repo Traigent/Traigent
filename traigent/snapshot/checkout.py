@@ -383,7 +383,9 @@ def _load(
             f"the snapshot is larger than {max_total_bytes} bytes; "
             "raise --max-total-bytes"
         )
-    return load_checked_snapshot(read, snapshot_id, data)
+    return load_checked_snapshot(
+        read, snapshot_id, data, oversized=SnapshotErrorCode.TOO_LARGE
+    )
 
 
 def _check_target_name(target: str, phase: str | None) -> bool:

@@ -10,6 +10,9 @@ from traigent.security.redaction import (
     _normalize_key_name,
     is_content_key_name,
     is_credential_key_name,
+    is_numeric_token_telemetry,
+    redact_credential_text,
+    redact_mapping_for_log,
     redact_sensitive_data,
     redact_sensitive_text,
 )
@@ -161,7 +164,7 @@ class TestNestedRedaction:
                     "completion_tokens": 7,
                 },
                 "credentials": {
-                    "api_key": "mylowentropykey"
+                    "api_key": "mylowentropykey"  # pragma: allowlist secret
                 },  # pragma: allowlist secret
             },
             redact_credential_keys=True,
@@ -207,7 +210,7 @@ class TestNestedRedaction:
         value-regex redaction would leak the adjacent unmatched portion."""
         out = redact_sensitive_data(
             {
-                "api_key": "mylowentropykey sk-abcd1234abcd1234"
+                "api_key": "mylowentropykey sk-abcd1234abcd1234"  # pragma: allowlist secret
             },  # pragma: allowlist secret
             redact_credential_keys=True,
         )
@@ -242,7 +245,7 @@ class TestNestedRedaction:
         out = redact_sensitive_data(
             {
                 "password": 123456,
-                "api_key": "sk-secretstring",
+                "api_key": "sk-secretstring",  # pragma: allowlist secret
             },  # pragma: allowlist secret
             redact_credential_keys=True,
         )
@@ -437,3 +440,124 @@ class TestApprovedNumericCounterExemption:
             redact_credential_keys=True,
         )
         assert out["usage"]["total_tokens"] == "[REDACTED]"
+
+
+_UNTERMINATED = "Uq2UNTERMINATEDsecretVAL9"  # pragma: allowlist secret
+
+
+class TestUnterminatedQuotedValue:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f'error: {{"password": "{_UNTERMINATED}',
+            f'password="{_UNTERMINATED}',
+            f'api_key="{_UNTERMINATED} (truncated',
+            f"api_key='{_UNTERMINATED} (truncated",
+            f"curl --password '{_UNTERMINATED}",
+            f'curl --password "{_UNTERMINATED}',
+            f'https://h/x?password="{_UNTERMINATED}',
+            f'"secret": "{_UNTERMINATED}\nnext line',
+        ],
+    )
+    def test_value_without_closing_quote_is_masked(self, text: str) -> None:
+        assert _UNTERMINATED not in redact_credential_text(text)
+        assert _UNTERMINATED not in redact_sensitive_text(text)
+
+    def test_next_line_is_left_alone(self) -> None:
+        out = redact_credential_text(f'password="{_UNTERMINATED}\nmodel=gpt-4o')
+        assert _UNTERMINATED not in out
+        assert "model=gpt-4o" in out
+
+
+_TELEMETRY_KEYS = [
+    "token_breakdown",
+    "prompt_token_count",
+    "input_token_count",
+    "output_token_count",
+    "total_token_count",
+    "token_cost",
+    "cost_per_token",
+    "tokens_in",
+    "tokens_out",
+    "tokens_total",
+    "max_new_tokens",
+    "context_tokens",
+    "prompt_tokens_details",
+    "completion_tokens_details",
+    "input_tokens_details",
+    "accepted_prediction_tokens",
+    "rejected_prediction_tokens",
+]
+
+
+class TestTokenUsageTelemetry:
+    @pytest.mark.parametrize("key", _TELEMETRY_KEYS)
+    def test_numbers_kept_strings_masked(self, key: str) -> None:
+        assert redact_mapping_for_log({key: 512}) == {key: 512}
+        assert redact_mapping_for_log({key: 0.25}) == {key: 0.25}
+        assert redact_mapping_for_log({key: {"a": 1, "b": {"c": None}}}) == {
+            key: {"a": 1, "b": {"c": None}}
+        }
+        masked = redact_mapping_for_log({key: "Ss9STRINGsecret"})
+        assert "Ss9STRINGsecret" not in str(masked)
+        mixed = redact_mapping_for_log({key: {"a": 1, "b": "Ss9STRINGsecret"}})
+        assert "Ss9STRINGsecret" not in str(mixed)
+
+    def test_usage_shapes_survive(self) -> None:
+        usage = {
+            "usage": {
+                "prompt_tokens": 10,
+                "prompt_tokens_details": {"cached_tokens": 4},
+                "completion_tokens_details": {"reasoning_tokens": 3},
+            },
+            "tokens": {"input": None, "output": 7},
+        }
+        assert redact_mapping_for_log(usage) == usage
+
+    @pytest.mark.parametrize(
+        "key", ["tokenSecret", "api_tokens", "tokens", "refresh_tokens", "tokenString"]
+    )
+    def test_string_values_stay_masked(self, key: str) -> None:
+        assert redact_mapping_for_log({key: "Ss9STRINGsecret"}) == {
+            key: "***REDACTED***"
+        }
+
+    @pytest.mark.parametrize(
+        "key", ["token", "access_token", "apiToken", "tokenSecret", "api_key"]
+    )
+    def test_credential_names_stay_masked_even_when_numeric(self, key: str) -> None:
+        assert redact_mapping_for_log({key: 123456}) == {key: "***REDACTED***"}
+        assert not is_numeric_token_telemetry(key, 123456)
+
+    def test_name_value_record_masks_value(self) -> None:
+        data = {
+            "variables": [
+                {"name": "api_key", "value": "Ss9STRINGsecret"},
+                {"name": "model", "value": "gpt-4o"},
+            ]
+        }
+        out = redact_mapping_for_log(data)
+        assert out["variables"][0]["value"] == "***REDACTED***"
+        assert out["variables"][1]["value"] == "gpt-4o"
+
+    def test_bool_leaf_is_not_a_number(self) -> None:
+        assert redact_mapping_for_log({"tokens": {"a": True}}) == {
+            "tokens": {"a": True}
+        }
+        assert not is_numeric_token_telemetry("tokens", {"a": True})
+
+
+class TestGluedPropertyValue:
+    @pytest.mark.parametrize("fn", [redact_credential_text, redact_sensitive_text])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "password: &S1,Zq7xSECRET",
+            "password: &S1;Zq7xSECRET",
+            "password: !tag,Zq7xSECRET",
+            "api_key=&S1,Zq7xSECRET",
+            "x=1 password: &a,Zq7xSECRET",
+        ],
+    )
+    def test_property_glued_to_value_masks_whole_run(self, fn, text: str) -> None:
+        assert "Zq7xSECRET" not in fn(text)

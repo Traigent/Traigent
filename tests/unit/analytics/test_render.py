@@ -17,6 +17,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _cwd_is_tmp(tmp_path, monkeypatch) -> None:
+    """Charts are confined to the cwd; run every test from its own tmp dir."""
+    monkeypatch.chdir(tmp_path)
+
+
 @pytest.fixture()
 def pareto_payload() -> dict[str, object]:
     """A backend-realistic run_pareto contract instance."""
@@ -203,3 +209,186 @@ class TestRenderValidation:
 
         with pytest.raises(ChartRenderError, match="must be a mapping"):
             render_chart(["not", "a", "dict"], "run_pareto")  # type: ignore[arg-type]
+
+
+class TestOutputConfinement:
+    """The destination is confined to the output root and never follows a link."""
+
+    def test_absolute_path_outside_root_refused(
+        self, pareto_payload, tmp_path, monkeypatch
+    ) -> None:
+        from traigent.analytics.render import ChartRenderError, render_chart
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        existing = elsewhere / "existing.png"
+        existing.write_bytes(b"ORIGINAL")
+        monkeypatch.chdir(cwd)
+
+        with pytest.raises(ChartRenderError, match="must stay inside"):
+            render_chart(pareto_payload, "run_pareto", str(existing))
+        assert existing.read_bytes() == b"ORIGINAL"
+
+    def test_dotdot_escape_refused(self, pareto_payload, tmp_path, monkeypatch) -> None:
+        from traigent.analytics.render import ChartRenderError, render_chart
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+
+        with pytest.raises(ChartRenderError):
+            render_chart(pareto_payload, "run_pareto", "../escape.png")
+        assert not (tmp_path / "escape.png").exists()
+
+    def test_missing_parent_dirs_not_created(self, pareto_payload, tmp_path) -> None:
+        from traigent.analytics.render import ChartRenderError, render_chart
+
+        with pytest.raises(ChartRenderError, match="directory does not exist"):
+            render_chart(pareto_payload, "run_pareto", "a/b/c/x.svg")
+        assert not (tmp_path / "a").exists()
+
+    def test_relative_path_inside_root_written(self, pareto_payload, tmp_path) -> None:
+        from traigent.analytics.render import render_chart
+
+        (tmp_path / "charts").mkdir()
+        path = render_chart(pareto_payload, "run_pareto", "charts/p.png")
+        assert path == str((tmp_path / "charts" / "p.png").resolve())
+        assert (tmp_path / "charts" / "p.png").read_bytes()[:4] == b"\x89PNG"
+
+    def test_output_root_option(self, pareto_payload, tmp_path) -> None:
+        from traigent.analytics.render import render_chart
+
+        root = tmp_path / "out"
+        root.mkdir()
+        path = render_chart(pareto_payload, "run_pareto", "p.png", output_root=root)
+        assert path == str((root / "p.png").resolve())
+
+    @pytest.mark.skipif(not hasattr(__import__("os"), "symlink"), reason="symlinks")
+    def test_default_name_symlink_not_followed(
+        self, pareto_payload, tmp_path, monkeypatch
+    ) -> None:
+        from traigent.analytics.render import ChartRenderError, render_chart
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        victim = tmp_path / "victim.txt"
+        victim.write_text("keep", encoding="utf-8")
+        (cwd / "run_pareto.run_123.png").symlink_to(victim)
+        monkeypatch.chdir(cwd)
+
+        with pytest.raises(ChartRenderError):
+            render_chart(pareto_payload, "run_pareto")
+        assert victim.read_text(encoding="utf-8") == "keep"
+
+    @pytest.mark.skipif(not hasattr(__import__("os"), "symlink"), reason="symlinks")
+    def test_symlinked_directory_component_refused(
+        self, pareto_payload, tmp_path, monkeypatch
+    ) -> None:
+        from traigent.analytics.render import ChartRenderError, render_chart
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (cwd / "link").symlink_to(outside, target_is_directory=True)
+        monkeypatch.chdir(cwd)
+
+        with pytest.raises(ChartRenderError):
+            render_chart(pareto_payload, "run_pareto", "link/p.png")
+        assert list(outside.iterdir()) == []
+
+
+class TestSymlinkedRoot:
+    """A cwd/output_root reached through a symlink still accepts its own spelling."""
+
+    def test_absolute_path_under_raw_symlinked_root(
+        self, pareto_payload, tmp_path
+    ) -> None:
+        from traigent.analytics.render import render_chart
+
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+
+        path = render_chart(
+            pareto_payload, "run_pareto", str(alias / "p.png"), output_root=alias
+        )
+        assert path == str((real / "p.png").resolve())
+        assert (real / "p.png").read_bytes()[:4] == b"\x89PNG"
+
+    def test_absolute_path_under_resolved_root_with_alias_root(
+        self, pareto_payload, tmp_path
+    ) -> None:
+        from traigent.analytics.render import render_chart
+
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+
+        render_chart(
+            pareto_payload, "run_pareto", str(real / "q.png"), output_root=alias
+        )
+        assert (real / "q.png").exists()
+
+    def test_symlinked_cwd_absolute_path(
+        self, pareto_payload, tmp_path, monkeypatch
+    ) -> None:
+        from traigent.analytics.render import render_chart
+
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        monkeypatch.chdir(alias)  # real getcwd() reports the resolved path
+
+        path = render_chart(pareto_payload, "run_pareto", str(alias / "c.png"))
+        assert path == str((real / "c.png").resolve())
+        assert (real / "c.png").exists()
+
+    def test_alias_dir_pointing_outside_root_refused(
+        self, pareto_payload, tmp_path, monkeypatch
+    ) -> None:
+        from traigent.analytics.render import ChartRenderError, render_chart
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (cwd / "link").symlink_to(outside, target_is_directory=True)
+        monkeypatch.chdir(cwd)
+
+        with pytest.raises(ChartRenderError):
+            render_chart(pareto_payload, "run_pareto", str(cwd / "link" / "x.png"))
+        assert list(outside.iterdir()) == []
+
+    def test_filesystem_root_refused(
+        self, pareto_payload, tmp_path, monkeypatch
+    ) -> None:
+        from traigent.analytics.render import ChartRenderError, render_chart
+
+        monkeypatch.chdir("/")
+        with pytest.raises(ChartRenderError, match="filesystem root"):
+            render_chart(pareto_payload, "run_pareto", str(tmp_path / "x.png"))
+        with pytest.raises(ChartRenderError, match="filesystem root"):
+            render_chart(pareto_payload, "run_pareto")
+
+    def test_outside_still_refused_with_alias_root(
+        self, pareto_payload, tmp_path
+    ) -> None:
+        from traigent.analytics.render import ChartRenderError, render_chart
+
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        with pytest.raises(ChartRenderError, match="must stay inside"):
+            render_chart(
+                pareto_payload,
+                "run_pareto",
+                str(tmp_path / "x.png"),
+                output_root=alias,
+            )

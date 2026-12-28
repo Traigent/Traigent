@@ -52,6 +52,7 @@ from traigent.snapshot.store import (
     publish_snapshot,
 )
 from traigent.snapshot.values import encode_value
+from traigent.utils.bounded_read import loads_stored_json
 from traigent.utils.env_config import (
     is_mock_llm,
     is_strict_cost_accounting,
@@ -180,14 +181,19 @@ def input_states(snapshot: ExecutionSnapshot) -> dict[str, tuple[str, str]]:
         if not _is_input(path):
             continue
         if path == capture.UNSTORED_CODE_PATH and "sha256" in entry:
-            states.update(_unstored_code_states(path, json.loads(snapshot.parts[path])))
+            states.update(
+                _unstored_code_states(path, loads_stored_json(snapshot.parts[path]))
+            )
             continue
         if entry.get("status") == "unavailable":
             states[path] = ("unavailable", str(entry["reason"]))
         elif path == capture.GIT_PATH:
-            states[path] = ("present", json.loads(snapshot.parts[path])["commit"])
+            states[path] = (
+                "present",
+                loads_stored_json(snapshot.parts[path])["commit"],
+            )
         elif path == capture.SETTINGS_PATH:
-            settings = json.loads(snapshot.parts[path])
+            settings = loads_stored_json(snapshot.parts[path])
             settings.pop("algorithm_ran", None)
             states[path] = ("present", json.dumps(settings, sort_keys=True))
         else:

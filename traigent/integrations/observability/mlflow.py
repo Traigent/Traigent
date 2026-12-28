@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -122,12 +123,25 @@ else:
 
 from traigent.api.types import OptimizationResult, TrialResult
 from traigent.integrations.observability._offline_guard import offline_guarded
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.callbacks import OptimizationCallback
 
 from ...utils.logging import get_logger
 from ...utils.secure_path import safe_write_text
 
 logger = get_logger(__name__)
+
+
+def _mlflow_name(name: str) -> str:
+    """``name`` as MLflow accepts it when masking rewrote part of it.
+
+    MLflow refuses the brackets and ``*`` of a redaction marker and would abort
+    the trial's logging. Every other name is passed through unchanged.
+    """
+    if "[REDACTED" not in name and "***" not in name:
+        return name
+    return re.sub(r"[^A-Za-z0-9_\-. /]", "_", name)
+
 
 #: Run-name prefix when the optimized function's name is not available.
 _DEFAULT_RUN_LABEL = "traigent"
@@ -252,7 +266,9 @@ class TraigentMLflowTracker:
                 mlflow.set_tag(key, value)
 
         # Log configuration space
-        mlflow.log_dict(configuration_space, "configuration_space.json")
+        mlflow.log_dict(
+            redact_mapping_for_log(configuration_space), "configuration_space.json"
+        )
 
         # Log parameters
         mlflow.log_param("num_objectives", len(objectives))
@@ -320,8 +336,10 @@ class TraigentMLflowTracker:
             step = trial_number
 
         # Log trial configuration as parameters
-        for param_name, param_value in trial.config.items():
-            mlflow.log_param(f"trial_{trial_number}_{param_name}", param_value)
+        for param_name, param_value in redact_mapping_for_log(trial.config).items():
+            mlflow.log_param(
+                _mlflow_name(f"trial_{trial_number}_{param_name}"), param_value
+            )
 
         # Log trial metrics
         for metric_name, metric_value in trial.metrics.items():
@@ -335,7 +353,7 @@ class TraigentMLflowTracker:
         trial_data = {
             "trial_id": trial.trial_id,
             "trial_number": trial_number,
-            "config": trial.config,
+            "config": redact_mapping_for_log(trial.config),
             "metrics": trial.metrics,
             "duration": trial.duration,
             "status": trial.status.value,
@@ -358,11 +376,11 @@ class TraigentMLflowTracker:
 
     @staticmethod
     def _log_result_metadata(metadata: dict[str, Any]) -> None:
-        for key, value in metadata.items():
+        for key, value in redact_mapping_for_log(metadata).items():
             if isinstance(value, (int, float)):
-                mlflow.log_metric(f"metadata_{key}", value)
+                mlflow.log_metric(_mlflow_name(f"metadata_{key}"), value)
             else:
-                mlflow.log_param(f"metadata_{key}", str(value))
+                mlflow.log_param(_mlflow_name(f"metadata_{key}"), str(value))
 
     @staticmethod
     def _log_trial_statistics(result: OptimizationResult) -> None:
@@ -419,8 +437,10 @@ class TraigentMLflowTracker:
     ) -> None:
         # Log best configuration as parameters
         if result.best_config:
-            for param_name, param_value in result.best_config.items():
-                mlflow.log_param(f"best_{param_name}", param_value)
+            for param_name, param_value in redact_mapping_for_log(
+                result.best_config
+            ).items():
+                mlflow.log_param(_mlflow_name(f"best_{param_name}"), param_value)
 
         # Log best metrics
         if result.best_metrics:
@@ -442,12 +462,12 @@ class TraigentMLflowTracker:
 
         # Log complete result as artifact
         result_data = {
-            "best_config": result.best_config,
+            "best_config": redact_mapping_for_log(result.best_config),
             "best_metrics": result.best_metrics,
             "total_trials": len(result.trials),
             "duration": result.duration,
             "status": result.status.value,
-            "metadata": result.metadata,
+            "metadata": redact_mapping_for_log(result.metadata),
         }
 
         mlflow.log_dict(result_data, "optimization_result.json")

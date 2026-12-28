@@ -35,6 +35,7 @@ from traigent.evaluators.metrics_tracker import (
     enforce_user_metric_ceiling,
 )
 from traigent.identity.examples import result_identity_fields
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.example_id import stamp_row_index
 from traigent.utils.exceptions import EvaluationError
 from traigent.utils.function_identity import is_coroutine_callable
@@ -150,40 +151,17 @@ def _record_function_duration(
     example_result.metadata["function_duration"] = per_example_duration
 
 
-# Substrings that mark a config key as secret-bearing. Comparison is
-# case-insensitive against the full key, so e.g. "api_key", "API-KEY",
-# "openai_secret", or "x-auth-token" all match.
-_SECRET_KEY_SUBSTRINGS = (
-    "api_key",
-    "apikey",
-    "secret",
-    "password",
-    "passwd",
-    "token",
-    "authorization",
-    "credential",
-    "private_key",
-)
-
-
 def _redact_config_for_log(config: dict[str, Any]) -> dict[str, Any]:
-    """Return a shallow copy of *config* with secret-bearing values redacted.
+    """Return a redacted copy of *config* that is safe to log at INFO.
 
-    Logging full trial configs at INFO leaks API keys when callers pass
-    provider credentials through the config dict. Redact known secret
-    fields here so a config such as ``{"model": "gpt-4o", "api_key": "sk-…"}``  # pragma: allowlist secret
-    is logged as ``{"model": "gpt-4o", "api_key": "***REDACTED***"}``.
+    Credentials can reach a trial config nested (``{"provider": {"api_key":
+    ...}}``), under header names (``x-api-key``, ``Authorization``) or in
+    camelCase (``accessToken``). All of these are masked through the shared
+    redaction primitive; count-like keys such as ``max_tokens`` are kept.
     """
     if not isinstance(config, dict):
         return config
-    redacted: dict[str, Any] = {}
-    for key, value in config.items():
-        key_str = str(key).lower()
-        if any(needle in key_str for needle in _SECRET_KEY_SUBSTRINGS):
-            redacted[key] = "***REDACTED***"
-        else:
-            redacted[key] = value
-    return redacted
+    return cast(dict[str, Any], redact_mapping_for_log(config))
 
 
 if TYPE_CHECKING:

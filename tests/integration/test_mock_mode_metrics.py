@@ -543,37 +543,29 @@ class TestMockModeMetrics:
 class TestMockModeIntegrationWithDemos:
     """Test integration with actual demo mock infrastructure."""
 
-    def test_setup_mock_mode_integration(self):
+    def test_setup_mock_mode_integration(self, monkeypatch):
         """Test that setup_mock_mode works correctly."""
-        original_mock = os.environ.get("TRAIGENT_MOCK_LLM", "")
-        original_generate_mocks = os.environ.get("TRAIGENT_GENERATE_MOCKS", "")
-        original_openai = os.environ.get("OPENAI_API_KEY", "")
-        original_anthropic = os.environ.get("ANTHROPIC_API_KEY", "")
+        # monkeypatch restores every variable ``setup_mock_mode`` writes, including
+        # the ones that were unset before (no leak into later tests in the worker).
+        for name in (
+            "TRAIGENT_MOCK_LLM",
+            "TRAIGENT_GENERATE_MOCKS",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+        ):
+            # setenv-then-delenv: ``delenv`` alone records nothing for a variable
+            # that is unset, so the later write would not be undone.
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
 
-        try:
-            # Clear API keys to trigger mock mode
-            if "OPENAI_API_KEY" in os.environ:
-                del os.environ["OPENAI_API_KEY"]
-            if "ANTHROPIC_API_KEY" in os.environ:
-                del os.environ["ANTHROPIC_API_KEY"]
+        # Should auto-activate mock mode
+        mock_activated = setup_mock_mode()
+        assert mock_activated
 
-            # Should auto-activate mock mode
-            mock_activated = setup_mock_mode()
-            assert mock_activated
-
-            # Should have set dummy API keys
-            assert os.environ.get("OPENAI_API_KEY") == "mock-key-for-demos"
-            assert os.environ.get("ANTHROPIC_API_KEY") == "mock-key-for-demos"
-            assert os.environ.get("TRAIGENT_GENERATE_MOCKS") == "true"
-
-        finally:
-            # Restore environment
-            os.environ["TRAIGENT_MOCK_LLM"] = original_mock
-            os.environ["TRAIGENT_GENERATE_MOCKS"] = original_generate_mocks
-            if original_openai:
-                os.environ["OPENAI_API_KEY"] = original_openai
-            if original_anthropic:
-                os.environ["ANTHROPIC_API_KEY"] = original_anthropic
+        # Should have set dummy API keys
+        assert os.environ.get("OPENAI_API_KEY") == "mock-key-for-demos"
+        assert os.environ.get("ANTHROPIC_API_KEY") == "mock-key-for-demos"
+        assert os.environ.get("TRAIGENT_GENERATE_MOCKS") == "true"
 
     @pytest.mark.asyncio
     async def test_demo_like_integration(self, monkeypatch):

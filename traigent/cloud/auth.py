@@ -48,6 +48,14 @@ from traigent.labels.transport_gate import (
     preflight_requests,
 )
 from traigent.security.redaction import redact_sensitive_data
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+    json_from_response,
+    loads_json_depth_safe,
+    prebuffer_requests_response,
+    text_from_response,
+)
 from traigent.utils.exceptions import AuthenticationError as TraigentAuthenticationError
 from traigent.utils.send_policy import (
     _is_telemetry_key_validation,
@@ -239,7 +247,7 @@ def _parse_validation_payload(data: Any | None, raw_body: str | None) -> dict[st
         return data
     if raw_body:
         try:
-            parsed = json.loads(raw_body)
+            parsed = loads_json_depth_safe(raw_body)
         except ValueError:  # silent-ok: raw body retained
             return {}
         if isinstance(parsed, dict):
@@ -468,7 +476,7 @@ class AuthResult:
     success: bool
     status: AuthStatus
     credentials: AuthCredentials | None = None
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
     error_message: str | None = None
     expires_in: int | None = None
     retry_after: float | None = None
@@ -518,7 +526,7 @@ class UnifiedAuthConfig:
 class APIKey:
     """Traigent Cloud API key configuration."""
 
-    key: str
+    key: str = field(repr=False)
     name: str
     created_at: datetime | float | int | str
     expires_at: datetime | float | int | str | None = None
@@ -1644,7 +1652,12 @@ class AuthManager:
         )
 
     async def _authenticate_jwt(self, credentials: AuthCredentials) -> AuthResult:
-        """Authenticate using JWT token."""
+        """Authenticate using JWT token.
+
+        A fresh validator is built per call, so jti replay detection is
+        per-validator-instance by design: backend tokens are reusable bearer
+        tokens and must authenticate repeatedly.
+        """
         if not credentials.jwt_token:
             return AuthResult(
                 success=False,
@@ -2005,14 +2018,14 @@ class AuthManager:
         )
         if response.status == 200:
             try:
-                data = await response.json(content_type=None)
+                data = await async_json_from_response(response, content_type=None)
             except Exception:
                 return _NON_JSON_SUCCESS_BODY_TEXT
             return AuthManager._key_validation_success(
                 self, url, headers, data, response
             )
         try:
-            raw_body = await response.text()
+            raw_body = await async_text_from_response(response)
         except Exception:
             raw_body = None
         return self._interpret_backend_key_validation_response(
@@ -2216,6 +2229,13 @@ class AuthManager:
             if response is None:
                 return reason
             observe_requests_response(response)
+            # The body is read here, inside the guarded call, for every status, so
+            # a mid-body failure is a transport error like a non-streamed one.
+            if int(response.status_code) != 200:
+                error_body = text_from_response(response, truncate=True, default="")
+            else:
+                prebuffer_requests_response(response)
+                error_body = ""
         except CredentialRedirectRefused:
             return REDIRECT_REFUSED_TEXT
         except requests.Timeout:
@@ -2235,7 +2255,7 @@ class AuthManager:
         )
         if status == 200:
             try:
-                data = response.json()
+                data = json_from_response(response)
             except Exception:
                 return _NON_JSON_SUCCESS_BODY_TEXT
             if _latch_key_validation(url, headers, data):
@@ -2249,7 +2269,7 @@ class AuthManager:
         return self._interpret_backend_key_validation_response(
             status,
             None,
-            raw_body=getattr(response, "text", None),
+            raw_body=error_body or None,
             headers=getattr(response, "headers", None),
             url=url,
             api_key=headers.get("X-API-Key"),
@@ -2354,8 +2374,12 @@ class AuthManager:
             # read (CredentialRedirectRefused), never followed, never a token.
             async def read(response: Any) -> dict[str, Any]:
                 if response.status == 200:
-                    return cast(dict[str, Any], await response.json())
-                await response.text()  # drain body; do not propagate upstream content
+                    return cast(
+                        dict[str, Any], await async_json_from_response(response)
+                    )
+                await async_text_from_response(
+                    response, truncate=True
+                )  # drain body; do not propagate upstream content
                 raise RuntimeError(f"OAuth2 flow failed with HTTP {response.status}")
 
             return await post_no_redirect_async(

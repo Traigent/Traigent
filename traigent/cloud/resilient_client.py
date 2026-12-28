@@ -18,6 +18,10 @@ from hashlib import sha256
 from typing import Any, cast
 
 from traigent.labels.transport_gate import gate_session
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.exceptions import (
     NonRetryableError,
     RateLimitError,
@@ -627,9 +631,9 @@ async def resilient_backend_request(
                 _raise_for_client_status(status)
 
                 try:
-                    payload = await response.json()
+                    payload = await async_json_from_response(response)
                 except aiohttp.ContentTypeError:
-                    payload_text = await response.text()
+                    payload_text = await async_text_from_response(response)
                     payload = {"raw_response": payload_text}
 
                 return cast(dict[str, Any], payload)

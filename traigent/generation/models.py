@@ -59,7 +59,7 @@ class GuidancePlan:
     policy_version: str
     plan_kind: PlanKind
     items: list[GuidancePlanItem]
-    plan_token: str
+    plan_token: str = field(repr=False)
     expires_at: str
     total_generations: int = 0
 
@@ -123,7 +123,7 @@ class GuidanceResultItem:
 @dataclass
 class GuidanceResultSubmission:
     plan_id: str
-    plan_token: str
+    plan_token: str = field(repr=False)
     results: list[GuidanceResultItem] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:

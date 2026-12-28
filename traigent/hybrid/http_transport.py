@@ -33,6 +33,13 @@ from traigent.hybrid.transport import (
     TransportTimeoutError,
 )
 from traigent.labels.transport_gate import gate_session
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    ResponseEncodingError,
+    ResponseTooLargeError,
+    _check_json_depth,
+    capped_httpx_event_hooks,
+)
 from traigent.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -128,6 +135,7 @@ class HTTPTransport:
                         follow_redirects=False,
                         limits=limits,
                         http2=use_http2,
+                        event_hooks=capped_httpx_event_hooks(),
                     ),
                     origins=[self.base_url],
                     external=True,  # the customer's own evaluator service
@@ -251,9 +259,32 @@ class HTTPTransport:
 
             self._raise_for_status(response)
 
-            result: dict[str, Any] = response.json()
+            try:
+                result: dict[str, Any] = response.json()
+            except RecursionError:
+                raise TransportError(
+                    "Response JSON is nested too deeply to parse",
+                    status_code=response.status_code,
+                ) from None
+            try:
+                _check_json_depth(result)
+            except ResponseDepthError:
+                raise TransportError(
+                    "Response JSON is nested too deeply to parse",
+                    status_code=response.status_code,
+                ) from None
             return result
 
+        except ResponseTooLargeError as e:
+            raise TransportError(
+                "Response exceeds the size limit",
+                cause=e,
+            ) from None
+        except ResponseEncodingError as e:
+            raise TransportError(
+                "Response uses an unsupported content encoding",
+                cause=e,
+            ) from None
         except httpx.ConnectError as e:
             raise TransportConnectionError(
                 f"Failed to connect to {self.base_url}",

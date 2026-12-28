@@ -59,6 +59,13 @@ from traigent.labels.transport_gate import (
     observe_requests_response,
     preflight_requests,
 )
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    ResponseTooLargeError,
+    async_json_from_response,
+    closing_response,
+    json_from_response,
+)
 from traigent.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -969,6 +976,7 @@ class WorkflowTracesClient:
                     headers=snap_headers,
                     timeout=self.timeout,
                     allow_redirects=False,
+                    stream=True,  # body is read through the response cap
                 )
                 if may_send_telemetry()
                 else None
@@ -976,13 +984,19 @@ class WorkflowTracesClient:
             if response is None:
                 return TraceIngestionResponse(success=False, error="offline")
             observe_requests_response(response)
-            rejected = self._rejected_ingest_status(response.status_code)
-            if rejected is not None:
-                return rejected
-            response.raise_for_status()
-            return TraceIngestionResponse.from_dict(response.json())
+            with closing_response(response):
+                rejected = self._rejected_ingest_status(response.status_code)
+                if rejected is not None:
+                    return rejected
+                response.raise_for_status()
+                return TraceIngestionResponse.from_dict(json_from_response(response))
         except requests.exceptions.RequestException as e:
             logger.exception(f"Failed to ingest traces: {e}")
+            return TraceIngestionResponse(success=False, error=str(e))
+        except (ResponseTooLargeError, ResponseDepthError) as e:
+            logger.warning(
+                "Trace ingestion response refused: %s", e
+            )  # no-echo-ok: own size or depth limit error text only
             return TraceIngestionResponse(success=False, error=str(e))
 
     async def ingest_traces_async(
@@ -1066,10 +1080,15 @@ class WorkflowTracesClient:
                     if rejected is not None:
                         return rejected
                     response.raise_for_status()
-                    data = await response.json()
+                    data = await async_json_from_response(response)
                     return TraceIngestionResponse.from_dict(data)
         except aiohttp.ClientError as e:
             logger.exception(f"Failed to ingest traces: {e}")
+            return TraceIngestionResponse(success=False, error=str(e))
+        except (ResponseTooLargeError, ResponseDepthError) as e:
+            logger.warning(
+                "Trace ingestion response refused: %s", e
+            )  # no-echo-ok: own size or depth limit error text only
             return TraceIngestionResponse(success=False, error=str(e))
 
 

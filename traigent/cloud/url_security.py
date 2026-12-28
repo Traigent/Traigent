@@ -559,11 +559,16 @@ class _RefuseRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def build_no_redirect_opener() -> urllib.request.OpenerDirector:
-    """An opener for credential-carrying urllib requests that refuses every redirect."""
+def build_no_redirect_opener(*handlers: Any) -> urllib.request.OpenerDirector:
+    """An opener for credential-carrying urllib requests that refuses every redirect.
+
+    Extra ``handlers`` are passed to ``build_opener``, so a handler of a default
+    class (e.g. an ``HTTPSHandler`` with a caller's ``ssl_context``) replaces the
+    default one instead of queueing behind it.
+    """
     from traigent.labels.transport_gate import gate_opener
 
-    return gate_opener(urllib.request.build_opener(_RefuseRedirectHandler))
+    return gate_opener(urllib.request.build_opener(_RefuseRedirectHandler, *handlers))
 
 
 def open_no_redirect(req: urllib.request.Request, *, timeout: float) -> Any:

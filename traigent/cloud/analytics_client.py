@@ -73,6 +73,10 @@ from traigent.cloud.user_agent import get_sdk_user_agent
 from traigent.config.project import read_optional_project_env
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    capped_httpx_event_hooks,
+    json_from_response,
+)
 from traigent.utils.logging import get_logger
 from traigent.utils.url_segments import quote_path_segment
 
@@ -2151,6 +2155,12 @@ def _quote_segment(value: str, *, field: str) -> str:
     text = (value or "").strip()
     if not text:
         raise ValueError(f"{field} must be a non-empty string.")
+    if text in {".", ".."}:
+        # ``quote`` keeps dots, and URL normalisation would then drop or climb a
+        # path segment.
+        raise ValueError(
+            f"{field} is not a valid identifier."
+        )  # no-echo-ok: own field name only, never the value
     return quote(text, safe="")
 
 
@@ -2566,6 +2576,7 @@ class BackendAnalyticsClient:
                     headers=_strip_trace_context_headers(headers),
                     timeout=self.timeout,
                     follow_redirects=False,
+                    event_hooks=capped_httpx_event_hooks(),
                 )
             )
         return self._client
@@ -2631,7 +2642,9 @@ class BackendAnalyticsClient:
             path, headers=self._request_headers(headers), params=params
         )
         response.raise_for_status()
-        return _parse_response(response.json(), what=what, envelope=envelope)
+        return _parse_response(
+            json_from_response(response), what=what, envelope=envelope
+        )
 
     async def _post_json(
         self,
@@ -2656,7 +2669,9 @@ class BackendAnalyticsClient:
             )
         response = await client.post(path, headers=final_headers, json=json_body)
         response.raise_for_status()
-        return _parse_response(response.json(), what=what, envelope=envelope)
+        return _parse_response(
+            json_from_response(response), what=what, envelope=envelope
+        )
 
     # === Read methods (the client.analytics surface) ===
 
@@ -2770,7 +2785,7 @@ class BackendAnalyticsClient:
             headers=final_headers,
         )
         response.raise_for_status()
-        return _unwrap_success_data(response.json(), what="run comparison")
+        return _unwrap_success_data(json_from_response(response), what="run comparison")
 
     async def get_run_decision_brief(
         self,

@@ -6,13 +6,13 @@ depend on it even when the optional cloud package is unavailable.
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
+from traigent.utils.bounded_read import ResponseDepthError, loads_json_depth_safe
 from traigent.utils.exception_pickling import PicklableExceptionMixin
 
 # Closed vocabulary of quota/limit error codes safe to render. Anything else
@@ -251,8 +251,8 @@ def safe_http_error_summary(status_code: int | None, raw_body: str | None) -> st
     code = "unknown"
     if raw_body:
         try:
-            parsed = json.loads(raw_body)
-        except (TypeError, ValueError):
+            parsed = loads_json_depth_safe(raw_body)
+        except (TypeError, ValueError, ResponseDepthError):
             parsed = None
         if isinstance(parsed, dict):
             raw = parsed.get("error_code") or parsed.get("code")
@@ -324,8 +324,8 @@ class SessionCreationFailureDetail:
         payload: dict[str, Any] = {}
         if raw_body:
             try:
-                parsed = json.loads(raw_body)
-            except (TypeError, ValueError):
+                parsed = loads_json_depth_safe(raw_body)
+            except (TypeError, ValueError, ResponseDepthError):
                 parsed = None
             if isinstance(parsed, dict):
                 payload = parsed

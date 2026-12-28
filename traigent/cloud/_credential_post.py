@@ -24,6 +24,7 @@ from typing import Any, cast
 
 import requests
 
+from traigent.utils.bounded_read import prebuffer_requests_response
 from traigent.utils.exceptions import NonRetryableError
 
 REDIRECT_REFUSED_TEXT = "Backend redirect refused"
@@ -109,7 +110,11 @@ def post_no_redirect_sync(
     if refused:
         raise CredentialRedirectRefused()  # outside the except: no __context__
     try:
-        response.content  # noqa: B018 - read fully; releases the connection
+        status = getattr(response, "status_code", None)
+        # An error body is left unread for the caller's capped, truncating reader.
+        if not (isinstance(status, int) and status >= 400):
+            prebuffer_requests_response(response)  # an oversize body is refused
+            response.content  # noqa: B018 - read fully; releases the connection
     except BaseException:
         response.close()
         raise

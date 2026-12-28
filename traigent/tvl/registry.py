@@ -47,7 +47,7 @@ from packaging.version import InvalidVersion, Version
 
 # Optional YAML support
 try:
-    import yaml
+    import yaml  # noqa: F401 - availability probe; loading goes through spec_loader
 
     YAML_AVAILABLE = True
 except ImportError:
@@ -196,6 +196,8 @@ class FileRegistryResolver:
 
         Raises:
             ValueError: If the file cannot be parsed.
+            TVLValidationError: If a YAML registry file exceeds the document
+                size limits (aliases, merge keys, strings, elements).
         """
         content = path.read_text(encoding="utf-8")
 
@@ -205,7 +207,11 @@ class FileRegistryResolver:
                     f"Cannot load YAML registry '{path}': PyYAML not installed. "
                     "Install with: pip install pyyaml"
                 )
-            return yaml.safe_load(content) or {}
+            # Bounded loader: a registry file is spec-supplied, so aliases and
+            # merge keys must not multiply (same limits as ``load_tvl_spec``).
+            from traigent.tvl.spec_loader import _safe_load_yaml
+
+            return _safe_load_yaml(content, source="the registry file") or {}
 
         if path.suffix == ".json":
             return cast(dict[str, Any], json.loads(content))

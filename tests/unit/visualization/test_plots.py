@@ -1165,3 +1165,41 @@ class TestCreateQuickPlot:
 
             # Should be called with use_matplotlib=False
             mock_generator.assert_called_once_with(use_matplotlib=False)
+
+
+@pytest.fixture(autouse=True)
+def _run_in_tmp_cwd(tmp_path, monkeypatch) -> None:
+    """Plots are saved under the cwd; keep them out of the repo root."""
+    monkeypatch.chdir(tmp_path)
+
+
+class TestSaveFigureNoFollow:
+    """Fixed-name plots in the cwd must not be written through a planted link."""
+
+    def test_writes_png_in_cwd(self, tmp_path, monkeypatch) -> None:
+        plt = pytest.importorskip("matplotlib.pyplot")
+        monkeypatch.chdir(tmp_path)
+        fig, _ax = plt.subplots()
+        try:
+            PlotGenerator(use_matplotlib=False)._save_figure(fig, "p.png")
+        finally:
+            plt.close(fig)
+        assert (tmp_path / "p.png").read_bytes()[:4] == b"\x89PNG"
+
+    def test_symlink_at_fixed_name_not_followed(self, tmp_path, monkeypatch) -> None:
+        plt = pytest.importorskip("matplotlib.pyplot")
+        victim = tmp_path / "victim.txt"
+        victim.write_text("keep", encoding="utf-8")
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        (cwd / "parameter_importance.png").symlink_to(victim)
+        monkeypatch.chdir(cwd)
+        fig, _ax = plt.subplots()
+        try:
+            with pytest.raises(OSError):
+                PlotGenerator(use_matplotlib=False)._save_figure(
+                    fig, "parameter_importance.png"
+                )
+        finally:
+            plt.close(fig)
+        assert victim.read_text(encoding="utf-8") == "keep"

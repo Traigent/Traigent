@@ -165,7 +165,7 @@ def test_benchmark_malformed_json_response_is_not_swallowed(monkeypatch):
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
 
     class _Resp:
-        def read(self):
+        def read(self, amount=-1):
             return b"{not json"
 
         def __enter__(self):
@@ -564,7 +564,7 @@ def test_benchmark_header_value_rejection_is_detached(monkeypatch):
 
 def test_benchmark_incomplete_read_on_success_response_is_detached(monkeypatch):
     class _Resp:
-        def read(self):
+        def read(self, amount=-1):
             raise http.client.IncompleteRead(("partial " + CANARY).encode(), 99)
 
         def __enter__(self):
@@ -588,7 +588,7 @@ def test_benchmark_malformed_json_is_detached_and_body_masked(monkeypatch):
     body = f'{{"a": 1,\n  "b": {CANARY} }}'
 
     class _Resp:
-        def read(self):
+        def read(self, amount=-1):
             return body.encode()
 
         def __enter__(self):
@@ -732,7 +732,7 @@ def test_benchmark_bad_status_line_is_detached_and_class_name_only(monkeypatch):
 
 def test_benchmark_connection_reset_during_read_inside_active_except(monkeypatch):
     class _Resp:
-        def read(self):
+        def read(self, amount=-1):
             raise ConnectionResetError(f"reset {CANARY}")
 
         def __enter__(self):

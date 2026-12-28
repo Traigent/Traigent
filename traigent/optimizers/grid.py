@@ -11,6 +11,7 @@ from typing import Any
 
 from traigent.api.types import TrialResult
 from traigent.optimizers.base import BaseOptimizer
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.discrete_domains import discrete_values_for_config_param
 from traigent.utils.exceptions import OptimizationError
 from traigent.utils.logging import get_logger
@@ -333,7 +334,7 @@ class GridSearchOptimizer(BaseOptimizer):
         self._trial_count += 1
 
         logger.debug(
-            f"Suggesting trial {self._trial_count}/{len(self._grid_points)}: {config}"
+            f"Suggesting trial {self._trial_count}/{len(self._grid_points)}: {redact_mapping_for_log(config)}"  # no-echo-ok: local log; credentials masked
         )
 
         return config

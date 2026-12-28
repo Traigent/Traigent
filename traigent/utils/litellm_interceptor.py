@@ -11,9 +11,12 @@ len(text) // 4 — producing inaccurate cost data.
 # Traceability: CONC-Layer-Integration CONC-Quality-Observability FUNC-INTEGRATIONS REQ-INT-008 SYNC-IntegrationHook
 
 import functools
+import importlib
+import inspect
 import sys
 import threading
 import time
+import types
 from collections.abc import Callable
 from typing import Any
 
@@ -25,6 +28,7 @@ from traigent.utils.langchain_interceptor import (
 )
 from traigent.utils.logging import configure_litellm_logging, get_logger
 from traigent.utils.mock_provenance import note_real_call
+from traigent.utils.mock_transport_guard import UNWRAPPED_PROVIDER_CALLS
 from traigent.utils.response_timing import record_response_time_ms
 
 logger = get_logger(__name__)
@@ -59,19 +63,46 @@ def _mock_mode_pre_call_guard(_input: Any = None) -> bool:
     return True
 
 
-_GUARDED_CALL_TYPES = frozenset(
-    {"completion", "acompletion", "text_completion", "atext_completion"}
-)
+def is_guarded_litellm_call(call_type: Any) -> bool:
+    """True for every LiteLLM ``@client`` entry point (fail closed).
+
+    Traigent mocks only ``completion``/``acompletion`` and returns before
+    ``function_setup``; any other call that arrives here (embedding, rerank,
+    image, audio, responses, batches, ...) would use a real provider transport
+    and is blocked under mock mode whatever the provider host. A denylist of
+    call types let ``embedding``/``aembedding`` through.
+    """
+    return isinstance(call_type, str)
 
 
-def _raise_if_mock_bypass() -> None:
+# Only these are answered by Traigent's mock; text_completion/atext_completion
+# are not patched, so they get the "blocked" message like every other call.
+_MOCKED_CALLS = frozenset({"completion", "acompletion"})
+
+
+def _raise_if_mock_bypass(call_name: Any = None) -> None:
+    # Cost (~20us/call with mock off) is dominated by ``is_mock_llm``'s live
+    # production check, which must stay live; the cached import saves nothing.
     from traigent.integrations.utils.mock_adapter import MockAdapter
 
     if MockAdapter.is_mock_enabled("litellm"):
+        # LiteLLM's ``CallTypes`` enum members carry the plain name in ``.value``.
+        enum_value = getattr(call_name, "value", None)
+        if isinstance(enum_value, str):
+            call_name = enum_value
+        if isinstance(call_name, str) and call_name not in _MOCKED_CALLS:
+            # Re-fetching a reference never helps these: mock mode only covers
+            # completion/acompletion, so say that instead.
+            raise MockModeBypassError(  # no-echo-ok: LiteLLM call-type name only
+                f"LiteLLM {call_name} calls are blocked in Traigent mock mode; "
+                "mock mode covers completion/acompletion only."
+            )
         raise MockModeBypassError(
-            "A LiteLLM call bypassed Traigent mock mode and was blocked before "
-            "reaching the provider. Call litellm.completion/acompletion after "
-            "mock mode is enabled, or re-fetch the function reference."
+            "A LiteLLM completion call bypassed Traigent mock mode and was "
+            "blocked before reaching the provider; it is not mocked. Call "
+            "litellm.completion/acompletion after mock mode is enabled (re-fetch "
+            "the function reference if you imported it earlier). Calls LiteLLM "
+            "makes internally (adapter_completion) are blocked, not mocked."
         )
 
 
@@ -105,8 +136,8 @@ def _install_function_setup_guard(litellm: Any) -> None:
     def function_setup_with_mock_guard(
         original_function: Any, *args: Any, **kwargs: Any
     ) -> Any:
-        if original_function in _GUARDED_CALL_TYPES:
-            _raise_if_mock_bypass()
+        if is_guarded_litellm_call(original_function):
+            _raise_if_mock_bypass(original_function)
         return original_setup(original_function, *args, **kwargs)
 
     function_setup_with_mock_guard._traigent_mock_guard = True  # type: ignore[attr-defined]
@@ -114,16 +145,297 @@ def _install_function_setup_guard(litellm: Any) -> None:
     utils_mod.function_setup = function_setup_with_mock_guard
 
 
+def _is_client_wrapper_raw(obj: Any) -> bool:
+    code = getattr(obj, "__code__", None)
+    return (
+        isinstance(code, types.CodeType)
+        and code.co_name in {"wrapper", "wrapper_async"}
+        and code.co_filename.replace("\\", "/").endswith("litellm/utils.py")
+    )
+
+
+def _is_client_wrapper(obj: Any) -> bool:
+    """True for a function produced by LiteLLM's ``utils.client`` decorator."""
+    return _is_client_wrapper_raw(obj) and not getattr(
+        obj, "_traigent_mock_guard", False
+    )
+
+
+def _guard_client_entry(original: Any, label: str | None = None) -> Any:
+    """Wrap one ``@client`` wrapper so mock mode blocks it before anything runs.
+
+    ``@client`` calls ``function_setup`` only when the caller did not pass its
+    own ``litellm_logging_obj``, so that hook is optional; this wrapper is not.
+    """
+    call_name = label or getattr(original, "__name__", None)
+    if inspect.iscoroutinefunction(original):
+
+        @functools.wraps(original)
+        async def guarded_async(*args: Any, **kwargs: Any) -> Any:
+            _raise_if_mock_bypass(call_name)
+            return await original(*args, **kwargs)
+
+        guarded: Any = guarded_async
+    else:
+
+        @functools.wraps(original)
+        def guarded_sync(*args: Any, **kwargs: Any) -> Any:
+            _raise_if_mock_bypass(call_name)
+            return original(*args, **kwargs)
+
+        guarded = guarded_sync
+    guarded._traigent_mock_guard = True
+    guarded._traigent_original = original
+    return guarded
+
+
+def _install_client_entry_guards(litellm: Any) -> int:
+    """Guard every ``@client`` function bound in an imported ``litellm`` module.
+
+    Identity-based: each wrapper is replaced by one guarded twin in every
+    ``litellm*`` module namespace that holds it. References captured before the
+    install are covered by the ``function_setup`` and ``Logging.pre_call``
+    layers. Returns the number of distinct functions wrapped.
+    """
+    twins: dict[int, Any] = {}
+    already_guarded = 0
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == "litellm" or name.startswith("litellm.")):
+            continue
+        for attr, value in list(vars(module).items()):
+            if getattr(value, "_traigent_mock_guard", False) and _is_client_wrapper_raw(
+                getattr(value, "_traigent_original", None)
+            ):
+                already_guarded += 1
+                continue
+            if not _is_client_wrapper(value):
+                continue
+            twin = twins.get(id(value))
+            if twin is None:
+                twin = twins[id(value)] = _guard_client_entry(value)
+            try:
+                setattr(module, attr, twin)
+            except (AttributeError, TypeError):  # pragma: no cover - read-only ns
+                logger.debug(
+                    "Could not guard %s.%s", name, attr
+                )  # no-echo-ok: module and attribute names only
+    total = len(twins) + already_guarded
+    if total == 0:
+        # A LiteLLM release that renames or moves the ``@client`` wrapper would
+        # silently drop this layer; refuse rather than run without it.
+        raise RuntimeError(
+            "No LiteLLM @client entry point was found to guard; cannot "
+            "guarantee that mock mode blocks provider calls."
+        )
+    logger.debug(
+        "Guarded %d LiteLLM entry point(s) (%d newly)", total, len(twins)
+    )  # no-echo-ok: counts only
+    return total
+
+
+#: Guarded by name; see ``UNWRAPPED_PROVIDER_CALLS`` (single source, also used by
+#: the activation banner). A name missing from the installed version is logged.
+_UNWRAPPED_PROVIDER_CALLS = UNWRAPPED_PROVIDER_CALLS
+#: Provider-reaching functions that ``litellm`` does not export at top level.
+_UNWRAPPED_MODULE_CALLS: tuple[tuple[str, str], ...] = (
+    ("litellm.main", "replicate_chat_completion"),
+    ("litellm.realtime_api.main", "realtime_health_check"),
+)
+
+
+def _install_unwrapped_call_guards(litellm: Any) -> int:
+    """Guard the provider-reaching functions in ``_UNWRAPPED_PROVIDER_CALLS``.
+
+    Identity-based like :func:`_install_client_entry_guards`. A listed name the
+    installed LiteLLM lacks is logged and skipped; the zero-``@client`` check
+    stays the fail-closed signal for a renamed decorator.
+    """
+    targets: dict[int, Any] = {}
+    for fn_name in _UNWRAPPED_PROVIDER_CALLS:
+        fn = getattr(litellm, fn_name, None)
+        if fn is None:
+            logger.warning(
+                "LiteLLM %s not found; not guarded by mock mode", fn_name
+            )  # no-echo-ok: own constant function name
+        elif not getattr(fn, "_traigent_mock_guard", False):
+            targets[id(fn)] = fn
+    labels: dict[int, str] = {}
+    for module_name, fn_name in _UNWRAPPED_MODULE_CALLS:
+        try:
+            fn = getattr(importlib.import_module(module_name), fn_name, None)
+        except ImportError:
+            fn = None
+        if fn is None:
+            logger.warning(  # no-echo-ok: own constant module and function names
+                "LiteLLM %s.%s not found; not guarded by mock mode",
+                module_name,
+                fn_name,
+            )
+        elif not getattr(fn, "_traigent_mock_guard", False):
+            targets[id(fn)] = fn
+            labels[id(fn)] = fn_name
+    # The label names the call in the error; a handler function whose own name is
+    # ``completion`` must not read as the mocked ``litellm.completion``.
+    twins = {
+        key: _guard_client_entry(fn, labels.get(key)) for key, fn in targets.items()
+    }
+    if not twins:
+        return 0
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == "litellm" or name.startswith("litellm.")):
+            continue
+        for attr, value in list(vars(module).items()):
+            twin = twins.get(id(value))
+            if twin is None or value is not targets[id(value)]:
+                continue
+            try:
+                setattr(module, attr, twin)
+            except (AttributeError, TypeError):  # pragma: no cover - read-only ns
+                logger.debug(
+                    "Could not guard %s.%s", name, attr
+                )  # no-echo-ok: module and attribute names only
+    # Names imported into non-litellm modules before the install keep the
+    # original function; point them at the guarded twin (as for completion).
+    for key, twin in twins.items():
+        _rebind_imported_names(targets[key], twin)
+    return len(twins)
+
+
+#: ``NativeBinding`` attributes that only compute locally (no provider egress),
+#: so the binding-load guard lets them through.
+_LOCAL_NATIVE_BINDINGS = frozenset({"TokenCounter"})
+
+
+def _install_rust_bridge_guard(litellm: Any) -> None:
+    """Block LiteLLM's Rust bridge dispatch (``rust_bridge.runtime.run/arun``).
+
+    Native dispatch bypasses the Python HTTP transports the host guard patches,
+    so it is stopped at its entry, and additionally where each native binding is
+    loaded (``NativeBinding.load``) in case the dispatch functions are renamed.
+    Skipped when the installed LiteLLM has no bridge; a bridge whose
+    ``runtime`` lacks ``run``/``arun`` is refused (fail closed).
+    """
+    try:
+        from litellm.rust_bridge import runtime
+    except ImportError:
+        return
+    missing = [a for a in ("run", "arun") if getattr(runtime, a, None) is None]
+    if missing:
+        raise RuntimeError(  # no-echo-ok: own constant attribute names
+            "LiteLLM's Rust bridge no longer exposes runtime."
+            + "/".join(missing)
+            + "; cannot guarantee that mock mode blocks native provider calls."
+        )
+    for attr in ("run", "arun"):
+        current = getattr(runtime, attr)
+        if getattr(current, "_traigent_mock_guard", False):
+            continue
+        guarded = _guard_client_entry(current, "rust_bridge")
+        if attr == "run":
+            guarded = _keep_local_routes_in_python(current, guarded)
+        setattr(runtime, attr, guarded)
+    _install_native_binding_guard()
+
+
+#: Bridge routes that LiteLLM also implements locally in Python (token counting).
+_PYTHON_FALLBACK_BINDINGS = frozenset({"Tokenizer"})
+
+
+def _keep_local_routes_in_python(original: Any, guarded: Any) -> Any:
+    """Serve tokenizer dispatch from its Python implementation in mock mode.
+
+    Native code is never entered: the native tokenizer can also download, outside
+    the transports the host guard patches, while the Python one cannot.
+    """
+
+    @functools.wraps(original)
+    def run_with_mock_guard(*args: Any, **kwargs: Any) -> Any:
+        from traigent.integrations.utils.mock_adapter import MockAdapter
+
+        binding = getattr(kwargs.get("binding"), "_attribute", None)
+        python = kwargs.get("python")
+        if (
+            binding in _PYTHON_FALLBACK_BINDINGS
+            and callable(python)
+            and MockAdapter.is_mock_enabled("litellm")
+        ):
+            return python()
+        return guarded(*args, **kwargs)
+
+    run_with_mock_guard._traigent_mock_guard = True  # type: ignore[attr-defined]
+    run_with_mock_guard._traigent_original = original  # type: ignore[attr-defined]
+    return run_with_mock_guard
+
+
+def _install_native_binding_guard() -> None:
+    try:
+        from litellm.rust_bridge.bindings import NativeBinding
+    except ImportError:
+        logger.warning("LiteLLM NativeBinding not found; not guarded by mock mode")
+        return
+    current = getattr(NativeBinding, "load", None)
+    if current is None:
+        logger.warning("LiteLLM NativeBinding.load not found; not guarded")
+        return
+    if getattr(current, "_traigent_mock_guard", False):
+        return
+
+    @functools.wraps(current)
+    def load_with_mock_guard(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(self, "_attribute", None) not in _LOCAL_NATIVE_BINDINGS:
+            _raise_if_mock_bypass("rust_bridge")
+        return current(self, *args, **kwargs)
+
+    load_with_mock_guard._traigent_mock_guard = True  # type: ignore[attr-defined]
+    load_with_mock_guard._traigent_original = current  # type: ignore[attr-defined]
+    NativeBinding.load = load_with_mock_guard  # type: ignore[method-assign]
+
+
+def _install_pre_call_guard(litellm: Any) -> None:
+    """Block ``Logging.pre_call``, run by most provider handlers before a request.
+
+    This hop is reached even when the caller supplies ``litellm_logging_obj``
+    (which skips ``function_setup``) and for references captured before install.
+    LiteLLM maps provider-path exceptions, so here the error surfaces wrapped as
+    a ``litellm.InternalServerError`` (its message names the mock-mode block);
+    LiteLLM may retry that a bounded number of times, each retry blocked again
+    before any request is sent, so there is no egress. Request paths that skip
+    ``pre_call`` (grep of the installed LiteLLM, not exhaustive: no call in the
+    chatgpt, gigachat, github_copilot, ollama and watsonx handler directories;
+    huggingface only in embeddings; sagemaker and vertex_ai on some paths)
+    are covered only by the entry guards and the transport host list.
+    """
+    from litellm.litellm_core_utils.litellm_logging import Logging
+
+    current = Logging.pre_call
+    if getattr(current, "_traigent_mock_guard", False):
+        return
+
+    @functools.wraps(current)
+    def pre_call_with_mock_guard(self: Any, *args: Any, **kwargs: Any) -> Any:
+        _raise_if_mock_bypass(getattr(self, "call_type", None))
+        return current(self, *args, **kwargs)
+
+    pre_call_with_mock_guard._traigent_mock_guard = True  # type: ignore[attr-defined]
+    pre_call_with_mock_guard._traigent_original = current  # type: ignore[attr-defined]
+    Logging.pre_call = pre_call_with_mock_guard  # type: ignore[method-assign]
+
+
 def _install_mock_guard(litellm: Any) -> None:
     """Install the fail-closed mock guards (idempotent).
 
-    Primary: the ``function_setup`` boundary (unconditional). Second layer:
-    a ``pre_call_rules`` entry, when LiteLLM exposes the list.
+    Layers: every ``@client`` entry point (not skippable), the
+    ``function_setup`` boundary, ``Logging.pre_call`` (reached before every real
+    provider request) and a ``pre_call_rules`` entry, when LiteLLM exposes it.
     """
     # Serialized: the check-then-wrap in the guard installers must not run
     # concurrently, or a second wrapper is stacked over the first.
     with _guard_install_lock:
         _install_function_setup_guard(litellm)
+        _install_pre_call_guard(litellm)
+        _install_client_entry_guards(litellm)
+        _install_unwrapped_call_guards(litellm)
+        _install_rust_bridge_guard(litellm)
         rules = getattr(litellm, "pre_call_rules", None)
         if isinstance(rules, list) and _mock_mode_pre_call_guard not in rules:
             rules.append(_mock_mode_pre_call_guard)
@@ -387,9 +699,19 @@ def _rebind_litellm_interceptors(litellm: Any) -> None:
     # patch calls keep the original function; rebind them on every call.
     for attr in ("completion", "acompletion"):
         wrapper = getattr(litellm, attr, None)
+        # Walk the whole ``_traigent_original`` chain: where LiteLLM's
+        # ``completion`` is an ``@client`` wrapper the mock guard wraps it first,
+        # so names imported earlier hold the raw wrapper, one link further down.
         original = getattr(wrapper, "_traigent_original", None)
-        if original is not None and _rebind_imported_names(original, wrapper):
-            logger.debug("Rebound imported litellm.%s names to the interceptor", attr)
+        # Bounded: a real chain is two or three links long.
+        for _ in range(4):
+            if original is None:
+                break
+            if _rebind_imported_names(original, wrapper):
+                logger.debug(  # no-echo-ok: own constant attribute name
+                    "Rebound imported litellm.%s names to the interceptor", attr
+                )
+            original = getattr(original, "_traigent_original", None)
 
 
 def _patch_litellm_sync(litellm: Any) -> bool:

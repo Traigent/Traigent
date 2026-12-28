@@ -36,7 +36,9 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from traigent.utils.bounded_read import buffer_requests_response
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -433,6 +435,14 @@ def _number(value: object) -> float | None:
     return None if math.isnan(number) else number  # NaN is not a number
 
 
+def _buffer_if_ok(response: Any) -> None:
+    """Read a 2xx body with the response cap; close any other response unread."""
+    if 200 <= response.status_code < 300:
+        buffer_requests_response(response)
+    else:
+        response.close()
+
+
 def _response_data(response: object) -> dict | None:
     """The ``data`` object of an OpenRouter JSON response, or None."""
     try:
@@ -750,8 +760,10 @@ class ProviderValidator:
                 _OPENROUTER_KEY_URL,
                 headers={"Authorization": f"Bearer {key}"},
                 timeout=self.timeout,
+                stream=True,
             )
             code = response.status_code
+            _buffer_if_ok(response)
         except Exception as exc:
             # Never include the exception text: it can echo the request.
             error_type = type(exc).__name__
@@ -832,7 +844,9 @@ class ProviderValidator:
                 _OPENROUTER_CREDITS_URL,
                 headers={"Authorization": f"Bearer {key}"},
                 timeout=self.timeout,
+                stream=True,
             )
+            _buffer_if_ok(credits_response)
             if 200 <= credits_response.status_code < 300:
                 credits_left = _openrouter_credits_remaining(credits_response)
         except Exception as exc:  # noqa: BLE001 - balance unreadable is unknown

@@ -17,6 +17,7 @@ from enum import Enum
 from typing import Any
 
 from ..utils.logging import get_logger
+from .fingerprint import keyed_fingerprint, resolve_key, validate_key
 from .redaction import redact_sensitive_data, redact_sensitive_text
 
 logger = get_logger(__name__)
@@ -58,14 +59,21 @@ class EnrichmentProviderUnavailableError(RuntimeError):
     """
 
 
-def _redact_filterable_identifier(value: str | None, label: str) -> str | None:
-    """Redact sensitive identifiers while preserving exact-match filtering."""
+def _redact_filterable_identifier(
+    value: str | None, label: str, key: bytes | None = None
+) -> str | None:
+    """Redact sensitive identifiers while preserving exact-match filtering.
+
+    The digest is keyed (see ``fingerprint``). Audit storage is in-memory, so a
+    per-process key keeps in-process filters matching; digests are not
+    comparable across processes unless ``TRAIGENT_PSEUDONYM_KEY`` is set.
+    """
     if value is None:
         return None
     redacted = redact_sensitive_text(value)
     if redacted == value:
         return value
-    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+    digest = keyed_fingerprint(value, f"audit:{label}", key=key, hex_chars=16)
     return f"[REDACTED:{label}:{digest}]"
 
 
@@ -216,7 +224,12 @@ class AuditLogger:
         import queue
 
         self.secret_key = self._validate_secret_key(secret_key)
-        self.storage = AuditStorage()  # Use AuditStorage for event management
+        # Resolve the digest key once (fails loud on a malformed env key): later
+        # env changes must not silently break in-process identifier filters.
+        self._pseudonym_key = resolve_key(None)
+        self.storage = AuditStorage(
+            pseudonym_key=self._pseudonym_key
+        )  # Use AuditStorage for event management
         self.events: list[AuditEvent] = []  # Keep for backward compatibility
         self.event_chain_hash: str | None = None
         self.event_queue: queue.Queue[AuditEvent] = (
@@ -294,9 +307,13 @@ class AuditLogger:
             event_id=secrets.token_urlsafe(16),
             event_type=event_type,
             timestamp=datetime.now(UTC),
-            user_id=_redact_filterable_identifier(user_id, "user_id"),
+            user_id=_redact_filterable_identifier(
+                user_id, "user_id", self._pseudonym_key
+            ),
             session_id=redact_sensitive_text(session_id),
-            tenant_id=_redact_filterable_identifier(tenant_id, "tenant_id"),
+            tenant_id=_redact_filterable_identifier(
+                tenant_id, "tenant_id", self._pseudonym_key
+            ),
             message=redacted_message if redacted_message is not None else "",
             resource_id=redact_sensitive_text(resource_id),
             resource_type=redact_sensitive_text(resource_type),
@@ -324,7 +341,9 @@ class AuditLogger:
         self.event_queue.put(event)  # Add to queue for async processing (thread-safe)
 
         actor = (
-            _redact_filterable_identifier(user_id, "user_id") if user_id else "system"
+            _redact_filterable_identifier(user_id, "user_id", self._pseudonym_key)
+            if user_id
+            else "system"
         )
         logger.info("Audit event logged: %s by %s", event_type.value, actor)
 
@@ -633,7 +652,9 @@ class ComplianceReporter:
         ]
 
         if tenant_id:
-            normalized_tenant_id = _redact_filterable_identifier(tenant_id, "tenant_id")
+            normalized_tenant_id = _redact_filterable_identifier(
+                tenant_id, "tenant_id", self.audit_logger._pseudonym_key
+            )
             events = [e for e in events if e.tenant_id == normalized_tenant_id]
 
         return events
@@ -797,8 +818,11 @@ class AuditStorage:
     passing a path here.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, pseudonym_key: bytes | None = None) -> None:
         """Initialize the in-memory storage backend."""
+        if pseudonym_key is not None:
+            validate_key(pseudonym_key, "pseudonym_key")
+        self._pseudonym_key = resolve_key(pseudonym_key)
         self.events: list[Any] = []
 
     def store_event(self, event: AuditEvent) -> None:
@@ -833,7 +857,9 @@ class AuditStorage:
         if end_time:
             filtered_events = [e for e in filtered_events if e.timestamp <= end_time]
         if user_id:
-            normalized_user_id = _redact_filterable_identifier(user_id, "user_id")
+            normalized_user_id = _redact_filterable_identifier(
+                user_id, "user_id", self._pseudonym_key
+            )
             filtered_events = [
                 e for e in filtered_events if e.user_id == normalized_user_id
             ]

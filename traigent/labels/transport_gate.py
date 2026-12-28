@@ -36,6 +36,14 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    _is_library_response,
+    _requests_loaded,
+    buffer_requests_response,
+    read_aiohttp_bytes,
+    read_httpx_body_capped,
+    read_httpx_body_capped_sync,
+)
 from traigent.utils.exception_pickling import PicklableExceptionMixin
 from traigent.utils.logging import get_logger
 
@@ -360,17 +368,29 @@ async def _latch_aiohttp(response: Any, url: Any = "", headers: Any = None) -> N
         if response.status == 403:
             oo_egress.note_response(
                 403,
-                await response.read(),
+                await read_aiohttp_bytes(response),
                 oo_egress.credential_scope(url, headers),
             )
     except Exception:  # noqa: BLE001 - observation must never break the request
         return
 
 
+def _bound_requests_body(response: Any) -> None:
+    """Load a streamed ``requests`` 403 body through the response cap, so reading
+    ``.content`` afterwards cannot allocate an unbounded body. Other response
+    types (httpx, test doubles) pass through unchanged."""
+    if _is_library_response(response, "requests", "Response") and not _requests_loaded(
+        response
+    ):
+        buffer_requests_response(response)
+
+
 def _latch_sync(response: Any, status_attr: str, body_attr: str) -> None:
     """requests / httpx response: scope comes from the response's own request."""
     try:
         if getattr(response, status_attr) == 403:
+            if status_attr == "status_code":
+                _bound_requests_body(response)
             request = getattr(response, "request", None)
             oo_egress.note_response(
                 403,
@@ -793,20 +813,31 @@ def _httpx_body(request: Any) -> tuple[bytes | None, bool]:
 
 
 def _latch_httpx_sync(response: Any) -> None:
+    # The observation step runs, and never raises, whatever the bounded read does.
+    # The latch itself needs the closed-refusal body (``403 {"error_code":
+    # "optimization_only"}``): a 403 whose body is refused (oversize, or an
+    # unsupported encoding such as zstd/br that Accept-Encoding pinning keeps the
+    # server from sending) is not that tiny JSON refusal, so it is passed through
+    # unlatched rather than latching every generic 403.
     try:
-        if response.status_code == 403:
-            response.read()  # a 403 body is small; makes ``.content`` available
+        if response.status_code == 403 and not getattr(
+            response, "is_stream_consumed", True
+        ):
+            # Bounded; makes ``.content`` available without an unbounded read.
+            response._content = read_httpx_body_capped_sync(response)
     except Exception:  # noqa: BLE001 - observation must never break the request
-        return
+        pass
     _latch_sync(response, "status_code", "content")
 
 
 async def _latch_httpx_async(response: Any) -> None:
     try:
-        if response.status_code == 403:
-            await response.aread()
+        if response.status_code == 403 and not getattr(
+            response, "is_stream_consumed", True
+        ):
+            response._content = await read_httpx_body_capped(response)
     except Exception:  # noqa: BLE001 - observation must never break the request
-        return
+        pass
     _latch_sync(response, "status_code", "content")
 
 

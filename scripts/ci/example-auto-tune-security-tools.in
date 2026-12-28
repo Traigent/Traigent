@@ -1,0 +1,6 @@
+# Hash-locked scanners for the security-scan job of .github/workflows/example-auto-tune-secure.yml. Regenerate:
+#   uv pip compile --python-version 3.12 --generate-hashes --universal scripts/ci/example-auto-tune-security-tools.in -o scripts/ci/example-auto-tune-security-tools.txt
+bandit[toml]
+safety
+semgrep
+detect-secrets

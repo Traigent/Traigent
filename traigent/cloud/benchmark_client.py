@@ -24,6 +24,13 @@ from traigent.config.project import PROJECT_HEADER, read_optional_project_env
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 from traigent.core.session_types import safe_http_error_summary
 from traigent.evaluators.base import Dataset, EvaluationExample
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    ResponseEncodingError,
+    ResponseTooLargeError,
+    loads_json_depth_safe,
+    read_response_text,
+)
 from traigent.utils.exceptions import (
     AuthenticationError,
     ClientError,
@@ -66,7 +73,7 @@ class BenchmarkClientConfig:
     """Configuration for the benchmark generation client."""
 
     backend_origin: str = field(default_factory=BackendConfig.get_backend_url)
-    api_key: str | None = field(default_factory=BackendConfig.get_api_key)
+    api_key: str | None = field(default_factory=BackendConfig.get_api_key, repr=False)
     tenant_id: str | None = field(
         default_factory=lambda: read_optional_env(TENANT_ENV_VAR)
     )
@@ -204,8 +211,8 @@ class BenchmarkClient:
             with open_no_redirect(  # nosec B310
                 http_req, timeout=self.config.request_timeout
             ) as resp:
-                body = resp.read().decode("utf-8")
-                parsed = json.loads(body) if body else {}
+                body = read_response_text(resp)
+                parsed = loads_json_depth_safe(body) if body else {}
                 return parsed
         except error.HTTPError as e:
             self._raise_for_http_error(e)
@@ -221,6 +228,13 @@ class BenchmarkClient:
         except http.client.IncompleteRead:
             # The partial body is response content; keep it out of the error.
             raise_detached(ClientError(_INCOMPLETE_READ_TEXT))
+        except (
+            ResponseTooLargeError,
+            ResponseDepthError,
+            ResponseEncodingError,
+        ) as e:
+            # The read cap's typed refusals carry no response content; keep the type.
+            raise_detached(e)
         except json.JSONDecodeError as e:
             self._raise_masked_json_error(e)
         except ValueError as e:  # includes UnicodeEncodeError
@@ -248,7 +262,9 @@ class BenchmarkClient:
         # Reading the error body can itself fail (a truncated body, a reset); that
         # failure is never allowed to chain the transport error.
         try:
-            err_body = e.read().decode("utf-8", errors="replace") if e.fp else ""
+            err_body = (
+                read_response_text(e, truncate=True, errors="replace") if e.fp else ""
+            )
         except Exception:  # noqa: BLE001 - body is optional diagnostics
             err_body = ""
         try:

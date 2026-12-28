@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.store import (
+    MAX_STORE_READ_BYTES,
     CreateResult,
     require_secure_endpoint,
     seconds_left,
@@ -98,7 +99,8 @@ class AzureBlobStore:
     ``ContainerClient``; ``repr`` is the locator.
     """
 
-    max_object_bytes: int | None = None
+    # refuse on publish what a read could not return (see MAX_STORE_READ_BYTES)
+    max_object_bytes: int | None = MAX_STORE_READ_BYTES
 
     def __init__(
         self,
@@ -171,9 +173,13 @@ class AzureBlobStore:
 
         def fetch() -> bytes:
             # A range, so that no more than one byte too many is ever fetched.
+            # Stored bytes, never inflated: a small blob must not expand past it.
             downloader = self._container.download_blob(
-                full, offset=0, length=max_bytes + 1, **limits
+                full, offset=0, length=max_bytes + 1, decompress=False, **limits
             )
+            size = getattr(downloader, "size", None)
+            if isinstance(size, int) and size > max_bytes:
+                raise _error(SnapshotErrorCode.TOO_LARGE)  # no-echo-ok: closed code
             data = bytearray()
             for chunk in downloader.chunks():
                 data += chunk

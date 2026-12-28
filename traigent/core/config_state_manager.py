@@ -55,6 +55,7 @@ from traigent.utils.exceptions import (
     TraigentError,
 )
 from traigent.utils.logging import get_logger
+from traigent.utils.optimization_logger import CONFIG_MASKED_FIELD
 from traigent.utils.secure_path import (
     PathTraversalError,
     safe_open,
@@ -1616,7 +1617,7 @@ class ConfigStateManager:
                 self, run_dirs, fallback
             )
             if match is not None:
-                return match
+                return match or fallback
 
         return fallback
 
@@ -1633,12 +1634,17 @@ class ConfigStateManager:
                 verdict = self._dev_log_candidate(config_file)
                 if verdict == "match":
                     return str(config_file), fallback
+                if verdict == "masked":
+                    return "", fallback  # stop: no older run stands in for it
                 if verdict == "function" and fallback is None:
                     fallback = str(config_file)
         return None, fallback
 
     def _dev_log_candidate(self, config_file: Path) -> str | None:
-        """Classify a dev-log artifact: ``match``, ``function`` (only) or ``None``."""
+        """Classify a dev-log artifact: ``match``, ``function`` (only) or ``None``.
+
+        ``masked`` is a match that must not be served and ends the search.
+        """
         try:
             with open(config_file, encoding="utf-8") as f:
                 data = json.load(f)
@@ -1651,6 +1657,18 @@ class ConfigStateManager:
             return None
         if function_ref.strip() != function_ref_for(self.func):
             return None
+        if data.get(CONFIG_MASKED_FIELD):
+            if self._legacy_identity_mismatch(data) is not None:
+                return None
+            diag.log(  # no-echo-ok: fixed text; the first argument is the logger
+                logger,
+                logging.WARNING,
+                "The newest run's artifacts/best_config.json (under optimization_logs) "
+                "was changed by credential masking when it was saved. Using the "
+                "defaults; no older run is loaded instead.",
+                category=diag.Category.LOAD_FAILED,
+            )
+            return "masked"
         if self._legacy_identity_mismatch(data) is None and (
             data.get("environment") is not None
             or self.best_config_environment == "default"
@@ -1705,6 +1723,15 @@ class ConfigStateManager:
 
             if not isinstance(data, dict):
                 logger.warning("Unrecognized config format (%s).", label)
+                return None
+            if data.get(CONFIG_MASKED_FIELD):
+                diag.log(  # no-echo-ok: fixed text; the first argument is the logger
+                    logger,
+                    logging.WARNING,
+                    "Not loading a stored best config: credential masking changed it when "
+                    "it was saved, so it is not the configuration that was run.",
+                    category=diag.Category.LOAD_FAILED,
+                )
                 return None
             if "config" in data:
                 config = data["config"]

@@ -375,7 +375,7 @@ class TestParseTvars:
             ]
         }
 
-        with pytest.raises(TVLValidationError, match="[Rr]egistry"):
+        with pytest.raises(TVLValidationError, match="invalid domain specification"):
             _parse_tvars(resolved, registry_resolver=None)
 
     def test_schema_validation_accepts_enum_and_callable_tvar_types(self) -> None:

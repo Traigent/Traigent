@@ -116,6 +116,15 @@ from traigent.labels.transport_gate import (
 )
 from traigent.security.session_manager import SessionManager as SecuritySessionManager
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    ResponseTooLargeError,
+    async_json_from_response,
+    async_text_from_response,
+    closing_response,
+    json_from_response,
+    prebuffer_requests_response,
+    read_error_text_safely,
+)
 from traigent.utils.build_session_ref import BUILD_SESSION_REF_RE
 from traigent.utils.env_config import is_backend_offline, is_mock_llm
 from traigent.utils.exceptions import ProjectRequiredError, RetryableError
@@ -421,8 +430,9 @@ class PurposeKeyGrantFetchError(CloudServiceError):
 def _envelope_error_code(response: Any) -> str | None:
     """The standard error envelope's ``error_code``, if it is a plain token."""
     try:
-        payload = response.json()
-    except ValueError:  # silent-ok: the HTTP status already reports the failure; an unreadable error body only means "no error code"
+        payload = json_from_response(response)
+    # silent-ok: the HTTP status already reports the failure; an unreadable error body only means "no error code"
+    except (ValueError, ResponseTooLargeError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -503,7 +513,8 @@ def _raise_for_transient_backend_response(response: Any, operation: str) -> None
     if status_code not in _SYNC_BACKEND_TRANSIENT_STATUSES:
         return
 
-    response_text = getattr(response, "text", "")
+    # A streamed transient-status body is attacker-sized: read it capped, truncated.
+    response_text = read_error_text_safely(response)
     summary = safe_http_error_summary(status_code, str(response_text))
     raise _SyncBackendTransientError(
         f"{operation} returned transient {summary}",  # no-echo-ok: status and closed code
@@ -511,6 +522,51 @@ def _raise_for_transient_backend_response(response: Any, operation: str) -> None
         status_code=status_code,
         retry_after=_parse_retry_after(getattr(response, "headers", None)),
     )
+
+
+def _buffer_streamed_body(
+    response: Any, operation: str, *, retry_chunked: bool = True
+) -> None:
+    """Read a streamed body through the cap inside the retried callable.
+
+    A timeout, reset or truncation while the body streams is the same transient
+    transport failure as one while connecting, so it is raised inside the retried
+    callable rather than escaping the retry loop on a later read. Oversize 2xx
+    bodies still raise ``ResponseTooLargeError`` (not transient); an oversize error
+    body is kept truncated. ``retry_chunked=False`` leaves a ``ChunkedEncodingError``
+    to propagate (a non-idempotent POST never retried it); a ``ChunkedEncodingError``
+    on an error (>= 400) body propagates for every caller.
+
+    Retry consequences for an idempotent GET: a 4xx body that breaks off (a reset,
+    an early close or broken chunking, all surfacing as ``ChunkedEncodingError``)
+    is not retried (the status is already decided), but a read timeout while it
+    streams is; a transient 429/5xx status is retried by
+    ``_raise_for_transient_backend_response``. The by-ref head GET does not use
+    this helper and never retries mid-body.
+    """
+    import requests  # imported lazily, like every other use in this module
+
+    status_code = getattr(response, "status_code", None)
+    if not isinstance(status_code, int):
+        return
+    transient: tuple[type[BaseException], ...] = (
+        requests.exceptions.ConnectionError,
+        requests.exceptions.Timeout,
+        ConnectionError,
+        TimeoutError,
+    )
+    if retry_chunked and status_code < 400:
+        # A non-transient error answer whose body breaks in chunked framing is not
+        # retried (the status was already decided); only a 2xx GET body is. A
+        # transient GET status (429/5xx) is retried separately, by
+        # _raise_for_transient_backend_response, not by this branch.
+        transient += (requests.exceptions.ChunkedEncodingError,)
+    try:
+        prebuffer_requests_response(response, truncate=status_code >= 400)
+    except transient as exc:
+        raise _SyncBackendTransientError(  # no-echo-ok: own operation name and exception class name only
+            transport_failed_message(operation, exc)
+        ) from None
 
 
 def _run_sync_backend_request_with_retry(
@@ -575,7 +631,10 @@ def _refuse_redirect_response(response: Any, operation: str) -> None:
     """
     status = int(getattr(response, "status_code", 0))
     if 300 <= status < 400:
-        raise CloudServiceError(f"{operation} refused HTTP redirect (status {status})")
+        with closing_response(response):  # release the unread streamed body
+            raise CloudServiceError(  # no-echo-ok: own operation name and HTTP status only
+                f"{operation} refused HTTP redirect (status {status})"
+            )
 
 
 def _snapshot_link_url(base_url: str, project_id: str, run_ref: str) -> str | None:
@@ -617,13 +676,19 @@ def _snapshot_link_outcome(status: int, maybe_stored: bool) -> str:
 def _confirms_snapshot_link(response: Any, link: Mapping[str, Any]) -> bool:
     """True when a 200 carries the success envelope naming the link just sent."""
     try:
-        payload = response.json()
+        payload = json_from_response(response)
         return bool(
             payload["success"] is True
             and payload["message"] == "Run snapshot links"
             and payload["data"][link["phase"]]["snapshot_id"] == link["snapshot_id"]
         )
-    except (ValueError, KeyError, TypeError, RecursionError):  # silent-ok: unconfirmed
+    except (  # silent-ok: unconfirmed
+        ValueError,
+        KeyError,
+        TypeError,
+        RecursionError,
+        ResponseTooLargeError,
+    ):
         return False
 
 
@@ -1801,14 +1866,14 @@ class BackendIntegratedClient:
             )
 
         if response.status >= 400:
-            error_text = await response.text()
+            error_text = await async_text_from_response(response, truncate=True)
             raise CloudServiceError(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
                 "Interaction policy request failed: "
                 f"{safe_http_error_summary(response.status, error_text)}"
             )
 
         try:
-            payload = await response.json()
+            payload = await async_json_from_response(response)
         except Exception as exc:
             raise CloudServiceError(
                 "Interaction policy endpoint returned non-JSON response"
@@ -2687,7 +2752,7 @@ class BackendIntegratedClient:
         body: Any = None
         if response.status_code == 422:
             try:
-                body = response.json()
+                body = json_from_response(response)
             except Exception:  # noqa: BLE001 - not the closed envelope
                 body = None
         if is_project_context_required(response.status_code, body):
@@ -2722,7 +2787,7 @@ class BackendIntegratedClient:
     @staticmethod
     def _extract_backend_data(response: Any) -> dict[str, Any]:
         try:
-            payload = response.json()
+            payload = json_from_response(response)
         except Exception as exc:  # noqa: BLE001
             raise CloudServiceError("Backend returned a non-JSON response") from exc
         if not isinstance(payload, dict):
@@ -2750,7 +2815,7 @@ class BackendIntegratedClient:
 
         body: Any = None
         try:
-            body = response.json()
+            body = json_from_response(response)
         except Exception as exc:  # noqa: BLE001
             # Not a readable stale-head body: the caller raises the generic
             # rejection for this 409, so the failure is still surfaced.
@@ -2845,6 +2910,7 @@ class BackendIntegratedClient:
                         headers=headers,
                         timeout=min(self.timeout, 30.0),
                         allow_redirects=False,
+                        stream=True,  # body is read through the response cap
                     )
                     if not is_backend_offline()
                     else None
@@ -2861,6 +2927,7 @@ class BackendIntegratedClient:
                     transport_failed_message(AGENT_HEAD_FETCH, exc)
                 ) from None
             _raise_for_transient_backend_response(response, AGENT_HEAD_FETCH)
+            _buffer_streamed_body(response, AGENT_HEAD_FETCH)
             return response
 
         response = _run_sync_backend_request_with_retry(
@@ -2872,9 +2939,9 @@ class BackendIntegratedClient:
             )  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
         _refuse_redirect_response(response, AGENT_HEAD_FETCH)
         if response.status_code >= 400:
-            raise CloudServiceError(
+            raise CloudServiceError(  # no-echo-ok: HTTP status and closed error code only, no body text
                 f"Agent-head fetch rejected: "
-                f"{safe_http_error_summary(response.status_code, response.text)}"
+                f"{safe_http_error_summary(response.status_code, read_error_text_safely(response))}"
             )
         generation = self._extract_backend_data(response).get("generation")
         if isinstance(generation, bool) or not isinstance(generation, int):
@@ -2908,7 +2975,7 @@ class BackendIntegratedClient:
         )
         code = HeadRefusalCode.UNRECOGNIZED
         try:
-            body = response.json()
+            body = json_from_response(response)
         except Exception:  # noqa: BLE001  # silent-ok: unreadable body is the UNRECOGNIZED refusal below
             body = None
         # Full closed envelope (best_config_head_refusal_schema.json + the 409/500
@@ -2942,7 +3009,8 @@ class BackendIntegratedClient:
 
         The session accepts only this URL's origin and refuses every redirect, so the
         ref and credentials cannot travel anywhere else. Transport failures surface as
-        fixed text (no URL, no exception text).
+        fixed text (no URL, no exception text). Its fixed-text errors are re-wrapped
+        by the retry helper for the by-ref head GET, which reports its own operation text.
 
         This helper is itself the send site, so it fails closed on its own: ``no_egress``
         and offline mode are checked here, before any session is built, whoever calls it.
@@ -2956,12 +3024,25 @@ class BackendIntegratedClient:
         session = gate_session(requests.Session(), origins=[url], strict=True)
         try:
             self._raise_if_backend_egress_disabled(operation)
-            return session.request(
+            response = session.request(
                 method,
                 url,
                 allow_redirects=False,
                 timeout=min(self.timeout, 30.0),
                 **kwargs,
+                stream=True,  # body is read through the response cap
+            )
+            # Read the body here, inside the guard and before any status check, so a
+            # mid-body failure is the same fixed-text transport failure as one while
+            # connecting (an error body is kept truncated, never refused).
+            prebuffer_requests_response(
+                response, truncate=getattr(response, "status_code", 0) >= 400
+            )
+            return response
+        except ResponseTooLargeError:
+            # An oversize success body: fixed text, never the exception's own.
+            raise_detached(
+                CloudServiceError(f"{operation} failed (ResponseTooLargeError)")
             )
         except (requests.exceptions.RequestException, ConnectionError, TimeoutError):
             # RequestException also covers InvalidHeader / InvalidURL / MissingSchema,
@@ -3010,11 +3091,16 @@ class BackendIntegratedClient:
                 getattr(response, "status_code", None)
                 in _SYNC_BACKEND_TRANSIENT_STATUSES
             ):
-                raise _SyncBackendTransientError(
-                    "Agent-head fetch returned a transient error",
-                    status_code=response.status_code,
-                    retry_after=_parse_retry_after(getattr(response, "headers", None)),
-                )
+                # Release the connection before the retry; _protected_request already
+                # read the (truncated) body.
+                with closing_response(response):
+                    raise _SyncBackendTransientError(
+                        "Agent-head fetch returned a transient error",
+                        status_code=response.status_code,
+                        retry_after=_parse_retry_after(
+                            getattr(response, "headers", None)
+                        ),
+                    )
             return response
 
         response = _run_sync_backend_request_with_retry(
@@ -3023,7 +3109,7 @@ class BackendIntegratedClient:
         if response.status_code >= 400:
             raise self._head_refusal_from_response(response)
         try:
-            body = response.json()
+            body = json_from_response(response)
         except Exception as exc:  # noqa: BLE001
             raise CloudServiceError("Agent-head response was not valid JSON") from exc
         data = body.get("data", body) if isinstance(body, dict) else None
@@ -3137,7 +3223,7 @@ class BackendIntegratedClient:
         )
         status = getattr(response, "status_code", None)
         try:
-            payload = response.json()
+            payload = json_from_response(response)
         except Exception:  # noqa: BLE001  # silent-ok: an unreadable body is classified by status alone
             payload = None
         retry_after = _retry_after_seconds(getattr(response, "headers", None))
@@ -3273,6 +3359,7 @@ class BackendIntegratedClient:
                     headers=headers,
                     timeout=min(self.timeout, 30.0),
                     allow_redirects=False,
+                    stream=True,  # body is read through the response cap
                 )
                 observe_requests_response(response)
             except (
@@ -3284,6 +3371,7 @@ class BackendIntegratedClient:
                 raise _SyncBackendTransientError(
                     transport_failed_message(BEST_CONFIG_PUBLISH, exc)
                 ) from None
+            _buffer_streamed_body(response, BEST_CONFIG_PUBLISH, retry_chunked=False)
             _raise_for_transient_backend_response(response, BEST_CONFIG_PUBLISH)
             return response
 
@@ -3305,9 +3393,9 @@ class BackendIntegratedClient:
                 raise stale
         self._raise_if_project_context_required(response)
         if response.status_code >= 400:
-            raise CloudServiceError(
+            raise CloudServiceError(  # no-echo-ok: HTTP status and closed error code only, no body text
                 f"Best-config publish rejected: "
-                f"{safe_http_error_summary(response.status_code, response.text)}"
+                f"{safe_http_error_summary(response.status_code, read_error_text_safely(response))}"
             )
         published = self._extract_backend_data(response)
         self._verify_published_best_config_identity(
@@ -3431,6 +3519,7 @@ class BackendIntegratedClient:
                         headers=headers,
                         timeout=min(self.timeout, 30.0),
                         allow_redirects=False,
+                        stream=True,  # body is read through the response cap
                     )
                     if not is_backend_offline()
                     else None
@@ -3447,6 +3536,7 @@ class BackendIntegratedClient:
                     transport_failed_message(BEST_CONFIG_FETCH, exc)
                 ) from None
             _raise_for_transient_backend_response(response, BEST_CONFIG_FETCH)
+            _buffer_streamed_body(response, BEST_CONFIG_FETCH)
             return response
 
         # ``fetch_reason`` on an error is status and closed code (or a fixed phrase)
@@ -3477,7 +3567,9 @@ class BackendIntegratedClient:
             return None
         self._raise_if_project_context_required(response)
         if response.status_code >= 400:
-            summary = safe_http_error_summary(response.status_code, response.text)
+            summary = safe_http_error_summary(
+                response.status_code, read_error_text_safely(response)
+            )
             _raise_if_best_config_access_denied(response.status_code, summary)
             rejected = CloudServiceError(f"Best-config fetch rejected: {summary}")
             _with_fetch_reason(rejected, summary)
@@ -3555,14 +3647,23 @@ class BackendIntegratedClient:
             headers=headers,
             timeout=(min(self.timeout, 5.0), min(self.timeout, 10.0)),
             allow_redirects=False,
+            stream=True,  # body is read through the response cap
         )
         observe_requests_response(response)
+        try:
+            prebuffer_requests_response(response, truncate=response.status_code >= 400)
+        except ResponseTooLargeError:
+            # An oversize success body is an unreadable grant, never echoed.
+            raise PurposeKeyGrantFetchError(  # no-echo-ok: HTTP status and fixed code only, no body
+                response.status_code,
+                "non_json_body" if response.status_code == 200 else None,
+            ) from None
         if response.status_code != 200:
             raise PurposeKeyGrantFetchError(
                 response.status_code, _envelope_error_code(response)
             )
         try:
-            grant = response.json()
+            grant = json_from_response(response)
         except Exception:  # noqa: BLE001 - never echo a secret-bearing body
             raise PurposeKeyGrantFetchError(200, "non_json_body") from None
         if not isinstance(grant, dict):
@@ -3663,13 +3764,14 @@ class BackendIntegratedClient:
                 json=body,
                 timeout=(min(self.timeout, 5.0), self.timeout),
                 allow_redirects=False,
+                stream=True,  # body is read through the response cap
             )
             observe_requests_response(response)
             status = int(response.status_code)
             if status not in (200, 201):
                 code = _envelope_error_code(response)
             else:
-                payload = response.json()
+                payload = json_from_response(response)
         except (CloudEgressBlockedError, TransportGateRefusal):
             # Policy refusals carry no request or response content.
             raise
@@ -3738,6 +3840,7 @@ class BackendIntegratedClient:
                     headers=headers,
                     timeout=min(_SNAPSHOT_LINK_TIMEOUT_SECONDS, remaining),
                     allow_redirects=False,
+                    stream=True,  # body is read through the response cap
                 )
             except (CloudEgressBlockedError, TransportGateRefusal):
                 raise  # refused before anything left
@@ -3760,6 +3863,9 @@ class BackendIntegratedClient:
                 note_answer(int(status))
             # A gateway answering for the service may follow a stored write.
             maybe_stored = maybe_stored or status in {200, 502, 504}
+            _buffer_streamed_body(
+                response, _OP_RECORD_SNAPSHOT_LINK, retry_chunked=True
+            )
             observe_requests_response(response)
             _raise_for_unusable_link_answer(response, link)
             return response
@@ -3860,6 +3966,7 @@ class BackendIntegratedClient:
                         headers=headers,
                         timeout=min(self.timeout, 30.0),
                         allow_redirects=False,
+                        stream=True,  # body is read through the response cap
                     )
                     if may_send_telemetry()
                     else None
@@ -3876,6 +3983,7 @@ class BackendIntegratedClient:
                 raise _SyncBackendTransientError(
                     transport_failed_message(EXAMPLE_FEATURE_UPLOAD, exc)
                 ) from None
+            _buffer_streamed_body(response, EXAMPLE_FEATURE_UPLOAD, retry_chunked=False)
             _raise_for_transient_backend_response(response, EXAMPLE_FEATURE_UPLOAD)
             return response
 
@@ -3888,17 +3996,20 @@ class BackendIntegratedClient:
         )
         if response is None:
             return False
-        _refuse_redirect_response(response, EXAMPLE_FEATURE_UPLOAD)
+        with closing_response(response):
+            _refuse_redirect_response(response, EXAMPLE_FEATURE_UPLOAD)
 
-        if response.status_code >= 400:
-            logger.warning(
-                "Example feature upload rejected for run %s: %s",
-                experiment_run_id,
-                safe_http_error_summary(response.status_code, response.text),
-            )
-            return False
+            if response.status_code >= 400:
+                logger.warning(  # no-echo-ok: server run id, HTTP status and closed error code only
+                    "Example feature upload rejected for run %s: %s",
+                    experiment_run_id,
+                    safe_http_error_summary(
+                        response.status_code, read_error_text_safely(response)
+                    ),
+                )
+                return False
 
-        return True
+            return True
 
     # Trial Operations
     async def register_trial_start(

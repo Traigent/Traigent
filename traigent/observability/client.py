@@ -75,6 +75,11 @@ from traigent.observability.dtos import (
 )
 from traigent.security.redaction import redact_sensitive_data, redact_sensitive_text
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    loads_json_depth_safe,
+    read_response_bytes,
+    read_response_text,
+)
 from traigent.utils.env_config import is_backend_offline, is_mock_llm
 from traigent.utils.exceptions import (
     AuthenticationError,
@@ -4199,7 +4204,7 @@ class ObservabilityClient:
 
     def _read_ingest_answer(self, response: Any) -> dict[str, Any] | None:
         status_code = getattr(response, "status", 200)
-        body = response.read().decode("utf-8") if response else ""
+        body = read_response_text(response) if response else ""
         if status_code >= 400:
             raise self._client_error_with_retry_after(  # no-echo-ok: HTTP status only
                 f"Observability ingest failed with status {status_code}",
@@ -4302,7 +4307,7 @@ class ObservabilityClient:
         if not body:
             return None
         try:
-            parsed = json.loads(body)
+            parsed = loads_json_depth_safe(body)
         except json.JSONDecodeError:
             return None
         data = parsed.get("data")
@@ -4377,8 +4382,8 @@ class ObservabilityClient:
         try:
             with self._open_http_request(http_request) as response:
                 status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
-                parsed = json.loads(body) if body else {}
+                body = read_response_text(response) if response else ""
+                parsed = loads_json_depth_safe(body) if body else {}
                 if status_code >= 400:
                     raise self._client_error_with_retry_after(
                         f"Observability request failed with status {status_code}",
@@ -4667,11 +4672,11 @@ class ObservabilityClient:
         try:
             if exc.fp is None:
                 return ""
-            body = exc.read()
+            body = read_response_bytes(exc, truncate=True)
             if isinstance(body, bytes):
-                return body.decode("utf-8")
+                return body.decode("utf-8", "replace")
             if isinstance(body, io.BytesIO):
-                return body.getvalue().decode("utf-8")
+                return body.getvalue().decode("utf-8", "replace")
             return str(body)
         finally:
             exc.close()

@@ -47,6 +47,10 @@ from traigent.config.backend_config import DEFAULT_LOCAL_URL
 from traigent.config.project import read_optional_project_env
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    capped_httpx_event_hooks,
+    json_from_response,
+)
 from traigent.utils.env_config import is_mock_llm, raise_if_backend_offline
 from traigent.utils.exceptions import ProjectRequiredError
 from traigent.utils.logging import get_logger
@@ -75,7 +79,7 @@ def _is_not_computed_yet(response: httpx.Response) -> bool:
     if response.status_code != 404:
         return False
     try:
-        body = response.json()
+        body = json_from_response(response)
     except ValueError:  # silent-ok: not the "not computed" body; the caller raises
         return False
     error = body.get("error") if isinstance(body, dict) else None
@@ -179,6 +183,7 @@ class ExampleInsightsClient:
                     headers=headers,
                     timeout=self.timeout,
                     follow_redirects=False,
+                    event_hooks=capped_httpx_event_hooks(),
                 )
             )
 
@@ -279,7 +284,7 @@ class ExampleInsightsClient:
                 response = await client.get(path, params=params or {})
                 response.raise_for_status()
                 if response.status_code != 202:
-                    return _unwrap_data(response.json())
+                    return _unwrap_data(json_from_response(response))
             except httpx.HTTPStatusError as e:
                 if not _is_not_computed_yet(e.response):
                     raise
@@ -329,7 +334,7 @@ class ExampleInsightsClient:
         )
         response.raise_for_status()
 
-        return cast(dict[str, Any], response.json())
+        return cast(dict[str, Any], json_from_response(response))
 
     async def get_example_scores(
         self,
@@ -386,7 +391,7 @@ class ExampleInsightsClient:
                 path, params={**params, "offset": received}
             )
             response.raise_for_status()
-            page, count = _score_page(_unwrap_data(response.json()))
+            page, count = _score_page(_unwrap_data(json_from_response(response)))
             scores.update(page)
             received += len(page)
         return scores
@@ -453,4 +458,4 @@ class ExampleInsightsClient:
         )
         response.raise_for_status()
 
-        return _unwrap_data(response.json())
+        return _unwrap_data(json_from_response(response))

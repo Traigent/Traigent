@@ -28,6 +28,7 @@ from traigent.optimizers.remote_services import (
     RemoteOptimizationService,
     SmartTrialSuggestion,
 )
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.exceptions import OptimizationError, ServiceError
 from traigent.utils.logging import get_logger
 from traigent.utils.objectives import (
@@ -254,7 +255,9 @@ class CloudOptimizer(BaseOptimizer):
                 self._remote_successes += 1
                 self._trial_count += 1
 
-                logger.debug(f"Remote suggestion successful: {config}")
+                logger.debug(  # no-echo-ok: local log; credentials masked
+                    f"Remote suggestion successful: {redact_mapping_for_log(config)}"
+                )
                 return config
 
             except Exception as e:
@@ -271,7 +274,9 @@ class CloudOptimizer(BaseOptimizer):
                 self._fallback_uses += 1
                 self._trial_count += 1
 
-                logger.debug(f"Fallback suggestion used: {config}")
+                logger.debug(  # no-echo-ok: local log; credentials masked
+                    f"Fallback suggestion used: {redact_mapping_for_log(config)}"
+                )
                 return cast(dict[str, Any], config)
 
             except Exception as e:
