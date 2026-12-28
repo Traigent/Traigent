@@ -44,6 +44,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from traigent.api.types import OptimizationResult, OptimizationStatus
+from traigent.cloud import content_less, example_upload
 from traigent.config import SeamlessParameterProvider, get_provider
 from traigent.config.parallel import coerce_parallel_config, merge_parallel_configs
 from traigent.config.types import (
@@ -139,6 +140,7 @@ from traigent.utils.env_config import (
     cost_preflight_mock_exempt,
     is_mock_llm,
     is_strict_cost_accounting,
+    is_truthy,
     mock_cost_preflight_guidance,
     offline_run_scope,
     strict_cost_accounting_origin,
@@ -1561,6 +1563,7 @@ class OptimizedFunction[**P, R]:
         self._run_description: str | None = kwargs.pop("run_description", None)
         # Content-less session options (``ContentLessOptions`` or None = legacy/env).
         self._content_less: Any = kwargs.pop("content_less", None)
+        self.upload_examples: Any = kwargs.pop("upload_examples", None)
 
         self.timeout = kwargs.pop("timeout", None)
         kwargs["timeout"] = self.timeout
@@ -3912,6 +3915,24 @@ class OptimizedFunction[**P, R]:
         )
         return payload
 
+    def _check_upload_settings(self) -> bool:
+        """Whether this run uploads its examples; refuses settings that forbid it."""
+        if not example_upload.upload_requested(getattr(self, "upload_examples", None)):
+            return False
+        options = getattr(self, "_content_less", None)
+        example_upload.check_settings(
+            dataset_id=self.dataset_id,
+            content_less=content_less.is_enabled(
+                options
+                if isinstance(options, content_less.ContentLessOptions)
+                else None
+            ),
+            privacy=bool(getattr(self, "privacy_enabled", False))
+            or bool(getattr(self, "_privacy_alias_enabled", False))
+            or is_truthy(os.getenv("TRAIGENT_PRIVACY_MODE")),
+        )
+        return True
+
     def _build_optimization_orchestrator(
         self,
         optimizer: Any,
@@ -3930,6 +3951,7 @@ class OptimizedFunction[**P, R]:
         snapshot_g1_required: bool = False,
         snapshot_g1_pending: bool = False,
         snapshot_run: Any = None,
+        upload: example_upload.ExampleUpload | None = None,
     ) -> OptimizationOrchestrator:
         """Build the optimization orchestrator with all configuration."""
         orchestrator_kwargs = collect_orchestrator_kwargs(
@@ -4011,6 +4033,7 @@ class OptimizedFunction[**P, R]:
         )
         orchestrator.task_type = self.task_type
         orchestrator.dataset_id = self.dataset_id
+        orchestrator.example_upload = upload
         orchestrator.head_environment = self._csm.best_config_environment
         orchestrator.crew_declaration = self.crew_declaration
         # The identity the SDK's own development log is stamped with, so that
@@ -4449,6 +4472,7 @@ class OptimizedFunction[**P, R]:
         snapshot_g1_required: bool = False,
         seed_configs: list[dict[str, Any]] | None = None,
         snapshot_run: Any = None,
+        upload: example_upload.ExampleUpload | None = None,
     ) -> OptimizationResult | None:
         """Try cloud-brain execution, returning None for allowed local fallback."""
 
@@ -4534,6 +4558,7 @@ class OptimizedFunction[**P, R]:
                 execution_budget=execution_budget,
                 snapshot_g1_required=snapshot_g1_required,
                 **({} if snapshot_run is None else {"snapshot_run": snapshot_run}),
+                upload=upload,
             )
             orchestrator._cloud_guidance_client = cloud_client
             if seed_configs:
@@ -4544,7 +4569,12 @@ class OptimizedFunction[**P, R]:
                 effective_config_space=effective_config_space,
                 save_to=save_to,
             )
-        except (AuthenticationError, ConfigurationError, ValidationError):
+        except (
+            AuthenticationError,
+            ConfigurationError,
+            ValidationError,
+            example_upload.ExampleUploadError,
+        ):
             raise
         except Exception as e:
             if policy_requires_cloud(policy) or not policy_allows_cloud_fallback(
@@ -4960,6 +4990,8 @@ Remediation:
         custom_evaluator = self._resolve_effective_custom_evaluator(custom_evaluator)
         hybrid_auto_discovery_enabled = self._allows_empty_configuration_space()
         effective_privacy_enabled = bool(getattr(self, "privacy_enabled", False))
+        # Refused before any discovery, dataset load or egress.
+        upload_requested = OptimizedFunction._check_upload_settings(self)
         (
             algorithm,
             max_trials,
@@ -5050,6 +5082,16 @@ Remediation:
         )
         if max_total_examples_value is not None:
             self.max_total_examples = max_total_examples_value
+        # Built from the capped dataset: its positions are the run's row numbers.
+        upload_argument: dict[str, Any] = {}
+        if upload_requested and (no_egress or example_upload.nothing_leaves()):
+            example_upload.log_nothing_uploaded()
+        elif upload_requested:
+            api_base = example_upload.run_api_base()
+            example_upload.check_backend(api_base)
+            upload_argument["upload"] = example_upload.build_upload(
+                dataset, self.upload_examples, api_base
+            )
 
         # Phase 3.5: cost coverage preflight before any cloud or local trial dispatch.
         self._preflight_model_cost_coverage(
@@ -5142,6 +5184,7 @@ Remediation:
             snapshot_g1_required=g1_required,
             seed_configs=validated_seed_configs,
             **snapshot_argument,
+            **upload_argument,
         )
         if cloud_result is not None:
             return cloud_result
@@ -5200,6 +5243,7 @@ Remediation:
             snapshot_g1_required=g1_required,
             snapshot_g1_pending=g1_pending,
             **snapshot_argument,
+            **upload_argument,
         )
 
         if validated_seed_configs:

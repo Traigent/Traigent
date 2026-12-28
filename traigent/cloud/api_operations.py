@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import urlparse
 
 from traigent.cloud import content_less as content_less_session
+from traigent.cloud import example_upload
 from traigent.cloud._config_run_url import build_config_run_url
 from traigent.cloud._detached_raise import raise_detached
 from traigent.cloud.auth import AuthenticationError
@@ -450,6 +451,17 @@ def _legacy_contract_blockers(
     return blockers
 
 
+async def _refuse_upload(response: Any) -> NoReturn:
+    """Fail an upload create with its status and closed code; drop the body text."""
+    detail = SessionCreationFailureDetail.from_http_response(
+        response.status, await response.text()
+    )
+    code = detail.safe_error_code
+    raise example_upload.ExampleUploadError(  # no-echo-ok: status and closed code only
+        response.status, "" if code == "unknown" else code
+    )
+
+
 class ApiOperations:
     """Handles backend API operations."""
 
@@ -622,9 +634,21 @@ class ApiOperations:
                 max_trials_value,
                 principal=self._principal_for_headers(headers),
             )
+            upload = getattr(session_request, "evaluation_examples", None)
+            upload_base: dict[str, str] = {}
+            if upload is not None:
+                # Consent is read again here, just before the request.
+                if upload.still_wanted():
+                    example_upload.check_unmoved(
+                        upload, self.client.backend_config.api_base_url or ""
+                    )
+                    upload_base = {"upload_base": upload.api_base}
+                    session_payload = example_upload.attach(session_payload, upload)
+                else:
+                    example_upload.log_nothing_uploaded()
             try:
                 result = await self._post_session_creation(
-                    session_payload, headers, connector
+                    session_payload, headers, connector, **upload_base
                 )
                 remember_cost_budget_armed_session(
                     self.client, result[0], session_payload.get("budget")
@@ -712,6 +736,8 @@ class ApiOperations:
             or self._session_contract() != "auto"
             or self._is_governed_request(session_request)
             or "capabilities" in session_payload
+            # Uploaded examples cannot ride the legacy shape.
+            or example_upload.FIELD in session_payload
         ):
             # A content-less create never falls back to the legacy shape.
             raise
@@ -1143,14 +1169,19 @@ class ApiOperations:
         payload: dict[str, Any],
         headers: dict[str, str],
         connector: Any | None,
+        upload_base: str | None = None,
     ) -> TraigentSessionApiResult:
-        """Send the session creation request and handle responses."""
+        """Send the session creation request and handle responses.
+
+        ``upload_base`` is the address a create with uploaded examples goes to.
+        """
 
         self._raise_if_backend_egress_disabled(_OP_CREATE_SESSION)
         # optimization_only: rebuild the final body from the closed contract before any
         # bytes leave (no-op, same object, when the mode is off).
         declared_metrics = oo_egress.declared_from_session_payload(payload)
         content_less_ctx: tuple[Any, ...] | None = None
+        upload_expected = example_upload.FIELD in payload
         if "capabilities" in payload:
             content_less_ctx = getattr(self, "_content_less_ctx", None)
             self._content_less_ctx = None
@@ -1164,7 +1195,8 @@ class ApiOperations:
             strict=content_less_ctx is not None,
         ) as session:
             api_base = (
-                self.client.backend_config.api_base_url
+                upload_base
+                or self.client.backend_config.api_base_url
                 or BackendConfig.get_backend_api_url()
             )
             url = f"{api_base}/sessions"
@@ -1184,10 +1216,16 @@ class ApiOperations:
             # honoured when a declaration actually went out.
             crew_declaration_sent = _crew_declaration_in_body(payload)
 
-            # A declaration-bearing POST never follows a redirect: aiohttp keeps the
-            # body on 307/308, so the target (even cross-origin) would receive it.
+            # A projection that dropped the examples must not start the run.
+            if upload_expected and example_upload.FIELD not in payload:
+                raise example_upload.ExampleUploadError()
+            # A declaration-bearing or content-bearing POST never follows a redirect:
+            # aiohttp keeps the body on 307/308, so the target (even cross-origin)
+            # would receive it.
             send_options: dict[str, Any] = (
-                {"allow_redirects": False} if crew_declaration_sent else {}
+                {"allow_redirects": False}
+                if crew_declaration_sent or upload_expected
+                else {}
             )
 
             self._raise_if_backend_egress_disabled(_OP_CREATE_SESSION)
@@ -1198,6 +1236,12 @@ class ApiOperations:
                 timeout=timeout,
                 **send_options,
             ) as response:
+                if upload_expected:
+                    if response.status != 201:
+                        await _refuse_upload(response)
+                    rows = payload[example_upload.FIELD]["row_count"]
+                    example_upload.confirm_stored(await response.json(), rows)
+                    example_upload.log_stored(rows, api_base, payload["dataset_id"])
                 return await self._handle_session_post_response(
                     response,
                     crew_declaration_sent=crew_declaration_sent,

@@ -6,6 +6,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added: opt-in upload of examples
+
+- `@traigent.optimize(upload_examples=True)` or `TRAIGENT_UPLOAD_EXAMPLES=true` sends each row's position, input and expected output when a connected run starts, so the portal can show them. Off by default; any place that says off wins. It needs an explicit `dataset_id`, is refused for held-out test rows, `content_less`, privacy mode, `optimization_only` and more than 1,000 rows, and the run starts only when the server confirms it stored every row (about 1 MiB per request at most). A test set you never declared cannot be recognised. See `docs/api-reference/telemetry.md`.
+
 ## [0.37.0] - 2026-12-27
 
 ### Summary of changes since 0.36.0

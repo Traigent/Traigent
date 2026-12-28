@@ -813,6 +813,8 @@ class OptimizationOrchestrator:
         # Explicit stable dataset identity (EvaluationOptions.dataset_id), set by
         # OptimizedFunction after construction like evaluator_definition_id.
         self.dataset_id: str | None = None
+        # ``ExampleUpload`` of a run with ``upload_examples`` on, else None.
+        self.example_upload: Any = None
         self.task_type: str | None = None
 
         # Interactive pause prompt adapter (None in non-interactive environments)
@@ -4102,6 +4104,11 @@ class OptimizationOrchestrator:
             dataset_id=getattr(self, "dataset_id", None),
             **head_environment_kwargs,
             **({"content_less": self._content_less} if self._content_less else {}),
+            **(
+                {"evaluation_examples": upload}
+                if (upload := getattr(self, "example_upload", None)) is not None
+                else {}
+            ),
             **(
                 {"crew_declaration": self.crew_declaration}
                 if self.crew_declaration is not None

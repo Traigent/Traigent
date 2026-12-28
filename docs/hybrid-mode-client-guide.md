@@ -30,7 +30,7 @@ Before running optimization, verify:
 
 ## Privacy-Preserving Mode (Default)
 
-Traigent Hybrid Mode is designed with **privacy as the default**. Only configuration values and metrics are observed during optimization - your actual data content is never transmitted to Traigent.
+Traigent Hybrid Mode is designed with **privacy as the default**. Only configuration values and metrics are observed during optimization - your actual data content is never transmitted to Traigent. The one exception is the dataset you give the SDK, when you turn on [`upload_examples`](api-reference/telemetry.md#uploading-examples-opt-in).
 
 ### What Gets Transmitted
 

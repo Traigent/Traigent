@@ -17,7 +17,7 @@ of the code.
 | Mode | Where your agent runs | Who picks configurations | What leaves your machine | How to select it |
 | --- | --- | --- | --- | --- |
 | **local** | Your machine | The Traigent SDK, locally (`grid` / `random`) | Nothing is sent to Traigent | `offline=True`, optionally with `algorithm="grid"` or `algorithm="random"` |
-| **cloud** | Your machine | The Traigent backend ("cloud brain") | Trial configuration values (including any prompt text in your configuration space), metrics, and run metadata such as the experiment and function names | `algorithm="auto"` (the default), or another backend algorithm |
+| **cloud** | Your machine | The Traigent backend ("cloud brain") | Trial configuration values (including any prompt text in your configuration space), metrics, and run metadata such as the experiment and function names; example inputs and expected outputs only if you turn on [`upload_examples`](../api-reference/telemetry.md#uploading-examples-opt-in) | `algorithm="auto"` (the default), or another backend algorithm |
 | **hybrid_api** | An HTTP or MCP service you operate | Set by `algorithm` / `offline`, as for the other two modes | The requests the SDK sends to your service, plus, unless `offline=True`, what cloud mode sends | `evaluator=ExternalServiceEvaluator(kind="hybrid_api", ...)` |
 
 `cloud` mode was formerly called a "hybrid session" in some older docs; call

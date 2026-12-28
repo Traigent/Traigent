@@ -2384,6 +2384,7 @@ class BackendIntegratedClient:
         evaluator_code_digest: str | None = None,
         snapshot_g1_required: bool = False,
         snapshot_g1_deadline_days: int | None = None,
+        evaluation_examples: Any = None,
     ) -> SessionCreationResult:
         """Synchronous wrapper for creating a session.
         Delegates to session_operations module. Phase 8: objectives are
@@ -2418,6 +2419,7 @@ class BackendIntegratedClient:
             evaluator_code_digest=evaluator_code_digest,
             snapshot_g1_required=snapshot_g1_required,
             snapshot_g1_deadline_days=snapshot_g1_deadline_days,
+            evaluation_examples=evaluation_examples,
         )
 
     async def finalize_session(

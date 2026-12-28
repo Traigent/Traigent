@@ -1,7 +1,9 @@
 """Session management operations for Traigent Cloud Client.
 
 This module handles session creation, lifecycle management, and hybrid mode
-operations for both privacy-preserving and cloud-based optimization.
+operations for both privacy-preserving and cloud-based optimization. No example
+text is sent unless the user turns on ``upload_examples``
+(:mod:`traigent.cloud.example_upload`).
 """
 
 # Traceability: CONC-Layer-Infra CONC-Quality-Reliability FUNC-CLOUD-HYBRID REQ-CLOUD-009 SYNC-CloudHybrid
@@ -15,6 +17,7 @@ from collections.abc import Coroutine
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeVar, cast
 
+from traigent.cloud import example_upload
 from traigent.cloud._detached_raise import raise_detached
 from traigent.cloud.auth import AuthenticationError
 from traigent.cloud.backend_bridges import SessionExperimentMapping
@@ -382,6 +385,7 @@ def _session_request(
     )
 
     session_request = SessionCreationRequest(
+        evaluation_examples=context.get("evaluation_examples"),
         function_name=function_name,
         agent_key=agent_key,
         run_title=run_title,
@@ -397,7 +401,7 @@ def _session_request(
         smart_pruning=normalized_smart_pruning,
         dataset_metadata={
             "size": metadata.get("dataset_size", 0) if metadata else 0,
-            # Carry the dataset label (content is not submitted) so the
+            # Carry the dataset label (no content in this block) so the
             # portal "Dataset" column is populated instead of blank.
             "name": metadata.get("evaluation_set") if metadata else None,
             "privacy_mode": True,
@@ -638,9 +642,21 @@ async def _create_session_async(
     intends_cloud_egress = context["intends_cloud_egress"]
     preflight = _session_preflight(self, context)
     if preflight is not None:
+        if context.get("evaluation_examples") is not None:
+            example_upload.log_nothing_uploaded()
         return preflight
     max_trials_from_metadata = _session_max_trials(self, context)
     session_request = _session_request(context, max_trials_from_metadata)
+    upload = context.get("evaluation_examples")
+    if upload is not None:
+        # No handler below applies: any failure fails the start.
+        self._raise_if_backend_egress_disabled("create session")
+        return _complete_session_creation(
+            self,
+            context,
+            await self.client._create_traigent_session_via_api(session_request),
+            max_trials_from_metadata,
+        )
 
     try:
         logger.info("Creating session via Traigent session endpoints")
@@ -790,6 +806,50 @@ def _raise_if_must_fail_loud(
 def _validate_session_metadata(metadata: dict[str, Any] | None) -> None:
     if metadata is not None and not isinstance(metadata, dict):
         raise ValidationException("metadata must be a dictionary if provided")
+
+
+def _outer_fallback(
+    self: "SessionOperations", context: dict[str, Any], failure: Exception
+) -> SessionCreationResult:
+    """How a failed create of a run without uploaded examples ends."""
+    function_name = context["function_name"]
+    search_space = context["search_space"]
+    optimization_goal = context["optimization_goal"]
+    local_record_metadata = context["local_record_metadata"]
+    governed = context["governed"]
+    intends_cloud_egress = context["intends_cloud_egress"]
+    if isinstance(failure, AuthenticationError):
+        _raise_if_must_fail_loud(failure, governed, intends_cloud_egress)
+        return _outer_auth_fallback(self, context, failure)
+
+    if isinstance(failure, (CloudServiceError, OSError)):
+        self._raise_if_quota_refusal(failure)
+        self._raise_if_closed_refusal(failure)
+        _raise_if_must_fail_loud(failure, governed, intends_cloud_egress)
+        return _outer_cloud_fallback(self, context, failure)
+
+    # Last-resort fallback for unexpected errors (e.g. from
+    # session_bridge or event loop machinery).  Ensures SDK
+    # never crashes during session creation — except for
+    # governed/contract failures, which must stay loud.
+    _raise_if_must_fail_loud(failure, governed, intends_cloud_egress)
+    # An unexpected error that degrades a managed run to local is still a
+    # downgrade — surface at WARNING and flag degraded (was debug-only).
+    logger.warning(  # no-echo-ok: moved unchanged; no upload run reaches it
+        "Unexpected error in create_session for '%s'; degrading to LOCAL "
+        "execution — results are NOT tracked on the backend: %s",
+        function_name,
+        failure,
+    )
+    fallback_id = self._create_local_fallback_session(
+        function_name, search_space, optimization_goal, local_record_metadata
+    )
+    return SessionCreationResult.fallback(
+        session_id=fallback_id,
+        reason=SessionCreationFailureReason.SESSION_FAILED,
+        detail=str(failure)[:200],
+        degraded=True,
+    )
 
 
 class SessionOperations:
@@ -1144,6 +1204,7 @@ class SessionOperations:
         evaluator_code_digest: str | None = None,
         snapshot_g1_required: bool = False,
         snapshot_g1_deadline_days: int | None = None,
+        evaluation_examples: Any = None,
     ) -> SessionCreationResult:
         """Create a session with backend metadata submission.
 
@@ -1157,6 +1218,9 @@ class SessionOperations:
             metadata: Additional metadata
             default_config: Optional user-declared baseline configuration to
                 project onto the session-create wire (omitted when None).
+            evaluation_examples: ``ExampleUpload`` of a run that opted in to
+                ``upload_examples``; without it no example text is sent. With it,
+                a create the server does not accept raises instead of falling back.
 
         Returns:
             SessionCreationResult with session_id and backend status
@@ -1197,6 +1261,8 @@ class SessionOperations:
         intends_cloud_egress = bool(getattr(self.client, "cloud_egress_intent", True))
 
         if is_backend_offline():
+            if evaluation_examples is not None:
+                example_upload.log_nothing_uploaded()
             return _offline_session_creation_result(
                 self,
                 function_name,
@@ -1214,6 +1280,7 @@ class SessionOperations:
             "crew_declaration": crew_declaration,
             "dataset_id": dataset_id,
             "default_config": default_config,
+            "evaluation_examples": evaluation_examples,
             "evaluator_code_digest": evaluator_code_digest,
             "evaluator_definition_id": evaluator_definition_id,
             "evaluator_id": evaluator_id,
@@ -1275,40 +1342,18 @@ class SessionOperations:
         except ValidationException:
             raise  # User input errors must propagate
 
-        except AuthenticationError as exc:
-            _raise_if_must_fail_loud(exc, governed, intends_cloud_egress)
-            return _outer_auth_fallback(self, context, exc)
-
-        except (CloudServiceError, OSError) as exc:
-            self._raise_if_quota_refusal(exc)
-            self._raise_if_closed_refusal(exc)
-            if _must_fail_loud(exc, governed, intends_cloud_egress):
-                raise
-            return _outer_cloud_fallback(self, context, exc)
-
         except Exception as exc:
-            # Last-resort fallback for unexpected errors (e.g. from
-            # session_bridge or event loop machinery).  Ensures SDK
-            # never crashes during session creation — except for
-            # governed/contract failures, which must stay loud.
-            if _must_fail_loud(exc, governed, intends_cloud_egress):
-                raise
-            # An unexpected error that degrades a managed run to local is still a
-            # downgrade — surface at WARNING and flag degraded (was debug-only).
-            logger.warning(
-                "Unexpected error in create_session for '%s'; degrading to LOCAL "
-                "execution — results are NOT tracked on the backend: %s",
-                function_name,
-                exc,
-            )
-            fallback_id = self._create_local_fallback_session(
-                function_name, search_space, optimization_goal, local_record_metadata
-            )
-            return SessionCreationResult.fallback(
-                session_id=fallback_id,
-                reason=SessionCreationFailureReason.SESSION_FAILED,
-                detail=str(exc)[:200],
-                degraded=True,
+            if evaluation_examples is None:
+                return _outer_fallback(self, context, exc)
+            # Detached: inner frames hold the request body.
+            raise_detached(
+                exc
+                if isinstance(exc, example_upload.ExampleUploadError)
+                else example_upload.ExampleUploadError(
+                    getattr(
+                        _get_session_creation_failure_detail(exc), "status_code", None
+                    )
+                )
             )
 
     async def finalize_session(

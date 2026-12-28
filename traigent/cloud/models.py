@@ -754,6 +754,9 @@ class SessionCreationRequest:
     snapshot_g1_required: bool = False
     #: Optional co-sign deadline (days, 1-30) sent only with the flag above.
     snapshot_g1_deadline_days: int | None = None
+    #: ``ExampleUpload`` of a run with ``upload_examples`` on. Content: serialized
+    #: only as the typed create's ``evaluation_examples``, never into ``metadata``.
+    evaluation_examples: Any = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         """Handle default values and alternative parameter names."""

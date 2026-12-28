@@ -28,6 +28,14 @@ python scripts/security/behaviour_audit.py run optimize_mock token_count_llama -
 | LLM provider endpoints (OpenAI, Anthropic, …) | 443 | Yes, for real runs | Only when your own code calls a model; mock mode sends nothing [R] | n/a (your provider choice) |
 | Optional integrations: Langfuse (`cloud.langfuse.com`, `LANGFUSE_HOST`), a hybrid-API agent service you configure | 443 | Only if you enable them | `traigent/integrations/langfuse/client.py:269`; hybrid heartbeats every 30 s to *your* service when it advertises keep-alive (`traigent/evaluators/hybrid_api.py:437-441`) [S] | Do not configure them |
 
+**Example content.** The SDK does not upload your dataset by default. With
+`upload_examples=True` or `TRAIGENT_UPLOAD_EXAMPLES=true` (off by default), the
+session create of a connected run (`POST /api/v1/sessions`) carries each row's
+position, input and expected output, and the run starts only if the answer
+confirms the number stored; redirects are not followed
+(`traigent/cloud/example_upload.py`) [S]. A test set you never declared cannot be
+recognised.
+
 **Which project the API key belongs to.** With no project id configured, two
 callers ask `GET /api/v1/auth/context` on your Traigent backend
 (`traigent/cloud/key_project.py`) [S]: a connected `ObservabilityClient` (also

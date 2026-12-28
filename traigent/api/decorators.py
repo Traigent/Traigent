@@ -1260,6 +1260,7 @@ _OPTIMIZE_DEFAULTS: dict[str, Any] = {
     "run_title": None,
     "run_description": None,
     "content_less": None,
+    "upload_examples": None,
     "agent_ref": None,
     "environment": None,
     "default_config": None,
@@ -3394,6 +3395,7 @@ def optimize(  # NOSONAR(S107)
     run_title: str | None = None,
     run_description: str | None = None,
     content_less: bool | None = None,
+    upload_examples: bool | None = None,
     agent_ref: str | None = None,
     environment: str | None = None,
     default_config: dict[str, Any] | None = None,
@@ -3487,6 +3489,19 @@ def optimize(  # NOSONAR(S107)
         run_description: Optional description of what this run is testing and why —
             the hypothesis or intent, recorded before results are known. Trimmed to
             4000 characters. Like ``run_title`` it is a label only.
+        upload_examples: Store this run's examples with the server so the portal
+            can show them (default off; env ``TRAIGENT_UPLOAD_EXAMPLES``). Off is
+            the only default under which no example text leaves your machine. When
+            on, the start of a connected run sends each row's position, input and
+            expected output (nothing else: no ids, metadata or tags). Any place
+            that says off wins: ``False`` here, or a false environment value. It needs an explicit
+            ``EvaluationOptions(dataset_id=...)`` and is refused with
+            ``content_less``, privacy mode, ``optimization_only``, held-out test
+            rows, more than 1,000 rows, or a selection of a larger dataset. The run
+            starts only when the server confirms it stored every row (about 1 MiB
+            per request at most). A test set
+            you never declared as one cannot be recognised. A value that is not a
+            string is sent as JSON text (sorted keys, no spaces, UTF-8 not escaped).
         content_less: Opt in to content-less session create (default off; env
             ``TRAIGENT_CONTENT_LESS=1`` does the same process-wide). The session
             declares capability ``content_less_v1``, a closed ``environment`` and opaque
@@ -3781,6 +3796,7 @@ def optimize(  # NOSONAR(S107)
         "run_title": run_title,
         "run_description": run_description,
         "content_less": content_less,
+        "upload_examples": upload_examples,
         "agent_ref": agent_ref,
         "environment": environment,
         "default_config": default_config,
@@ -4202,6 +4218,7 @@ def optimize(  # NOSONAR(S107)
         "run_title": run_title_value,
         "run_description": run_description_value,
         "content_less": content_less_value,
+        "upload_examples": combined_settings["upload_examples"],
         # Warm-start: seed this run from a prior experiment's learned configs.
         "warm_start_from": warm_start_from_value,
         # Guided-generation defaults (consumed by optimize_with_guidance)
