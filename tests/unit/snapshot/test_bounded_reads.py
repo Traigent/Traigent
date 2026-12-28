@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import sys
 from pathlib import Path
 from typing import Any
@@ -58,8 +57,7 @@ def _azure(tmp_path: Path) -> Any:
 def test_a_bounded_read_stops_soon_after_the_limit(
     tmp_path: Path, make: Any, needs: str
 ) -> None:
-    if importlib.util.find_spec(needs) is None:
-        pytest.skip(f"{needs} is not installed")
+    pytest.importorskip(needs)
     store = make(tmp_path)
     store.create_if_absent(_KEY, b"a" * 100_000)
     assert store._read_bounded(_KEY, 100_000) == b"a" * 100_000
