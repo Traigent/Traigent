@@ -24,6 +24,7 @@ from traigent.snapshot.locator import (
 )
 from traigent.snapshot.manifest import (
     DIGEST_PREFIX,
+    MAX_MANIFEST_BYTES,
     ExecutionSnapshot,
     digest_of,
     is_valid_digest,
@@ -69,8 +70,6 @@ __all__ = [
 
 DEFAULT_MAX_PARTS = 1000
 DEFAULT_MAX_TOTAL_BYTES = 512 * 1024 * 1024
-#: Above any real manifest: at most 4096 parts, each a short name and a digest.
-_MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 _PHASES = ("start", "end")
 _RUN_REF_RE = re.compile(r"experiment_run_[0-9a-f]{32}")
 #: ``result.optimization_id`` or ``result.experiment_run_id``. It is only hashed
@@ -323,7 +322,7 @@ def _load(
 ) -> ExecutionSnapshot:
     """Check names and limits from the manifest, then read and verify every part."""
     store = _BoundedStore(opened, max_total_bytes)
-    store.limits[manifest_key(snapshot_id)] = _MAX_MANIFEST_BYTES
+    store.limits[manifest_key(snapshot_id)] = MAX_MANIFEST_BYTES
     data = store.read(manifest_key(snapshot_id))
     if data is None:
         raise CheckoutError("the snapshot was not found in this storage")

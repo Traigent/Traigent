@@ -23,6 +23,7 @@ from traigent.snapshot.completeness import REASON_PARTS, snapshot_reasons, statu
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.manifest import (
     DIGEST_PREFIX,
+    MAX_MANIFEST_BYTES,
     ExecutionSnapshot,
     LoadedSnapshot,
     digest_of,
@@ -171,6 +172,9 @@ def publish_snapshot(store: SnapshotStore, snapshot: ExecutionSnapshot) -> Snaps
         blobs[entry["sha256"]] = (path, data)
     if len(snapshot.parts) != sum(1 for _ in snapshot.present_parts()):
         raise SnapshotStoreError(SnapshotErrorCode.CORRUPT, part="manifest")
+    # What a restore would refuse is not stored in the first place.
+    if len(snapshot.manifest_bytes) > MAX_MANIFEST_BYTES:
+        raise SnapshotStoreError(SnapshotErrorCode.TOO_LARGE, part="manifest")
     limit = store.max_object_bytes
     if limit is not None:
         for path, data in [*blobs.values(), ("manifest", snapshot.manifest_bytes)]:

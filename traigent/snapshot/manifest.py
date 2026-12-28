@@ -47,6 +47,9 @@ _DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 _PART_PATH_RE = re.compile(r"[A-Za-z0-9_.:+=@-]+(/[A-Za-z0-9_.:+=@-]+)*")
 _MAX_PART_PATH = 512
 _MAX_PARTS = 4096
+#: The largest manifest that is stored or restored. Above any real one: at most
+#: 4096 parts, each a short name and a digest.
+MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 _NONCE_RE = re.compile(r"[0-9a-f]{64}")
 _CREATED_AT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 

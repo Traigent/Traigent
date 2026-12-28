@@ -24,6 +24,7 @@ from traigent.snapshot import (
 )
 from traigent.snapshot.backends import LocalDirStore
 from traigent.snapshot.completeness import snapshot_reasons
+from traigent.snapshot.manifest import canonical_manifest_bytes
 
 
 class CountingStore:
@@ -366,3 +367,16 @@ def test_verify_counts_a_stored_diff_as_present(tmp_path: Path) -> None:
     assert report.integrity == "ok"
     assert "UNCOMMITTED_CODE_NOT_CAPTURED" not in report.reasons
     assert report.reasons == snapshot_reasons(snapshot.manifest, snapshot.parts)
+
+
+def test_a_manifest_too_large_to_restore_is_not_stored(
+    tmp_path: Path, snapshot: ExecutionSnapshot
+) -> None:
+    manifest = {**snapshot.manifest, "sdk_version": "x" * (8 * 1024 * 1024)}
+    large = ExecutionSnapshot(canonical_manifest_bytes(manifest), snapshot.parts)
+    store = LocalDirStore(tmp_path / "store")
+    with pytest.raises(SnapshotStoreError) as caught:
+        publish_snapshot(store, large)
+    assert caught.value.code is SnapshotErrorCode.TOO_LARGE
+    assert caught.value.part == "manifest"
+    assert not [p for p in (tmp_path / "store").rglob("*") if p.is_file()]

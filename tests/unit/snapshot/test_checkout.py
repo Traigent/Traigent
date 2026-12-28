@@ -428,9 +428,9 @@ def test_manifest_over_the_fixed_size_is_refused(
     run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     size = len(load_snapshot(run.store, run.end).manifest_bytes)
-    monkeypatch.setattr(checkout_module, "_MAX_MANIFEST_BYTES", size - 1)
+    monkeypatch.setattr(checkout_module, "MAX_MANIFEST_BYTES", size - 1)
     _refused(tmp_path, run.end, run.store, "larger than it may be")
-    monkeypatch.setattr(checkout_module, "_MAX_MANIFEST_BYTES", size)
+    monkeypatch.setattr(checkout_module, "MAX_MANIFEST_BYTES", size)
     checkout_snapshot(run.end, store=run.locator, to=tmp_path / "ok")
 
 
