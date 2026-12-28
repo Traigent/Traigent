@@ -135,6 +135,7 @@ class _Backend:
         client.project_id = None
         client.auth_manager = Mock(has_api_key=Mock(return_value=True))
         client.auth = None
+        self.client = client
 
         def _create(*_args: Any, **kwargs: Any) -> SessionCreationResult:
             self.events.append("create")

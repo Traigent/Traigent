@@ -275,6 +275,22 @@ def _finalize_acknowledged(result: Any) -> bool:
     return True
 
 
+def _rebind_content_identity(metadata: Any, trial_id: str) -> None:
+    """Name ``trial_id`` in the trial's content-identity block, when it has one.
+
+    The block was built with the local trial id; the backend accepts only the id
+    it issued. New objects are stored, so copies taken earlier are not edited.
+    """
+    block = metadata.get("content_identity") if isinstance(metadata, dict) else None
+    if not isinstance(block, dict):
+        return
+    block = {**block, "trial_id": trial_id}
+    evaluated = block.get("evaluated")
+    if isinstance(evaluated, dict) and "trial_id" in evaluated:
+        block["evaluated"] = {**evaluated, "trial_id": trial_id}
+    metadata["content_identity"] = block
+
+
 def _field(container: Any, key: str) -> Any:
     """Read ``key`` off a dict OR an attribute-holding object uniformly."""
     if isinstance(container, dict):
@@ -3591,6 +3607,8 @@ class BackendSessionManager:
             # Rebind in place: _best_trial_cached holds this same object, so the
             # incumbent's trial_id becomes the backend id the report needs.
             trial_result.trial_id = backend_trial_id
+            _rebind_content_identity(trial_result.metadata, backend_trial_id)
+            _rebind_content_identity(metadata_payload, backend_trial_id)
 
             # Record the attempt BEFORE the outcome is known (#2020). Every way
             # this submission can fail — the transient `submitted is None` skip
