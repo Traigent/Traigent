@@ -124,7 +124,7 @@ def require_store(store: Any) -> SnapshotStore:
     if limit is absent:
         missing.append("max_object_bytes")
     if missing:
-        raise ValueError(
+        raise ValueError(  # no-echo-ok: fixed member names
             f"snapshot_store must be a SnapshotStore; it lacks: {', '.join(missing)}"
         )
     if limit is not None and (type(limit) is not int or limit <= 0):
@@ -138,7 +138,9 @@ def seconds_left(deadline: float) -> float:
     """The time left until ``deadline``; ``DEADLINE_EXCEEDED`` when there is none."""
     left = deadline - time.monotonic()
     if left <= 0:
-        raise SnapshotStoreError(SnapshotErrorCode.DEADLINE_EXCEEDED)
+        raise SnapshotStoreError(
+            SnapshotErrorCode.DEADLINE_EXCEEDED
+        )  # no-echo-ok: closed code
     return left
 
 
@@ -168,7 +170,9 @@ def call_within[T](call: Callable[[], T], deadline: float) -> T:
     while not done and (left := deadline - time.monotonic()) > 0:
         worker.join(min(left, threading.TIMEOUT_MAX))
     if not done:
-        raise SnapshotStoreError(SnapshotErrorCode.DEADLINE_EXCEEDED)
+        raise SnapshotStoreError(
+            SnapshotErrorCode.DEADLINE_EXCEEDED
+        )  # no-echo-ok: closed code
     succeeded, value = done[0]
     if succeeded:
         return value  # type: ignore[no-any-return]
@@ -185,7 +189,9 @@ def read_stream(stream: Any, max_bytes: int, deadline: float) -> bytes:
             return bytes(data)
         data += chunk
         if len(data) > max_bytes:
-            raise SnapshotStoreError(SnapshotErrorCode.TOO_LARGE)
+            raise SnapshotStoreError(
+                SnapshotErrorCode.TOO_LARGE
+            )  # no-echo-ok: closed code
 
 
 def _closed(error: Exception) -> SnapshotStoreError:
@@ -207,7 +213,9 @@ def store_create(
             lambda: store.create_if_absent(key, data, deadline=deadline), deadline
         )
     except Exception as error:
-        raise _closed(error) from None
+        raise _closed(
+            error
+        ) from None  # no-echo-ok: closed code and built-in backend name
 
 
 def store_read(
@@ -219,9 +227,13 @@ def store_read(
             lambda: store.read(key, max_bytes=max_bytes, deadline=deadline), deadline
         )
         if data is not None and len(data) > max_bytes:
-            raise SnapshotStoreError(SnapshotErrorCode.TOO_LARGE)
+            raise SnapshotStoreError(
+                SnapshotErrorCode.TOO_LARGE
+            )  # no-echo-ok: closed code
     except Exception as error:
-        raise _closed(error) from None
+        raise _closed(
+            error
+        ) from None  # no-echo-ok: closed code and built-in backend name
     return data
 
 
@@ -253,7 +265,9 @@ def resolve_store(store: object, *, writing: bool = False) -> SnapshotStore:
         return require_store(store)
     folder = local_store_path(store)
     if not writing and folder is not None and not os.path.isdir(folder):
-        raise SnapshotStoreError(SnapshotErrorCode.NOT_FOUND, backend="local")
+        raise SnapshotStoreError(
+            SnapshotErrorCode.NOT_FOUND, backend="local"
+        )  # no-echo-ok: closed code and fixed backend name
     return require_store(open_store_from_locator(store))
 
 
@@ -375,7 +389,9 @@ def publish_snapshot(
         raise SnapshotStoreError(SnapshotErrorCode.CORRUPT, part="manifest")
     # What a restore would refuse is not stored in the first place.
     if len(snapshot.manifest_bytes) > MAX_MANIFEST_BYTES:
-        raise SnapshotStoreError(SnapshotErrorCode.TOO_LARGE, part="manifest")
+        raise SnapshotStoreError(
+            SnapshotErrorCode.TOO_LARGE, part="manifest"
+        )  # no-echo-ok: closed code and fixed part name
     limit = store.max_object_bytes
     if limit is not None:
         for path, data in [*blobs.values(), ("manifest", snapshot.manifest_bytes)]:
@@ -409,7 +425,9 @@ def read_manifest(read: Reader, manifest_digest: str) -> bytes:
     """The stored manifest, not yet checked; ``NOT_FOUND`` when there is none."""
     data = read(manifest_key(_require_digest(manifest_digest)), MAX_MANIFEST_BYTES)
     if data is None:
-        raise SnapshotStoreError(SnapshotErrorCode.NOT_FOUND, part="manifest")
+        raise SnapshotStoreError(
+            SnapshotErrorCode.NOT_FOUND, part="manifest"
+        )  # no-echo-ok: closed code and fixed part name
     return data
 
 

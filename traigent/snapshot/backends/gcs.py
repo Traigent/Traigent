@@ -146,7 +146,9 @@ class GCSStore:
         try:
             return fetch()
         except _Full:
-            raise _error(SnapshotErrorCode.TOO_LARGE) from None
+            raise _error(
+                SnapshotErrorCode.TOO_LARGE
+            ) from None  # no-echo-ok: closed code
         except SnapshotStoreError:
             raise
         except Exception as error:
@@ -171,7 +173,7 @@ class GCSStore:
         except SnapshotStoreError:
             raise
         except Exception as error:
-            raise _translate(error) from None
+            raise _translate(error) from None  # no-echo-ok: closed code
 
     def create_if_absent(
         self, key: str, data: bytes, *, deadline: float
@@ -194,7 +196,9 @@ class GCSStore:
         except SnapshotStoreError as error:
             if error.code is not SnapshotErrorCode.TOO_LARGE:
                 raise
-            raise _error(SnapshotErrorCode.CONFLICT) from None
+            raise _error(
+                SnapshotErrorCode.CONFLICT
+            ) from None  # no-echo-ok: closed code
         if existing is None:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         if existing == data:

@@ -253,7 +253,7 @@ class S3Store:
             try:
                 size = response.get("ContentLength")
                 if isinstance(size, int) and size > max_bytes:
-                    raise _error(SnapshotErrorCode.TOO_LARGE)
+                    raise _error(SnapshotErrorCode.TOO_LARGE)  # no-echo-ok: closed code
                 return read_stream(body, max_bytes, deadline)
             finally:
                 close = getattr(body, "close", None)
@@ -292,7 +292,9 @@ class S3Store:
         except SnapshotStoreError as error:
             if error.code is not SnapshotErrorCode.TOO_LARGE:
                 raise
-            raise _error(SnapshotErrorCode.CONFLICT) from None
+            raise _error(
+                SnapshotErrorCode.CONFLICT
+            ) from None  # no-echo-ok: closed code
         if existing is None:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE)
         if existing == data:

@@ -92,7 +92,9 @@ class LocalDirStore:
         except (FileNotFoundError, NotADirectoryError):
             # Without the folder this cannot tell whether the object exists.
             if not self._root.is_dir():
-                raise _error(SnapshotErrorCode.NOT_FOUND) from None
+                raise _error(
+                    SnapshotErrorCode.NOT_FOUND
+                ) from None  # no-echo-ok: closed code
             return None
         except PermissionError:
             raise _error(SnapshotErrorCode.AUTH) from None

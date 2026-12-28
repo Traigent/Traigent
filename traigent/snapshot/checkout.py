@@ -200,7 +200,9 @@ def _companion(read: Reader, entry: RunEntry) -> RunEntry:
             continue
         blob, problem = read_part(read, part)
         if problem:
-            raise SnapshotStoreError(SnapshotErrorCode.CORRUPT, part=path)
+            raise SnapshotStoreError(
+                SnapshotErrorCode.CORRUPT, part=path
+            )  # no-echo-ok: closed code and fixed part name
         held[path] = cast(bytes, blob)
     reasons = {*entry.reasons, *snapshot_reasons(manifest, held)}
     return replace(entry, reasons=tuple(sorted(reasons)))
@@ -342,7 +344,9 @@ class _Reads:
             )
         data = self._seen[key]
         if data is not None and len(data) > max_bytes:
-            raise SnapshotStoreError(SnapshotErrorCode.TOO_LARGE)
+            raise SnapshotStoreError(
+                SnapshotErrorCode.TOO_LARGE
+            )  # no-echo-ok: closed code
         return data
 
 

@@ -78,7 +78,9 @@ class _WaitBudget:
 
     def spend(self, seconds: float) -> None:
         if seconds >= seconds_left(self.deadline):
-            raise _error(SnapshotErrorCode.DEADLINE_EXCEEDED) from None
+            raise _error(
+                SnapshotErrorCode.DEADLINE_EXCEEDED
+            ) from None  # no-echo-ok: closed code
         if seconds > self.remaining:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         self.remaining -= seconds
@@ -332,7 +334,9 @@ class GitHubStore:
             size = _header_float(response, "Content-Length")
             encoded = response.headers.get("Content-Encoding")
             if max_bytes is not None and not encoded and (size or 0) > max_bytes:
-                raise _error(SnapshotErrorCode.TOO_LARGE) from None
+                raise _error(
+                    SnapshotErrorCode.TOO_LARGE
+                ) from None  # no-echo-ok: closed code
             for chunk in response.iter_content(65536):
                 total += len(chunk)
                 if total > most:
@@ -454,7 +458,9 @@ class GitHubStore:
         budget = _WaitBudget(deadline)
         wait = min(seconds_left(deadline), threading.TIMEOUT_MAX)
         if not self._write_lock.acquire(timeout=wait):
-            raise _error(SnapshotErrorCode.DEADLINE_EXCEEDED) from None
+            raise _error(
+                SnapshotErrorCode.DEADLINE_EXCEEDED
+            ) from None  # no-echo-ok: closed code
         try:
             return self._create(key, path, data, payload, budget)
         finally:
@@ -474,17 +480,23 @@ class GitHubStore:
             if status in (200, 201):
                 return CreateResult.CREATED
             if status == 404:
-                raise _error(SnapshotErrorCode.NOT_FOUND) from None
+                raise _error(
+                    SnapshotErrorCode.NOT_FOUND
+                ) from None  # no-echo-ok: closed code
             try:
                 existing = self._read(key, budget, len(data))
             except SnapshotStoreError as error:
                 if error.code is not SnapshotErrorCode.TOO_LARGE:
                     raise
-                raise _error(SnapshotErrorCode.CONFLICT) from None
+                raise _error(
+                    SnapshotErrorCode.CONFLICT
+                ) from None  # no-echo-ok: closed code
             if existing is not None:
                 if existing == data:
                     return CreateResult.EXISTED_IDENTICAL
-                raise _error(SnapshotErrorCode.CONFLICT) from None
+                raise _error(
+                    SnapshotErrorCode.CONFLICT
+                ) from None  # no-echo-ok: closed code
             if status != 409 or attempt >= _MAX_CONFLICT_RETRIES:
                 break
             pause = float(2**attempt)  # branch advanced: back off, retry

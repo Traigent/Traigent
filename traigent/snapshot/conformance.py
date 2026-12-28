@@ -101,7 +101,9 @@ class _LosesTheFirstReply:
         result = self._store.create_if_absent(key, data, deadline=deadline)
         if not self._lost:
             self._lost = True
-            raise SnapshotStoreError(SnapshotErrorCode.BACKEND_UNAVAILABLE)
+            raise SnapshotStoreError(
+                SnapshotErrorCode.BACKEND_UNAVAILABLE
+            )  # no-echo-ok: closed code
         return result
 
     def read(self, key: str, *, max_bytes: int, deadline: float) -> bytes | None:
