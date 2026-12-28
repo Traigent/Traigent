@@ -1,6 +1,6 @@
 """Open a snapshot store from its locator string.
 
-The closed set of locator forms the backends emit (``repr(store)``):
+The closed set of locator forms the backends emit (``store.locator()``):
 ``s3://bucket[/prefix]``, ``gs://bucket[/prefix]``,
 ``azblob://host[:port]/container[/prefix]``,
 ``github+v2://owner/repo@branch[/prefix]`` and ``file://<path>`` (a plain path is

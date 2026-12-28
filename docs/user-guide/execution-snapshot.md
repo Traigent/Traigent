@@ -26,7 +26,9 @@ the SDK creates is private to your user (`0700`, files `0600`, where the
 platform has these modes), and an existing default folder of yours with wider
 permissions is narrowed to `0700`. The folder gets a `.gitignore` containing `*`, so one
 inside your repository is never untracked content. The first snapshot of a
-process logs one `INFO` line naming the folder.
+process logs one `INFO` line saying so; `result.snapshot_ref.locator` gives the
+path. A store's `repr`, the SDK's warnings and its errors never show a folder,
+bucket, account or repository: ask for `store.locator()` when you need it.
 
 **A run connected to Traigent therefore sends the snapshot links by default**
 (IDs, status and reason codes, never content): see

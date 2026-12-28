@@ -64,7 +64,9 @@ class LocalDirStore:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
 
     def __repr__(self) -> str:
-        return self.locator()
+        return (
+            "<LocalDirStore>"  # never where it is: ``locator()`` says that, when asked
+        )
 
     def locator(self) -> str:
         # A name with "?" or "#" cannot be a URL-form locator, so it is emitted as the

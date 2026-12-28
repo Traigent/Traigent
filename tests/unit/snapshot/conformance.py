@@ -64,8 +64,8 @@ class StoreConformance(SnapshotStoreConformance):
         for _, entry in snapshot.present_parts():
             assert store.read(f"blobs/sha256/{entry['sha256'][7:]}", **READ) is None
 
-    def test_repr_is_locator(self, store: Any) -> None:
-        assert repr(store) == store.locator()
+    def test_repr_and_locator_carry_no_secret(self, store: Any) -> None:
+        assert repr(store) == str(store) == f"<{type(store).__name__}>"
         locator = urlsplit(store.locator())
         assert "?" not in store.locator() and locator.username is None
         assert locator.password is None

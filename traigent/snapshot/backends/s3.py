@@ -190,7 +190,7 @@ class S3Store:
         self._custom_endpoint = not host.endswith(_AWS_SUFFIXES)
 
     def __repr__(self) -> str:
-        return self.locator()
+        return "<S3Store>"  # never where it is: ``locator()`` says that, when asked
 
     def locator(self) -> str:
         return (

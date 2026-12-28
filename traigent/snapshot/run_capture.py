@@ -722,10 +722,11 @@ def _announce(folder: str | None) -> None:
     if folder is None or _announced:
         return
     _announced = True
-    logger.info(  # no-echo-ok: the user's own snapshot folder and a constant name
-        "Execution snapshots are stored in %s. To turn this off set %s=off or "
+    logger.info(  # no-echo-ok: a constant name, never the folder
+        "Execution snapshots are stored on this machine, in the execution-snapshots "
+        "folder of the SDK's local storage (result.snapshot_ref.locator gives the "
+        "path). To turn this off set %s=off or "
         "ExecutionOptions(snapshot_store=False).",
-        folder,
         SNAPSHOTS_ENV,
     )
 

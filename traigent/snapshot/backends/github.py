@@ -170,7 +170,7 @@ class GitHubStore:
         self._write_lock = threading.Lock()
 
     def __repr__(self) -> str:
-        return self.locator()
+        return "<GitHubStore>"  # never where it is: ``locator()`` says that, when asked
 
     def locator(self) -> str:
         # "/" inside a branch is %2F so the locator parses unambiguously.

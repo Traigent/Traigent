@@ -124,8 +124,8 @@ def test_locator_never_carries_credentials_or_query() -> None:
     userinfo = "AKIAUSER" + ":" + "SECRETPASS"
     client = FakeS3Client(f"https://{userinfo}@minio.example.com/x?sig=ABC")
     store = S3Store("my-bucket", "pre/fix", client=client)
-    for text in (store.locator(), repr(store), str(store)):
-        assert text == "s3://my-bucket/pre/fix"
+    assert store.locator() == "s3://my-bucket/pre/fix"
+    assert repr(store) == str(store) == "<S3Store>"
 
 
 def test_credentials_not_reachable_from_repr_of_store() -> None:

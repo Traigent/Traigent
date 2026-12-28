@@ -199,7 +199,8 @@ def test_one_info_line_says_where_and_how_to_turn_it_off(
         if record.name == run_capture.__name__ and record.levelno == logging.INFO
     ]
     assert len(lines) == 1
-    assert str(folder) in lines[0]
+    assert str(folder) not in lines[0]
+    assert "execution-snapshots" in lines[0]
     assert "TRAIGENT_SNAPSHOTS=off" in lines[0]
     assert "snapshot_store=False" in lines[0]
     assert str(folder) not in capsys.readouterr().out

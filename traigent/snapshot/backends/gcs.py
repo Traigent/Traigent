@@ -122,7 +122,7 @@ class GCSStore:
         )
 
     def __repr__(self) -> str:
-        return self.locator()
+        return "<GCSStore>"  # never where it is: ``locator()`` says that, when asked
 
     def locator(self) -> str:
         return (

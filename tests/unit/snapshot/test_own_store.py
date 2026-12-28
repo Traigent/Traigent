@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
@@ -10,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.snapshot.fakes import FakeAzureContainer, FakeGCSClient, FakeS3Client
+from tests.unit.snapshot.fakes_github import FakeGitHubSession
 from tests.unit.snapshot.helpers import WRITE
 from traigent.api.decorators import ExecutionOptions
 from traigent.snapshot import (
@@ -22,6 +25,13 @@ from traigent.snapshot import (
     lookup_run,
     publish_snapshot,
     verify_snapshot,
+)
+from traigent.snapshot.backends import (
+    AzureBlobStore,
+    GCSStore,
+    GitHubStore,
+    LocalDirStore,
+    S3Store,
 )
 from traigent.snapshot.conformance import SnapshotStoreConformance
 from traigent.snapshot.runs import record_run_snapshot
@@ -260,3 +270,47 @@ def test_a_checkout_reads_each_object_once(tmp_path: Path) -> None:
     checkout.checkout_snapshot(run_id, store=store, to=tmp_path / "out")
     assert any(key.startswith("blobs/") for key in store.reads)
     assert len(store.reads) == len(set(store.reads))
+
+
+def test_nothing_automatic_says_where_a_store_is(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A canary in the folder, bucket, account and repository names."""
+    pytest.importorskip("azure.storage.blob")
+    pytest.importorskip("google.cloud.storage")
+    canary = "canary0name"
+    container = FakeAzureContainer()
+    container.url = f"https://{canary}.blob.core.windows.net/{canary}"
+    local = LocalDirStore(tmp_path / canary)
+    stores = [
+        local,
+        S3Store(canary, canary, client=FakeS3Client()),
+        GCSStore(canary, canary, client=FakeGCSClient()),
+        AzureBlobStore(container, canary),
+        GitHubStore(f"{canary}/{canary}", canary, canary, session=FakeGitHubSession()),
+    ]
+    shown = [repr(store) for store in stores] + [str(store) for store in stores]
+    shown += [repr(ExecutionOptions(snapshot_store=store)) for store in stores]
+    with caplog.at_level(logging.DEBUG):
+        ref = publish_snapshot(local, _snapshot(), **WRITE)
+        shown.append(repr(ref))
+        (tmp_path / canary / "snapshots").rename(tmp_path / canary / "gone")
+        with pytest.raises(SnapshotStoreError) as caught:
+            verify_snapshot(local, ref.manifest_digest)
+        shown.append(str(caught.value))
+    assert canary in local.locator()  # asked for, so shown
+    assert canary not in "".join([*shown, caplog.text])
+
+
+def test_the_default_folder_is_not_logged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from traigent.snapshot import run_capture
+
+    monkeypatch.setattr(run_capture, "_announced", False)
+    with caplog.at_level(logging.DEBUG):
+        run_capture._announce(str(tmp_path / "canary0name"))
+    assert "TRAIGENT_SNAPSHOTS=off" in caplog.text
+    assert "canary0name" not in caplog.text

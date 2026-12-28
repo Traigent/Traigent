@@ -155,7 +155,9 @@ class AzureBlobStore:
         return cls(client, prefix, allow_insecure_local=allow_insecure_local)
 
     def __repr__(self) -> str:
-        return self.locator()
+        return (
+            "<AzureBlobStore>"  # never where it is: ``locator()`` says that, when asked
+        )
 
     def locator(self) -> str:
         return self._locator
