@@ -23,6 +23,7 @@ from traigent.snapshot import (
     verify_snapshot,
 )
 from traigent.snapshot.backends import LocalDirStore
+from traigent.snapshot.completeness import snapshot_reasons
 
 
 class CountingStore:
@@ -346,3 +347,22 @@ def test_satisfies_artifact_store_port_shape() -> None:
     assert {"put", "get"} <= set(
         dir(SnapshotArtifactStore)
     ) and ArtifactStore is not None
+
+
+def test_verify_counts_a_stored_diff_as_present(tmp_path: Path) -> None:
+    repo, agent = helpers.make_git_agent(tmp_path, "snapagent_verify_diff")
+    try:
+        (repo / "other.txt").write_text("one\n", encoding="utf-8")
+        helpers.git(repo, "add", "other.txt")
+        helpers.git(repo, "commit", "-q", "-m", "other")
+        (repo / "other.txt").write_text("two\n", encoding="utf-8")
+        snapshot = build_execution_snapshot(agent=agent, capture_dirty_diff=True)
+    finally:
+        sys.modules.pop("snapagent_verify_diff", None)
+    assert "agent/git_diff.patch" in snapshot.parts
+    store = LocalDirStore(tmp_path / "store")
+    ref = publish_snapshot(store, snapshot)
+    report = verify_snapshot(store, ref.manifest_digest)
+    assert report.integrity == "ok"
+    assert "UNCOMMITTED_CODE_NOT_CAPTURED" not in report.reasons
+    assert report.reasons == snapshot_reasons(snapshot.manifest, snapshot.parts)

@@ -95,11 +95,15 @@ def _unavailable_code(path: str, reason: str) -> str | None:
     return None
 
 
-def _content_reasons(parts: Mapping[str, bytes]) -> set[str]:
+def _content_reasons(
+    manifest_parts: Mapping[str, Any], parts: Mapping[str, bytes]
+) -> set[str]:
     reasons: set[str] = set()
     if capture.GIT_PATH in parts:
         git = json.loads(parts[capture.GIT_PATH])
-        if git["uncommitted_files_excluded"] and capture.GIT_DIFF_PATH not in parts:
+        # The manifest says what is stored; the caller need not have read it.
+        diff = manifest_parts.get(capture.GIT_DIFF_PATH, {})
+        if git["uncommitted_files_excluded"] and "sha256" not in diff:
             reasons.add("UNCOMMITTED_CODE_NOT_CAPTURED")
         if None in (
             git["uncommitted_files_excluded"],
@@ -162,7 +166,7 @@ def snapshot_reasons(
             reasons.add(code)
     if capture.SOURCE_GAPS.intersection(manifest["snapshot_coverage"]["agent_gaps"]):
         reasons.add("AGENT_SOURCE_UNAVAILABLE")
-    reasons.update(_content_reasons(parts))
+    reasons.update(_content_reasons(manifest["parts"], parts))
     # A winner comes from a trial: with one, an empty list of trials is a gap.
     winner = manifest["parts"].get(capture.CONFIG_PATH)
     if parts.get(capture.TRIALS_PATH) == b"" and winner is not None:
