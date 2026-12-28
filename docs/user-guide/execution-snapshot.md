@@ -475,6 +475,138 @@ Safety rules:
   in `repr` or put in an error. For GitHub Enterprise pass
   `api_url="https://<host>/api/v3"` (HTTPS required).
 
+## Bring your own storage
+
+`snapshot_store` takes any object with these three members. There is no base
+class to inherit.
+
+| Member | What it must do |
+|--------|-----------------|
+| `max_object_bytes` | The largest object the store takes, a positive integer, or `None`. A part over it is left out of the snapshot and listed as `TOO_LARGE`. |
+| `create_if_absent(key, data, *, deadline)` | Write `data` under `key` unless the name is taken, atomically. Return `CreateResult.CREATED`, or `EXISTED_IDENTICAL` when the same bytes are there; raise `CONFLICT` for other bytes. A name never changes its bytes. |
+| `read(key, *, max_bytes, deadline)` | Return the bytes, or `None` only when the store can be reached and surely holds no such name. Raise if it could not look. Raise `TOO_LARGE` for more than `max_bytes`, before holding the whole object in memory. |
+
+Keys are relative names such as `blobs/sha256/<hex>`; add your own prefix.
+`deadline` is a `time.monotonic()` value: stop waiting when it passes and raise
+`DEADLINE_EXCEEDED`. Errors are `SnapshotStoreError` with a closed code; anything
+else a store raises is reported as `backend_unavailable`, and none of its text is
+kept. Calls can come from several threads at once. An eventually consistent
+backend does not qualify: what was written must be readable at once.
+
+A complete store in one SQLite file:
+
+```python
+import contextlib
+import sqlite3
+import time
+from pathlib import Path
+
+from traigent.snapshot import CreateResult, SnapshotErrorCode, SnapshotStoreError
+
+
+class SqliteStore:
+    """Snapshots in one SQLite file."""
+
+    max_object_bytes = 32 * 1024 * 1024
+
+    def __init__(self, path):
+        self._uri = Path(path).resolve().as_uri()
+        with self._open(time.monotonic() + 30, mode="rwc") as database:
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS objects "
+                "(name TEXT PRIMARY KEY, data BLOB NOT NULL)"
+            )
+
+    @contextlib.contextmanager
+    def _open(self, deadline, mode="rw"):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise SnapshotStoreError(SnapshotErrorCode.DEADLINE_EXCEEDED)
+        try:
+            # mode=rw: a file that has gone is an error, not an empty store.
+            database = sqlite3.connect(
+                f"{self._uri}?mode={mode}", uri=True, timeout=left
+            )
+            try:
+                with database:  # one transaction
+                    yield database
+            finally:
+                database.close()
+        except sqlite3.Error:  # its text can name the file
+            raise SnapshotStoreError(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
+
+    def create_if_absent(self, key, data, *, deadline):
+        with self._open(deadline) as database:
+            written = database.execute(
+                "INSERT OR IGNORE INTO objects VALUES (?, ?)", (key, data)
+            ).rowcount
+            if written:
+                return CreateResult.CREATED
+            (held,) = database.execute(
+                "SELECT data = ? FROM objects WHERE name = ?", (data, key)
+            ).fetchone()
+        if held:
+            return CreateResult.EXISTED_IDENTICAL
+        raise SnapshotStoreError(SnapshotErrorCode.CONFLICT)
+
+    def read(self, key, *, max_bytes, deadline):
+        with self._open(deadline) as database:
+            row = database.execute(
+                "SELECT length(data), CASE WHEN length(data) <= ? THEN data END "
+                "FROM objects WHERE name = ?",
+                (max_bytes, key),
+            ).fetchone()
+        if row is None:
+            return None
+        if row[0] > max_bytes:
+            raise SnapshotStoreError(SnapshotErrorCode.TOO_LARGE)
+        return row[1]
+```
+
+Pass the object to a run, and to the functions that read:
+
+```python
+from traigent.snapshot import lookup_run
+from traigent.snapshot.checkout import checkout_snapshot
+
+
+@traigent.optimize(..., execution={"snapshot_store": SqliteStore("snapshots.db")})
+def my_agent(question): ...
+
+
+result = my_agent.optimize_sync(max_trials=10)
+
+store = SqliteStore("snapshots.db")
+lookup_run(store, result.optimization_id)
+checkout_snapshot(result.optimization_id, store=store, to="restored")
+```
+
+The SDK ships the tests a store has to pass (they need `pytest`):
+
+```python
+from traigent.snapshot.conformance import SnapshotStoreConformance
+
+
+class TestSqliteStore(SnapshotStoreConformance):
+    def make_store(self, tmp_path):
+        return SqliteStore(tmp_path / "snapshots.db")
+
+    def make_absence_unclear(self, store, monkeypatch):
+        monkeypatch.setattr(store, "_uri", store._uri + ".gone")
+```
+
+Limits of a store of your own:
+
+- The SDK cannot prove that a store is atomic or private. Run the tests above;
+  where the data goes and who can read it is up to you, and the content is in
+  clear text.
+- The SDK passes the deadline but does not interrupt a call. A store that
+  ignores it delays your run.
+- The commands (`traigent checkout`, `traigent snapshot-diff`) take addresses
+  of the built-in stores only. Use the Python functions, which take your object,
+  and `result.snapshot_ref.locator` is `None` unless the store has a
+  `locator()`.
+
 ## Restore a snapshot: `traigent checkout`
 
 `traigent checkout` restores a snapshot from your storage into a new or empty
