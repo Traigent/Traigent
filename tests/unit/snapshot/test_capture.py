@@ -19,6 +19,7 @@ from traigent.snapshot import (
     EvaluatorInputs,
     ExecutionSnapshot,
     build_execution_snapshot,
+    capture,
 )
 from traigent.snapshot.manifest import canonical_manifest_bytes, parse_manifest
 from traigent.utils.artifact_fingerprints import (
@@ -547,3 +548,63 @@ def test_the_environment_part_starts_no_program(
     runtime = json.loads(snapshot.parts["environment/runtime.json"])
     assert platform.system() in runtime["platform"]
     assert platform.machine() in runtime["platform"]
+
+
+@pytest.fixture
+def encoded(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    """A part limit of 2000 bytes, and every encoded copy built."""
+    copies: list[bytes] = []
+    real = capture._json_bytes
+
+    def recording(value: Any) -> bytes:
+        data = real(value)
+        copies.append(data)
+        return data
+
+    monkeypatch.setattr(capture, "MAX_PART_BYTES", 2000)
+    monkeypatch.setattr(capture, "_json_bytes", recording)
+    return copies
+
+
+@pytest.mark.parametrize(
+    ("inputs", "path"),
+    [
+        (
+            {"dataset": [{"input": {"q": "x" * 1200}, "expected": "x" * 1200}]},
+            "dataset/examples.jsonl",
+        ),
+        ({"config": {"p": ["x" * 900, ("x" * 1200,)]}}, "config/config.json"),
+        ({"settings": {"p": "x" * 2100}}, "run/settings.json"),
+    ],
+)
+def test_an_oversized_value_is_refused_before_it_is_encoded(
+    encoded: list[bytes], inputs: dict[str, Any], path: str
+) -> None:
+    snapshot = build_execution_snapshot(capture_git_metadata=False, **inputs)
+    assert snapshot.manifest["parts"][path]["reason"] == "TOO_LARGE"
+    assert not [copy for copy in encoded if b"x" * 900 in copy]
+
+
+def test_a_value_that_fits_is_never_refused_by_the_size_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = {"p": ["x" * 500, ("y" * 500, None, 1.5)], "q": "z" * 500}
+    size = len(
+        build_execution_snapshot(config=value, capture_git_metadata=False).parts[
+            "config/config.json"
+        ]
+    )
+    monkeypatch.setattr(capture, "MAX_PART_BYTES", size)
+    snapshot = build_execution_snapshot(config=value, capture_git_metadata=False)
+    assert len(snapshot.parts["config/config.json"]) == size
+
+
+def test_a_value_that_holds_itself_is_still_not_serializable(
+    encoded: list[bytes],
+) -> None:
+    value: list[Any] = []
+    value.append(value)
+    snapshot = build_execution_snapshot(config={"p": value}, capture_git_metadata=False)
+    assert snapshot.manifest["parts"]["config/config.json"]["reason"] == (
+        "NOT_SERIALIZABLE"
+    )

@@ -166,6 +166,33 @@ def _json_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+def _surely_over(value: Any, limit: int) -> bool:
+    """Whether ``value`` encoded would certainly be over ``limit`` bytes.
+
+    Adds up the lengths of its text and bytes, which no encoding makes shorter,
+    and stops at the limit. It looks into plain containers only, so it runs no
+    user code.
+    """
+    total = 0
+    seen: set[int] = set()
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        kind = type(item)
+        if kind is str or kind is bytes:
+            total += len(item)
+            if total > limit:
+                return True
+        elif (kind is dict or kind is list or kind is tuple) and id(item) not in seen:
+            seen.add(id(item))
+            if kind is dict:
+                pending.extend(item.keys())
+                pending.extend(item.values())
+            else:
+                pending.extend(item)
+    return False
+
+
 class _TooLarge(OSError):
     """A file larger than :data:`MAX_PART_BYTES`; it is not read."""
 
@@ -276,6 +303,9 @@ class _Parts:
         self.unavailable[path] = reason
 
     def add_json(self, path: str, value: Any) -> None:
+        if _surely_over(value, self.limit):  # before an encoded copy is built
+            self.skip(path, UnavailableReason.TOO_LARGE)
+            return
         try:
             self.add(path, _json_bytes(value), PartMediaType.JSON)
         except (TypeError, ValueError, RecursionError):
@@ -402,9 +432,12 @@ def _capture_dataset(parts: _Parts, dataset: Any) -> tuple[str | None, int | Non
         lines: list[bytes] = []
         size = 0
         for example in examples:
-            line = _json_bytes(encode_value(serialize_example(example))) + b"\n"
-            size += len(line)
-            if size > parts.limit:
+            row = serialize_example(example)
+            line = b""
+            if not (over := _surely_over(row, parts.limit - size)):
+                line = _json_bytes(encode_value(row)) + b"\n"
+                size += len(line)
+            if over or size > parts.limit:
                 parts.skip(DATASET_PATH, UnavailableReason.TOO_LARGE)
                 return None, len(examples)
             lines.append(line)
@@ -979,21 +1012,22 @@ def _capture_trials(
         lines: list[bytes] = []
         size = 0
         for trial in finished:
-            line = _json_bytes(
-                {
-                    "trial_id": trial.trial_id,
-                    "configuration": encode_value(trial.config),
-                    "status": str(trial.status),
-                    "metrics": _trial_metrics(trial, neutral),
-                    "examples": _trial_examples(trial, dataset_size),
-                    # ``None``: the run has a winner but not which trial it is.
-                    "selected": None
-                    if winner_expected and not known
-                    else trial.trial_id == selected_trial_id,
-                }
-            )
-            size += len(line) + 1
-            if size > parts.limit:
+            row = {
+                "trial_id": trial.trial_id,
+                "configuration": encode_value(trial.config),
+                "status": str(trial.status),
+                "metrics": _trial_metrics(trial, neutral),
+                "examples": _trial_examples(trial, dataset_size),
+                # ``None``: the run has a winner but not which trial it is.
+                "selected": None
+                if winner_expected and not known
+                else trial.trial_id == selected_trial_id,
+            }
+            line = b""
+            if not (over := _surely_over(row, parts.limit - size)):
+                line = _json_bytes(row)
+                size += len(line) + 1
+            if over or size > parts.limit:
                 parts.skip(TRIALS_PATH, UnavailableReason.TOO_LARGE)
                 return
             lines.append(line + b"\n")
