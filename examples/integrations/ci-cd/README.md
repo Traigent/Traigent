@@ -55,28 +55,6 @@ The workflow (`../../../.github/workflows/traigent-ci-gates.yml`) automatically:
 3. Runs optimization on PR
 4. Compares metrics and enforces gates
 
-### 4. Optional Demo Workflows
-
-This repo also ships manual demo workflows for maintainers and customer demos:
-- `.github/workflows/example-auto-tune.yml`
-- `.github/workflows/example-auto-tune-secure.yml`
-
-These are intentionally not part of the SDK release gate.
-
-- Use `environment=development` for mock/offline runs.
-- Use `environment=staging` or `production` only when you have configured
-  real provider credentials. DVC/S3 is optional for reading (repository
-  variables `AWS_ROLE_TO_ASSUME_READ` and `DVC_REMOTE_URL`); with
-  `apply_changes=true` outside development, `AWS_ROLE_TO_ASSUME` and
-  `DVC_REMOTE_URL` are required.
-- Leave `apply_changes=false` unless you explicitly want the workflow to push
-  DVC artifacts or open an automated PR.
-- `AWS_ROLE_TO_ASSUME`, `AWS_ROLE_TO_ASSUME_READ` and `DVC_REMOTE_URL` must be
-  **repository variables**, not environment variables (including on the
-  `dvc-publish` environment). The `fetch-data` job, which holds the read role and
-  runs the early publish-role check, declares no `environment:`, so it cannot see
-  environment-scoped variables: they read as empty there and the check fails.
-
 ## 🔑 Key Improvements Over ChatGPT5's Plan
 
 ### ✅ Proper SDK Usage

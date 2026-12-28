@@ -1,4 +1,0 @@
-# Hash-locked DVC tooling for the fetch-data and publish-results jobs of .github/workflows/example-auto-tune*.yml. Regenerate:
-#   uv pip compile --python-version 3.12 --generate-hashes --universal scripts/ci/example-auto-tune-dvc.in -o scripts/ci/example-auto-tune-dvc.txt
-dvc[s3]>=3,<4
-dvclive>=3,<4

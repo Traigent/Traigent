@@ -13,3 +13,5 @@ build
 twine
 setuptools>=84.1.0
 wheel
+# Transitive (twine -> readme-renderer): older releases have published advisories.
+docutils>=0.23.1
