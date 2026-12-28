@@ -1216,6 +1216,35 @@ class BackendSessionManager:
             )
             return "not_recorded"
 
+    def send_identity_completion(
+        self, session_id: str | None, timeout: float
+    ) -> tuple[bool, int | None, str | None] | None:
+        """Ask once for the identity record of a connected, tracked run.
+
+        ``None``: this run sends nothing (offline, untracked, closed by the
+        backend). Otherwise ``(a request left, HTTP status, record state)``.
+        Never raises.
+        """
+        client = self._backend_client
+        if (
+            session_id is None
+            or client is None
+            or not self._backend_tracking_enabled
+            or not self.finalize_egress_allowed()
+            or self._remote_session_completed(session_id)
+        ):
+            return None
+        try:
+            answer: tuple[bool, int | None, str | None] = (
+                client.request_identity_completion(session_id, timeout)
+            )
+            return answer
+        except Exception as exc:  # noqa: BLE001 - the record never fails a run
+            logger.debug(  # no-echo-ok: the exception class name only
+                "Identity record request failed (%s)", type(exc).__name__
+            )
+            return False, None, None
+
     def ensure_run_id_recorded(self, session_id: str | None) -> None:
         """Fail closed if require_run_id is set but no run id was recorded.
 

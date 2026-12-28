@@ -122,6 +122,10 @@ from traigent.core.result_selection import (
     resolve_weighted_selection_schema,
     select_best_configuration,
 )
+from traigent.core.run_identity_completion import (
+    COMPLETION_STOP_REASONS,
+    complete_identity_record,
+)
 from traigent.core.run_snapshot_links import link_run_end, link_run_start
 from traigent.core.sample_budget import SampleBudgetManager
 from traigent.core.selection_receipt import build_selection_receipt
@@ -1549,6 +1553,7 @@ class OptimizationOrchestrator:
         self._optimization_id = str(uuid.uuid4())
         # Content identity v1 snapshot for the run in progress (see optimize()).
         self._content_identity_run: Any = None
+        self._reset_identity_completion()
         self._stop_reason: StopReason | None = None
         # #1404: bounded auto-retry budget for transient vendor errors (429/503)
         # before the run loop gives up. Cumulative per category so the run always
@@ -3990,6 +3995,7 @@ class OptimizationOrchestrator:
 
         self._status = OptimizationStatus.RUNNING
         self._session_finalized = False
+        self._reset_identity_completion()
         self._start_time = time.time()
         # ExecutionBudget per-run flags (issue #1980); reset before
         # _apply_execution_budget so a reused orchestrator never carries stale
@@ -4430,10 +4436,12 @@ class OptimizationOrchestrator:
         if privacy_filter and getattr(self.traigent_config, "privacy_enabled", False):
             return {}
         try:
-            return {"content_identity": run.session_wire(default_config)}
+            wire = run.session_wire(default_config)
         except Exception as exc:  # noqa: BLE001 - identity must never block a run
             logger.debug("Session content identity omitted: %s", type(exc).__name__)
             return {}
+        self._content_identity_declared = True
+        return {"content_identity": wire}
 
     async def optimize(  # noqa: C901
         self,
@@ -5812,6 +5820,7 @@ class OptimizationOrchestrator:
                     session_aggregation=agg_payload,
                     stop_reason=self._stop_reason,
                 )
+                self._finalize_acknowledged = session_summary is not None
             finally:
                 self._session_finalized = True
         self.backend_session_manager.attach_session_metadata(
@@ -5973,6 +5982,50 @@ class OptimizationOrchestrator:
             if self._start_time:  # the link does not use up the run's timeout
                 self._start_time += time.time() - began
 
+    #: This run's identity completion; reset for every run.
+    _content_identity_declared = False
+    _finalize_acknowledged = False
+    _identity_completion_started = False
+    _identity_record_state: str | None = None
+
+    def _reset_identity_completion(self) -> None:
+        self._content_identity_declared = False
+        self._finalize_acknowledged = False
+        self._identity_completion_started = False
+        self._identity_record_state: str | None = None
+
+    def _note_identity_record_state(self, state: str | None) -> None:
+        self._identity_record_state = state
+
+    async def _complete_identity_record(
+        self, result: OptimizationResult, session_id: str | None
+    ) -> None:
+        """Ask for the run's identity record once, after an acknowledged finalize.
+
+        Only for a normally ended run that declared content identity, outside
+        privacy mode. The state is kept in ``result.metadata``.
+        """
+        try:
+            if (
+                not self._identity_completion_started
+                and self._content_identity_declared
+                and self._finalize_acknowledged
+                and session_id is not None
+                and self._status == OptimizationStatus.COMPLETED
+                and self._stop_reason in COMPLETION_STOP_REASONS
+                and not getattr(self.traigent_config, "privacy_enabled", False)
+            ):
+                self._identity_completion_started = True
+                await complete_identity_record(
+                    self.backend_session_manager,
+                    session_id,
+                    self._note_identity_record_state,
+                )
+        finally:
+            # Also for the result built after a cancelled wait.
+            if self._identity_record_state is not None:
+                result.metadata["identity_record_state"] = self._identity_record_state
+
     async def _finalize_optimization(
         self,
         result: OptimizationResult,
@@ -6068,6 +6121,8 @@ class OptimizationOrchestrator:
             and not self.backend_session_manager.backend_remote_early_complete
         ):
             await self._submit_workflow_traces(session_id)
+
+        await self._complete_identity_record(result, session_id)
 
         if not getattr(self, "_optimization_complete_notified", False):
             self._optimization_complete_notified = True
