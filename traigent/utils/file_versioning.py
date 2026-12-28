@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from traigent.utils.logging import get_logger
+from traigent.utils.private_files import open_private
 from traigent.utils.secure_path import safe_open, validate_path
 
 logger = get_logger(__name__)
@@ -160,7 +161,7 @@ def write_integrity_manifest(directory: Path, filenames: list[str]) -> None:
         "sha256": {name: sha256_file(directory, name) for name in filenames},
     }
     tmp = directory / (INTEGRITY_MANIFEST_FILE + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open_private(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, sort_keys=True)
     os.replace(tmp, directory / INTEGRITY_MANIFEST_FILE)
 
@@ -582,9 +583,7 @@ class RunVersionInfo:
         validated_version_file = validate_path(
             self.version_file, self.version_file.parent, must_exist=False
         )
-        with safe_open(
-            validated_version_file, self.version_file.parent, mode="w", encoding="utf-8"
-        ) as f:
+        with open_private(validated_version_file, "w", encoding="utf-8") as f:
             json.dump(version_info, f, indent=2)
 
         return version_info

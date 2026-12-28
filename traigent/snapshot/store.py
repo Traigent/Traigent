@@ -19,7 +19,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol, cast, runtime_checkable
@@ -62,6 +62,12 @@ _CHUNK = 1024 * 1024
 
 _KEY_RE = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
 _MAX_KEY = 512
+#: The most one read may return, whatever a manifest declares (S3's single-PutObject
+#: limit). Every read of a store goes through :func:`store_read`, which applies it.
+MAX_STORE_READ_BYTES = 5 * 1024**3
+#: The most all parts of one snapshot may declare: a loaded snapshot is held in
+#: memory whole. Checked on publish, and before any part is read.
+MAX_SNAPSHOT_TOTAL_BYTES = MAX_STORE_READ_BYTES
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _HTTPS = "https"
 _HTTP = "http"
@@ -222,6 +228,7 @@ def store_read(
     store: SnapshotStore, key: str, *, max_bytes: int, deadline: float
 ) -> bytes | None:
     """``store.read``, bounded by ``deadline``; its error is closed."""
+    max_bytes = min(max_bytes, MAX_STORE_READ_BYTES)
     try:
         data = call_within(
             lambda: store.read(key, max_bytes=max_bytes, deadline=deadline), deadline
@@ -392,6 +399,7 @@ def publish_snapshot(
         raise SnapshotStoreError(
             SnapshotErrorCode.TOO_LARGE, part="manifest"
         )  # no-echo-ok: closed code and fixed part name
+    _check_total_size(entry for _, entry in snapshot.present_parts())
     limit = store.max_object_bytes
     if limit is not None:
         for path, data in [*blobs.values(), ("manifest", snapshot.manifest_bytes)]:
@@ -419,6 +427,15 @@ def _reader(store: SnapshotStore | str | None, deadline: float | None) -> Reader
         return store_read(opened, key, max_bytes=max_bytes, deadline=until)
 
     return read
+
+
+def _check_total_size(entries: Iterable[Mapping[str, Any]]) -> None:
+    """Refuse a snapshot whose present parts declare more than may be held."""
+    total = sum(e["size"] for e in entries if e.get("status") != "unavailable")
+    if total > MAX_SNAPSHOT_TOTAL_BYTES:
+        raise SnapshotStoreError(
+            SnapshotErrorCode.TOO_LARGE, part="manifest"
+        )  # no-echo-ok: closed code and fixed part name
 
 
 def read_manifest(read: Reader, manifest_digest: str) -> bytes:
@@ -463,6 +480,7 @@ def verify_snapshot(
     if digest_of(data) != manifest_digest:
         return SnapshotVerification(manifest_digest, "manifest_mismatch", "partial")
     manifest = parse_manifest(data)
+    _check_total_size(manifest["parts"].values())
     unavailable = tuple(
         (path, entry["reason"])
         for path, entry in sorted(manifest["parts"].items())
@@ -470,10 +488,21 @@ def verify_snapshot(
     )
     problems: list[tuple[str, str]] = []
     held: dict[str, bytes] = {}
+    # Parts may share one object: it is read once, and kept only for the rule.
+    wanted = {
+        (entry["sha256"], entry["size"])
+        for path, entry in manifest["parts"].items()
+        if path in REASON_PARTS and entry.get("status") != "unavailable"
+    }
+    seen: dict[tuple[str, int], tuple[bytes | None, str]] = {}
     for path, entry in sorted(manifest["parts"].items()):
         if entry.get("status") == "unavailable":
             continue
-        blob, problem = read_part(read, entry)
+        key = (entry["sha256"], entry["size"])
+        if key not in seen:
+            blob, problem = read_part(read, entry)
+            seen[key] = (blob if key in wanted else None, problem)
+        blob, problem = seen[key]
         if problem:
             problems.append((path, problem))
         elif path in REASON_PARTS:
@@ -496,17 +525,32 @@ def verify_snapshot(
 
 
 def load_checked_snapshot(
-    read: Reader, manifest_digest: str, data: bytes
+    read: Reader,
+    manifest_digest: str,
+    data: bytes,
+    *,
+    oversized: SnapshotErrorCode = SnapshotErrorCode.CORRUPT,
 ) -> LoadedSnapshot:
-    """The snapshot of the manifest ``data``, every byte string validated."""
+    """The snapshot of the manifest ``data``, every byte string validated.
+
+    A stored part longer than its manifest says raises ``oversized``.
+    """
     if digest_of(data) != manifest_digest:
         raise SnapshotStoreError(SnapshotErrorCode.CORRUPT, part="manifest")
     manifest = parse_manifest(data)
     parts: dict[str, bytes] = {}
+    _check_total_size(manifest["parts"].values())
     for path, entry in sorted(manifest["parts"].items()):
         if entry.get("status") == "unavailable":
             continue
-        blob = read(blob_key(entry["sha256"]), entry["size"])
+        try:
+            blob = read(blob_key(entry["sha256"]), entry["size"])
+        except SnapshotStoreError as error:
+            if error.code is not SnapshotErrorCode.TOO_LARGE:
+                raise
+            raise SnapshotStoreError(
+                oversized, part=path
+            ) from None  # no-echo-ok: closed code and a checked part path
         if blob is None:
             raise SnapshotStoreError(SnapshotErrorCode.NOT_FOUND, part=path)
         if len(blob) != entry["size"] or digest_of(blob) != entry["sha256"]:

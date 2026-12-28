@@ -1,0 +1,17 @@
+# Direct requirements for the release BUILD job in .github/workflows/publish.yml.
+# Compiled with hashes into release-build-tools.txt (the file CI installs with
+# --require-hashes). setuptools/wheel are the [build-system] requires of
+# pyproject.toml, pinned here because the build runs with --no-isolation.
+# MAINTENANCE: nothing updates this lock automatically (it is not in
+# dependabot.yml). Regenerate it before each release that should pick up new
+# build-tool versions, and whenever pyproject.toml [build-system].requires
+# changes (tests/unit/ci/test_publish_job_isolation.py fails if they diverge).
+# Regenerate:
+#   uv pip compile --python-version 3.12 --generate-hashes --universal \
+#     scripts/ci/release-build-tools.in -o scripts/ci/release-build-tools.txt
+build
+twine
+setuptools>=84.1.0
+wheel
+# Transitive (twine -> readme-renderer): older releases have published advisories.
+docutils>=0.23.1

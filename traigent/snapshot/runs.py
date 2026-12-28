@@ -40,6 +40,7 @@ from traigent.snapshot.store import (
     store_create,
     store_read,
 )
+from traigent.utils.bounded_read import loads_json_depth_safe
 
 __all__ = [
     "SERVER_RUN_RE",
@@ -137,7 +138,7 @@ def record_run_snapshot(
 def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...], str | None, bool]:
     """``(snapshot_id, reasons, server_run_id, under_server_id)`` of a record that is exactly as written."""
     try:
-        record = json.loads(data.decode("utf-8"))
+        record = loads_json_depth_safe(data.decode("utf-8"))
         # Canonical bytes only: a duplicated or reordered member cannot pass.
         if set(record) != _FIELDS or _encode(record) != data:
             raise ValueError("shape")

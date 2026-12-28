@@ -25,6 +25,8 @@ import contextlib
 from collections.abc import Iterator
 from typing import Any
 
+from traigent.security.redaction import is_secret_key_name
+
 _MIN_PLUGIN_VERSION = (0, 1, 2)
 _PLUGIN_REJECTED = False
 
@@ -351,20 +353,8 @@ except ImportError:
     if TYPE_CHECKING:
         from opentelemetry.trace import Span, Tracer
 
-    # Substrings that mark a config/payload key as secret-bearing.
-    # Span attributes that ship to OTLP exporters MUST scrub these.
-    _SECRET_KEY_SUBSTRINGS = (
-        "api_key",
-        "apikey",
-        "secret",
-        "password",
-        "passwd",
-        "token",
-        "authorization",
-        "credential",
-        "private_key",
-        "bearer",
-    )
+    # Secret-bearing keys are detected with the shared ``is_secret_key_name``
+    # predicate (span attributes that ship to OTLP exporters MUST scrub these).
 
     # Patterns for PII-bearing values that may appear in user prompts,
     # expected outputs, or actual outputs. These get scrubbed BEFORE
@@ -426,8 +416,7 @@ except ImportError:
         if isinstance(value, dict):
             redacted: dict[str, Any] = {}
             for key, sub in value.items():
-                key_str = str(key).lower()
-                if any(needle in key_str for needle in _SECRET_KEY_SUBSTRINGS):
+                if is_secret_key_name(str(key)):
                     redacted[key] = "***REDACTED***"
                 else:
                     redacted[key] = _redact_payload(sub)
@@ -767,7 +756,7 @@ except ImportError:
             return ""
 
         def _safe_value(key: str, value: Any) -> str:
-            if any(needle in key.lower() for needle in _SECRET_KEY_SUBSTRINGS):
+            if is_secret_key_name(key):
                 return "***REDACTED***"
             return str(_scrub_pii_text(str(value)))
 

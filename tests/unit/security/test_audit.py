@@ -293,6 +293,28 @@ class TestAuditStorage:
         assert len(integrity.log_hash) == 64  # SHA-256 hex digest
 
 
+class TestAuditStorageKeyPrecedence:
+    def test_explicit_storage_key_beats_env_key_in_get_events(self, monkeypatch):
+        import hashlib
+
+        from traigent.security.audit import _redact_filterable_identifier
+
+        key_a = hashlib.sha256(b"a").hexdigest().encode()
+        key_b = hashlib.sha256(b"b").hexdigest().encode()
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", key_a.decode())
+        uid = "alice@example.com"
+        redacted = _redact_filterable_identifier(uid, "user_id", key_b)
+        assert redacted != uid
+        storage = AuditStorage(pseudonym_key=key_b)
+        event = AuditEvent(
+            event_type=AuditEventType.LOGIN_SUCCESS,
+            severity=AuditSeverity.LOW,
+            user_id=redacted,
+        )
+        storage.store_event(event)
+        assert storage.get_events(user_id=uid) == [event]
+
+
 class TestAuditLogIntegrity:
     """Test AuditLogIntegrity class"""
 
@@ -631,6 +653,77 @@ class TestComplianceReporter:
         assert events == [matching_event]
         assert other_event not in events
         assert tenant_id not in str(matching_event.to_dict())
+
+    def test_audit_logger_rejects_malformed_env_key_at_startup(self, monkeypatch):
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", "short")
+        with pytest.raises(ValueError):
+            AuditLogger(STRONG_AUDIT_SECRET)
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", "")
+        AuditLogger(STRONG_AUDIT_SECRET)
+
+    def test_audit_storage_validates_explicit_key_at_init(self):
+        with pytest.raises(ValueError):
+            AuditStorage(pseudonym_key=b"short")
+        AuditStorage(pseudonym_key=bytes(range(32)))
+
+    def test_env_key_change_after_init_does_not_break_filters(self, monkeypatch):
+        monkeypatch.delenv("TRAIGENT_PSEUDONYM_KEY", raising=False)
+        logger_ = AuditLogger(STRONG_AUDIT_SECRET)
+        uid = "user-123-45-6789"
+        logger_.log_event(AuditEventType.USER_LOGIN, user_id=uid)
+        assert len(logger_.storage.get_events(user_id=uid)) == 1
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", "a" * 16 + "bcdefghijklmnopq" * 2)
+        assert len(logger_.storage.get_events(user_id=uid)) == 1
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", "short")
+        logger_.log_event(AuditEventType.USER_LOGIN, user_id=uid)
+        assert len(logger_.storage.get_events(user_id=uid)) == 2
+
+    def test_reporter_tenant_filter_survives_env_key_change_after_init(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv("TRAIGENT_PSEUDONYM_KEY", raising=False)
+        logger_ = AuditLogger(STRONG_AUDIT_SECRET)
+        tenant_id = "tenant-123-45-6789"
+        logger_.log_event(AuditEventType.USER_LOGIN, tenant_id=tenant_id)
+        monkeypatch.setenv("TRAIGENT_PSEUDONYM_KEY", "a" * 16 + "bcdefghijklmnopq" * 2)
+        now = datetime.now(UTC)
+        events = ComplianceReporter(logger_)._get_events_for_period(
+            now - timedelta(hours=1), now + timedelta(hours=1), tenant_id=tenant_id
+        )
+        assert len(events) == 1
+
+    def test_redacted_identifier_digest_is_keyed(self):
+        import hashlib
+
+        from traigent.security.audit import _redact_filterable_identifier
+
+        value = "user-123-45-6789"
+        out = _redact_filterable_identifier(value, "user_id")
+        assert out is not None and out.startswith("[REDACTED:user_id:")
+        assert hashlib.sha256(value.encode()).hexdigest()[:16] not in out
+        assert out == _redact_filterable_identifier(value, "user_id")
+
+    def test_redacted_identifier_digest_differs_across_processes(self):
+        import os
+        import subprocess
+        import sys
+
+        code = (
+            "from traigent.security.audit import _redact_filterable_identifier as r;"
+            "print(r('user-123-45-6789','user_id'))"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "TRAIGENT_PSEUDONYM_KEY"}
+        outs = {
+            subprocess.run(
+                [sys.executable, "-c", code],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            for _ in range(2)
+        }
+        assert len(outs) == 2
 
     def test_security_incident_analysis_fails_loud(self):
         """Incident compliance analysis fails loudly instead of faking resolution."""

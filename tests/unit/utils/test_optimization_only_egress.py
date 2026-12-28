@@ -713,6 +713,23 @@ class _FakeHttpxResponse:
         return None
 
 
+def _unread_httpx_403(
+    url: str,
+    headers: dict[str, str],
+    body: bytes,
+    extra: dict[str, str] | None = None,
+) -> Any:
+    """A real, unread httpx 403 response (what ``send(stream=True)`` returns)."""
+    import httpx
+
+    return httpx.Response(
+        403,
+        headers=extra or {},
+        stream=httpx.ByteStream(body),
+        request=httpx.Request("POST", url, headers=headers),
+    )
+
+
 def test_httpx_sync_and_async_wrappers_latch_on_closed_403() -> None:
     """Review finding 5: HTTPX responses used to be returned without being observed."""
     import asyncio
@@ -724,11 +741,11 @@ def test_httpx_sync_and_async_wrappers_latch_on_closed_403() -> None:
 
     class SyncBase:
         def send(self, request: Any, **kwargs: Any) -> Any:
-            return _FakeHttpxResponse(request, 403, body)
+            return _unread_httpx_403(url, headers, body)
 
     class AsyncBase:
         async def send(self, request: Any, **kwargs: Any) -> Any:
-            return _FakeHttpxResponse(request, 403, body)
+            return _unread_httpx_403(url, headers, body)
 
     sync_client = gate._build_httpx_sync(SyncBase)()
     sync_client.send(_FakeRequest(url, headers))
@@ -738,6 +755,77 @@ def test_httpx_sync_and_async_wrappers_latch_on_closed_403() -> None:
     async_client = gate._build_httpx_async(AsyncBase)()
     asyncio.run(async_client.send(_FakeRequest(url, headers)))
     assert oo.is_latched(scope) is True
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"content-encoding": "zstd"}, {"content-length": str(10**12)}],
+    ids=["zstd", "oversize"],
+)
+def test_httpx_latch_survives_a_refused_403_body(extra: dict[str, str]) -> None:
+    """A 403 whose body the bounded reader refuses still reaches the observation
+    step, which never raises: the response is returned, nothing unbounded is read,
+    and nothing is latched (an unreadable body is not the closed refusal)."""
+    import asyncio
+
+    from traigent.labels import transport_gate as gate
+
+    body, headers, url = _closed_resp_kinds()
+    seen: list[Any] = []
+
+    def spy(response: Any, *_a: Any) -> None:
+        seen.append(response)
+
+    class SyncBase:
+        def send(self, request: Any, **kwargs: Any) -> Any:
+            return _unread_httpx_403(url, headers, body, extra)
+
+    class AsyncBase:
+        async def send(self, request: Any, **kwargs: Any) -> Any:
+            return _unread_httpx_403(url, headers, body, extra)
+
+    original = gate._latch_sync
+    gate._latch_sync = spy  # type: ignore[assignment]
+    try:
+        resp = gate._build_httpx_sync(SyncBase)().send(_FakeRequest(url, headers))
+        aresp = asyncio.run(
+            gate._build_httpx_async(AsyncBase)().send(_FakeRequest(url, headers))
+        )
+    finally:
+        gate._latch_sync = original  # type: ignore[assignment]
+    assert seen == [resp, aresp]
+    assert resp.is_stream_consumed is False  # nothing was read past the refusal
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"content-encoding": "zstd"}, {"content-length": str(10**12)}],
+    ids=["zstd", "oversize"],
+)
+def test_httpx_refused_403_body_never_raises_and_does_not_latch(
+    extra: dict[str, str],
+) -> None:
+    """With the real observer, a refused 403 body is returned unlatched, no raise."""
+    import asyncio
+
+    from traigent.labels import transport_gate as gate
+
+    body, headers, url = _closed_resp_kinds()
+
+    class SyncBase:
+        def send(self, request: Any, **kwargs: Any) -> Any:
+            return _unread_httpx_403(url, headers, body, extra)
+
+    class AsyncBase:
+        async def send(self, request: Any, **kwargs: Any) -> Any:
+            return _unread_httpx_403(url, headers, body, extra)
+
+    resp = gate._build_httpx_sync(SyncBase)().send(_FakeRequest(url, headers))
+    aresp = asyncio.run(
+        gate._build_httpx_async(AsyncBase)().send(_FakeRequest(url, headers))
+    )
+    assert resp.status_code == aresp.status_code == 403
+    assert oo.is_latched(oo.credential_scope(url, headers)) is False
 
 
 def test_module_level_requests_responses_are_observed() -> None:

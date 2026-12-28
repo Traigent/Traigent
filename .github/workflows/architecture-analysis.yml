@@ -29,9 +29,12 @@ jobs:
   architecture-analysis:
     name: Analyze Architecture
     runs-on: ubuntu-latest
+    # Runs repository code: read-only. The PR comment is posted by the separate
+    # comment-on-pr job, which holds pull-requests: write and runs no repository code.
     permissions:
       contents: read
-      pull-requests: write
+    outputs:
+      skip: ${{ steps.check_tools.outputs.skip }}
 
     steps:
       - name: Checkout code
@@ -46,14 +49,17 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
+        # Hash-locked; build tools first so everything builds with --no-build-isolation.
         run: |
-          python -m pip install --upgrade pip
-          pip install radon pytest pytest-cov
-          # Install package in editable mode for import resolution
-          pip install -e ".[dev]" || pip install -e .
+          python -m pip install --require-hashes --no-deps -r scripts/ci/example-auto-tune-build-tools.txt
+          python -m pip install --require-hashes --no-deps --no-build-isolation -r scripts/ci/architecture-analysis.txt
+          # Editable install of the package itself for import resolution
+          python -m pip install --no-deps --no-build-isolation -e .
 
       - name: Install Graphviz
-        run: sudo apt-get install -y graphviz
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y graphviz
 
       - name: Check tools exist
         id: check_tools
@@ -153,8 +159,37 @@ jobs:
             tools/architecture/output/svg/*.svg
           retention-days: 30
 
+      - name: Update Baseline (on main)
+        if: steps.check_tools.outputs.skip != 'true' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          # Store current metrics as new baseline
+          cp tools/architecture/output/architecture_data.json \
+             tools/architecture/baseline_metrics.json
+
+          echo "📌 Updated baseline metrics"
+
+  # Dead while this workflow is workflow_dispatch-only: github.event_name is never 'pull_request'.
+  # Do not re-enable the pull_request trigger as is: this job would then post analysis output
+  # derived from PR-controlled code. Re-enabling requires the comment to carry only a
+  # fixed-format summary, validated (schema and size-capped) before it is posted.
+  comment-on-pr:
+    name: Comment on PR
+    runs-on: ubuntu-latest
+    needs: architecture-analysis
+    if: needs.architecture-analysis.outputs.skip != 'true' && github.event_name == 'pull_request'
+    # Holds pull-requests: write, so it runs no repository code and checks nothing out:
+    # it only reads the report artifact and calls the pinned github-script action.
+    permissions:
+      pull-requests: write
+
+    steps:
+      - name: Download Reports
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: architecture-reports
+          path: arch-reports
+
       - name: Comment on PR
-        if: steps.check_tools.outputs.skip != 'true' && github.event_name == 'pull_request'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -164,7 +199,7 @@ jobs:
 
             // Read priority issues summary
             try {
-              const priorities = fs.readFileSync('tools/architecture/output/priority_issues.md', 'utf8');
+              const priorities = fs.readFileSync('arch-reports/priority_issues.md', 'utf8');
               const summaryMatch = priorities.match(/## Summary by Severity[\s\S]*?(?=##|$)/);
               if (summaryMatch) {
                 comment += summaryMatch[0] + '\n';
@@ -175,7 +210,7 @@ jobs:
 
             // Read drift report if available
             try {
-              const drift = fs.readFileSync('tools/architecture/output/drift_report.md', 'utf8');
+              const drift = fs.readFileSync('arch-reports/drift_report.md', 'utf8');
               comment += '\n### Changes from Baseline\n\n';
               comment += drift.substring(0, 2000);  // Limit size
             } catch (e) {
@@ -190,15 +225,6 @@ jobs:
               repo: context.repo.repo,
               body: comment
             });
-
-      - name: Update Baseline (on main)
-        if: steps.check_tools.outputs.skip != 'true' && github.ref == 'refs/heads/main' && github.event_name == 'push'
-        run: |
-          # Store current metrics as new baseline
-          cp tools/architecture/output/architecture_data.json \
-             tools/architecture/baseline_metrics.json
-
-          echo "📌 Updated baseline metrics"
 
   complexity-gate:
     name: Complexity Gate
@@ -215,8 +241,10 @@ jobs:
 
       - name: Check Critical Issues
         if: steps.download.outcome == 'success'
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
         run: |
-          if [ "${{ steps.download.outcome }}" != "success" ]; then
+          if [ "$DOWNLOAD_OUTCOME" != "success" ]; then
             echo "ℹ️ Architecture reports not available (tools may have been skipped)"
             echo "✅ No blocking complexity issues"
             exit 0

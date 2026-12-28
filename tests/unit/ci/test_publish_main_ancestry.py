@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-import yaml
+from strict_workflow_yaml import load_workflow
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _WORKFLOW_PATH = _REPO_ROOT / ".github" / "workflows" / "publish.yml"
@@ -21,7 +21,18 @@ _UPLOAD_ACTION = "pypa/gh-action-pypi-publish"
 
 
 def _steps() -> list[dict[str, Any]]:
-    workflow = yaml.safe_load(_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    """Steps of the `build` job: every guard runs there, before any upload.
+
+    The upload action lives in the separate `publish` job (see
+    test_publish_job_isolation.py), which `needs` this one, so a guard failing
+    here prevents the publish job from starting at all.
+    """
+    workflow = load_workflow(_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    return workflow["jobs"]["build"]["steps"]
+
+
+def _publish_steps() -> list[dict[str, Any]]:
+    workflow = load_workflow(_WORKFLOW_PATH.read_text(encoding="utf-8"))
     return workflow["jobs"]["publish"]["steps"]
 
 
@@ -30,7 +41,13 @@ def _is_upload(step: dict[str, Any]) -> bool:
 
 
 def test_publish_job_has_upload_steps() -> None:
-    assert sum(_is_upload(s) for s in _steps()) >= 2
+    assert sum(_is_upload(s) for s in _publish_steps()) >= 2
+
+
+def test_publish_job_runs_only_after_the_guarded_build_job() -> None:
+    workflow = load_workflow(_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    assert "build" in workflow["jobs"]["publish"]["needs"]
+    assert not any(_is_upload(s) for s in _steps())
 
 
 def test_ancestry_check_is_unconditional_and_precedes_every_upload() -> None:
@@ -45,8 +62,9 @@ def test_ancestry_check_is_unconditional_and_precedes_every_upload() -> None:
     # No `if:` means it runs on tag push AND workflow_dispatch.
     assert "if" not in check
     assert not check.get("continue-on-error")
-    uploads = [i for i, s in enumerate(steps) if _is_upload(s)]
-    assert all(idxs[0] < u for u in uploads)
+    # The upload steps are in the downstream `publish` job (needs: build).
+    assert not [s for s in steps if _is_upload(s)]
+    assert "build" in _needs("publish")
 
 
 def test_ancestry_check_uses_full_history_checkout_and_passes_sha() -> None:
@@ -58,14 +76,18 @@ def test_ancestry_check_uses_full_history_checkout_and_passes_sha() -> None:
     assert '"$GIT_SHA"' in check["run"]
 
 
+def _needs(job: str) -> list[str]:
+    workflow = load_workflow(_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    needs = workflow["jobs"][job]["needs"]
+    return [needs] if isinstance(needs, str) else list(needs)
+
+
 def test_actions_stay_pinned_and_permissions_not_widened() -> None:
-    workflow = yaml.safe_load(_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    workflow = load_workflow(_WORKFLOW_PATH.read_text(encoding="utf-8"))
     assert workflow["permissions"] == {"contents": "read"}
-    assert workflow["jobs"]["publish"]["permissions"] == {
-        "id-token": "write",
-        "contents": "read",
-    }
-    for s in _steps():
+    assert workflow["jobs"]["publish"]["permissions"] == {"id-token": "write"}
+    assert workflow["jobs"]["build"]["permissions"] == {"contents": "read"}
+    for s in [*_steps(), *_publish_steps()]:
         uses = s.get("uses")
         if uses:
             assert len(uses.split("@")[1]) == 40, uses
@@ -149,7 +171,8 @@ def test_version_tag_check_precedes_every_upload_and_is_unconditional() -> None:
         i for i, s in enumerate(steps) if s.get("id") == "package_version"
     )
     assert version_step < idxs[0]
-    assert all(idxs[0] < i for i, s in enumerate(steps) if _is_upload(s))
+    assert not any(_is_upload(s) for s in steps)
+    assert "build" in _needs("publish")
 
 
 def _run_tag(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:

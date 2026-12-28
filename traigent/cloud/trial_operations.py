@@ -38,7 +38,13 @@ from traigent.core.session_types import (
     safe_http_error_summary,
 )
 from traigent.labels.transport_gate import client_origins, gate_session
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+    loads_json_depth_safe,
+)
 from traigent.utils.env_config import is_backend_offline, resolve_environment_label
 from traigent.utils.example_manifest import (
     EXAMPLE_MANIFEST_KEY,
@@ -652,7 +658,9 @@ class TrialOperations:
                         )
                         return True
                     elif response.status == 403:
-                        error_msg = await response.text()
+                        error_msg = await async_text_from_response(
+                            response, truncate=True
+                        )
                         self._log_ownership_forbidden(
                             session_id,
                             "Registering trial start",
@@ -839,10 +847,12 @@ class TrialOperations:
                     timeout=aiohttp.ClientTimeout(total=30),
                 ) as response:
                     if response.status in [200, 201]:
-                        data = await response.json()
+                        data = await async_json_from_response(response)
                         return self._slot_from_next_trial_data(data, session_id)
                     if response.status == 403:
-                        error_msg = await response.text()
+                        error_msg = await async_text_from_response(
+                            response, truncate=True
+                        )
                         self._log_ownership_forbidden(
                             session_id,
                             "Requesting trial slot",
@@ -851,7 +861,9 @@ class TrialOperations:
                         )
                         return TrialSlotResult.unavailable()
                     if response.status == 422:
-                        error_msg = await response.text()
+                        error_msg = await async_text_from_response(
+                            response, truncate=True
+                        )
                         if SessionCreationFailureDetail.from_http_response(
                             422, error_msg
                         ).is_project_context_required:
@@ -1006,7 +1018,7 @@ class TrialOperations:
         clean_metrics: dict[str, Any],
     ) -> bool:
         """Handle successful trial submission response."""
-        response_data = await response.json()
+        response_data = await async_json_from_response(response)
         continue_optimization = response_data.get("continue_optimization", True)
 
         if not continue_optimization:
@@ -1078,7 +1090,7 @@ class TrialOperations:
         # Structured check: parse JSON and look for an error code that unambiguously
         # names a missing session.
         try:
-            parsed = json.loads(error_text)
+            parsed = loads_json_depth_safe(error_text)
             if isinstance(parsed, dict):
                 code = str(parsed.get("code") or parsed.get("error_code") or "").lower()
                 if code in {"session_not_found", "session-not-found"}:
@@ -1114,7 +1126,7 @@ class TrialOperations:
         return "; ".join(parts) or None
 
     def _parse_backend_error_reason(self, detail: str) -> str | None:
-        parsed = json.loads(detail)
+        parsed = loads_json_depth_safe(detail)
         if isinstance(parsed, dict):
             details = parsed.get("details") or {}
             if isinstance(details, dict):
@@ -1228,7 +1240,7 @@ class TrialOperations:
                 clean_metrics,
             )
         if response.status == 403:
-            error_msg = await response.text()
+            error_msg = await async_text_from_response(response, truncate=True)
             self._log_ownership_forbidden(
                 session_id,
                 "Submitting trial results",
@@ -1236,7 +1248,7 @@ class TrialOperations:
                 error_msg,
             )
             return False
-        error_text = await response.text()
+        error_text = await async_text_from_response(response, truncate=True)
         if (
             response.status == 422
             and SessionCreationFailureDetail.from_http_response(
@@ -1262,7 +1274,11 @@ class TrialOperations:
         logger.debug(f"   Top-level keys: {list(result_data.keys())}")
 
         if logger.isEnabledFor(10):  # DEBUG level
-            redacted_data = self._redact_sensitive_fields(result_data)
+            # Content keys (prompts, responses) first, then credential names and
+            # credential shapes anywhere in the payload.
+            redacted_data = redact_mapping_for_log(
+                self._redact_sensitive_fields(result_data)
+            )
             payload_json = json.dumps(redacted_data, indent=2, default=str)
             logger.debug(
                 f"🔍 Redacted payload (first 1000 chars): {payload_json[:1000]}"
@@ -1658,7 +1674,9 @@ class TrialOperations:
                         )
                         return True
                     elif response.status == 403:
-                        error_msg = await response.text()
+                        error_msg = await async_text_from_response(
+                            response, truncate=True
+                        )
                         self._log_ownership_forbidden(
                             session_id,
                             "Submitting summary stats",
@@ -1694,7 +1712,7 @@ class TrialOperations:
             logger.debug(f"Successfully updated weighted scores for trial {trial_id}")
             return True
         if response.status == 400:
-            error_msg = await response.text()
+            error_msg = await async_text_from_response(response, truncate=True)
             # Check if it's a "Configuration run not found" error
             if "Configuration run not found" in error_msg:
                 logger.debug(

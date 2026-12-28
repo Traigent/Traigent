@@ -8,15 +8,18 @@ import inspect
 import json
 import socket
 import sys
+import urllib.request
 from collections import Counter
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import Context
 from dataclasses import asdict, fields, replace
+from email.message import Message
 from io import BytesIO
 from pathlib import Path
 from threading import RLock
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from urllib.response import addinfourl
 
 import aiohttp
 import httpx
@@ -47,6 +50,8 @@ from traigent.utils.retry import CircuitBreakerState
 
 pytestmark = pytest.mark.backend_online
 OPT_OUT = "TRAIGENT_DISABLE_TELEMETRY"
+# Bound at import, before the fixture below blocks it.
+_REAL_OPEN = urllib.request.OpenerDirector.open
 OFFLINE = "TRAIGENT_OFFLINE_MODE"
 FLAGS = (None, OPT_OUT, OFFLINE)
 ORIGIN = "https://8.8.8.8"
@@ -1718,7 +1723,7 @@ def test_protected_request_rechecks_and_closes_prepared_session(monkeypatch, fla
     else:
         assert request() is response
         session.request.assert_called_once_with(
-            "GET", ORIGIN, allow_redirects=False, timeout=10
+            "GET", ORIGIN, allow_redirects=False, timeout=10, stream=True
         )
     session.close.assert_called_once_with()
 
@@ -2584,6 +2589,74 @@ def test_snapshot_link_rechecks_before_each_post(monkeypatch, flag, point):
         assert post.call_count == int(point == "retry")
 
 
+@pytest.mark.parametrize("flag", FLAGS)
+@pytest.mark.parametrize("point", ("before", "opener"))
+@pytest.mark.parametrize("status", (200, 302))
+def test_jwks_fetch_is_one_bare_get_to_the_configured_address(
+    monkeypatch, flag, point, status
+):
+    """The keys come from the customer's identity provider, not from Traigent.
+
+    No switch stops this request (offline mode covers Traigent traffic only), so
+    what it may carry is pinned instead. The opener is real, redirect handling
+    included; only the socket-level handlers are replaced.
+    """
+    from jwt.exceptions import PyJWKClientConnectionError
+
+    from traigent.security import jwks_client
+
+    jwks_url = f"{ORIGIN}/jwks.json"
+    secrets = {
+        "TRAIGENT_API_KEY": "canary-api-key",  # pragma: allowlist secret
+        "TRAIGENT_JWT_TOKEN": "canary-token",  # pragma: allowlist secret
+        "TRAIGENT_TENANT_ID": "canary-tenant",
+        "TRAIGENT_PROJECT_ID": "canary-project",
+    }
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    sent = []
+
+    def transport(handler, request):
+        sent.append(request)
+        headers = Message()
+        if status == 302:
+            headers["Location"] = "https://8.8.4.4/elsewhere"
+        keys = b'{"keys": [{"kty": "oct", "k": "c2VjcmV0", "kid": "a"}]}'
+        response = addinfourl(BytesIO(keys), headers, request.full_url, status)
+        response.msg = "canary"
+        return response
+
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", _REAL_OPEN)
+    monkeypatch.setattr("urllib.request.HTTPSHandler.https_open", transport)
+    monkeypatch.setattr("urllib.request.HTTPHandler.http_open", transport)
+    build = jwks_client.build_no_redirect_opener
+
+    def build_then_flip(*handlers):
+        opener = build(*handlers)
+        if point == "opener":
+            _flip(monkeypatch, flag)
+        return opener
+
+    monkeypatch.setattr(jwks_client, "build_no_redirect_opener", build_then_flip)
+    client = jwks_client.CappedPyJWKClient(jwks_url)
+    if point == "before":
+        _flip(monkeypatch, flag)
+
+    if status == 302:
+        with pytest.raises(PyJWKClientConnectionError):
+            client.fetch_data()
+    else:
+        assert client.fetch_data()["keys"][0]["kid"] == "a"
+
+    (request,) = sent
+    assert request.get_method() == "GET"
+    assert request.full_url == jwks_url
+    assert request.data is None
+    carried = {name.lower(): value for name, value in request.header_items()}
+    assert set(carried) == {"host", "user-agent"}
+    assert not set(secrets.values()) & set(carried.values())
+
+
 # New HTTP sites go here with the name of the test that captures their handoff.
 _NEW_HANDOFF_CANARIES = {
     (
@@ -2594,6 +2667,10 @@ _NEW_HANDOFF_CANARIES = {
         "cloud/backend_client.py",
         "_post_link/post",
     ): "test_snapshot_link_rechecks_before_each_post",
+    (
+        "security/jwks_client.py",
+        "fetch_data/open",
+    ): "test_jwks_fetch_is_one_bare_get_to_the_configured_address",
 }
 
 # Baseline by module, enclosing function and method. Repeat entries for multiple
@@ -2730,7 +2807,7 @@ _EXISTING_HANDOFFS = {
     ),
     "snapshot/backends/github.py": (
         "_ensure_ready/_request _read/_request _require_branch/_request _send_once/send "
-        "create_if_absent/_request"
+        "_create/_request"
     ),
     "storage/local_storage.py": (
         "_cached_result_in_session/get _cached_result_in_session/get "

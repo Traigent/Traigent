@@ -927,7 +927,7 @@ def test_core_metrics_client_maps_text_request_paths(
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self) -> bytes:
+        def read(self, amount: int = -1) -> bytes:
             return self._body
 
     def _open(http_request, *args, **kwargs):

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from traigent.config.types import TraigentConfig
+from traigent.security.fingerprint import keyed_fingerprint
 from traigent.utils.exceptions import ConfigurationError, OptimizationError
 from traigent.utils.logging import get_logger
 from traigent.utils.secure_path import safe_open, validate_path
@@ -91,9 +92,26 @@ def _sanitize_for_log(value: str, max_len: int = 50) -> str:
 
 
 def _identifier_for_log(value: Any, *, prefix: str) -> str:
-    """Return a stable non-reversible identifier for user-controlled log fields."""
-    value_bytes = str(value).encode("utf-8", errors="replace")
-    digest = hashlib.sha256(value_bytes).hexdigest()[:12]
+    """Return a keyed non-reversible identifier for user-controlled log fields.
+
+    Log-only; stable within a process (and across runs when
+    ``TRAIGENT_PSEUDONYM_KEY`` is set).
+    """
+    try:
+        digest = keyed_fingerprint(
+            str(value)
+            .encode("utf-8", errors="replace")
+            .decode("utf-8", errors="replace"),
+            "ci-approval-log",
+            hex_chars=12,
+        )
+    except ValueError as exc:
+        # A malformed key is a deployment error, not a bad token: raise a
+        # ConfigurationError (not a ValueError) so the token-validation
+        # ``except ValueError`` blocks cannot swallow or misattribute it.
+        raise ConfigurationError(  # no-echo-ok: key env var name and length rule, never the key
+            f"Invalid TRAIGENT_PSEUDONYM_KEY (needed to log approver ids): {exc}"
+        ) from exc
     return f"{prefix}:{digest}"
 
 

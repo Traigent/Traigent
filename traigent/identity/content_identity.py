@@ -270,7 +270,7 @@ def parse_strict_json(text: str) -> Any:
         )
     except ContentIdentityError:
         raise
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise ContentIdentityError(
             f"invalid JSON text ({type(error).__name__})"
         ) from None

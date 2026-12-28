@@ -84,12 +84,23 @@ def test_tenacity_declared_in_requirements_txt():
     )
 
 
-def test_litellm_completion_with_retries_does_not_raise_tenacity_import_error():
+def test_litellm_completion_with_retries_does_not_raise_tenacity_import_error(
+    monkeypatch,
+):
     """The actual failure mode from #1824: litellm's public
     `completion_with_retries()` helper raises when tenacity isn't importable
     (observed on litellm 1.91.0's retry path). Stub out the wrapped function
     so no real network/API call happens, and drive the real retry wrapper."""
     import litellm
+
+    from traigent import testing
+
+    # The suite-wide conftest turns mock mode on, and mock mode blocks
+    # completion_with_retries once the guards are installed (by any earlier
+    # test). This test exercises the real litellm retry wrapper, so it runs
+    # with mock mode off; the stub below keeps it off the network.
+    monkeypatch.delenv("TRAIGENT_MOCK_LLM", raising=False)
+    testing._reset_for_tests()
 
     calls = {"count": 0}
 

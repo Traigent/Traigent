@@ -42,6 +42,7 @@ import yaml
 
 from traigent._fsutil import open_verified, same_entry
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import async_json_from_response
 from traigent.utils.logging import get_logger
 
 from . import token_store
@@ -368,7 +369,7 @@ class LabelTransport:
                 ) as response,
             ):
                 try:
-                    body = await response.json(content_type=None)
+                    body = await async_json_from_response(response, content_type=None)
                 except Exception:  # noqa: BLE001 - unreadable body is a closed code
                     body = None
                 return response.status, body, _retry_after_seconds(response.headers)

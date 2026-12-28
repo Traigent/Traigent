@@ -15,6 +15,8 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
+from traigent.security.redaction import redact_mapping_for_log
+
 if TYPE_CHECKING:
     from ..config.types import TraigentConfig
 
@@ -139,13 +141,21 @@ def apply_parameter_overrides(
             framework_param in overridden_kwargs
             and overridden_kwargs[framework_param] != new_value
         ):
-            logger.debug(
-                "Overriding user-provided %s=%r with config value %r (source key: %s)",
-                framework_param,
-                overridden_kwargs[framework_param],
-                new_value,
-                traigent_param,
-            )
+            if logger.isEnabledFor(logging.DEBUG):
+                old_logged = redact_mapping_for_log(
+                    {framework_param: overridden_kwargs[framework_param]}
+                )[framework_param]
+                new_logged = redact_mapping_for_log({traigent_param: new_value})[
+                    traigent_param
+                ]
+                logger.debug(  # no-echo-ok: local debug log; credential values masked
+                    "Overriding user-provided %s=%r with config value %r "
+                    "(source key: %s)",
+                    framework_param,
+                    old_logged,
+                    new_logged,
+                    traigent_param,
+                )
         overridden_kwargs[framework_param] = new_value
 
     return overridden_kwargs

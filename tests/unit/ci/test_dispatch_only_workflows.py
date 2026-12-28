@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from strict_workflow_yaml import load_workflow
 
 _WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
 
@@ -29,7 +29,7 @@ _FORBIDDEN = [
 
 
 def _triggers(path: Path) -> list[str]:
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc = load_workflow(path.read_text(encoding="utf-8"))
     on = doc.get(True, doc.get("on"))
     if isinstance(on, dict):
         return list(on)
@@ -81,7 +81,7 @@ def test_quality_scans_do_not_swallow_failures() -> None:
 
 
 def _guard_script() -> str:
-    doc = yaml.safe_load((_WORKFLOWS / "traigent-ci-gates.yml").read_text("utf-8"))
+    doc = load_workflow((_WORKFLOWS / "traigent-ci-gates.yml").read_text("utf-8"))
     steps = doc["jobs"]["optimization-gates"]["steps"]
     return next(s["run"] for s in steps if "distinct" in s.get("name", ""))
 
@@ -117,7 +117,7 @@ def _run_guard(tmp_path: Path, same: bool) -> subprocess.CompletedProcess[str]:
 
 
 def test_ci_gates_base_is_fixed_to_develop() -> None:
-    doc = yaml.safe_load((_WORKFLOWS / "traigent-ci-gates.yml").read_text("utf-8"))
+    doc = load_workflow((_WORKFLOWS / "traigent-ci-gates.yml").read_text("utf-8"))
     on = doc.get(True, doc.get("on"))
     # No dispatch input may feed a checkout ref (user-controlled checkout).
     assert not (on["workflow_dispatch"] or {}).get("inputs")
@@ -141,7 +141,7 @@ def test_ci_gates_guard_passes_when_commits_differ(tmp_path: Path) -> None:
 
 
 def test_integration_tests_gated_on_dispatch_input() -> None:
-    doc = yaml.safe_load((_WORKFLOWS / "tests.yml").read_text("utf-8"))
+    doc = load_workflow((_WORKFLOWS / "tests.yml").read_text("utf-8"))
     on = doc.get(True, doc.get("on"))
     inp = on["workflow_dispatch"]["inputs"]["run_integration"]
     assert inp["type"] == "boolean" and inp["default"] is True

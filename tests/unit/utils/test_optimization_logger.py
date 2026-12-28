@@ -95,20 +95,12 @@ class TestMaskString:
     def test_empty(self) -> None:
         assert _mask_string("") == "***"
 
-    def test_short_le4(self) -> None:
-        assert _mask_string("abcd") == "***"
-        assert _mask_string("ab") == "***"
-
-    def test_medium_5_to_8(self) -> None:
-        assert _mask_string("abcde") == "ab..."
-        assert _mask_string("abcdefgh") == "ab..."
-
-    def test_long_gt8(self) -> None:
-        result = _mask_string("abcdefghi")
-        assert result == "abcd...fghi"
-
-    def test_boundary_9_chars(self) -> None:
-        assert _mask_string("123456789") == "1234...6789"
+    def test_every_secret_is_fully_masked(self) -> None:
+        for secret in ("abcd", "ab", "abcde", "abcdefgh", "abcdefghi", "123456789"):
+            assert _mask_string(secret) == "***REDACTED***"
+        long_secret = "sk-" + "a" * 60  # pragma: allowlist secret
+        assert _mask_string(long_secret) == "***REDACTED***"
+        assert "sk-" not in _mask_string(long_secret)
 
 
 # ---------------------------------------------------------------------------

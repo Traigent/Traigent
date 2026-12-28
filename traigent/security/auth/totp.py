@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import base64
+import heapq
 import re
 import secrets
+import threading
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -25,6 +27,16 @@ try:
 except ImportError:
     PYOTP_AVAILABLE = False
     pyotp = None
+
+
+# Used codes are only recorded after a successful verification and each is
+# replay-relevant for up to 150 s, so a user cannot legitimately hold more than
+# a handful at once.  Reaching this bound with live history means something is
+# wrong; verification then fails closed instead of forgetting a code that
+# could still be replayed.
+_MAX_LIVE_USED_CODES_PER_USER = 16
+# (2 * max window + 1) steps of 30 s: how long an accepted code can still verify.
+_CODE_RETENTION_SECONDS = (2 * 2 + 1) * 30
 
 
 class TOTPAuthProvider:
@@ -47,6 +59,13 @@ class TOTPAuthProvider:
         self.secret_length = min(max(secret_length, 16), 64)
         self._used_codes: dict[str, set[str]] = {}
         self._code_expiry: dict[str, datetime] = {}
+        # user -> code -> when that code stops mattering for replay.  Entries
+        # without one (not recorded by this class) are treated as live.
+        self._code_expires: dict[str, dict[str, datetime]] = {}
+        self._lock = threading.Lock()
+        # Min-heap of (expiry, user) so expired users are dropped without
+        # scanning every user on each success; stale items are skipped.
+        self._expiry_heap: list[tuple[datetime, str]] = []
 
     def generate_totp_secret(self) -> str:
         """Generate a new TOTP secret for a user."""
@@ -89,19 +108,39 @@ class TOTPAuthProvider:
                 logger.warning("Invalid TOTP secret format")
                 return False
 
-            if self._is_replay_and_prune(user_id, code):
-                logger.warning(f"TOTP code replay attempt for user {user_id}")
-                return False
+            # check -> verify -> record is one atomic step: otherwise two
+            # concurrent submissions of the same code both pass the replay check.
+            with self._lock:
+                self._evict_expired_codes(user_id)
+                if self._is_replay_and_prune(user_id, code):
+                    logger.warning(
+                        f"TOTP code replay attempt for user {user_id}"
+                    )  # no-echo-ok: the operator's own server log; the caller gets only a boolean
+                    return False
 
-            totp = pyotp.TOTP(secret)
-            is_valid = totp.verify(code, valid_window=min(window, 2))
+                if (
+                    len(self._used_codes.get(user_id, ()))
+                    >= _MAX_LIVE_USED_CODES_PER_USER
+                ):
+                    logger.error(  # no-echo-ok: the operator's own server log; the caller gets only a boolean
+                        f"TOTP used-code history full for user {user_id}; "
+                        "refusing verification"
+                    )
+                    return False
 
-            if is_valid:
-                self._record_used_code(user_id, code)
+                totp = pyotp.TOTP(secret)
+                is_valid = totp.verify(code, valid_window=min(window, 2))
 
-                logger.info(f"TOTP verification successful for user {user_id}")
-            else:
-                logger.warning(f"TOTP verification failed for user {user_id}")
+                if is_valid:
+                    self._record_used_code(user_id, code)
+
+                    logger.info(
+                        f"TOTP verification successful for user {user_id}"
+                    )  # no-echo-ok: the operator's own server log; the caller gets only a boolean
+                else:
+                    logger.warning(
+                        f"TOTP verification failed for user {user_id}"
+                    )  # no-echo-ok: the operator's own server log; the caller gets only a boolean
 
             return cast(bool, is_valid)
 
@@ -126,14 +165,55 @@ class TOTPAuthProvider:
         return False
 
     def _record_used_code(self, user_id: str, code: str) -> None:
-        """Remember an accepted code and bound the per-user history."""
+        """Remember an accepted code (caller holds ``self._lock``).
+
+        History is never trimmed arbitrarily: entries are dropped only once
+        expired (``_is_replay_and_prune``, ``_evict_expired_codes`` and
+        ``_drop_expired_users``) and the size bound is enforced
+        fail-closed by the caller.
+        """
         if user_id not in self._used_codes:
             self._used_codes[user_id] = set()
         self._used_codes[user_id].add(code)
-        self._code_expiry[user_id] = datetime.now(UTC) + timedelta(seconds=90)
+        # Always retain for the widest acceptance window (window is clamped to
+        # at most 2, so a code is acceptable for 5 x 30 s steps), whatever window this
+        # call used: a caller may verify the same user with different windows.
+        now = datetime.now(UTC)
+        retain = timedelta(seconds=_CODE_RETENTION_SECONDS)
+        self._code_expiry[user_id] = max(
+            now + retain, self._code_expiry.get(user_id, now)
+        )
+        self._code_expires.setdefault(user_id, {})[code] = now + retain
+        heapq.heappush(self._expiry_heap, (self._code_expiry[user_id], user_id))
+        self._drop_expired_users()
 
-        if len(self._used_codes[user_id]) > 10:
-            self._used_codes[user_id] = set(list(self._used_codes[user_id])[-5:])
+    def _evict_expired_codes(self, user_id: str) -> None:
+        """Drop this user's codes whose own replay window has ended.
+
+        Eviction is per code, so a user who logs in often never accumulates
+        stale history that counts toward the size bound.
+        """
+        expires = self._code_expires.get(user_id)
+        if not expires:
+            return
+        now = datetime.now(UTC)
+        for code in [c for c, exp in expires.items() if now > exp]:
+            del expires[code]
+            self._used_codes.get(user_id, set()).discard(code)
+        if not expires:
+            del self._code_expires[user_id]
+
+    def _drop_expired_users(self) -> None:
+        """Forget users whose whole history has expired (keeps state bounded)."""
+        now = datetime.now(UTC)
+        heap = self._expiry_heap
+        while heap and now > heap[0][0]:
+            _, uid = heapq.heappop(heap)
+            current = self._code_expiry.get(uid)
+            if current is not None and now > current:
+                del self._code_expiry[uid]
+                self._used_codes.pop(uid, None)
+                self._code_expires.pop(uid, None)
 
     def generate_backup_codes(self, count: int = 10, code_length: int = 8) -> list[str]:
         """Generate backup codes for account recovery."""

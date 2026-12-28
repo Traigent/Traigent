@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib import error, request
 
+from traigent.utils.bounded_read import loads_json_depth_safe, read_response_bytes
 from traigent.utils.exceptions import (
     AuthenticationError,
     ClientError,
@@ -156,7 +157,7 @@ def _request_answer(
     try:
         with open_request(http_request) as response:
             status = getattr(response, "status", 200)
-            body = response.read()
+            body = read_response_bytes(response)
     except error.HTTPError as exc:
         status, body = exc.code, b""
         exc.close()
@@ -178,7 +179,7 @@ def _parse_answer(body: bytes) -> KeyProject:
         "The backend did not say which project this credential belongs to"
     )
     try:
-        credential = json.loads(body)["data"]["credential"]
+        credential = loads_json_depth_safe(body)["data"]["credential"]
         value = credential["bound_project_id"]
         if value is None:
             return KeyProject()

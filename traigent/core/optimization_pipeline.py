@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from traigent.api.functions import _GLOBAL_CONFIG, get_global_parallel_config
@@ -829,7 +829,7 @@ class HybridAPIEvaluatorOptions:
     keep_alive: bool = True
     heartbeat_interval: float = 30.0
     timeout: float | None = None
-    auth_header: str | None = None
+    auth_header: str | None = field(default=None, repr=False)
     auto_discover_tvars: bool = False
 
 

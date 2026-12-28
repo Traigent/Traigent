@@ -46,6 +46,7 @@ from traigent.evaluation.target_filters import (
     validate_target_filters,
 )
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import loads_json_depth_safe, read_response_text
 from traigent.utils.env_config import (
     is_backend_offline,
     is_mock_llm,
@@ -931,8 +932,8 @@ class EvaluationClient:
                 http_request, timeout=self.config.request_timeout
             ) as response:
                 status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
-                parsed = json.loads(body) if body else {}
+                body = read_response_text(response) if response else ""
+                parsed = loads_json_depth_safe(body) if body else {}
                 if status_code >= 400:
                     raise ClientError(
                         f"Evaluation request failed with status {status_code}",
@@ -942,7 +943,11 @@ class EvaluationClient:
                 return parsed
         except error.HTTPError as exc:
             try:
-                body = exc.read().decode("utf-8") if exc.fp else ""
+                body = (
+                    read_response_text(exc, truncate=True, errors="replace")
+                    if exc.fp
+                    else ""
+                )
             finally:
                 exc.close()
             if exc.code in {401, 403}:

@@ -61,7 +61,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, mode: str) -> tuple[_Trace, list[s
     monkeypatch.setattr(os, "close", trace.close)
     monkeypatch.setattr(Path, "is_symlink", recording_is_symlink)
     if mode == "dirfd":
-        monkeypatch.setattr(os, "supports_dir_fd", {trace.open})
+        monkeypatch.setattr(os, "supports_dir_fd", {trace.open, os.unlink, os.mkdir})
     else:
         monkeypatch.setattr(os, "supports_dir_fd", set())
     return trace, checked
@@ -75,8 +75,13 @@ def mode(request: pytest.FixtureRequest) -> str:
 
 
 def _expected_flags(overwrite: bool) -> int:
+    # No O_TRUNC at open: truncation happens after the fstat hardlink check.
     return (
-        os.O_WRONLY | os.O_CREAT | _NOFOLLOW | (os.O_TRUNC if overwrite else os.O_EXCL)
+        os.O_WRONLY
+        | os.O_CREAT
+        | _NOFOLLOW
+        | getattr(os, "O_NONBLOCK", 0)
+        | (0 if overwrite else os.O_EXCL)
     )
 
 
@@ -279,7 +284,7 @@ def test_fallback_without_o_nofollow_flag(
     trace, _ = _install(monkeypatch, "fallback")
     monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
     tools._write_text_nofollow(root / "f.txt", "x", overwrite=False, root=root)
-    expected = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    expected = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NONBLOCK", 0)
     assert trace.opens == [((root / "f.txt", expected, 0o600), {})]
 
 
@@ -317,7 +322,7 @@ def test_dirfd_branch_opens_one_component_at_a_time_and_closes_each_fd(
     dir_flags = os.O_RDONLY | _DIRECTORY | _NOFOLLOW
     root_fd, a_fd, b_fd, _file_fd = trace.fds
     assert trace.opens == [
-        ((root, os.O_RDONLY | _DIRECTORY), {}),
+        ((root, dir_flags), {}),
         (("a", dir_flags), {"dir_fd": root_fd}),
         (("b", dir_flags), {"dir_fd": a_fd}),
         (("f.txt", _expected_flags(False), 0o600), {"dir_fd": b_fd}),

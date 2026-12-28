@@ -1,0 +1,6 @@
+# Hash-locked build backend for the architecture-analysis workflow. Installed first so
+# the sdist-only dependencies and the project itself build with --no-build-isolation
+# (no unpinned build requirements fetched at run time). Regenerate:
+#   uv pip compile --python-version 3.12 --generate-hashes --universal scripts/ci/example-auto-tune-build-tools.in -o scripts/ci/example-auto-tune-build-tools.txt
+setuptools>=84.1.0
+wheel

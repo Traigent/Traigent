@@ -47,7 +47,10 @@ from traigent.identity.agent_build import (
     sdk_version,
     survey_agent_sources,
 )
-from traigent.security.redaction import contains_well_known_secret
+from traigent.security.redaction import (
+    contains_well_known_secret,
+    holds_named_credential,
+)
 from traigent.snapshot.manifest import (
     FORMAT,
     MANDATORY_PARTS,
@@ -71,6 +74,7 @@ from traigent.utils.artifact_fingerprints import (
     example_input_and_expected,
     materialized_examples,
 )
+from traigent.utils.bounded_read import loads_stored_json
 from traigent.utils.example_id import (
     LOCAL_MARKER_KEY,
     TRIAL_ROW_INDICES_ATTR,
@@ -454,7 +458,7 @@ def _capture_dataset(parts: _Parts, dataset: Any) -> tuple[str | None, int | Non
             lines.append(line)
         # Only now: fingerprinting other values could run their own code.
         original_fp = compute_dataset_fingerprint(dataset)
-        decoded = [decode_value(json.loads(line)) for line in lines]
+        decoded = [decode_value(loads_stored_json(line)) for line in lines]
         if compute_dataset_fingerprint(decoded) != original_fp:
             raise ValueError("dataset does not round-trip")
     except (TypeError, ValueError, AttributeError, RecursionError):
@@ -468,6 +472,8 @@ def _capture_config(parts: _Parts, config: Any, config_space: Any) -> None:
     for path, value in ((CONFIG_PATH, config), (CONFIG_SPACE_PATH, config_space)):
         if value is None:
             parts.skip(path, UnavailableReason.NOT_PROVIDED)
+        elif holds_named_credential(value):
+            parts.skip(path, UnavailableReason.SECRET_DETECTED)
         else:
             parts.add_value(path, value)
 
@@ -985,7 +991,11 @@ def _capture_settings(parts: _Parts, settings: Mapping[str, Any] | None) -> None
     if settings is None:
         parts.skip(SETTINGS_PATH, UnavailableReason.NOT_PROVIDED)
     else:
-        parts.add_json(SETTINGS_PATH, dict(settings))
+        stored = dict(settings)  # check what is stored, whatever Mapping came in
+        if holds_named_credential(stored):
+            parts.skip(SETTINGS_PATH, UnavailableReason.SECRET_DETECTED)
+        else:
+            parts.add_json(SETTINGS_PATH, stored)
 
 
 def _trial_examples(trial: Any, size: int | None) -> list[int] | None:
@@ -1060,9 +1070,13 @@ def _capture_trials(
         lines: list[bytes] = []
         size = 0
         for trial in finished:
+            config = trial.config
+            if holds_named_credential(config):
+                parts.skip(TRIALS_PATH, UnavailableReason.SECRET_DETECTED)
+                return
             row = {
                 "trial_id": trial.trial_id,
-                "configuration": encode_value(trial.config),
+                "configuration": encode_value(config),
                 "status": str(trial.status),
                 "metrics": _trial_metrics(trial, neutral),
                 "examples": _trial_examples(trial, dataset_size),
@@ -1268,7 +1282,7 @@ def with_settings(
     """
     if SETTINGS_PATH not in snapshot.parts:
         return snapshot
-    data = _json_bytes({**json.loads(snapshot.parts[SETTINGS_PATH]), **extra})
+    data = _json_bytes({**loads_stored_json(snapshot.parts[SETTINGS_PATH]), **extra})
     manifest = dict(snapshot.manifest)
     parts = {**snapshot.parts, SETTINGS_PATH: data}
     if len(data) > _part_limit(max_part_bytes):

@@ -329,12 +329,11 @@ class TestVerifyTOTPCode:
             mock_totp.verify.return_value = True
             mock_totp_class.return_value = mock_totp
 
-            # Add 11 codes (limit is 10, should keep last 5)
-            for i in range(11):
+            # Live history is never trimmed; past the bound verification refuses
+            for i in range(20):
                 provider.verify_totp_code(f"{100000 + i}", valid_secret, "user1")
 
-            # Should only have 5 codes
-            assert len(provider._used_codes["user1"]) == 5
+            assert len(provider._used_codes["user1"]) == 16
 
     def test_verify_code_expiry_set(
         self, provider: TOTPAuthProvider, valid_secret: str
@@ -352,8 +351,8 @@ class TestVerifyTOTPCode:
                 provider.verify_totp_code("123456", valid_secret, "user1")
 
                 assert "user1" in provider._code_expiry
-                # Expiry should be set to 90 seconds in future
-                expected_expiry = now + timedelta(seconds=90)
+                # Expiry should be set to 150 seconds in future
+                expected_expiry = now + timedelta(seconds=150)
                 # Allow small time difference
                 assert (
                     abs(

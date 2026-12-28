@@ -67,6 +67,9 @@ def _is_truthy_env_value(value: str | None) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
+_litellm_guard_pending = False
+
+
 def _check_mock_llm_prod_guard() -> None:
     """Reject ``TRAIGENT_MOCK_LLM=true`` in production; warn elsewhere.
 
@@ -98,9 +101,22 @@ def _check_mock_llm_prod_guard() -> None:
     # The flag may only have landed now (a ``.env`` loaded after ``import
     # traigent``): block raw provider HTTP from here on. Idempotent; a failed
     # install raises so mock mode never runs unguarded (#2418).
-    from traigent.utils.mock_transport_guard import install_mock_transport_guard
+    from traigent.utils.mock_transport_guard import (
+        install_litellm_mock_guards,
+        install_mock_transport_guard,
+    )
 
     install_mock_transport_guard()
+    # LiteLLM call-type guards: now if litellm is imported, else on its first
+    # import (never imports litellm itself). While this module is still being
+    # imported (the flag is read at ``import traigent``, possibly from a ``.env``)
+    # ``is_mock_llm`` is not defined yet: the install is deferred to the end of
+    # this module via ``_litellm_guard_pending``.
+    global _litellm_guard_pending
+    if "is_mock_llm" in globals():
+        install_litellm_mock_guards()
+    else:
+        _litellm_guard_pending = True
     # Raw openai/anthropic clients are not mocked on this path either (#2418);
     # the helper is once-guarded and shared with the in-code activation path.
     try:
@@ -637,7 +653,14 @@ def is_mock_llm() -> bool:
     # (1/true/yes/on) so a value like ``TRAIGENT_MOCK_LLM=1`` doesn't get
     # blocked at import but then quietly return False here — the two
     # paths must agree on what counts as "set".
-    return is_truthy(os.environ.get("TRAIGENT_MOCK_LLM"))
+    if is_truthy(os.environ.get("TRAIGENT_MOCK_LLM")):
+        # A flag set in ``os.environ`` after ``import traigent`` takes effect
+        # here, at the first evaluation: guard LiteLLM (cheap once done).
+        from traigent.utils.mock_transport_guard import install_litellm_mock_guards
+
+        install_litellm_mock_guards()
+        return True
+    return False
 
 
 COST_PREFLIGHT_MOCK_EXEMPT_ENV = "TRAIGENT_COST_PREFLIGHT_MOCK_EXEMPT"
@@ -920,3 +943,12 @@ def get_validation_timeout() -> float:
             timeout_str,
         )
         return 5.0
+
+
+# The flag was on while this module was being imported (env or ``.env``): the
+# LiteLLM guards could not be installed then; install them now that
+# ``is_mock_llm`` exists.
+if _litellm_guard_pending:
+    from traigent.utils.mock_transport_guard import install_litellm_mock_guards
+
+    install_litellm_mock_guards()

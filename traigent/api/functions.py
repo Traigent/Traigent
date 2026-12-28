@@ -27,6 +27,7 @@ from traigent.core.cache_usage import normalize_cache_usage
 from traigent.core.utils import set_configured_strict_metrics_nulls
 from traigent.optimizers import list_optimizers
 from traigent.optimizers.registry import _is_smart_algorithm
+from traigent.security.redaction import is_secret_key_name
 from traigent.utils.exceptions import (
     ConfigAccessWarning,
     OptimizationError,
@@ -61,6 +62,36 @@ def _default_global_config() -> dict[str, Any]:
 # Global configuration: the single source of truth. traigent.api.config_builder
 # reads and writes this same dict (#3162); do not create a second store.
 _GLOBAL_CONFIG: dict[str, Any] = _default_global_config()
+
+_CONFIGURED_KEY_PLACEHOLDER = "***"
+
+
+def _mask_api_keys(api_keys: Any) -> Any:
+    """Names-only view of ``api_keys``.
+
+    A non-mapping value would otherwise be iterated (a string would leak its
+    characters as "names"), so anything that is not a mapping is replaced whole.
+    """
+    if isinstance(api_keys, Mapping):
+        return dict.fromkeys(api_keys, _CONFIGURED_KEY_PLACEHOLDER)
+    return _CONFIGURED_KEY_PLACEHOLDER
+
+
+def _public_global_config() -> dict[str, Any]:
+    """Copy of the global config that is safe to print or paste into a report.
+
+    ``api_keys`` values are always masked, even if something wrote a real key
+    into the mirror directly, and so is the value of any other top-level key whose
+    name is credential-like (``openai_api_key``, ``backend_token``: ``initialize``
+    keeps unknown keyword arguments here); callers needing a key use
+    :func:`get_api_key`.
+    """
+    config = _GLOBAL_CONFIG.copy()
+    for name, value in list(config.items()):
+        if isinstance(name, str) and value is not None and is_secret_key_name(name):
+            config[name] = _CONFIGURED_KEY_PLACEHOLDER
+    config["api_keys"] = _mask_api_keys(_GLOBAL_CONFIG.get("api_keys", {}))
+    return config
 
 
 if TYPE_CHECKING:
@@ -167,10 +198,12 @@ def configure(
     if api_keys is not None:
         result = Validators.validate_type(api_keys, dict, "api_keys")
         validate_or_raise(result)
-        _GLOBAL_CONFIG["api_keys"].update(api_keys)  # Keep for backward compatibility
-        # Also set in the secure manager
+        # The secure manager is the only holder of key material. The public
+        # ``api_keys`` mirror records WHICH providers were configured, never
+        # the values, so printing the global config cannot disclose a key.
         for provider, key in api_keys.items():
             _API_KEY_MANAGER.set_api_key(provider, key, source="code")
+            _GLOBAL_CONFIG["api_keys"][provider] = _CONFIGURED_KEY_PLACEHOLDER
 
     if feature_flags is not None:
         result = Validators.validate_type(feature_flags, dict, "feature_flags")
@@ -422,7 +455,7 @@ def get_global_config() -> dict[str, Any]:
     Returns:
         Dictionary with current global settings
     """
-    return _GLOBAL_CONFIG.copy()
+    return _public_global_config()
 
 
 def get_api_key(provider: str) -> str | None:
@@ -1079,7 +1112,7 @@ def get_version_info() -> dict[str, Any]:
             ),
         },
         "plugins": registry.list_plugins(),  # List installed plugins
-        "global_config": _GLOBAL_CONFIG.copy(),
+        "global_config": _public_global_config(),
     }
 
 

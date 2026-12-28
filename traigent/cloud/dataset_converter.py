@@ -47,6 +47,10 @@ except ImportError:
 from traigent.core.session_types import safe_http_error_summary
 from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.security.redaction import is_credential_key_name
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.exceptions import DatasetValidationError
 from traigent.utils.logging import get_logger
 from traigent.utils.secure_path import safe_write_text, sanitize_filename, validate_path
@@ -1069,10 +1073,10 @@ class DatasetConverter:
 
         async with self._session.post(url, json=payload) as response:
             if response.status == 201:
-                result = await response.json()
+                result = await async_json_from_response(response)
                 return self._validate_example_set_id(result["example_set_id"])
             else:
-                error_text = await response.text()
+                error_text = await async_text_from_response(response, truncate=True)
                 raise Exception(
                     f"Failed to create example set: {safe_http_error_summary(response.status, error_text)}"
                 )
@@ -1128,9 +1132,9 @@ class DatasetConverter:
 
         async with self._session.post(url, data=data) as response:
             if response.status == 200:
-                return cast(dict[str, Any], await response.json())
+                return cast(dict[str, Any], await async_json_from_response(response))
             else:
-                error_text = await response.text()
+                error_text = await async_text_from_response(response, truncate=True)
                 raise Exception(
                     f"Failed to upload examples: {safe_http_error_summary(response.status, error_text)}"
                 )
@@ -1151,9 +1155,9 @@ class DatasetConverter:
 
         async with self._session.get(url) as response:
             if response.status == 200:
-                return cast(dict[str, Any], await response.json())
+                return cast(dict[str, Any], await async_json_from_response(response))
             else:
-                error_text = await response.text()
+                error_text = await async_text_from_response(response, truncate=True)
                 raise Exception(
                     f"Failed to fetch example set: {safe_http_error_summary(response.status, error_text)}"
                 )
@@ -1180,12 +1184,12 @@ class DatasetConverter:
             params = {"page": page, "per_page": _EXAMPLES_PAGE_SIZE}
             async with self._session.get(url, params=params) as response:
                 if response.status != 200:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     raise Exception(
                         "Failed to fetch examples: "
                         f"{safe_http_error_summary(response.status, error_text)}"
                     )
-                result = await response.json()
+                result = await async_json_from_response(response)
             items, has_next = _parse_examples_page(result)
             examples.extend(items)
             if not has_next:

@@ -71,7 +71,15 @@ from traigent.security.credentials import (
 
 # Imported for its side effect: loads .env with the #1830 guards (see auth()).
 from traigent.utils import env_config as _env_config  # noqa: F401
+from traigent.utils.bounded_read import (
+    ResponseEncodingError,
+    ResponseTooLargeError,
+    async_json_from_response,
+    async_text_from_response,
+    loads_json_depth_safe,
+)
 from traigent.utils.logging import get_logger
+from traigent.utils.secure_path import write_text_nofollow
 
 console = Console()
 # Failure output goes here so stdout stays data-only (Traigent#3266).
@@ -138,13 +146,13 @@ MAX_DEVICE_POLL_RATE_LIMITS_WITHOUT_RETRY_AFTER = 10
 async def _read_json_body(response: Any) -> dict[str, Any]:
     """Read a JSON object response body, failing closed on malformed data."""
     try:
-        response_text = await response.text()
+        response_text = await async_text_from_response(response)
     except Exception as exc:
         raise AuthenticationError("Unable to read backend response body") from exc
 
     try:
-        data = json.loads(response_text)
-    except json.JSONDecodeError as exc:
+        data = loads_json_depth_safe(response_text)
+    except ValueError as exc:
         raise AuthenticationError("Invalid JSON response from backend") from exc
 
     if not isinstance(data, dict):
@@ -178,12 +186,21 @@ def _raise_if_refused(check: KeyCheckResult) -> None:
         raise AuthenticationError("Backend redirect refused")
 
 
+async def _bounded_text(response: Any) -> str:
+    """Capped body text; a success body keeps aiohttp's strict charset decoding."""
+    failed = response.status >= 400
+    text = await async_text_from_response(response, truncate=failed)
+    # The capped read cached the body, so ``text()`` only decodes it again.
+    return text if failed else str(await response.text())
+
+
 async def _read_status_headers_text(response: Any) -> tuple[int, Any, str]:
     # An undecodable body must not raise (the exception text would carry server
     # bytes); it is never printed on non-200, so an empty text is enough.
+    # Bounded: an error body is truncated, an oversize success body is refused.
     try:
-        text = await response.text()
-    except (UnicodeDecodeError, LookupError):
+        text = await _bounded_text(response)
+    except (ResponseEncodingError, UnicodeDecodeError, LookupError):
         text = ""
     return response.status, response.headers, text
 
@@ -414,7 +431,7 @@ _JWT_ONLY_NOTICE = "Continuing with the login token only."
 def _api_key_refusal_reason(status: int, response_text: str) -> str:
     """Return a fixed sentence explaining why no API key was created."""
     try:
-        code = json.loads(response_text)["error_code"]
+        code = loads_json_depth_safe(response_text)["error_code"]
     except (ValueError, KeyError, TypeError):
         code = None
     if isinstance(code, str) and code in _API_KEY_REFUSALS:
@@ -430,13 +447,13 @@ def _interpret_api_key_response(
     api_key_expires_at: str | None = None
     if status == 201:
         try:
-            api_key_data = json.loads(response_text)
+            api_key_data = loads_json_depth_safe(response_text)
             api_key = api_key_data["data"]["key"]
             api_key_expires_at = _parse_expires_at(
                 api_key_data["data"].get("expires_at")
             )
             console.print("[green]✓ API key created[/green]")
-        except (json.JSONDecodeError, KeyError) as e:
+        except (ValueError, KeyError) as e:
             console.print("\n[yellow]--- API Key Response ---[/yellow]")
             console.print(f"[yellow]Status: {status}[/yellow]")
             console.print("[yellow]Body: <suppressed>[/yellow]")
@@ -705,6 +722,21 @@ class TraigentAuthCLI:
             raise ValueError(
                 "Credentials export path must remain within the current directory"
             )
+        if resolved.name != ".env":
+            # A symlink named .env that points at another file (for example a
+            # tracked README.md) would merge the API key into that file.
+            raise ValueError(  # no-echo-ok: local .env path and link target file name only
+                f"Refusing to write credentials: {candidate} is a symlink to "
+                f"{resolved.name!r}, not a .env file"
+            )
+        if candidate.is_symlink():
+            # Even a link to another file named .env (for example
+            # web/public/.env) would merge the API key into a file the user
+            # did not point us at.
+            raise ValueError(  # no-echo-ok: local .env path only
+                f"Refusing to write credentials: {candidate} is a symlink; "
+                "point the export path at a regular .env file"
+            )
         return resolved
 
     def _save_api_key_to_env_file(
@@ -730,15 +762,22 @@ class TraigentAuthCLI:
         }
         next_lines = _merge_env_lines(existing_lines, updates)
 
-        env_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(
-            env_path,
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-            0o600,
-        )
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(next_lines).rstrip() + "\n")
-        env_path.chmod(0o600)
+        # ``env_path`` is already resolved inside cwd; the write walks it from
+        # cwd without following any symlink, so one planted after the resolve
+        # (or swapped in at the final component) is refused instead of written.
+        try:
+            write_text_nofollow(
+                env_path,
+                "\n".join(next_lines).rstrip() + "\n",
+                overwrite=True,
+                root=Path.cwd().resolve(),
+                mode=0o600,
+                ensure_parents=True,
+            )
+        except OSError as exc:
+            raise ValueError(  # no-echo-ok: local .env path and OS file error only
+                f"Refusing to write credentials to {env_path}: {exc}"
+            ) from exc
         return env_path
 
     async def _validate_api_key(
@@ -785,8 +824,13 @@ class TraigentAuthCLI:
 
                 async def read(response: Any) -> KeyCheckResult:
                     try:
-                        response_text = await response.text()
-                    except (UnicodeDecodeError, LookupError):
+                        response_text = await _bounded_text(response)
+                    except (
+                        ResponseEncodingError,
+                        ResponseTooLargeError,
+                        UnicodeDecodeError,
+                        LookupError,
+                    ):
                         response_text = ""
 
                     if verbose:
@@ -1365,8 +1409,8 @@ class TraigentAuthCLI:
                 ) from None
 
             try:
-                login_data = json.loads(response_text)
-            except json.JSONDecodeError:
+                login_data = loads_json_depth_safe(response_text)
+            except ValueError:
                 console.print(BACKEND_RESPONSE_HEADER)
                 console.print(f"[red]Status Code: {status}[/red]")
                 console.print("[red]Body (not JSON): <suppressed>[/red]")
@@ -2522,7 +2566,7 @@ def _edge_signal_present(signal: str, lowered_body: str) -> bool:
 def _body_says_key_invalid(body: str) -> bool:
     """The /keys/validate verdict shape: ``{"valid": false, ...}``."""
     try:
-        parsed = json.loads((body or "").strip())
+        parsed = loads_json_depth_safe((body or "").strip())
     except (ValueError, TypeError):  # silent-ok: not JSON means no verdict here
         return False
     return isinstance(parsed, dict) and parsed.get("valid") is False
@@ -2536,7 +2580,7 @@ def _is_traigent_error_body(body: str) -> bool:
     is not enough -- it must also NOT read as a generic one-word denial.
     """
     try:
-        parsed = json.loads((body or "").strip())
+        parsed = loads_json_depth_safe((body or "").strip())
     except (ValueError, TypeError):  # silent-ok: a non-JSON body is not a
         # Traigent error body -- that IS the answer this predicate returns, not a
         # failure to report. Edge blocks are HTML precisely because they never
@@ -2570,7 +2614,7 @@ def _looks_edge_blocked(
 def _key_check_from_ok_body(body: str) -> KeyCheckResult:
     """Map the body of a 200 ``/keys/validate`` reply onto the tri-state."""
     try:
-        data = json.loads(body)
+        data = loads_json_depth_safe(body)
     except ValueError:
         return KeyCheckResult(KeyCheckState.INDETERMINATE, reason="unreadable reply")
     if isinstance(data, dict):
@@ -2719,7 +2763,11 @@ async def _check_api_key(backend_api_url: str, key: str) -> bool:
                 # Classify on the WHOLE body, display only the preview: an edge
                 # block's giveaway often sits past the 220-character cut. Redact
                 # before cutting, so a key straddling the cut cannot show a prefix.
-                full_body = (await response.text()).strip().replace("\n", " ")
+                full_body = (
+                    (await async_text_from_response(response))
+                    .strip()
+                    .replace("\n", " ")
+                )
                 body_preview = _redact_key(full_body, key)[:220]
                 _print_error_status(
                     response.status,
@@ -2756,7 +2804,7 @@ async def _check_api_key(backend_api_url: str, key: str) -> bool:
 async def _safe_parse_json(response: Any) -> dict[str, Any]:
     """Parse JSON response body, returning empty dict on failure."""
     try:
-        data = await response.json(content_type=None)
+        data = await async_json_from_response(response, content_type=None)
     except Exception:
         data = {}
     return data if isinstance(data, dict) else {}

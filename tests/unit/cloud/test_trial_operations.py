@@ -91,6 +91,53 @@ class TestRedactSensitiveFields:
         assert result["config"]["name"] == "test"
 
 
+class TestSubmissionDebugPreview:
+    """The DEBUG submission preview masks credentials by key and by text shape."""
+
+    def _ops(self) -> TrialOperations:
+        mock_client = Mock()
+        mock_client.backend_config = Mock()
+        mock_client.backend_config.backend_base_url = "https://api.example.com"
+        mock_client.auth_manager = Mock()
+        return TrialOperations(mock_client)
+
+    def _preview(self, caplog, result_data):
+        with caplog.at_level(logging.DEBUG, logger="traigent.cloud.trial_operations"):
+            self._ops()._log_submission_debug("trial-1", result_data)
+        return "\n".join(r.getMessage() for r in caplog.records)
+
+    def test_credentials_in_config_are_masked(self, caplog):
+        header_canary = "Hx7HEADERcanaryVALUE11"  # pragma: allowlist secret
+        dsn_canary = "Dq3DSNcanaryPASSWORD22"  # pragma: allowlist secret
+        key_canary = "Kk5KEYcanaryVALUE33"  # pragma: allowlist secret
+        nested_canary = "Nn8NESTEDcanaryVALUE44"  # pragma: allowlist secret
+        data = {
+            "metadata": {
+                "config": {
+                    "api_key": key_canary,
+                    "headers": {"Authorization": f"Bearer {header_canary}"},
+                    "note": f"Authorization: Bearer {header_canary}",
+                    "dsn": f"postgres://user:{dsn_canary}@db.example.com/x",
+                    "provider": [{"name": "x", "token": nested_canary}],
+                    "temperature": 0.5,
+                }
+            }
+        }
+        blob = self._preview(caplog, data)
+        assert "temperature" in blob and "0.5" in blob, "preview did not render"
+        for canary in (header_canary, dsn_canary, key_canary, nested_canary):
+            assert canary not in blob
+
+    def test_list_items_beyond_the_old_cap_are_masked(self, caplog):
+        canary = "Ll6LISTcanaryVALUE55"  # pragma: allowlist secret
+        data = {"items": [{"x": i} for i in range(8)] + [{"password": canary}]}
+        assert canary not in self._preview(caplog, data)
+
+    def test_prompt_content_still_masked(self, caplog):
+        blob = self._preview(caplog, {"prompt": "very secret prompt text" * 3})
+        assert "secret prompt" not in blob
+
+
 class TestCreateLocalhostConnector:
     """Tests for _create_localhost_connector method."""
 

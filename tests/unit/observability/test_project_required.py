@@ -21,13 +21,17 @@ class _Resp:
     status = 200
 
     def __enter__(self):
+        self._unread = json.dumps({"data": {}}).encode()
         return self
 
     def __exit__(self, *args):
         return False
 
-    def read(self):
-        return json.dumps({"data": {}}).encode()
+    def read(self, amount: int = -1) -> bytes:
+        if amount < 0:
+            amount = len(self._unread)
+        chunk, self._unread = self._unread[:amount], self._unread[amount:]
+        return chunk
 
 
 def _client(**config) -> ObservabilityClient:

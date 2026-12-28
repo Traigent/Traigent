@@ -6,6 +6,7 @@ Run with: TRAIGENT_MOCK_LLM=true pytest tests/unit/integrations/langfuse/ -v
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,6 +24,23 @@ from traigent.integrations.langfuse.client import (
 # SDK #2033/#2240: these tests exercise the HTTP path, which is refused while
 # offline; opt into the connected code paths (see pyproject markers).
 pytestmark = pytest.mark.backend_online
+
+
+def _streamify(r):
+    """Give a mocked ``requests`` response the streaming API the client reads."""
+    r.headers = {}
+    r.iter_content.side_effect = lambda *_a, **_k: iter(
+        [json.dumps(r.json.return_value).encode()]
+    )
+    return r
+
+
+class _Chunks:
+    def __init__(self, payload):
+        self._payload = payload
+
+    async def iter_chunked(self, _size):
+        yield json.dumps(self._payload).encode()
 
 
 class TestLangfuseObservation:
@@ -314,7 +332,7 @@ class TestLangfuseClientTraceRetrieval:
             "meta": {},
         }
 
-        with patch("requests.get", return_value=mock_response):
+        with patch("requests.get", return_value=_streamify(mock_response)):
             result = client._get_trace_http("trace-123")
             assert result is not None
             assert result["id"] == "trace-123"
@@ -326,7 +344,7 @@ class TestLangfuseClientTraceRetrieval:
         mock_response = MagicMock()
         mock_response.status_code = 404
 
-        with patch("requests.get", return_value=mock_response):
+        with patch("requests.get", return_value=_streamify(mock_response)):
             result = client._get_trace_http("nonexistent")
             assert result is None
 
@@ -645,7 +663,7 @@ class TestLangfuseClientObservationsRetrieval:
             "meta": {"totalItems": 2},
         }
 
-        with patch("requests.get", return_value=mock_response):
+        with patch("requests.get", return_value=_streamify(mock_response)):
             result = client._get_observations_http("trace-123")
             assert len(result) == 2
             assert result[0].id == "obs-1"
@@ -658,7 +676,7 @@ class TestLangfuseClientObservationsRetrieval:
         mock_response.status_code = 200
         mock_response.json.return_value = {"data": [], "meta": {"totalItems": 0}}
 
-        with patch("requests.get", return_value=mock_response):
+        with patch("requests.get", return_value=_streamify(mock_response)):
             result = client._get_observations_http("trace-123")
             assert result == []
 
@@ -738,7 +756,10 @@ class TestLangfuseClientErrorHandling:
 
         with patch(
             "requests.get",
-            side_effect=[first_page, requests.exceptions.Timeout("Timeout")],
+            side_effect=[
+                _streamify(first_page),
+                requests.exceptions.Timeout("Timeout"),
+            ],
         ):
             result = client._get_observations_http("trace-123")
 
@@ -1009,6 +1030,13 @@ class TestLangfuseClientAsync:
 
             async def json(self):
                 return self.payload
+
+            headers = {"Content-Type": "application/json"}
+
+            @property
+            def content(self):
+
+                return _Chunks(self.payload)
 
         class AsyncSession:
             def __init__(self, **_kwargs):

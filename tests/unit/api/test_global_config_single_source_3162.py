@@ -50,7 +50,9 @@ def test_clear_global_config_keeps_functions_usable():
 def test_clear_global_config_does_not_drop_configured_api_keys():
     fn._GLOBAL_CONFIG["api_keys"]["openai"] = "k"
     cb.clear_global_config()
-    assert fn.get_global_config()["api_keys"] == {"openai": "k"}
+    # The mirror survives the reset; its public view masks the value.
+    assert fn._GLOBAL_CONFIG["api_keys"] == {"openai": "k"}
+    assert fn.get_global_config()["api_keys"] == {"openai": "***"}
 
 
 def test_private_builder_config_stays_private():
