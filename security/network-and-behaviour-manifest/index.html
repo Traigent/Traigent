@@ -3544,6 +3544,13 @@ python<span class="w"> </span>scripts/security/behaviour_audit.py<span class="w"
 <td><code>HF_HUB_OFFLINE=1</code> (redundant with the fix, kept as defense in depth)</td>
 </tr>
 <tr>
+<td>Your identity provider's key (JWKS) address</td>
+<td>443</td>
+<td>Only if JWT or OIDC checks are configured</td>
+<td>A token is checked and its signing key is not cached (<code>traigent/security/jwks_client.py:37</code>) [S]. <code>TRAIGENT_OFFLINE_MODE</code> does not stop it: that switch covers Traigent cloud traffic</td>
+<td>Do not configure JWT or OIDC checks</td>
+</tr>
+<tr>
 <td>LLM provider endpoints (OpenAI, Anthropic, …)</td>
 <td>443</td>
 <td>Yes, for real runs</td>
@@ -3650,17 +3657,11 @@ test IPv6 support (first seen via <code>traigent/integrations/observability/work
 importing <code>requests</code>) [R]. No UDP sends and no listening sockets were recorded; idle-time traffic
 was not measured.</p>
 <h2 id="child-processes">Child processes<a class="headerlink" href="#child-processes" title="Permanent link">&para;</a></h2>
-<p><strong>Known finding, fix in flight:</strong> a pinned <code>optimize_mock</code> / <code>optimize_seamless</code>
-/ <code>import_litellm_first</code> run spawns one <code>subprocess.Popen: uname</code> [R,
-<code>test_pinned_run_spawns_no_process_and_loads_no_foreign_library</code>, currently
-failing on this branch]. Root cause: <code>import mlflow</code>
-(<code>traigent/integrations/observability/mlflow.py:13</code>), eagerly imported via
-<code>traigent/integrations/__init__.py:77</code> — mlflow's own import shells out to
-<code>uname</code> on Linux/macOS. No other workload launched a process [R]. Being fixed
-on a separate branch, <code>fix/lazy-mlflow-import</code> (make the mlflow integration a
-lazy import so it is not paid by every <code>import traigent</code>); this document
-should drop this paragraph once that lands and the test above passes again.</p>
-<p>The SDK source can also launch these [S]:</p>
+<p>A run launches <code>git</code> for its execution snapshot, which is on by default, and
+nothing else [R, <code>test_pinned_run_spawns_only_git_and_loads_no_foreign_library</code>].
+With <code>TRAIGENT_SNAPSHOTS=off</code> it launches no process [R,
+<code>test_pinned_run_without_snapshots_spawns_no_process</code>].</p>
+<p>The SDK source can launch these [S]:</p>
 <table>
 <thead>
 <tr>
@@ -3802,10 +3803,8 @@ source is unavailable (frozen, obfuscated, or zipped apps) it fails with a
    the SDK's own pin cannot help, see "Residual risk — import order"), and
    (b) the documented opt-out <code>TRAIGENT_LITELLM_LIVE_PRICES=1</code>, which
    deliberately restores the <code>raw.githubusercontent.com</code> fetch on request.</li>
-<li>A pinned run spawns <code>subprocess.Popen: uname</code> via mlflow's own import
-   (<code>traigent/integrations/observability/mlflow.py:13</code>, eagerly imported
-   through <code>traigent/integrations/__init__.py:77</code>). Fix in flight on
-   <code>fix/lazy-mlflow-import</code> (lazy-import the mlflow integration).</li>
+<li>SDK 0.37.0 also launches <code>uname -p</code> once per snapshot, through Python's
+   <code>platform.platform()</code>; removed in 0.37.1.</li>
 <li>Seamless mode's in-memory AST rewrite + <code>compile</code> of user source: benign, but
    behaviour monitors that flag runtime code generation may notice it. The
    <code>context</code> injection mode avoids it.</li>

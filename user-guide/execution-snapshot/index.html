@@ -4095,10 +4095,16 @@ pass as <code>snapshot_store</code> is always used, whatever the variable says.<
 which keeps example content off the disk, turns the default snapshots off too,
 with one <code>INFO</code> line. <code>TRAIGENT_SNAPSHOTS=on</code> does not override it; a store you
 pass is still used.</p>
-<p><code>privacy_enabled=True</code> turns the default snapshots off too; a store you pass is
-still used.</p>
+<p><code>privacy_enabled=True</code> turns the default snapshots off too, and so does the
+<code>TRAIGENT_PRIVACY_MODE</code> environment variable set to anything but <code>0</code>, <code>false</code>,
+<code>no</code>, <code>off</code> or empty (any case); a store you pass is still used.</p>
 <p>When off,
 nothing is captured, written or sent.</p>
+<p>Decorating an optimized function again keeps its <code>snapshot_store</code> (with its
+<code>snapshot_certificate</code> and <code>snapshot_g1_deadline_days</code>),
+<code>snapshot_uncommitted_files</code> and <code>privacy_enabled</code>, unless the outer decorator
+sets its own. <code>privacy_enabled=True</code> on an outer decorator turns an inherited
+store off; the environment variables treat an inherited store as a passed one.</p>
 <h3 id="delete-it">Delete it<a class="headerlink" href="#delete-it" title="Permanent link">&para;</a></h3>
 <p><strong>Nothing is cleaned up automatically</strong>, and every run adds to the folder.
 Delete it whenever you like (<code>rm -rf ~/.traigent/execution-snapshots</code>); you can then no
@@ -4111,6 +4117,18 @@ It goes only to the snapshot store (the default folder, or the one you
 choose), and
 <strong>anyone who can read that storage can read all of it</strong>. A file holding a
 well-known credential format is left out; other private text is not detected.</p>
+<p>Other committed files, such as a prompt file your agent reads, are <strong>not</strong>
+stored. The commit pins them: the snapshot records their number, paths and git
+blob IDs in <code>agent/git.json</code> (up to 1000 names, then only the number; the file
+names stay in your storage) and stays <code>complete</code> while they match the commit.
+<code>traigent checkout</code> and the restored README say how many there are and which to
+take from the commit. <strong>The commit must still be reachable</strong>: a squashed or
+never-pushed commit can disappear, and those files with it. A changed or staged
+file that is not stored makes the snapshot <code>partial</code>, as does an untracked one
+git does not ignore, or having no commit at all.</p>
+<p><code>traigent snapshot-diff</code> compares these files by blob ID when the two commits
+differ, and says <code>cannot tell</code> when it cannot (a cut list, or a snapshot without
+one).</p>
 <p>To leave out uncommitted work, set <code>snapshot_uncommitted_files</code> to <code>False</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="n">execution</span><span class="o">=</span><span class="p">{</span><span class="s2">"snapshot_uncommitted_files"</span><span class="p">:</span> <span class="kc">False</span><span class="p">}</span>  <span class="c1"># with any snapshot store</span>
 </code></pre></div>
@@ -4202,7 +4220,7 @@ version and the objectives, and is not a reason. The codes:</p>
 <tbody>
 <tr>
 <td><code>AGENT_SOURCE_UNAVAILABLE</code></td>
-<td>The agent source or a project helper file could not be captured, or code the agent uses is not stored: a declared <code>helper_modules</code> entry, or a loaded module outside the project that is not installed in <code>site-packages</code> (an editable install, an extra <code>sys.path</code> entry). Only digests of those are kept.</td>
+<td>The agent source or a project helper file could not be captured, or code the agent uses is not stored: a declared <code>helper_modules</code> entry, or a loaded module outside the project that is not installed (an editable install, an extra <code>sys.path</code> entry; installed means below a <code>site-packages</code> folder or the prefix of the running interpreter, not merely in a folder of that name). Only digests of those are kept. A loaded module counts as stored only when its own file is, not another with the same bytes. A declared <code>helper_modules</code> entry whose name is a file of the project needs that file stored; any other name is matched by its digest alone, as there is no path to compare. When the agent itself comes from an installed package, that package's loaded modules count as not stored too (other installed packages are dependencies and are listed in <code>environment/packages.json</code>).</td>
 </tr>
 <tr>
 <td><code>AGENT_STATE_UNAVAILABLE</code></td>
@@ -4214,7 +4232,7 @@ version and the objectives, and is not a reason. The codes:</p>
 </tr>
 <tr>
 <td><code>DATASET_NOT_CAPTURED</code>, <code>EVALUATOR_NOT_CAPTURED</code>, <code>CONFIG_SPACE_NOT_CAPTURED</code>, <code>TRIALS_NOT_CAPTURED</code>, <code>SETTINGS_NOT_CAPTURED</code></td>
-<td>That input could not be stored. <code>TRIALS_NOT_CAPTURED</code> also means a trial score is not a finite number. <code>EVALUATOR_NOT_CAPTURED</code> also covers the state of a scorer (below). <code>TRIALS_NOT_CAPTURED</code> also means the examples some trial evaluated, or which trial won, are not known. <code>SETTINGS_NOT_CAPTURED</code> also means the run used an option that is not stored, such as constraints, a promotion gate, a budget, a resume source, a surrogate evaluator, a callback of your own or custom model pricing from the environment, or that the algorithm that ran is not <code>grid</code> or <code>random</code> (a cloud-guided run), and covers the runtime, package and install-metadata parts.</td>
+<td>That input could not be stored. <code>TRIALS_NOT_CAPTURED</code> also means a trial score is not a finite number. <code>EVALUATOR_NOT_CAPTURED</code> also covers the state of a scorer (below), and a scorer that comes from an installed package, whose other modules are not stored. <code>TRIALS_NOT_CAPTURED</code> also means the examples some trial evaluated, or which trial won, are not known. <code>SETTINGS_NOT_CAPTURED</code> also means the run used an option that is not stored, such as constraints, a promotion gate, a budget, a resume source, a surrogate evaluator, a callback of your own or custom model pricing from the environment, or that the algorithm that ran is not <code>grid</code> or <code>random</code> (a cloud-guided run), and covers the runtime, package and install-metadata parts.</td>
 </tr>
 <tr>
 <td><code>NO_LOCKFILE</code></td>
@@ -4293,23 +4311,36 @@ run as more complete than that snapshot. <strong>The index is only as trustworth
 whoever can write to your store</strong>: records are unsigned and a snapshot does not
 name its run, so a writer can point a run at another snapshot. If you need more
 than that, keep the snapshot ID (<code>result.snapshot_ref</code>) yourself. The first record of a phase stays, and a run
-that stopped before its trials started may have none.</p>
+that stopped before its trials started may have none. A record that cannot be
+written is tried once more; if that fails too, a warning names the snapshot and
+<code>result.snapshot_status</code> is <code>partial</code> instead of <code>complete</code>, with no reason code:
+the snapshot is stored, but the run ID does not find it.</p>
 <h2 id="what-can-change-a-result-without-being-reported">What can change a result without being reported<a class="headerlink" href="#what-can-change-a-result-without-being-reported" title="Permanent link">&para;</a></h2>
 <p>A snapshot can be <code>complete</code> and the result still differ, because nothing sees:</p>
 <ul>
 <li>module globals or class attributes changed while the run goes on;</li>
 <li>environment variables your agent reads itself (only a fixed list of the SDK's
   limits is stored);</li>
-<li>a change made and undone between the captures at the start and at the end.</li>
+<li>a change made and undone between the captures at the start and at the end;</li>
+<li>a source file edited before <code>traigent</code> was first imported but after your code
+  imported it, or edited and then compiled again by another process.</li>
 </ul>
 <p>Model and service behaviour, and data your agent reads from outside, are not part
 of a snapshot either.</p>
-<p>Files that git ignores are not seen: nothing reports that one is missing.</p>
+<p>Files that git ignores are not seen: nothing reports that one is missing.
+Inside the project, anything below a folder named <code>venv</code>, <code>.venv</code>, <code>.tox</code>,
+<code>node_modules</code>, <code>site-packages</code> or <code>dist-packages</code> is treated as installed.</p>
 <p>Every module of the project loaded in the process is captured. Two agents of one
 project that run in one process therefore appear in each other's snapshot, and a
 store shared by a team then holds both.</p>
 <p>One part holds at most 256 MiB. A larger file or dataset is not stored and the
 snapshot is <code>partial</code>.</p>
+<p>A snapshot stores source files as they are on disk. A stored file modified
+after <code>traigent</code> was first imported, whose bytecode file (<code>__pycache__</code>) does not
+match it, may not be the code that runs: the snapshot is <code>partial</code>. Where Python
+writes no bytecode (<code>-B</code>, <code>PYTHONDONTWRITEBYTECODE</code>, a read-only folder), every
+file modified after that moment counts, even one imported after the change.
+An edit in the same second that keeps the file's size is not seen.</p>
 <p>Capturing does not run your objects' code. State that can only be read by running
 it (behind <code>__getattr__</code> or <code>__getattribute__</code>, or held in a container base
 class) is reported as <code>AGENT_STATE_UNAVAILABLE</code> or <code>EVALUATOR_NOT_CAPTURED</code>.</p>
@@ -4537,11 +4568,14 @@ evaluates or runs anything it restored, and never runs git.</p>
   once, at the start.</li>
 <li>A stored manifest over 8 MiB, or a part larger than the manifest declares, is
   refused.</li>
-<li>Size limits are checked after an object is read from the store, so an oversized
-  one is held in memory once before it is refused.</li>
-<li>A snapshot whose file names could leave the folder or collide on some
-  filesystem (for example <code>..</code>, absolute paths, <code>:</code>, reserved Windows names,
-  names differing only in case, <code>.git</code>) is refused as a whole.</li>
+<li>Reading stops just past a size limit for a local folder, S3, Google Cloud
+  Storage and Azure Blob Storage. A GitHub store reads an object whole before it
+  is refused.</li>
+<li>A snapshot whose file names could leave the folder (for example <code>..</code>,
+  absolute paths, <code>:</code>, reserved Windows names, <code>.git</code>) is refused as a whole.
+  So is one with names the filesystem of the target folder would merge, such as
+  names differing only in case or Unicode form there; where it keeps them apart
+  they are restored.</li>
 <li>Files are readable by you only and are not executable.</li>
 <li>At most 1000 parts and 512 MiB; raise with <code>--max-parts</code> (a snapshot never
   holds more than 4096) and <code>--max-total-bytes</code>.</li>
@@ -4635,10 +4669,17 @@ cp<span class="w"> </span>-R<span class="w"> </span>evaluator/source/.<span clas
 cp<span class="w"> </span>-R<span class="w"> </span>agent/source/.<span class="w"> </span>../rerun/<span class="w"> </span><span class="o">&amp;&amp;</span>
 cp<span class="w"> </span>-R<span class="w"> </span>environment/project/.<span class="w"> </span>../rerun/<span class="w"> </span><span class="o">&amp;&amp;</span>
 cp<span class="w"> </span>-R<span class="w"> </span>environment/lock/.<span class="w"> </span>../rerun/<span class="w"> </span><span class="o">&amp;&amp;</span>
+mkdir<span class="w"> </span>../rerun/restored-dataset<span class="w"> </span><span class="o">&amp;&amp;</span>
 git<span class="w"> </span>-C<span class="w"> </span>../rerun<span class="w"> </span>init<span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="nb">echo</span><span class="w"> </span>/restored-dataset/<span class="w"> </span>&gt;&gt;<span class="w"> </span>../rerun/.git/info/exclude<span class="w"> </span><span class="o">&amp;&amp;</span>
 git<span class="w"> </span>-C<span class="w"> </span>../rerun<span class="w"> </span>add<span class="w"> </span>-A<span class="w"> </span><span class="o">&amp;&amp;</span>
-git<span class="w"> </span>-C<span class="w"> </span>../rerun<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"restored from a snapshot"</span>
+git<span class="w"> </span>-C<span class="w"> </span>../rerun<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"restored from a snapshot"</span><span class="w"> </span><span class="o">&amp;&amp;</span>
+cp<span class="w"> </span>dataset/examples.jsonl<span class="w"> </span>../rerun/restored-dataset/
 </code></pre></div>
+<p>The dataset is then in <code>../rerun/restored-dataset/</code>, which git ignores because
+it is data of the run and not code: point your script at it, or load it from the
+restored folder with <code>load_inputs</code>. Leave out those three lines when the snapshot
+has no dataset.</p>
 <p>The lines are one chain: if <code>../rerun</code> already exists, or a step fails, nothing
 after it runs. Leave out a line whose folder the snapshot does not have; the restored
 <code>README.md</code> lists only the ones that apply. The agent's files are copied after
@@ -4656,7 +4697,7 @@ as a difference.</p>
 <code>--phase start</code> compares the ones taken before the first trial) and reports each
 group as <code>same</code>, <code>differs</code> or <code>cannot tell</code>: agent code, agent state, prompts,
 tools, dataset, configuration space, settings, evaluator, environment, install
-metadata and trials. It shows part, setting, parameter and package names, counts
+metadata, trials and the committed files that are not stored. It shows part, setting, parameter and package names, counts
 and dataset row positions, never content. A group with something that was not
 captured is <code>cannot tell</code>, never <code>same</code>. The manifest's nonce and capture time
 and the trial IDs never count. When Traigent answered for a run that was itself

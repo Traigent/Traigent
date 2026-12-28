@@ -4302,11 +4302,45 @@ production, where the exemption does not apply.</p>
 - Fast execution — those calls are intercepted and replaced with canned
   responses so those trials don't hit the provider network. Embeddings
   (<code>litellm.embedding</code>, LangChain <code>Embeddings</code>) and other chat classes (for
-  example <code>ChatGoogleGenerativeAI</code>) are not mocked.
+  example <code>ChatGoogleGenerativeAI</code>) are not mocked. Every LiteLLM <code>@client</code>
+  function other than <code>completion</code>/<code>acompletion</code> (embedding, rerank, image,
+  audio, responses, and so on) and each of these raises an error in mock mode
+  instead of reaching the provider: <code>moderation</code>, <code>ocr</code>, <code>aocr</code>, <code>ahealth_check</code>,
+  <code>anthropic_messages</code>, <code>anthropic_messages_handler</code>, <code>completion_with_retries</code>,
+  <code>acompletion_with_retries</code>, <code>responses_with_retries</code>,
+  <code>aresponses_with_retries</code>, <code>aresponses_api_with_mcp</code>, the Assistants API
+  functions (<code>get_assistants</code>, <code>create_assistants</code>, <code>delete_assistant</code>,
+  <code>create_thread</code>, <code>get_thread</code>, <code>add_message</code>, <code>get_messages</code>, <code>run_thread</code>,
+  <code>run_thread_stream</code> and their async forms: <code>aget_assistants</code>,
+  <code>acreate_assistants</code>, <code>adelete_assistant</code>, <code>acreate_thread</code>, <code>aget_thread</code>,
+  <code>a_add_message</code>, <code>aget_messages</code>, <code>arun_thread</code>, <code>arun_thread_stream</code>),
+  <code>cancel_batch</code>/<code>acancel_batch</code>, <code>list_fine_tuning_jobs</code>/
+  <code>alist_fine_tuning_jobs</code>, <code>file_content_streaming</code> (one form only) and
+  <code>acount_tokens</code> (async only), plus LiteLLM's Rust bridge dispatch
+  (<code>litellm.rust_bridge.runtime</code> <code>run</code>/<code>arun</code>). <code>adapter_completion</code> and
+  <code>aadapter_completion</code>, and any completion LiteLLM makes through its own
+  internal references, are blocked, not mocked: the error says the call is not
+  mocked. <code>Router</code> completion and <code>batch_completion</code>/<code>batch_completion_models</code> are mocked
+  and return the mock response (not blocked).
+  Residual: an unwrapped-call reference (<code>moderation</code>, Assistants API, batches,
+  ...) captured before mock mode was activated and held anywhere other than a module
+  global (dict, class attribute, closure, default argument) still reaches an
+  unlisted custom <code>api_base</code>; listed provider hosts stay blocked by the
+  transport guard. With <code>TRAIGENT_MOCK_LLM=true</code> in the environment or in a <code>.env</code> read by
+  <code>import traigent</code>, the LiteLLM guards are installed at <code>import traigent</code> (or at
+  the first <code>import litellm</code>, when LiteLLM is not imported yet), so references
+  captured after that are guarded. A flag set in <code>os.environ</code> after <code>import
+  traigent</code> takes effect at the first evaluation (or call
+  <code>enable_mock_mode_for_quickstart()</code>).
 - Raw SDK calls such as <code>openai.chat.completions.create(...)</code> and
   <code>anthropic.messages.create(...)</code> are not intercepted by mock mode. A request to
   a known provider host over httpx, aiohttp, requests, botocore (boto3) or gRPC
-  is blocked with an error; other transports and unlisted hosts are not blocked.
+  is blocked with an error. Covered hosts are the defaults of OpenAI, Anthropic,
+  Google/Vertex, Mistral, Cohere, Hugging Face, Azure OpenAI, AWS Bedrock and
+  SageMaker, Nous, Replicate, Voyage, watsonx, GitHub Copilot, GigaChat, ChatGPT
+  and a list of LiteLLM-routed providers (Groq, Together, DeepSeek, OpenRouter,
+  xAI, Fireworks, Perplexity, Cerebras, SambaNova, Jina, AI21, Codestral, NVIDIA);
+  other providers, other transports and unlisted custom endpoints are not blocked.
 - The pre-run cost estimate still runs in mock mode. For a dry run use a smaller
   dataset slice, or <code>TRAIGENT_COST_PREFLIGHT_MOCK_EXEMPT=true</code> with
   <code>ENVIRONMENT=development</code>; do not use <code>cost_approved=True</code> /
