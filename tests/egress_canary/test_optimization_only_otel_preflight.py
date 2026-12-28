@@ -898,10 +898,12 @@ def test_retry_inside_export_is_not_sent_after_credential_latches(
         resp._content = b""
         return resp
 
-    with capture_egress():
+    # The context undoes the patch before capture_egress restores the real sender;
+    # undone later, it would put the harness's sender back for the next test.
+    with capture_egress(), monkeypatch.context() as patch:
         tracer = tracing.get_tracer()
         assert tracer is not None
-        monkeypatch.setattr(HTTPAdapter, "send", fake_send)
+        patch.setattr(HTTPAdapter, "send", fake_send)
         with tracer.start_as_current_span("retry"):
             pass
         tracing._provider.force_flush(10000)
