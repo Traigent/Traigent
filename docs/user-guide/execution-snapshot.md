@@ -330,6 +330,8 @@ An edit in the same second that keeps the file's size is not seen.
 Capturing does not run your objects' code. State that can only be read by running
 it (behind `__getattr__` or `__getattribute__`, or held in a container base
 class) is reported as `AGENT_STATE_UNAVAILABLE` or `EVALUATOR_NOT_CAPTURED`.
+One exception: when a function's module has an import loader of your own and no
+source file on disk, Python asks that loader for the source.
 
 ## What a v1 snapshot does and does not say
 
