@@ -28,6 +28,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A manifest too large to be restored is no longer stored.
 - Code imported from a zip file, or from a stray file in the standard-library folder, is reported as not stored (`AGENT_SOURCE_UNAVAILABLE`).
 - Functions and classes defined in a notebook or interactive session, beside the agent and its scorers, are reported as not stored.
+- A stalled folder, a slow server or a store that ignores its deadline no longer holds a capture or a read past its time limit.
+- A project file whose name cannot be written on every platform (for example `CON.py`) is left out and reported, instead of making the whole snapshot impossible to restore.
 
 ## [0.37.0] - 2026-12-27
 
