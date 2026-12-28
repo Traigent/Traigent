@@ -752,3 +752,60 @@ def test_the_whole_base_address_is_compared(global_config, configured, differs):
 def test_the_same_address_written_differently_is_accepted(global_config, configured):
     global_config["traigent_api_url"] = configured
     eu.check_backend("https://api.test/api/v1")
+
+
+@pytest.fixture
+def latch_key():
+    """The server's closed refusal, remembered for one credential."""
+    oo_egress.reset_latch()
+
+    def latch(key: str = KEY) -> None:
+        scope = oo_egress.credential_scope(URL, {"X-API-Key": key})
+        assert oo_egress.note_response(403, {"error_code": "optimization_only"}, scope)
+
+    yield latch
+    oo_egress.reset_latch()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_credential_cannot_upload_in_a_later_run(
+    wire, latch_key, monkeypatch, caplog
+):
+    latch_key()
+    build = MagicMock(wraps=eu.build_upload)
+    monkeypatch.setattr(eu, "build_upload", build)
+    with pytest.raises(
+        ConfigurationError, match="cannot be used with optimization_only"
+    ):
+        await _run(upload_examples=True)
+    build.assert_not_called()
+    assert _carriers() == []
+    assert calls == []
+    assert "Stored" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_of_another_credential_does_not_stop_the_upload(
+    wire, latch_key
+):
+    latch_key("tg_" + "b" * 61)
+    await _run(upload_examples=True)
+    [create] = _creates()
+    assert create["json"][eu.FIELD]["row_count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_credential_refused_before_the_request_sends_nothing(
+    wire, latch_key, monkeypatch, caplog
+):
+    build = eu.build_upload
+
+    def build_then_latch(*args: Any) -> Any:
+        upload = build(*args)
+        latch_key()
+        return upload
+
+    monkeypatch.setattr(eu, "build_upload", build_then_latch)
+    await _run(upload_examples=True)
+    assert _carriers() == []
+    assert "nothing was uploaded" in caplog.text

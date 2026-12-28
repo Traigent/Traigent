@@ -115,12 +115,13 @@ class ExampleUpload:
 
     def still_wanted(self) -> bool:
         """Consent re-read at send time: off anywhere means nothing is sent."""
+        policy = oo_egress.policy_from_headers(self.api_base, _key_headers())
         return (
             upload_requested(self.option)
             and not is_backend_offline()
             and not _globally_offline()
             and not is_truthy(os.getenv("TRAIGENT_PRIVACY_MODE"))
-            and not oo_egress.is_active(None)
+            and not oo_egress.is_active(policy)
         )
 
     @property
@@ -155,6 +156,12 @@ def upload_requested(option: Any, env: Any = None) -> bool:
     if raw in _OFF or option is False:
         return False
     return raw in _ON or option is True
+
+
+def _key_headers() -> dict[str, str] | None:
+    """The run's API key as the header its backend client sends."""
+    key = BackendConfig.get_api_key()
+    return {"X-API-Key": key} if key else None
 
 
 def _globally_offline() -> bool:
@@ -238,7 +245,9 @@ def check_settings(
             "upload_examples cannot be used in privacy mode "
             "(privacy_enabled or TRAIGENT_PRIVACY_MODE): turn one of them off."
         )
-    if oo_egress.is_active(None):
+    # The run's credential: a refusal remembered for it counts like the setting.
+    policy = oo_egress.policy_from_headers(run_api_base(), _key_headers())
+    if oo_egress.is_active(policy):
         raise ConfigurationError(  # no-echo-ok: variable name only
             "upload_examples cannot be used with optimization_only "
             f"({oo_egress.ENV_VAR}): turn one of them off."
