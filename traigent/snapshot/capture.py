@@ -57,6 +57,7 @@ from traigent.snapshot.manifest import (
     canonical_manifest_bytes,
     digest_of,
     is_valid_digest,
+    unsafe_path_reason,
     validate_part_path,
 )
 from traigent.snapshot.state import callable_state, source_object
@@ -272,6 +273,7 @@ class _Parts:
         self.present: dict[str, tuple[bytes, PartMediaType]] = {}
         self.unavailable: dict[str, UnavailableReason] = {}
         self._redacted = 0
+        self._unnamed = 0
 
     def redact(self, prefix: str) -> None:
         """Declare a part whose name must not be stored, under a neutral name."""
@@ -279,15 +281,23 @@ class _Parts:
         path = f"{prefix}redacted-{self._redacted}.py"
         self.unavailable[path] = UnavailableReason.SECRET_DETECTED
 
-    def _redacted_name(self, path: str) -> bool:
-        validate_part_path(path)
-        if not _holds_secret(path):
+    def _replaced_name(self, path: str) -> bool:
+        """Whether ``path`` may not name a part; a neutral entry records it then."""
+        prefix = next((p for p in _NAMED_PREFIXES if path.startswith(p)), "")
+        if _holds_secret(path):
+            self.redact(prefix)
+        elif unsafe_path_reason(path) is not None:
+            # A restore would refuse the whole snapshot for this name.
+            self._unnamed += 1
+            member = f"{prefix}unrestorable-name-{self._unnamed}"
+            self.unavailable[member] = UnavailableReason.SOURCE_UNAVAILABLE
+        else:
+            validate_part_path(path)
             return False
-        self.redact(next((p for p in _NAMED_PREFIXES if path.startswith(p)), ""))
         return True
 
     def add(self, path: str, data: bytes, media: PartMediaType) -> None:
-        if self._redacted_name(path):
+        if self._replaced_name(path):
             return
         if len(data) > self.limit:
             self.unavailable[path] = UnavailableReason.TOO_LARGE
@@ -299,7 +309,7 @@ class _Parts:
         self.present[path] = (bytes(data), media)
 
     def skip(self, path: str, reason: UnavailableReason) -> None:
-        if self._redacted_name(path):
+        if self._replaced_name(path):
             return
         self.unavailable[path] = reason
 
@@ -1079,6 +1089,8 @@ def _capture_trials(
 
 def _safe_name(name: str, taken: set[str]) -> str:
     base = _NAME_CLEAN_RE.sub("_", str(name))[:_MAX_NAME].strip("_") or "unnamed"
+    if unsafe_path_reason(f"{base}.py") is not None:  # a reserved device name
+        base = f"name_{base}"
     candidate, index = base, 1
     while candidate in taken:
         index += 1

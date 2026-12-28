@@ -28,6 +28,7 @@ from typing import Any
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 
 __all__ = [
+    "unsafe_path_reason",
     "FORMAT",
     "ExecutionSnapshot",
     "LoadedSnapshot",
@@ -117,6 +118,58 @@ def is_valid_digest(value: object) -> bool:
 
 def digest_of(data: bytes) -> str:
     return DIGEST_PREFIX + hashlib.sha256(data).hexdigest()
+
+
+# The one rule for file names, used where a snapshot is captured and where it is
+# restored: what is stored can be written back on every platform.
+_MAX_PATH = 512
+_MAX_SEGMENT_BYTES = 255
+_DRIVE_RE = re.compile(r"[A-Za-z]:")
+_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{device}{n}" for device in ("COM", "LPT") for n in "0123456789¹²³"}
+)
+#: A restored ``.git`` would be read (and its hooks run) by a later git command.
+_GIT_DIRECTORY_NAMES = frozenset({".git", "git~1"})
+
+
+def unsafe_path_reason(path: str) -> str | None:
+    """Why ``path`` must not be written below the target, or ``None``."""
+    if not path:
+        return "empty"
+    if "\0" in path:
+        return "NUL byte"
+    if "\\" in path:
+        return "backslash"
+    if path.startswith("/"):
+        return "absolute path"
+    if _DRIVE_RE.match(path):
+        return "drive letter"
+    if ":" in path:
+        return "colon"
+    if len(path) > _MAX_PATH:
+        return "name too long"
+    for segment in path.split("/"):
+        reason = _unsafe_segment_reason(segment)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _unsafe_segment_reason(segment: str) -> str | None:
+    if segment in ("", ".", ".."):
+        return "relative segment"
+    if len(segment.encode("utf-8", "surrogatepass")) > _MAX_SEGMENT_BYTES:
+        return "name too long"
+    if not segment.isprintable():
+        return "control character"
+    if segment.endswith((".", " ")):
+        return "trailing dot or space"
+    if segment.split(".")[0].rstrip(" ").upper() in _RESERVED_NAMES:
+        return "reserved name"
+    if segment.casefold() in _GIT_DIRECTORY_NAMES:
+        return "git directory"
+    return None
 
 
 def validate_part_path(path: object) -> str:
