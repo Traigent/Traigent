@@ -7,12 +7,12 @@ are intact is a separate question.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import Any
 
 from traigent.snapshot import capture
 from traigent.snapshot.manifest import UnavailableReason
+from traigent.utils.bounded_read import loads_stored_json
 
 __all__ = ["REASON_CODES", "REASON_PARTS", "snapshot_reasons", "status_of"]
 
@@ -92,18 +92,19 @@ def _unavailable_code(path: str, reason: str) -> str | None:
 def _content_reasons(parts: Mapping[str, bytes]) -> set[str]:
     reasons: set[str] = set()
     if capture.GIT_PATH in parts:
-        git = json.loads(parts[capture.GIT_PATH])
+        git = loads_stored_json(parts[capture.GIT_PATH])
         if git["uncommitted_files_excluded"] and capture.GIT_DIFF_PATH not in parts:
             reasons.add("UNCOMMITTED_CODE_NOT_CAPTURED")
         if None in (
             git["uncommitted_files_excluded"],
             git["untracked_files_excluded"],
+            git.get(capture.COMMITTED_NOT_STORED, {}),
         ):
             reasons.add("GIT_UNAVAILABLE")
         if git["untracked_files_excluded"]:
             reasons.add("UNTRACKED_FILES_NOT_CAPTURED")
     if capture.SETTINGS_PATH in parts:
-        settings = json.loads(parts[capture.SETTINGS_PATH])
+        settings = loads_stored_json(parts[capture.SETTINGS_PATH])
         if settings.get("random_seed") is None:
             reasons.add("NO_SEED")
         if settings.get("omitted_options"):
@@ -115,7 +116,9 @@ def _content_reasons(parts: Mapping[str, bytes]) -> set[str]:
             reasons.add(INPUT_CHANGED)
     if capture.TRIALS_PATH in parts:
         rows = [
-            json.loads(line) for line in parts[capture.TRIALS_PATH].split(b"\n") if line
+            loads_stored_json(line)
+            for line in parts[capture.TRIALS_PATH].split(b"\n")
+            if line
         ]
         # Which examples each trial used, and which trial won, must be known.
         if any(row["examples"] is None or row["selected"] is None for row in rows):

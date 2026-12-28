@@ -10,6 +10,7 @@ https://langfuse.com/docs/api-and-data-platform/features/observations-api :
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -73,10 +74,20 @@ GEN_B = {
 }
 
 
+class _Chunks:
+    def __init__(self, payload):
+        self._payload = payload
+
+    async def iter_chunked(self, _size):
+        yield json.dumps(self._payload).encode()
+
+
 def _resp(payload, status=200):
     r = MagicMock()
     r.status_code = status
     r.json.return_value = payload
+    r.headers = {}
+    r.iter_content.side_effect = lambda *_a, **_k: iter([json.dumps(payload).encode()])
     return r
 
 
@@ -391,6 +402,13 @@ async def test_async_two_pages_and_trace_reconstruction(client):
         async def json(self):
             return self.payload
 
+        headers = {"Content-Type": "application/json"}
+
+        @property
+        def content(self):
+
+            return _Chunks(self.payload)
+
     class Session:
         def __init__(self, **_k):
             self.i = 0
@@ -439,6 +457,13 @@ def _fake_aiohttp(script):
 
         async def json(self):
             return self.payload
+
+        headers = {"Content-Type": "application/json"}
+
+        @property
+        def content(self):
+
+            return _Chunks(self.payload)
 
     class Session:
         i = 0
@@ -737,6 +762,12 @@ async def test_wait_for_trace_async_polls_without_io(client):
 
         async def json(self):
             return row
+
+        headers = {"Content-Type": "application/json"}
+
+        @property
+        def content(self):
+            return _Chunks(row)
 
     class Session:
         def __init__(self, **_k):

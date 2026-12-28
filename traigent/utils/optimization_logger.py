@@ -15,6 +15,8 @@ import threading
 import uuid
 from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import fields as dataclass_fields
+from dataclasses import is_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -25,9 +27,23 @@ from traigent._version import __version__ as TRAIGENT_VERSION
 from traigent.api.types import OptimizationResult, TrialResult
 from traigent.config.types import ExecutionMode, resolve_execution_mode
 from traigent.core.objectives import ObjectiveSchema, normalize_objectives
+from traigent.security.redaction import (
+    LOG_REDACTION_MARKER,
+    credential_record_value_keys,
+    has_class_level_custom_repr,
+    has_key_shape,
+    is_numeric_token_telemetry,
+    is_secret_key_name,
+    is_setting_key_name,
+    key_hint_for_logging,
+    redact_credential_text,
+    redact_mapping_for_log,
+    unique_masked_key,
+)
 from traigent.utils.file_lock import storage_lock
 from traigent.utils.file_versioning import FileVersionManager, RunVersionInfo
 from traigent.utils.logging import get_logger
+from traigent.utils.private_files import mkdir_private, open_private
 from traigent.utils.secure_path import (
     PathTraversalError,
     resolve_path_components,
@@ -98,6 +114,7 @@ _SECRET_VALUE_PREFIXES = (
     "token_",
     "bearer ",
 )
+_NAME_LIKE_PREFIXES = frozenset({"ak_", "pk-", "pk_", "sk_", "rk-", "rk_"})
 _BARE_SECRET_VALUE_PREFIX_RE = re.compile(
     r"^(?:(?:akia|asia)[a-z0-9]{16,}|aiza[a-z0-9_-]{16,})$",
     re.IGNORECASE,
@@ -129,14 +146,12 @@ _TOKENISH_VALUE_RE = re.compile(r"^[A-Za-z0-9_.+/=-]{40,}$")
 
 
 def _mask_string(value: str) -> str:
-    """Mask a string value while keeping it recognizable."""
-    if not value:
-        return "***"
-    if len(value) <= 4:
-        return "***"
-    if len(value) <= 8:
-        return f"{value[:2]}..."
-    return f"{value[:4]}...{value[-4:]}"
+    """Mask a string value completely.
+
+    No prefix or suffix is kept: a short secret would be mostly disclosed by a
+    4+4 form, and a long one still leaks its provider prefix.
+    """
+    return "***" if not value else "***REDACTED***"
 
 
 def _normalize_key_name(key: str) -> str:
@@ -144,6 +159,11 @@ def _normalize_key_name(key: str) -> str:
 
 
 def _is_sensitive_key(key: str) -> bool:
+    # Canonical predicate first: handles camelCase, kebab, dotted spellings and
+    # roots such as cookie/credential/passwd/passphrase; the legacy name rules
+    # below stay as an additional net.
+    if is_secret_key_name(key):
+        return True
     normalized = _normalize_key_name(key)
     if normalized in _SENSITIVE_KEYWORDS:
         return True
@@ -152,6 +172,11 @@ def _is_sensitive_key(key: str) -> bool:
     if normalized.startswith(("token_", "secret_", "password_", "jwt_")):
         return True
     return False
+
+
+def _is_credential_entry(key: str, value: Any) -> bool:
+    """A sensitive key name, unless it names a setting (``stop_token``)."""
+    return _is_sensitive_key(key) and not is_setting_key_name(key, value)
 
 
 def _is_safe_logging_key(key: str) -> bool:
@@ -182,12 +207,30 @@ def _is_iso_datetime(value: str) -> bool:
 
 def _has_secret_value_prefix(value: str) -> bool:
     lowered = value.lower()
-    return any(lowered.startswith(prefix) for prefix in _SECRET_VALUE_PREFIXES) or bool(
-        _BARE_SECRET_VALUE_PREFIX_RE.fullmatch(value)
-    )
+    # A generic prefix also starts ordinary names, so it needs a key shape.
+    return any(
+        lowered.startswith(prefix)
+        and (
+            prefix not in _NAME_LIKE_PREFIXES
+            or has_key_shape(prefix, value[len(prefix) :])
+        )
+        for prefix in _SECRET_VALUE_PREFIXES
+    ) or bool(_BARE_SECRET_VALUE_PREFIX_RE.fullmatch(value))
+
+
+# A model id (``together_ai/meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo``):
+# four or more parts split at ``/ _ . -``, each a word, a short number or a size
+# such as ``8x22B``.
+_ID_PART = r"(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+)*[0-9]{0,4}|[A-Z]{1,5}|[0-9]{1,4}[A-Za-z]?|[0-9]{8}|[0-9]{1,3}x[0-9]{1,3}[A-Za-z])"
+_MODEL_ID_RE = re.compile(
+    rf"(?=[^/]*/)(?=(?:[^/_.-]{{1,16}}[/_.-]){{3}})"
+    rf"(?:{_ID_PART}(?<![A-Za-z0-9]{{17}})[/_.-])+{_ID_PART}(?<![A-Za-z0-9]{{17}})"
+)
 
 
 def _has_secret_token_shape(value: str) -> bool:
+    if _MODEL_ID_RE.fullmatch(value):
+        return False
     if not _TOKENISH_VALUE_RE.fullmatch(value):
         return False
     if not any(ch.isupper() for ch in value):
@@ -235,7 +278,22 @@ def sanitize_for_logging(
         _memo = {}
 
     if isinstance(value, dict):
+        if (
+            key_hint
+            and _is_sensitive_key(key_hint)
+            and not is_numeric_token_telemetry(key_hint, value)
+        ):
+            return _mask_subtree(value)
         return _sanitize_mapping(value, _visited, _memo)
+
+    if isinstance(value, tuple) and hasattr(value, "_fields"):
+        # Namedtuple: map by field name so a secret-named field is masked.
+        return sanitize_for_logging(
+            dict(zip(value._fields, value, strict=True)),
+            key_hint=key_hint,
+            _visited=_visited,
+            _memo=_memo,
+        )
 
     if isinstance(value, (list, tuple, set)):
         return _sanitize_sequence(value, key_hint, _visited, _memo)
@@ -246,8 +304,90 @@ def sanitize_for_logging(
     if isinstance(value, (int, float, bool)) or value is None:
         return value
 
-    # Fallback to string for unsupported types (e.g., dataclasses, enums)
-    return str(value)
+    return _sanitize_other(value, key_hint, _visited, _memo)
+
+
+def _masking_changed(config: Any) -> bool:
+    """True when masking changed the stored form of ``config``.
+
+    Every mask writes one of these markers. The stored form also differs where
+    only the JSON conversion applies (a set becomes a list); that keeps the
+    markers it had.
+    """
+    stored = json.dumps(sanitize_for_logging(config), default=str)
+    original = json.dumps(config, default=str)
+    return any(stored.count(m) != original.count(m) for m in ("REDACTED", "***"))
+
+
+def _mask_subtree(value: Any) -> Any:
+    """Mask every leaf beneath a credential-named key (bool/None keep shape)."""
+    if isinstance(value, Mapping):
+        masked: dict[Any, Any] = {}
+        for k, v in value.items():
+            masked[unique_masked_key(masked, _sanitize_key(k))] = _mask_subtree(v)
+        return masked
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_mask_subtree(v) for v in value]
+    if value is None or isinstance(value, bool):
+        return value
+    return LOG_REDACTION_MARKER
+
+
+def _sanitize_text(text: str) -> str:
+    """Scrub credential shapes and key=value / DSN / auth-header forms."""
+    return redact_credential_text(text)
+
+
+def _sanitize_key(key: Any) -> Any:
+    """Keys are data too: a credential used as a dict key must not be logged."""
+    if isinstance(key, str):
+        return _sanitize_text(key)
+    if key is None or isinstance(key, (int, float, bool)):
+        return key
+    return _sanitize_text(str(key))
+
+
+def _sanitize_other(
+    value: Any, key_hint: str | None, _visited: set[int], _memo: dict[int, Any]
+) -> Any:
+    """Types without a dedicated rule (dataclasses, exceptions, bytes, ...).
+
+    ``str(value)`` alone would print a dataclass' credential fields or an
+    exception message quoting a key verbatim, so structured objects are walked
+    field by field and everything textual is scrubbed.
+    """
+    if isinstance(value, type):
+        return str(value)
+    obj_id = id(value)
+    if is_dataclass(value):
+        if obj_id in _visited:
+            return "<recursion>"
+        if has_class_level_custom_repr(value):
+            return _sanitize_text(repr(value))
+        _visited.add(obj_id)
+        result = {
+            f.name: (
+                LOG_REDACTION_MARKER
+                if f.repr is False
+                else sanitize_for_logging(
+                    getattr(value, f.name, None),
+                    key_hint=f.name,
+                    _visited=_visited,
+                    _memo=_memo,
+                )
+            )
+            for f in dataclass_fields(value)
+        }
+        _visited.discard(obj_id)
+        return result
+    if isinstance(value, (bytes, bytearray)):
+        text = bytes(value).decode("utf-8", errors="replace")
+        if key_hint and _is_credential_entry(key_hint, value):
+            return _mask_string(text)
+        return _sanitize_text(text)
+    if isinstance(value, BaseException):
+        return _sanitize_text(f"{type(value).__name__}: {value}")
+    return _sanitize_text(str(value))
 
 
 def _sanitize_mapping(
@@ -261,12 +401,19 @@ def _sanitize_mapping(
     _visited.add(obj_id)
     sanitized: dict[str, Any] = {}
     _memo[obj_id] = sanitized
+    record_value_keys = credential_record_value_keys(value)
     for nested_key, nested_value in value.items():
-        sanitized[nested_key] = sanitize_for_logging(
-            nested_value,
-            key_hint=str(nested_key),
-            _visited=_visited,
-            _memo=_memo,
+        if nested_key in record_value_keys:
+            safe_key = unique_masked_key(sanitized, _sanitize_key(nested_key))
+            sanitized[safe_key] = _mask_subtree(nested_value)
+            continue
+        sanitized[unique_masked_key(sanitized, _sanitize_key(nested_key))] = (
+            sanitize_for_logging(
+                nested_value,
+                key_hint=key_hint_for_logging(nested_key),
+                _visited=_visited,
+                _memo=_memo,
+            )
         )
     return sanitized
 
@@ -292,11 +439,11 @@ def _sanitize_sequence(
 
 
 def _sanitize_string(value: str, key_hint: str | None) -> str:
-    if key_hint and _is_sensitive_key(key_hint):
+    if key_hint and _is_credential_entry(key_hint, value):
         return _mask_string(value)
     if _looks_like_secret(value, key_hint=key_hint):
         return _mask_string(value)
-    return value
+    return _sanitize_text(value)
 
 
 def _extract_output_text(output: Any) -> str | None:
@@ -312,6 +459,9 @@ def _extract_output_text(output: Any) -> str | None:
                 return str(output[key])
     return None
 
+
+#: Set in a stored best config when masking changed it; loaders must refuse it.
+CONFIG_MASKED_FIELD = "config_masked"
 
 ENV_LOG_EXAMPLE_CONTENT = "TRAIGENT_LOG_EXAMPLE_CONTENT"
 _CONTENT_LOGGING_DISABLED_VALUES = {"0", "false", "no", "off", ""}
@@ -555,6 +705,9 @@ class OptimizationLogger:
         return name[:100]
 
     def _ensure_directories(self) -> None:
+        # The run directory holds raw dataset rows / prompts / outputs: create
+        # it owner-only (parents keep the default mode; they hold no row data).
+        mkdir_private(self.run_path)
         for child_name in (
             "meta",
             "trials",
@@ -564,7 +717,7 @@ class OptimizationLogger:
             "logs",
         ):
             directory = _validate_run_child_dir(self.run_path, child_name)
-            directory.mkdir(parents=True, exist_ok=True)
+            mkdir_private(directory)
         self._write_log_dir_gitignore()
 
     def _prune_old_runs(self) -> None:
@@ -738,7 +891,7 @@ class OptimizationLogger:
         try:
             # nosec - temp_path derives from caller-supplied file_path which the
             # logger already constrains to its own run/experiment directory.
-            with open(temp_path, "w", encoding="utf-8") as handle:
+            with open_private(temp_path, "w", encoding="utf-8") as handle:
                 json.dump(sanitized, handle, indent=2, default=str, ensure_ascii=False)
             temp_path.replace(file_path)
         except Exception as exc:
@@ -754,7 +907,7 @@ class OptimizationLogger:
     def _append_jsonl(self, file_path: Path, data: dict[str, Any]) -> None:
         sanitized = sanitize_for_logging(data)
         with self._file_lock(file_path):
-            with open(file_path, "a", encoding="utf-8") as handle:
+            with open_private(file_path, "a", encoding="utf-8") as handle:
                 json.dump(sanitized, handle, default=str, ensure_ascii=False)
                 handle.write("\n")
 
@@ -934,8 +1087,9 @@ class OptimizationLogger:
         lines: list[str] = []
         primary = getattr(self, "_primary_objective", None) or "accuracy"
         acc = trial.metrics.get(primary, "?") if trial.metrics else "?"
+        safe_config = redact_mapping_for_log(trial.config)
         lines.append(
-            f"=== {trial.trial_id}  |  {primary}={acc}  |  config={trial.config} ==="
+            f"=== {trial.trial_id}  |  {primary}={acc}  |  config={safe_config} ==="
         )
         if serialized_examples:
             hdr = f"  {'example_id':<14} {'acc':>4}  {'expected':<22} {'response'}"
@@ -949,7 +1103,7 @@ class OptimizationLogger:
                 lines.append(f"  {iid:<14} {a!s:>4}  {exp:<22} {resp}")
         lines.append("")
         try:
-            with open(summary_file, "a", encoding="utf-8") as fh:
+            with open_private(summary_file, "a", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
         except OSError:
             pass
@@ -1030,7 +1184,7 @@ class OptimizationLogger:
 
     def log_results(self, results: Any) -> None:
         artifacts_dir = self.run_path / "artifacts"
-        artifacts_dir.mkdir(parents=True, exist_ok=True)
+        mkdir_private(artifacts_dir)
 
         if hasattr(results, "best_config"):
             config = results.best_config
@@ -1064,6 +1218,7 @@ class OptimizationLogger:
         file_path = artifacts_dir / self.file_manager.get_filename("best_config")
         payload = {
             **self.best_config_identity,
+            CONFIG_MASKED_FIELD: _masking_changed(config),
             "config": config,
             "score": score,
             "metrics": metrics,
@@ -1131,6 +1286,7 @@ class OptimizationLogger:
         )
         best_config_data = {
             **self.best_config_identity,
+            CONFIG_MASKED_FIELD: _masking_changed(optimization_result.best_config),
             "config": optimization_result.best_config,
             "score": optimization_result.best_score,
             "objectives": optimization_result.objectives,
@@ -1368,7 +1524,7 @@ class OptimizationLogger:
         manifest_file = (
             self.run_path / "meta" / self.file_manager.get_filename("manifest")
         )
-        with open(manifest_file, "w", encoding="utf-8") as handle:
+        with open_private(manifest_file, "w", encoding="utf-8") as handle:
             json.dump(manifest, handle, indent=2)
         return manifest_file
 

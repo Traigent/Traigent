@@ -316,11 +316,11 @@ GOLDEN: dict = {
         "calls": "[]",
     },
     "execute_value_error": {
-        "out": "[(400, [('content-length', '62'), ('content-type', 'application/json'), ('traceparent', '00-abc'), ('tracestate', 'k=v'), ('x-traigent-request-id', '550e8400-e29b-41d4-a716-446655440000')]), {'error': {'code': 'INVALID_REQUEST', 'message': 'bad value'}}]",
+        "out": "[(400, [('content-length', '68'), ('content-type', 'application/json'), ('traceparent', '00-abc'), ('tracestate', 'k=v'), ('x-traigent-request-id', '550e8400-e29b-41d4-a716-446655440000')]), {'error': {'code': 'INVALID_REQUEST', 'message': 'Invalid request'}}]",
         "calls": "[('execute', {'request_id': '550e8400-e29b-41d4-a716-446655440000', 'tunable_id': 't', 'config': {}, 'examples': []})]",
     },
     "execute_internal_error": {
-        "out": "[(500, [('content-length', '58'), ('content-type', 'application/json'), ('traceparent', '00-abc'), ('tracestate', 'k=v'), ('x-traigent-request-id', '550e8400-e29b-41d4-a716-446655440000')]), {'error': {'code': 'INTERNAL_ERROR', 'message': 'kaboom'}}]",
+        "out": "[(500, [('content-length', '73'), ('content-type', 'application/json'), ('traceparent', '00-abc'), ('tracestate', 'k=v'), ('x-traigent-request-id', '550e8400-e29b-41d4-a716-446655440000')]), {'error': {'code': 'INTERNAL_ERROR', 'message': 'Internal server error'}}]",
         "calls": "[('execute', {'request_id': '550e8400-e29b-41d4-a716-446655440000', 'tunable_id': 't', 'config': {}, 'examples': []})]",
     },
     "execute_internal_error_empty_request": {
@@ -351,7 +351,7 @@ GOLDEN: dict = {
         "calls": "[('evaluate', {'request_id': '660e8400-e29b-41d4-a716-446655440001', 'tunable_id': 't', 'evaluations': [], 'timeout_ms': 2000})]",
     },
     "evaluate_error": {
-        "out": "[(500, [('content-length', '55'), ('content-type', 'application/json'), ('traceparent', '00-abc'), ('tracestate', 'k=v'), ('x-traigent-request-id', '660e8400-e29b-41d4-a716-446655440001')]), {'error': {'code': 'INTERNAL_ERROR', 'message': \"'k'\"}}]",
+        "out": "[(500, [('content-length', '73'), ('content-type', 'application/json'), ('traceparent', '00-abc'), ('tracestate', 'k=v'), ('x-traigent-request-id', '660e8400-e29b-41d4-a716-446655440001')]), {'error': {'code': 'INTERNAL_ERROR', 'message': 'Internal server error'}}]",
         "calls": "[('evaluate', {'request_id': '660e8400-e29b-41d4-a716-446655440001', 'tunable_id': 't', 'evaluations': []})]",
     },
     "keep_alive_yes": {
@@ -361,9 +361,9 @@ GOLDEN: dict = {
         "calls": "[('alive', 's1')]",
     },
     "keep_alive_no": {
-        "out": "[(404, [('content-length', '76'), ('content-type', 'application/json'), "
+        "out": "[(404, [('content-length', '72'), ('content-type', 'application/json'), "
         "('traceparent', '00-abc'), ('tracestate', 'k=v')]), {'error': {'code': "
-        "'SESSION_NOT_FOUND', 'message': 'Session not found: s1'}}]",
+        "'SESSION_NOT_FOUND', 'message': 'Session not found'}}]",
         "calls": "[('alive', 's1')]",
     },
     "keep_alive_get": {

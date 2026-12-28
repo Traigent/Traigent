@@ -31,7 +31,10 @@ from traigent.cli.snapshot_diff_command import snapshot_diff
 from traigent.cli.sync_commands import register_sync_command
 from traigent.cli.validation_types import ValidationResult
 from traigent.config.types import accepted_algorithm_values
-from traigent.security.redaction import redact_sensitive_text
+from traigent.security.redaction import (
+    redact_mapping_for_log,
+    redact_sensitive_text,
+)
 from traigent.storage.local_storage import LocalStorageManager, OptimizationSession
 from traigent.utils.console import configure_stdout_encoding
 from traigent.utils.logging import setup_logging
@@ -166,7 +169,7 @@ def _display_optimization_result(
         )
     else:
         console.print(f"✅ Best score: [green]{best_score_str}[/green]")
-    console.print(f"   Best config: {result.best_config}")
+    console.print(f"   Best config: {redact_mapping_for_log(result.best_config)}")
     console.print(f"   Total trials: {len(result.trials)}")
     console.print(f"   Successful trials: {len(result.successful_trials)}")
 
@@ -298,7 +301,7 @@ def _display_optimization_summary(
 
     for func_name, result in results:
         # Truncate config if too long
-        config_str = str(result.best_config)
+        config_str = str(redact_mapping_for_log(result.best_config))
         if len(config_str) > 50:
             config_str = config_str[:47] + "..."
 
@@ -1457,7 +1460,11 @@ def _print_config_json(
     """Print a config dict as formatted JSON."""
     console.print(f"\n[bold]{title}[/bold]")
     if config:
-        config_syntax = Syntax(json.dumps(config, indent=2), "json", theme="monokai")
+        config_syntax = Syntax(
+            json.dumps(redact_mapping_for_log(config), indent=2),
+            "json",
+            theme="monokai",
+        )
         console.print(config_syntax)
     else:
         console.print("[yellow]No best configuration found[/yellow]")
@@ -1501,7 +1508,13 @@ def _print_preset_selection(selection: PresetSelection | None) -> None:
         console.print("\n[bold]Advisory Selected Configurations[/bold]")
         for index, config in enumerate(selection.selected_configs, 1):
             console.print(f"[dim]#{index}[/dim]")
-            console.print(Syntax(json.dumps(config, indent=2), "json", theme="monokai"))
+            console.print(
+                Syntax(
+                    json.dumps(redact_mapping_for_log(config), indent=2),
+                    "json",
+                    theme="monokai",
+                )
+            )
     console.print(f"[dim]{_ADVISORY_SELECTION_NOTICE}[/dim]")
 
 
@@ -1517,7 +1530,7 @@ def _print_trials_table(trials: list[Any], max_display: int = 50) -> None:
     trials_table.add_column("Status")
 
     for i, trial in enumerate(trials[:max_display], 1):
-        config_str = str(trial.config)
+        config_str = str(redact_mapping_for_log(trial.config))
         if len(config_str) > 40:
             config_str = config_str[:37] + "..."
         primary_score = trial.metrics.get("overall") or trial.metrics.get("score")
@@ -1726,7 +1739,7 @@ def _build_rerank_table(
     table.add_column("Config")
 
     for i, (new_score, trial) in enumerate(scored_trials[:top_n], 1):
-        config_str = json.dumps(trial.config)
+        config_str = json.dumps(redact_mapping_for_log(trial.config), default=str)
         if len(config_str) > 50:
             config_str = config_str[:47] + "..."
         orig_score_val = trial.metrics.get("overall") or trial.metrics.get("score")
@@ -2107,7 +2120,9 @@ def _print_rerank_best(result: Any, best_trial: Any) -> None:
     # Show new best config
     console.print("\n[bold green]New Best Configuration:[/bold green]")
     config_syntax = Syntax(
-        json.dumps(best_trial.config, indent=2), "json", theme="monokai"
+        json.dumps(redact_mapping_for_log(best_trial.config), indent=2),
+        "json",
+        theme="monokai",
     )
     console.print(config_syntax)
 
@@ -2117,7 +2132,7 @@ def _print_rerank_best(result: Any, best_trial: Any) -> None:
             "\n[yellow]Note: This differs from the original best config.[/yellow]"
         )
         console.print("[dim]Original best config:[/dim]")
-        console.print(json.dumps(result.best_config, indent=2))
+        console.print(json.dumps(redact_mapping_for_log(result.best_config), indent=2))
 
 
 @results.command("rerank")
@@ -2496,7 +2511,9 @@ def export(
         console.print(f"✅ [green]Exported to: {output_path}[/green]")
 
         # Show preview
-        config_preview = json.dumps(result.best_config, indent=2)
+        config_preview = json.dumps(
+            redact_mapping_for_log(result.best_config), indent=2
+        )
         if len(config_preview) > 200:
             config_preview = config_preview[:197] + "..."
         console.print(f"\n[bold]Best config:[/bold]\n{config_preview}")

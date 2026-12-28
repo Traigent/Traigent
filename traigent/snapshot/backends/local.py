@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
-from traigent.snapshot.store import CreateResult, validate_key
+from traigent.snapshot.store import MAX_STORE_READ_BYTES, CreateResult, validate_key
 
 __all__ = ["LocalDirStore"]
 
@@ -76,10 +76,29 @@ class LocalDirStore:
             raise _error(SnapshotErrorCode.UNSAFE_DESTINATION)
         return path
 
-    def read(self, key: str) -> bytes | None:
+    def read(self, key: str, *, max_bytes: int | None = None) -> bytes | None:
         path = self._path(key)
+        limit = (
+            MAX_STORE_READ_BYTES
+            if max_bytes is None
+            else min(max_bytes, MAX_STORE_READ_BYTES)
+        )
+        data = bytearray()
         try:
-            return path.read_bytes()
+            with path.open("rb") as handle:
+                # In chunks: ``read(n)`` allocates ``n`` bytes before reading.
+                while len(data) <= limit:
+                    chunk = handle.read(min(1024**2, limit + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data += chunk
+            if len(data) > limit:
+                raise _error(
+                    SnapshotErrorCode.TOO_LARGE
+                )  # no-echo-ok: closed error code only
+            return bytes(data)
+        except SnapshotStoreError:
+            raise
         except (FileNotFoundError, NotADirectoryError):
             return None
         except PermissionError:

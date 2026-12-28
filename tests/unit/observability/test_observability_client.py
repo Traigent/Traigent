@@ -3955,7 +3955,7 @@ def test_observability_client_logs_ingest_warnings(monkeypatch, caplog):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self):
+        def read(self, amount=-1):
             return (
                 b'{"data":{"warnings":["Prompt reference could not be resolved for trace '
                 b"'trace_warn': support/missing (label=latest)\"]}}"

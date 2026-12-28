@@ -116,8 +116,10 @@ class TestConfigure:
         assert result is True
 
         config = get_global_config()
-        assert config["api_keys"]["openai"] == "example-key-123"
-        assert config["api_keys"]["anthropic"] == "example-key-456"
+        # The public view records which providers are configured, never the key.
+        assert config["api_keys"] == {"openai": "***", "anthropic": "***"}
+        assert "example-key-123" not in repr(config)
+        assert "example-key-456" not in repr(config)
 
     def test_configure_api_keys_update(self):
         """Test that API keys are updated, not replaced."""
@@ -128,8 +130,9 @@ class TestConfigure:
         configure(api_keys={"anthropic": "example-key-new"})
 
         config = get_global_config()
-        assert config["api_keys"]["openai"] == "example-key-old"  # Preserved
-        assert config["api_keys"]["anthropic"] == "example-key-new"  # Added
+        assert set(config["api_keys"]) == {"openai", "anthropic"}  # Preserved + added
+        assert "example-key-old" not in repr(config)
+        assert "example-key-new" not in repr(config)
 
     def test_configure_invalid_api_keys(self):
         """Test configuring with invalid API keys."""
@@ -154,7 +157,7 @@ class TestConfigure:
         config = get_global_config()
         assert config["parallel_workers"] == 6
         assert config["logging_level"] == "WARNING"
-        assert config["api_keys"]["test"] == "key"
+        assert config["api_keys"]["test"] == "***"
 
     def test_configure_partial_update(self):
         """Test that unconfigured values remain unchanged."""

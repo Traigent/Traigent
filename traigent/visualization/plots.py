@@ -4,12 +4,16 @@
 
 from __future__ import annotations
 
+import io
+import os
+from pathlib import Path
 from typing import Any
 
 from traigent.core.objective_directions import resolve_objective_orientation
 
 from ..api.types import OptimizationResult
 from ..utils.multi_objective import ParetoFrontCalculator
+from ..utils.secure_path import write_bytes_nofollow
 
 _NO_DATA_TO_PLOT = "No data to plot"
 
@@ -86,6 +90,19 @@ class PlotGenerator:
                 matplotlib.use("Agg")
             except ImportError:
                 self._matplotlib_available = False
+
+    def _save_figure(self, fig: Any, filename: str) -> None:
+        """Write ``fig`` as a PNG under the cwd without following a symlink.
+
+        ``savefig(filename)`` would write through a link planted at the fixed
+        name; render to memory and use the no-follow writer instead.
+        """
+        buffer = io.BytesIO()
+        fig.savefig(buffer, format="png", dpi=150, bbox_inches="tight")
+        cwd = Path(os.getcwd()).resolve()
+        write_bytes_nofollow(
+            cwd / filename, buffer.getvalue(), overwrite=True, root=cwd, mode=None
+        )
 
     def plot_optimization_progress(
         self, result: OptimizationResult, objective: str | None = None
@@ -197,7 +214,7 @@ class PlotGenerator:
 
         # Save plot
         filename = f"optimization_progress_{objective}.png"
-        fig.savefig(filename, dpi=150, bbox_inches="tight")
+        self._save_figure(fig, filename)
         self.plt.close(fig)
 
         return f"Plot saved: {filename}"
@@ -390,7 +407,7 @@ class PlotGenerator:
 
         # Save plot
         filename = f"pareto_front_{obj1}_{obj2}.png"
-        fig.savefig(filename, dpi=150, bbox_inches="tight")
+        self._save_figure(fig, filename)
         self.plt.close(fig)
 
         return f"Plot saved: {filename}"
@@ -548,7 +565,7 @@ class PlotGenerator:
 
         # Save plot
         filename = "parameter_importance.png"
-        fig.savefig(filename, dpi=150, bbox_inches="tight")
+        self._save_figure(fig, filename)
         self.plt.close(fig)
 
         return f"Plot saved: {filename}"

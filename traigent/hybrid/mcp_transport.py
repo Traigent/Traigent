@@ -29,6 +29,12 @@ from traigent.hybrid.transport import (
     TransportError,
     TransportNotFoundError,
 )
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    ResponseTooLargeError,
+    check_text_size,
+    loads_json_depth_safe,
+)
 from traigent.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -220,9 +226,22 @@ class MCPTransport:
             if content is None:
                 raise TransportError("No content returned for MCP resource")
 
-            result: dict[str, Any] = json.loads(content)
+            if not isinstance(content, (str, bytes)):
+                raise TransportError("MCP resource content is not text")
+            check_text_size(content)
+            result: dict[str, Any] = loads_json_depth_safe(content)
             return result
 
+        except ResponseTooLargeError as e:
+            raise TransportError(
+                "MCP resource content exceeds the response size limit",
+                cause=e,
+            ) from None
+        except ResponseDepthError as e:
+            raise TransportError(
+                "MCP resource content is nested too deeply to parse",
+                cause=e,
+            ) from None
         except json.JSONDecodeError as e:
             raise TransportError(
                 f"Invalid JSON in MCP resource: {type(e).__name__}",

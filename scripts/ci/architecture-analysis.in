@@ -1,0 +1,5 @@
+# Extra inputs for scripts/ci/architecture-analysis.txt (hash-locked). The SDK dependencies come from the pyproject.toml dev extra. Regenerate:
+#   uv pip compile --python-version 3.12 --generate-hashes --universal pyproject.toml scripts/ci/architecture-analysis.in --extra dev -o scripts/ci/architecture-analysis.txt
+radon
+pytest
+pytest-cov

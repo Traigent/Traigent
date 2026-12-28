@@ -8,19 +8,21 @@ renamed into place, and nothing restored is ever imported, evaluated or run.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
 import tempfile
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 from traigent.snapshot import capture
 from traigent.snapshot.completeness import INPUT_CHANGED
 from traigent.snapshot.manifest import ExecutionSnapshot, UnavailableReason
+from traigent.utils.bounded_read import loads_stored_json
 
 __all__ = [
     "CHECKOUT_FILE",
@@ -32,9 +34,13 @@ __all__ = [
     "RECORDS_FORMAT",
     "REASON_TEXT",
     "CheckoutError",
+    "CommittedFiles",
+    "REACHABLE",
     "check_part_paths",
+    "committed_not_stored",
     "check_target",
     "escape_text",
+    "filesystem_merges",
     "render_readme",
     "unsafe_path_reason",
     "write_folder",
@@ -49,6 +55,10 @@ MANIFEST_FILE = "traigent-manifest.json"
 RECORDS_FILE = "traigent-reasons.json"
 RECORDS_FORMAT = "tcr1"
 PROMISE = "Same inputs, not identical outputs."
+REACHABLE = (
+    "The commit must still be reachable: a squashed or never-pushed commit can "
+    "disappear."
+)
 
 _MAX_PATH = 512
 _MAX_SEGMENT_BYTES = 255
@@ -148,16 +158,45 @@ def _collision_key(path: str) -> str:
     return unicodedata.normalize("NFC", folded)
 
 
-def check_part_paths(paths: Iterable[str]) -> None:
+def filesystem_merges(folder: Path) -> Callable[[str, str], bool]:
+    """Whether the filesystem of ``folder`` treats two relative names as one.
+
+    Asked by trying, in a temporary folder there. A probe that fails counts as
+    merging.
+    """
+
+    def merges(first: str, second: str) -> bool:
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix=".traigent-probe-", dir=folder
+            ) as probe:
+                Path(probe, *first.split("/")).mkdir(parents=True)
+                return os.path.lexists(Path(probe, *second.split("/")))
+        except OSError:
+            return True
+
+    return merges
+
+
+def _always(_first: str, _second: str) -> bool:
+    return True
+
+
+def check_part_paths(
+    paths: Iterable[str], merges: Callable[[str, str], bool] = _always
+) -> None:
     """Refuse the whole set when one path is hostile or two names collide.
 
-    Names collide when a filesystem that ignores case or Unicode normalisation
-    would treat them as one, including a file that is also used as a folder and
-    the files this module adds itself.
+    Names collide when they are the same, including a file that is also used as
+    a folder and the files this module adds itself. Names that differ only by
+    case or Unicode normalisation collide when ``merges`` says the destination
+    treats them as one; by default they always do.
     """
     reserved = (README_FILE, CHECKOUT_FILE, MANIFEST_FILE, RECORDS_FILE)
-    seen = {_collision_key(name): name for name in reserved}
-    files = set(seen)
+    # By exact parent folder: names in folders kept apart cannot meet.
+    seen = {("", _collision_key(name)): {name} for name in reserved}
+    files = set(reserved)
+    asked = cache(merges)
     for path in paths:
         reason = unsafe_path_reason(path)
         if reason is not None:
@@ -165,17 +204,22 @@ def check_part_paths(paths: Iterable[str]) -> None:
                 f"the snapshot holds an unsafe file name ({reason}); nothing was written"
             )
         segments = path.split("/")
-        for length in range(1, len(segments) + 1):
+        for length, name in enumerate(segments, 1):
+            parent = "/".join(segments[: length - 1])
             prefix = "/".join(segments[:length])
-            key = _collision_key(prefix)
             is_file = length == len(segments)
-            if key in seen and (seen[key] != prefix or is_file or key in files):
+            spellings = seen.setdefault((parent, _collision_key(name)), set())
+            if name in spellings:
+                collides = is_file or prefix in files
+            else:
+                collides = any(asked(other, name) for other in spellings)
+                spellings.add(name)
+            if collides:
                 raise CheckoutError(
                     "the snapshot holds colliding file names; nothing was written"
                 )
-            seen[key] = prefix
             if is_file:
-                files.add(key)
+                files.add(prefix)
 
 
 # -- the target folder -------------------------------------------------------
@@ -244,6 +288,65 @@ def write_folder(target: Path, files: Mapping[str, bytes]) -> None:
         raise
 
 
+# -- committed files that are not stored -------------------------------------
+
+
+@dataclass(frozen=True)
+class CommittedFiles:
+    """Files of the run's commit that its snapshot does not hold."""
+
+    commit: str
+    count: int
+    #: ``(project path, git blob ID)``; fewer than ``count`` when the list is cut.
+    files: tuple[tuple[str, str], ...]
+
+    @property
+    def cut(self) -> bool:
+        return len(self.files) < self.count
+
+
+def committed_not_stored(snapshot: ExecutionSnapshot) -> CommittedFiles | None:
+    """What ``snapshot`` records of them; ``None`` when it records nothing."""
+    try:
+        git = loads_stored_json(snapshot.parts[capture.GIT_PATH])
+        held = git[capture.COMMITTED_NOT_STORED]
+        commit, count = git["commit"], held["count"]
+        files = tuple((path, blob) for path, blob in held["files"])
+        if (
+            type(count) is not int
+            or count < len(files)
+            or not _COMMIT_RE.fullmatch(commit)
+            or not all(
+                isinstance(path, str) and _COMMIT_RE.fullmatch(blob)
+                for path, blob in files
+            )
+        ):
+            return None
+    except (KeyError, ValueError, TypeError, RecursionError):
+        return None
+    return CommittedFiles(commit, count, files)
+
+
+def _committed_lines(found: CommittedFiles) -> list[str]:
+    lines = [
+        "",
+        "## Committed files not in this snapshot",
+        "",
+        f"{found.count} committed file(s) are not in this snapshot. Take them "
+        f"from commit {_code(found.commit)}. {REACHABLE}",
+        "",
+    ]
+    lines += [
+        f"- `{escape_text(path, limit=4096).replace('`', chr(39))}`"
+        for path, _ in found.files
+    ]
+    if found.cut:
+        lines.append(
+            f"- ... and {found.count - len(found.files)} more: the list is cut."
+        )
+    return lines
+
+
 # -- the generated README ----------------------------------------------------
 
 
@@ -251,7 +354,7 @@ def _json_part(snapshot: ExecutionSnapshot, path: str) -> dict[str, Any]:
     data = snapshot.parts.get(path)
     if data is None:
         return {}
-    value = json.loads(data)
+    value = loads_stored_json(data)
     return value if isinstance(value, dict) else {}
 
 
@@ -298,6 +401,12 @@ def _code_steps(snapshot: ExecutionSnapshot) -> list[str]:
         ]
     else:
         steps = ["Get the project code yourself: the commit is not in this snapshot."]
+    found = committed_not_stored(snapshot)
+    if found is not None and found.count:
+        steps.append(
+            f"{found.count} committed file(s) are not in this snapshot: take them "
+            f"from commit {_code(found.commit)} (listed above). {REACHABLE}"
+        )
     if capture.GIT_DIFF_PATH in snapshot.parts:
         steps.append(
             f"Review `{capture.GIT_DIFF_PATH}` (the uncommitted changes), then apply it."
@@ -425,13 +534,37 @@ def _no_repository_step(snapshot: ExecutionSnapshot) -> list[str]:
         "git -C ../rerun add -A",
         'git -C ../rerun commit -m "restored from a snapshot"',
     ]
+    if capture.DATASET_PATH in snapshot.parts:
+        # Ignored by git: it is data of the run, not code of the project.
+        commands[-3:-3] = ["mkdir ../rerun/restored-dataset"]
+        commands += [
+            f"cp {capture.DATASET_PATH} ../rerun/restored-dataset/",
+        ]
+        commands.insert(
+            commands.index("git -C ../rerun init") + 1,
+            "echo /restored-dataset/ >> ../rerun/.git/info/exclude",
+        )
     chain = " &&\n".join(commands).split("\n")
     block = "\n".join(f"    {line}" for line in ("```sh", *chain, "```"))
+    found = committed_not_stored(snapshot)
+    missing = (
+        f"The {found.count} committed file(s) that are not in this snapshot must "
+        "be copied there from the commit too.\n\n"
+        if found is not None and found.count
+        else ""
+    )
     return [
-        "Without the original repository, make one new folder of the captured "
+        f"{missing}Without the original repository, make one new folder of the captured "
         "files and commit them there before you rerun: without git the SDK "
         "records only the agent's own folder, so the rerun would look different. "
         f"From this folder:\n\n{block}\n"
+        + (
+            "\nThe dataset is then in `../rerun/restored-dataset/`, which git "
+            "ignores: point your script at it, or load it from this folder with "
+            "`load_inputs`.\n"
+            if capture.DATASET_PATH in snapshot.parts
+            else ""
+        )
     ]
 
 
@@ -516,6 +649,9 @@ def render_readme(
                 who = "the server's link" if code in linked else "the run's records"
                 source = f" (reported by {who})"
             lines.append(f"- `{code}`: {REASON_TEXT[code]}{source}.")
+    found = committed_not_stored(snapshot)
+    if found is not None and found.count:
+        lines += _committed_lines(found)
     unavailable = snapshot.unavailable()
     if unavailable:
         lines += ["", "## Parts not in the snapshot", ""]

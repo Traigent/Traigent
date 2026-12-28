@@ -9,7 +9,11 @@ Traceability: CONC-Layer-API CONC-Quality-Maintainability CONC-Quality-Usability
 import logging
 from typing import Any
 
-from traigent.api.functions import _GLOBAL_CONFIG, _default_global_config
+from traigent.api.functions import (
+    _GLOBAL_CONFIG,
+    _default_global_config,
+    _mask_api_keys,
+)
 from traigent.api.parameter_validator import OptimizeParameters
 from traigent.config.parallel import coerce_parallel_config
 from traigent.config.types import InjectionMode, resolve_execution_policy
@@ -45,6 +49,14 @@ def _clear_config(config: dict[str, Any]) -> None:
     config.clear()
     config.update(_default_global_config())
     config["api_keys"] = api_keys
+
+
+def _public_view(config: dict[str, Any]) -> dict[str, Any]:
+    """Shallow copy with ``api_keys`` values masked (names only)."""
+    view = config.copy()
+    if "api_keys" in view:
+        view["api_keys"] = _mask_api_keys(view["api_keys"])
+    return view
 
 
 class ConfigurationBuilder:
@@ -174,7 +186,7 @@ class ConfigurationBuilder:
 
     def get_global_config(self) -> dict[str, Any]:
         """Get current global configuration."""
-        return self.global_config.copy()
+        return _public_view(self.global_config)
 
     def clear_global_config(self) -> None:
         """Clear global configuration (the shared store is reset to defaults)."""
@@ -205,8 +217,8 @@ def update_global_config(**config_updates: Any) -> None:
 
 
 def get_global_config() -> dict[str, Any]:
-    """Get current global configuration."""
-    return _GLOBAL_CONFIG.copy()
+    """Get current global configuration (``api_keys`` values are masked)."""
+    return _public_view(_GLOBAL_CONFIG)
 
 
 def clear_global_config() -> None:

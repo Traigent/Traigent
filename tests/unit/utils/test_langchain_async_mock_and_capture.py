@@ -41,7 +41,7 @@ def connects(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 def _llm() -> ChatOpenAI:
     return ChatOpenAI(
-        api_key="sk-fake",
+        api_key="sk-fake",  # pragma: allowlist secret
         base_url="http://127.0.0.1:9/v1",
         model="gpt-4o-mini",
         max_retries=0,
@@ -118,7 +118,7 @@ def mock_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _fallback_llm() -> ChatOpenAI:
     return ChatOpenAI(
-        api_key="sk-fake",
+        api_key="sk-fake",  # pragma: allowlist secret
         base_url="http://127.0.0.1:9/v1",
         model="gpt-4o-mini",
         max_retries=0,
@@ -227,7 +227,7 @@ def test_async_stream_aclose_after_first_chunk_still_captures_once(
 
 def _named_llm(name: str) -> ChatOpenAI:
     return ChatOpenAI(
-        api_key="sk-fake",
+        api_key="sk-fake",  # pragma: allowlist secret
         base_url="http://127.0.0.1:9/v1",
         model=name,
         max_retries=0,
@@ -304,7 +304,7 @@ def test_same_instance_reentry_is_captured_separately(
 
 def _streaming_llm() -> ChatOpenAI:
     return ChatOpenAI(
-        api_key="sk-fake",
+        api_key="sk-fake",  # pragma: allowlist secret
         base_url="http://127.0.0.1:9/v1",
         model="gpt-4o-mini",
         max_retries=0,
@@ -412,6 +412,10 @@ def test_import_error_outcome_distinguishes_absent_from_broken(
         patch_langchain_for_metadata_capture,
     )
     from traigent.utils.litellm_interceptor import patch_litellm_for_metadata_capture
+
+    # Outside mock mode: with it on, a LiteLLM that cannot be imported is refused
+    # outright by the mock guards, before an outcome is recorded.
+    monkeypatch.setenv("TRAIGENT_MOCK_LLM", "false")
 
     real_import = builtins.__import__
 

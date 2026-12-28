@@ -46,6 +46,9 @@ import sys
 import warnings
 from importlib import import_module
 
+# Read by execution snapshots, so it is taken before anything else is imported.
+from traigent import _import_time as _import_time
+
 _logger = logging.getLogger(__name__)
 
 
@@ -178,15 +181,73 @@ if _is_truthy_env(os.environ.get("TRAIGENT_MOCK_LLM")) and os.environ.get(
     "ENVIRONMENT", "development"
 ).strip().lower() not in {"prod", "production"}:
     try:
-        from traigent.utils.mock_transport_guard import install_mock_transport_guard
+        from traigent.utils.mock_transport_guard import (
+            install_litellm_mock_guards,
+            install_mock_transport_guard,
+        )
 
         install_mock_transport_guard()
+        install_litellm_mock_guards()
     except Exception as _guard_exc:
         raise RuntimeError(
             "TRAIGENT_MOCK_LLM is on but the mock-mode transport guard could "
             "not be installed; refusing to continue without it (a raw LLM "
             "provider call could otherwise go out)."
         ) from _guard_exc
+
+
+def _dotenv_enables_mock_llm() -> bool:
+    """True when a ``.env`` that ``env_config`` would load sets the mock flag.
+
+    A stdlib-plus-``dotenv`` peek at the one key, so a normal ``import
+    traigent`` does not import ``env_config`` (the package keeps its lazy-import
+    contract). The file discovery mirrors ``env_config._load_dotenv_files``:
+    the project ``.env`` (walk up from cwd, bounded at the nearest project
+    marker) and the package-adjacent one; a real environment variable wins.
+    """
+    if os.environ.get("TRAIGENT_MOCK_LLM") is not None or _is_truthy_env(
+        os.environ.get("TRAIGENT_SKIP_DOTENV")
+    ):
+        return False
+    try:
+        from pathlib import Path
+
+        cwd = Path.cwd()
+        markers = (".git", "pyproject.toml", "setup.cfg", "setup.py")
+        dirs = [cwd, *cwd.parents]
+        bound = next(
+            (i for i, d in enumerate(dirs) if any((d / m).exists() for m in markers)),
+            0,
+        )
+        candidates = [d / ".env" for d in dirs[: bound + 1]]
+        files = [next((c for c in candidates if c.is_file()), None)]
+        files.append(Path(__file__).parent.parent / ".env")
+        existing = [f for f in files if f is not None and f.is_file()]
+        if not existing:
+            return False  # the common case: no ``.env``, so no dotenv import
+        from dotenv import dotenv_values
+
+        for f in existing:
+            value = dotenv_values(f).get("TRAIGENT_MOCK_LLM")
+            if value is not None:
+                return _is_truthy_env(value)
+    except Exception:  # best effort, like the dotenv load itself
+        return False
+    return False
+
+
+# A flag that lives only in a ``.env`` is read when ``env_config`` is imported
+# (its import loads the dotenv files and, when the flag is on, installs the
+# guards). Import it here, only when the peek finds the flag, so that happens
+# during ``import traigent``. The production hard-block (``OSError``) keeps its
+# existing timing: ``import traigent`` still succeeds and the error is raised
+# again, unchanged, by the first real import of ``env_config`` (a failed import
+# is not cached).
+if _dotenv_enables_mock_llm():
+    try:
+        import traigent.utils.env_config  # noqa: E402,F401
+    except OSError:
+        pass
 
 # Suppress noisy FutureWarning from transitive deps (instructor → google.generativeai)
 warnings.filterwarnings(

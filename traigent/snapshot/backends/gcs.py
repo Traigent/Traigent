@@ -6,7 +6,12 @@ import re
 from typing import Any
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
-from traigent.snapshot.store import CreateResult, require_secure_endpoint, validate_key
+from traigent.snapshot.store import (
+    MAX_STORE_READ_BYTES,
+    CreateResult,
+    require_secure_endpoint,
+    validate_key,
+)
 
 __all__ = ["GCSStore"]
 
@@ -38,6 +43,9 @@ def _is_auth_failure(error: BaseException) -> bool:
     return any(cls.__module__.startswith("google.auth") for cls in type(error).__mro__)
 
 
+_RANGE_NOT_SATISFIABLE = 416
+
+
 def _translate(error: BaseException) -> SnapshotStoreError:
     if _is_auth_failure(error):
         return _error(SnapshotErrorCode.AUTH)
@@ -57,7 +65,8 @@ class GCSStore:
     Credentials stay inside the storage client; ``repr`` is the locator.
     """
 
-    max_object_bytes: int | None = None
+    # refuse on publish what a read could not return (see MAX_STORE_READ_BYTES)
+    max_object_bytes: int | None = MAX_STORE_READ_BYTES
 
     def __init__(
         self,
@@ -113,13 +122,34 @@ class GCSStore:
         validate_key(key)
         return f"{self._prefix}/{key}" if self._prefix else key
 
-    def read(self, key: str) -> bytes | None:
+    def read(self, key: str, *, max_bytes: int | None = None) -> bytes | None:
         full = self._full(key)
+        limit = (
+            MAX_STORE_READ_BYTES
+            if max_bytes is None
+            else min(max_bytes, MAX_STORE_READ_BYTES)
+        )
         try:
-            return bytes(
-                self._bucket.blob(full).download_as_bytes(timeout=_TIMEOUT_SECONDS)
+            # Ranged read of at most ``limit + 1`` bytes (``end`` is inclusive).
+            # ``raw_download`` keeps the range over the stored bytes, so a
+            # gzip-transcoded object cannot expand past the cap after the read.
+            data = bytes(
+                self._bucket.blob(full).download_as_bytes(
+                    start=0, end=limit, raw_download=True, timeout=_TIMEOUT_SECONDS
+                )
             )
+            if len(data) > limit:
+                raise _error(
+                    SnapshotErrorCode.TOO_LARGE
+                )  # no-echo-ok: closed error code only
+            return data
+        except SnapshotStoreError:
+            raise
         except Exception as error:
+            if _status(error) == _RANGE_NOT_SATISFIABLE:
+                return (
+                    b""  # a range from byte 0 is unsatisfiable only for an empty object
+                )
             if _status(error) in _NOT_FOUND_STATUS and not _is_auth_failure(error):
                 return None
             raise _translate(error) from None
@@ -135,7 +165,15 @@ class GCSStore:
         except Exception as error:
             if _status(error) not in _PRECONDITION_STATUS:
                 raise _translate(error) from None
-        existing = self.read(key)
+        try:
+            existing = self.read(key, max_bytes=len(data))
+        except SnapshotStoreError as error:
+            if error.code is SnapshotErrorCode.TOO_LARGE:
+                # larger than the bytes being stored, so certainly not identical
+                raise _error(
+                    SnapshotErrorCode.CONFLICT
+                ) from None  # no-echo-ok: closed error code only
+            raise
         if existing is None:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         if existing == data:

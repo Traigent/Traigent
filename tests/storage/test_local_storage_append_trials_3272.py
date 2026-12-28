@@ -131,7 +131,7 @@ def test_failed_write_leaves_cache_and_file_consistent(storage):
     _add(storage, sid, 0)
     from traigent.utils.exceptions import TraigentStorageError
 
-    with patch.object(local_storage, "safe_open", side_effect=OSError("disk full")):
+    with patch.object(local_storage, "open_private", side_effect=OSError("disk full")):
         with pytest.raises(TraigentStorageError):
             _add(storage, sid, 1)
     _add(storage, sid, 1)

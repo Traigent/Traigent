@@ -15,11 +15,17 @@ from traigent.snapshot.checkout import (
     CheckoutError,
     checkout_snapshot,
 )
-from traigent.snapshot.restore import PROMISE, REASON_TEXT, escape_text
+from traigent.snapshot.restore import (
+    PROMISE,
+    REACHABLE,
+    REASON_TEXT,
+    escape_text,
+)
 
 __all__ = ["EXIT_PARTIAL", "checkout"]
 
 EXIT_PARTIAL = 3
+_MAX_PRINTED_FILES = 20
 
 
 @click.command("checkout")
@@ -86,6 +92,18 @@ def checkout(
     click.echo(f"Completeness: {result.status}")
     for code in result.reasons:
         click.echo(f"  {code}: {REASON_TEXT[code]}")
+    found = result.committed
+    if found is not None and found.count:
+        click.echo(
+            f"{found.count} committed file(s) are not in this snapshot; take them "
+            f"from commit {found.commit}. {REACHABLE}"
+        )
+        shown = found.files[:_MAX_PRINTED_FILES]
+        for path, _ in shown:
+            click.echo(f"  {escape_text(path, limit=4096)}")
+        if found.count > len(shown):
+            where = "the list is cut" if found.cut else "README.md lists them all"
+            click.echo(f"  ... and {found.count - len(shown)} more; {where}.")
     for note in result.notes:
         click.echo(note)
     if result.link_disagrees:

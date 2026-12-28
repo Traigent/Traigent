@@ -82,13 +82,17 @@ class _Ingest:
         monkeypatch.setattr(ObservabilityClient, "_open_http_request", open_request)
 
     def __enter__(self):
+        self._unread = b"{}"
         return self
 
     def __exit__(self, *exc):
         return False
 
-    def read(self) -> bytes:
-        return b"{}"
+    def read(self, amount: int = -1) -> bytes:
+        if amount < 0:
+            amount = len(self._unread)
+        chunk, self._unread = self._unread[:amount], self._unread[amount:]
+        return chunk
 
 
 @pytest.fixture

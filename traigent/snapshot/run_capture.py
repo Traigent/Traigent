@@ -17,6 +17,7 @@ import os
 import stat
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, is_dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -43,6 +44,7 @@ from traigent.snapshot.manifest import ExecutionSnapshot
 from traigent.snapshot.runs import SERVER_RUN_RE, record_run_snapshot
 from traigent.snapshot.store import SnapshotRef, publish_snapshot
 from traigent.snapshot.values import encode_value
+from traigent.utils.bounded_read import loads_stored_json
 from traigent.utils.env_config import (
     is_mock_llm,
     is_strict_cost_accounting,
@@ -62,6 +64,7 @@ __all__ = [
     "inputs_changed",
     "run_settings",
     "snapshot_status",
+    "status_as_indexed",
 ]
 
 _SOURCE_PREFIXES = ("agent/source/", capture.EVALUATOR_SOURCE_PREFIX)
@@ -169,14 +172,19 @@ def input_states(snapshot: ExecutionSnapshot) -> dict[str, tuple[str, str]]:
         if not _is_input(path):
             continue
         if path == capture.UNSTORED_CODE_PATH and "sha256" in entry:
-            states.update(_unstored_code_states(path, json.loads(snapshot.parts[path])))
+            states.update(
+                _unstored_code_states(path, loads_stored_json(snapshot.parts[path]))
+            )
             continue
         if entry.get("status") == "unavailable":
             states[path] = ("unavailable", str(entry["reason"]))
         elif path == capture.GIT_PATH:
-            states[path] = ("present", json.loads(snapshot.parts[path])["commit"])
+            states[path] = (
+                "present",
+                loads_stored_json(snapshot.parts[path])["commit"],
+            )
         elif path == capture.SETTINGS_PATH:
-            settings = json.loads(snapshot.parts[path])
+            settings = loads_stored_json(snapshot.parts[path])
             settings.pop("algorithm_ran", None)
             states[path] = ("present", json.dumps(settings, sort_keys=True))
         else:
@@ -444,24 +452,34 @@ def index_run_snapshot(
     status: str,
     reasons: tuple[str, ...],
     server_run_id: str | None = None,
-) -> None:
-    """Record ``ref`` in the run index under each ID of the run. Never raises."""
+) -> bool:
+    """Record ``ref`` in the run index under each ID of the run. Never raises.
+
+    ``False`` when a record could not be written, also on a second try.
+    """
     if ref is None:
-        return
+        return True
+    indexed = True
     for key in (run_id, server_run_id):
         if not isinstance(key, str) or not key:
             continue
+        record = partial(
+            record_run_snapshot,
+            store,
+            key,
+            phase,
+            snapshot_id=ref.manifest_digest,
+            status=status,
+            reasons=reasons,
+            server_run_id=server_run_id,
+        )
         try:
-            record_run_snapshot(
-                store,
-                key,
-                phase,
-                snapshot_id=ref.manifest_digest,
-                status=status,
-                reasons=reasons,
-                server_run_id=server_run_id,
-            )
+            try:
+                record()
+            except Exception:
+                record()
         except Exception:
+            indexed = False
             # Content-free on purpose; the snapshot itself is stored.
             logger.warning(  # no-echo-ok: a manifest digest
                 "Execution snapshot %s was not indexed; the run continues. "
@@ -470,6 +488,12 @@ def index_run_snapshot(
                 ref.manifest_digest,
                 ref.manifest_digest,
             )
+    return indexed
+
+
+def status_as_indexed(status: str, indexed: bool) -> str:
+    """A run whose snapshot the index cannot give back is not ``complete``."""
+    return "partial" if status == "complete" and not indexed else status
 
 
 def usable_server_run_id(value: Any) -> str | None:
@@ -511,6 +535,8 @@ class PlainSnapshotRun:
     )
     #: What the start link is sent with; both phases are indexed under it.
     _server_run_id: str | None = field(default=None, repr=False)
+    _start_indexed: bool = field(default=True, repr=False)
+    _end_indexed: bool = field(default=True, repr=False)
     #: The end link request of this attempt, so it is sent once.
     end_delivery: Any = field(default=None, repr=False)
     sends_end_link: ClassVar[bool] = True
@@ -518,7 +544,7 @@ class PlainSnapshotRun:
     def index_start(self, run_id: str, server_run_id: Any = None) -> None:
         """Index the start snapshot under the run's ID and its server ID."""
         self._server_run_id = usable_server_run_id(server_run_id)
-        index_run_snapshot(
+        self._start_indexed = index_run_snapshot(
             self.store,
             run_id,
             "start",
@@ -626,7 +652,7 @@ class PlainSnapshotRun:
             status, reasons = "unavailable", ()
         else:
             run_id = getattr(result, "optimization_id", None)
-            index_run_snapshot(
+            self._end_indexed = index_run_snapshot(
                 self.store,
                 run_id,
                 "end",
@@ -643,9 +669,14 @@ class PlainSnapshotRun:
             self.capture_end(result)
         _, end_ref, status, reasons = self._end or (None, None, "unavailable", ())
         result.snapshot_start_ref = self._start_ref
-        result.snapshot_start_status, result.snapshot_start_reasons = self._start_status
+        start_status, result.snapshot_start_reasons = self._start_status
+        result.snapshot_start_status = status_as_indexed(
+            start_status, self._start_indexed
+        )
         result.snapshot_ref = end_ref
-        result.snapshot_status = status
+        result.snapshot_status = status_as_indexed(
+            status, self._start_indexed and self._end_indexed
+        )
         result.snapshot_reasons = reasons
 
 

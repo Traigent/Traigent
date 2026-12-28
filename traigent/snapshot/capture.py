@@ -31,6 +31,7 @@ from traigent.identity.agent_build import (
     GitOutputTooLarge,
     ProjectScans,
     candidate_agent_version,
+    changed_since_import,
     collect_agent_build_base,
     declared_asset_content,
     declared_helper_digests,
@@ -38,12 +39,16 @@ from traigent.identity.agent_build import (
     git_output,
     git_output_bounded,
     innermost_callable,
+    installed_package_modules,
     is_bytecode_cache,
     loaded_outside_files,
     sdk_version,
     survey_agent_sources,
 )
-from traigent.security.redaction import contains_well_known_secret
+from traigent.security.redaction import (
+    contains_well_known_secret,
+    holds_named_credential,
+)
 from traigent.snapshot.manifest import (
     FORMAT,
     MANDATORY_PARTS,
@@ -66,6 +71,7 @@ from traigent.utils.artifact_fingerprints import (
     example_input_and_expected,
     materialized_examples,
 )
+from traigent.utils.bounded_read import loads_stored_json
 from traigent.utils.example_id import (
     LOCAL_MARKER_KEY,
     TRIAL_ROW_INDICES_ATTR,
@@ -76,6 +82,12 @@ from traigent.utils.static_read import static_attr, static_target
 __all__ = ["EvaluatorInputs", "build_execution_snapshot", "serialize_example"]
 
 MAX_DIRTY_DIFF_BYTES = 10 * 1024 * 1024
+#: The most committed files that are not stored whose names are recorded.
+MAX_LISTED_COMMITTED_FILES = 1000
+#: What ``traigent checkout`` leaves for a rerun to commit; no input of a run.
+_CHECKOUT_MARKER = "traigent-checkout.json"
+#: The member of ``agent/git.json`` that records them.
+COMMITTED_NOT_STORED = "committed_files_not_stored"
 #: The most one part may hold; a larger one is recorded as ``TOO_LARGE``.
 MAX_PART_BYTES = 256 * 1024 * 1024
 _ECD_ALGORITHM = "ecd1"
@@ -122,6 +134,7 @@ SOURCE_GAPS = frozenset(
     {
         "agent_not_provided",
         "callable_source_unavailable",
+        "code_changed_since_import",
         "code_outside_snapshot",
         "entry_source_file_unknown",
         "helper_module_name_not_representable",
@@ -217,6 +230,8 @@ class _Parts:
         self.scans: ProjectScans = {}
         #: Part path -> the project file stored there whole.
         self.files: dict[str, Path] = {}
+        #: Further files whose bytes are stored once, under the same name.
+        self.duplicates: set[Path] = set()
         self._omitted: set[tuple[str, Path]] = set()
         self.present: dict[str, tuple[bytes, PartMediaType]] = {}
         self.unavailable: dict[str, UnavailableReason] = {}
@@ -387,7 +402,7 @@ def _capture_dataset(parts: _Parts, dataset: Any) -> tuple[str | None, int | Non
             lines.append(line)
         # Only now: fingerprinting other values could run their own code.
         original_fp = compute_dataset_fingerprint(dataset)
-        decoded = [decode_value(json.loads(line)) for line in lines]
+        decoded = [decode_value(loads_stored_json(line)) for line in lines]
         if compute_dataset_fingerprint(decoded) != original_fp:
             raise ValueError("dataset does not round-trip")
     except (TypeError, ValueError, AttributeError, RecursionError):
@@ -401,6 +416,8 @@ def _capture_config(parts: _Parts, config: Any, config_space: Any) -> None:
     for path, value in ((CONFIG_PATH, config), (CONFIG_SPACE_PATH, config_space)):
         if value is None:
             parts.skip(path, UnavailableReason.NOT_PROVIDED)
+        elif holds_named_credential(value):
+            parts.skip(path, UnavailableReason.SECRET_DETECTED)
         else:
             parts.add_value(path, value)
 
@@ -417,6 +434,34 @@ def _left_out(root: Path, stored: set[Path], *args: str) -> int | None:
             if name and not is_bytecode_cache(name) and root / name not in stored
         ]
     )
+
+
+def _committed_not_stored(root: Path, stored: set[Path]) -> dict[str, Any] | None:
+    """The files of the commit that are not stored; ``None`` if git fails.
+
+    ``count`` is all of them; ``files`` holds ``[path, blob ID]`` of each, up to
+    a limit. A name that holds a secret or is not UTF-8 is counted only.
+    """
+    listed = git_output(root, "ls-tree", "-r", "-z", "--full-tree", "HEAD", binary=True)
+    if not isinstance(listed, bytes):
+        return None
+    count = 0
+    files: list[list[str]] = []
+    for record in listed.split(b"\0"):
+        entry, tab, raw = record.partition(b"\t")
+        if not tab:
+            continue
+        name = raw.decode("utf-8", "surrogateescape")
+        if root / name in stored or name == _CHECKOUT_MARKER:
+            continue
+        count += 1
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if len(files) < MAX_LISTED_COMMITTED_FILES and not _holds_secret(name):
+            files.append([name, entry.split()[2].decode("ascii")])
+    return {"count": count, "files": files}
 
 
 def _capture_git(
@@ -437,6 +482,7 @@ def _capture_git(
             for member, path in parts.files.items()
             if member in parts.present
         }
+        stored |= {path.resolve() for path in parts.duplicates}
         entry = None
         if survey.entry_file is not None and (
             not parts.committed_only or survey.entry_file.resolve() in stored
@@ -458,6 +504,8 @@ def _capture_git(
                 "untracked_files_excluded": _left_out(
                     root, stored, "ls-files", "--others", "--exclude-standard"
                 ),
+                # Unchanged ones are pinned by the commit and not a gap.
+                COMMITTED_NOT_STORED: _committed_not_stored(root, stored),
             },
         )
     if not survey.dirty or root is None:
@@ -560,6 +608,48 @@ def _file_digest(path: Path) -> str:
         return f"sha256:{hashlib.file_digest(handle, 'sha256').hexdigest()}"
 
 
+def _agent_function(agent: Callable[..., Any]) -> Any:
+    """The function or class that holds the agent's source."""
+    partial = issubclass(type(agent), functools.partial)
+    target = static_attr(agent, "func") if partial else agent
+    return source_object(innermost_callable(target))
+
+
+def _stored_sources(parts: _Parts, prefixes: tuple[str, ...]) -> set[Path]:
+    """The resolved paths of the source files stored under ``prefixes``."""
+    stored = {
+        path.resolve()
+        for member, path in parts.files.items()
+        if member in parts.present and member.startswith(prefixes)
+    }
+    if EVALUATOR_SOURCE_PREFIX in prefixes:
+        stored |= {path.resolve() for path in parts.duplicates}
+    return stored
+
+
+def _declared_is_stored(
+    name: str,
+    digest: str,
+    project_root: Path | None,
+    stored_digests: set[str],
+    stored_paths: set[Path],
+) -> bool:
+    """Whether a declared helper is stored.
+
+    Only its digest is known, unless its name is a file of the project: then
+    that file has to be stored, not merely one with the same bytes.
+    """
+    if digest not in stored_digests:
+        return False
+    if project_root is None:
+        return True
+    try:
+        named = project_root / name
+        return not named.is_file() or named.resolve() in stored_paths
+    except (OSError, ValueError):
+        return True
+
+
 def _capture_unstored_code(
     parts: _Parts, agent: Callable[..., Any], project_root: Path | None
 ) -> bool:
@@ -567,28 +657,48 @@ def _capture_unstored_code(
 
     Only digests are kept. Every declared ``helper_modules`` digest is listed,
     stored or not, so that the list changes only when the declaration does; a
-    loaded module outside the project is listed only when it is not stored.
+    loaded module outside the project is listed only when its file is not
+    stored.
     """
+    prefixes = (_AGENT_SOURCE_PREFIX, EVALUATOR_SOURCE_PREFIX)
     stored = {
         digest_of(data)
         for path, (data, _) in parts.present.items()
-        if path.startswith((_AGENT_SOURCE_PREFIX, EVALUATOR_SOURCE_PREFIX))
+        if path.startswith(prefixes)
     }
+    stored_paths = _stored_sources(parts, prefixes)
     declared = dict(sorted(declared_helper_digests(agent).items()))
-    modules: dict[str, str | None] = {}
+    unseen = installed_package_modules(_agent_function(agent))
     if project_root is not None:
-        for name, path in loaded_outside_files(project_root).items():
-            try:
-                digest = _file_digest(path)
-            except OSError:
-                modules[name] = None
-            else:
-                if digest not in stored:
-                    modules[name] = digest
+        unseen.update(loaded_outside_files(project_root))
+    modules: dict[str, str | None] = {}
+    for name, path in sorted(unseen.items()):
+        if path.resolve() in stored_paths:
+            continue
+        try:
+            modules[name] = _file_digest(path)
+        except OSError:
+            modules[name] = None
     if not declared and not modules:
         return False
     parts.add_json(UNSTORED_CODE_PATH, {"declared": declared, "modules": modules})
-    return bool(modules) or not stored.issuperset(declared.values())
+    return bool(modules) or not all(
+        _declared_is_stored(name, digest, project_root, stored, stored_paths)
+        for name, digest in declared.items()
+    )
+
+
+def _capture_edited_sources(parts: _Parts) -> bool:
+    """Mark stored source files that changed after import; whether the agent's did.
+
+    The new text is stored, but the old code may be what ran.
+    """
+    agent = _stored_sources(parts, (_AGENT_SOURCE_PREFIX,))
+    evaluator = _stored_sources(parts, (EVALUATOR_SOURCE_PREFIX,))
+    changed = changed_since_import(agent | evaluator)
+    if changed & evaluator:
+        parts.skip(EVALUATOR_SOURCE_GAP_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
+    return bool(changed & agent)
 
 
 def _capture_missing_agent(parts: _Parts) -> None:
@@ -676,7 +786,9 @@ def _capture_helper(parts: _Parts, name: str, paths: list[Path]) -> None:
         except OSError:
             parts.unreadable(EVALUATOR_SOURCE_PREFIX, member, helper)
             continue
-        if data not in contents and parts.add_file(
+        if data in contents:
+            parts.duplicates.add(helper)
+        elif parts.add_file(
             EVALUATOR_SOURCE_PREFIX, member, helper, data, PartMediaType.PYTHON
         ):
             contents.append(data)
@@ -743,13 +855,24 @@ def _capture_project_metadata(parts: _Parts, project_root: Path) -> None:
             parts.add_file(_ENVIRONMENT_PREFIX, member, path, data, PartMediaType.TEXT)
 
 
+def _platform_text() -> str:
+    """System, release, machine and C library, without starting a program.
+
+    ``platform.platform()`` runs ``uname -p`` on Unix for a value it then drops.
+    """
+    known = (platform.system(), platform.release(), platform.machine())
+    text = "-".join(part for part in known if part)
+    libc = "".join(platform.libc_ver())
+    return f"{text}-with-{libc}" if libc else text
+
+
 def _capture_environment(parts: _Parts, project_root: Path | None) -> None:
     parts.add_json(
         RUNTIME_PATH,
         {
             "python_version": platform.python_version(),
             "python_implementation": sys.implementation.name,
-            "platform": platform.platform(),
+            "platform": _platform_text(),
             "sdk_version": sdk_version(),
         },
     )
@@ -778,7 +901,11 @@ def _capture_settings(parts: _Parts, settings: Mapping[str, Any] | None) -> None
     if settings is None:
         parts.skip(SETTINGS_PATH, UnavailableReason.NOT_PROVIDED)
     else:
-        parts.add_json(SETTINGS_PATH, dict(settings))
+        stored = dict(settings)  # check what is stored, whatever Mapping came in
+        if holds_named_credential(stored):
+            parts.skip(SETTINGS_PATH, UnavailableReason.SECRET_DETECTED)
+        else:
+            parts.add_json(SETTINGS_PATH, stored)
 
 
 def _trial_examples(trial: Any, size: int | None) -> list[int] | None:
@@ -850,11 +977,17 @@ def _capture_trials(
     try:
         finished = list(trials)
         known = any(trial.trial_id == selected_trial_id for trial in finished)
-        data = b"".join(
-            _json_bytes(
+        lines: list[bytes] = []
+        size = 0
+        for trial in finished:
+            config = trial.config
+            if holds_named_credential(config):
+                parts.skip(TRIALS_PATH, UnavailableReason.SECRET_DETECTED)
+                return
+            line = _json_bytes(
                 {
                     "trial_id": trial.trial_id,
-                    "configuration": encode_value(trial.config),
+                    "configuration": encode_value(config),
                     "status": str(trial.status),
                     "metrics": _trial_metrics(trial, neutral),
                     "examples": _trial_examples(trial, dataset_size),
@@ -864,13 +997,15 @@ def _capture_trials(
                     else trial.trial_id == selected_trial_id,
                 }
             )
-            + b"\n"
-            for trial in finished
-        )
+            size += len(line) + 1
+            if size > MAX_PART_BYTES:
+                parts.skip(TRIALS_PATH, UnavailableReason.TOO_LARGE)
+                return
+            lines.append(line + b"\n")
     except (TypeError, ValueError, AttributeError, RecursionError):
         parts.skip(TRIALS_PATH, UnavailableReason.NOT_SERIALIZABLE)
     else:
-        parts.add(TRIALS_PATH, data, PartMediaType.JSONL)
+        parts.add(TRIALS_PATH, b"".join(lines), PartMediaType.JSONL)
         if neutral:
             parts.redact("trials/")
 
@@ -1005,7 +1140,11 @@ def _capture_evaluator(
     taken: dict[str, set[str]] = {}
     for position, member in enumerate(members, start=1):
         _capture_evaluator_member(parts, position, member, taken)
-    _capture_evaluator_sources(parts, [function for _, _, function in members])
+    functions = [function for _, _, function in members]
+    _capture_evaluator_sources(parts, functions)
+    if any(installed_package_modules(source_object(f)) for f in functions):
+        # Only the functions' own text is stored, not their package.
+        parts.skip(EVALUATOR_SOURCE_GAP_PATH, UnavailableReason.SOURCE_UNAVAILABLE)
     return fp1, code_identity
 
 
@@ -1044,7 +1183,7 @@ def with_settings(
     """``snapshot`` with ``extra`` added to its stored settings, if it has them."""
     if SETTINGS_PATH not in snapshot.parts:
         return snapshot
-    data = _json_bytes({**json.loads(snapshot.parts[SETTINGS_PATH]), **extra})
+    data = _json_bytes({**loads_stored_json(snapshot.parts[SETTINGS_PATH]), **extra})
     manifest = dict(snapshot.manifest)
     manifest["parts"][SETTINGS_PATH].update(sha256=digest_of(data), size=len(data))
     return ExecutionSnapshot(
@@ -1126,6 +1265,9 @@ def build_execution_snapshot(
         parts, agent, None if survey is None else survey.project_root
     ):
         coverage, gaps = "partial", tuple(sorted({*gaps, "code_outside_snapshot"}))
+    if _capture_edited_sources(parts):
+        coverage = "partial"
+        gaps = tuple(sorted({*gaps, "code_changed_since_import"}))
     _capture_environment(parts, None if survey is None else survey.project_root)
     # Last: it counts the project files that nothing above stored.
     if survey is not None:

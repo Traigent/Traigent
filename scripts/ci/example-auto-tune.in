@@ -1,0 +1,5 @@
+# Extra inputs for scripts/ci/example-auto-tune.txt (hash-locked): DVC tooling.
+# The SDK dependencies come from pyproject.toml extras. Regenerate:
+#   uv pip compile --python-version 3.12 --generate-hashes --universal pyproject.toml scripts/ci/example-auto-tune.in --extra dev --extra integrations --extra bayesian -o scripts/ci/example-auto-tune.txt
+dvc[s3]>=3,<4
+dvclive>=3,<4

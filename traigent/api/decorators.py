@@ -113,6 +113,7 @@ from traigent.core.optimized_function import (
 )
 from traigent.defaults import DEFAULT_MAX_TRIALS
 from traigent.evaluators.base import Dataset, EvaluationExample
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.tvl.options import TVLOptions
 from traigent.tvl.promotion_gate import PromotionGate
 from traigent.tvl.spec_loader import TVLSpecArtifact, load_tvl_spec
@@ -304,7 +305,7 @@ class HybridAPIOptions(BaseModel):
     keep_alive: bool = True
     heartbeat_interval: float = Field(default=30.0, gt=0)
     timeout: float | None = None
-    auth_header: str | None = None
+    auth_header: str | None = Field(default=None, repr=False)
     auto_discover_tvars: bool = False
 
 
@@ -1102,12 +1103,14 @@ def _warn_degenerate_configuration_space(
     func_name = getattr(func, "__name__", repr(func))
     # Sort by ``str`` so a non-string parameter name cannot raise here; that is
     # the validator's error to report, not this advisory warning's.
-    pinned = {
-        name: next(iter(values))
-        for name, values in sorted(
-            configuration_space.items(), key=lambda kv: str(kv[0])
-        )
-    }
+    pinned = redact_mapping_for_log(
+        {
+            name: next(iter(values))
+            for name, values in sorted(
+                configuration_space.items(), key=lambda kv: str(kv[0])
+            )
+        }
+    )
     message = (
         f"@traigent.optimize: the configuration_space for '{func_name}' pins every "
         f"tuned variable to a single value ({pinned}), so it enumerates exactly one "
@@ -1485,7 +1488,7 @@ class LegacyOptimizeArgs:
     hybrid_api_keep_alive: bool | None = None
     hybrid_api_heartbeat_interval: float | None = None
     hybrid_api_timeout: float | None = None
-    hybrid_api_auth_header: str | None = None
+    hybrid_api_auth_header: str | None = field(default=None, repr=False)
     hybrid_api_auto_discover_tvars: bool | None = None
     cloud_fallback_policy: str | None = None
     local_storage_path: str | None = None
@@ -3236,13 +3239,17 @@ def _execution_bundle_extras(
     TRAIGENT_REQUIRE_RUN_ID" downstream.
     """
     if execution_bundle is None:
-        return None, None, False, None, True
+        return None, None, None, None, None
     return (
         execution_bundle.require_run_id,
         execution_bundle.snapshot_store,
-        execution_bundle.snapshot_certificate,
+        execution_bundle.snapshot_certificate
+        if "snapshot_certificate" in execution_bundle.model_fields_set
+        else None,
         execution_bundle.snapshot_g1_deadline_days,
-        execution_bundle.snapshot_uncommitted_files,
+        execution_bundle.snapshot_uncommitted_files
+        if "snapshot_uncommitted_files" in execution_bundle.model_fields_set
+        else None,
     )
 
 
@@ -3279,19 +3286,19 @@ def _hybrid_api_kwargs(hybrid_api_options: Any) -> dict[str, Any]:
 
 def _snapshot_kwargs(
     snapshot_store: Any,
-    snapshot_certificate: bool,
+    snapshot_certificate: bool | None,
     snapshot_g1_deadline_days: Any,
-    snapshot_uncommitted_files: bool,
+    snapshot_uncommitted_files: bool | None,
 ) -> dict:
     kwargs: dict[str, Any] = {}
     if snapshot_store is not None:
         kwargs["snapshot_store"] = snapshot_store
-    if snapshot_certificate:
-        kwargs["snapshot_certificate"] = True
+    if snapshot_certificate is not None:
+        kwargs["snapshot_certificate"] = snapshot_certificate
     if snapshot_g1_deadline_days is not None:
         kwargs["snapshot_g1_deadline_days"] = snapshot_g1_deadline_days
-    if not snapshot_uncommitted_files:
-        kwargs["snapshot_uncommitted_files"] = False
+    if snapshot_uncommitted_files is not None:
+        kwargs["snapshot_uncommitted_files"] = snapshot_uncommitted_files
     return kwargs
 
 

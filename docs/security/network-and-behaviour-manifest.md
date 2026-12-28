@@ -25,6 +25,7 @@ python scripts/security/behaviour_audit.py run optimize_mock token_count_llama -
 | `raw.githubusercontent.com` | 443 | No | **Not contacted by default** as of `traigent/__init__.py:72-77` / `traigent/utils/cost_calculator.py:30-46`: `import traigent` pins `LITELLM_LOCAL_MODEL_COST_MAP=True` before litellm's own import-time fetch runs, for every code path (including `from traigent.api.decorators import EvaluationOptions`, which used to re-set the pin unconditionally and mask a broken opt-out — fixed). Opt back in with `TRAIGENT_LITELLM_LIVE_PRICES=1` [R]. Residual: if the *application* imports `litellm` before `traigent`, the pin cannot retroactively apply — see "Residual risk — import order" below |
 | `raw.githubusercontent.com` (Anthropic beta-header config) | 443 | No | Not observed in any workload on litellm 1.98.0 [R]; litellm has the fetch (`litellm/__init__.py:416-419`, `anthropic_beta_headers_manager.py`); pinned the same way and by the same default as the price table above | `LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS=True` (also on by default) |
 | `huggingface.co` | 443 | No | **Not contacted by default**: pricing/counting tokens for a Llama-family model (`traigent/utils/cost_calculator.py:397` → `litellm.token_counter` → `huggingface_hub`) no longer downloads a tokenizer just to count tokens (fixed) [R] | `HF_HUB_OFFLINE=1` (redundant with the fix, kept as defense in depth) |
+| Your identity provider's key (JWKS) address | 443 | Only if JWT or OIDC checks are configured | A token is checked and its signing key is not cached (`traigent/security/jwks_client.py:37`) [S]. `TRAIGENT_OFFLINE_MODE` does not stop it: that switch covers Traigent cloud traffic | Do not configure JWT or OIDC checks |
 | LLM provider endpoints (OpenAI, Anthropic, …) | 443 | Yes, for real runs | Only when your own code calls a model; mock mode sends nothing [R] | n/a (your provider choice) |
 | Optional integrations: Langfuse (`cloud.langfuse.com`, `LANGFUSE_HOST`), a hybrid-API agent service you configure | 443 | Only if you enable them | `traigent/integrations/langfuse/client.py:269`; hybrid heartbeats every 30 s to *your* service when it advertises keep-alive (`traigent/evaluators/hybrid_api.py:437-441`) [S] | Do not configure them |
 
@@ -96,18 +97,12 @@ was not measured.
 
 ## Child processes
 
-**Known finding, fix in flight:** a pinned `optimize_mock` / `optimize_seamless`
-/ `import_litellm_first` run spawns one `subprocess.Popen: uname` [R,
-`test_pinned_run_spawns_no_process_and_loads_no_foreign_library`, currently
-failing on this branch]. Root cause: `import mlflow`
-(`traigent/integrations/observability/mlflow.py:13`), eagerly imported via
-`traigent/integrations/__init__.py:77` — mlflow's own import shells out to
-`uname` on Linux/macOS. No other workload launched a process [R]. Being fixed
-on a separate branch, `fix/lazy-mlflow-import` (make the mlflow integration a
-lazy import so it is not paid by every `import traigent`); this document
-should drop this paragraph once that lands and the test above passes again.
+A run launches `git` for its execution snapshot, which is on by default, and
+nothing else [R, `test_pinned_run_spawns_only_git_and_loads_no_foreign_library`].
+With `TRAIGENT_SNAPSHOTS=off` it launches no process [R,
+`test_pinned_run_without_snapshots_spawns_no_process`].
 
-The SDK source can also launch these [S]:
+The SDK source can launch these [S]:
 
 | Call site | Command (argv[0]) | Why | Trigger |
 |---|---|---|---|
@@ -190,10 +185,8 @@ source is unavailable (frozen, obfuscated, or zipped apps) it fails with a
    the SDK's own pin cannot help, see "Residual risk — import order"), and
    (b) the documented opt-out `TRAIGENT_LITELLM_LIVE_PRICES=1`, which
    deliberately restores the `raw.githubusercontent.com` fetch on request.
-2. A pinned run spawns `subprocess.Popen: uname` via mlflow's own import
-   (`traigent/integrations/observability/mlflow.py:13`, eagerly imported
-   through `traigent/integrations/__init__.py:77`). Fix in flight on
-   `fix/lazy-mlflow-import` (lazy-import the mlflow integration).
+2. SDK 0.37.0 also launches `uname -p` once per snapshot, through Python's
+   `platform.platform()`; removed in 0.37.1.
 3. Seamless mode's in-memory AST rewrite + `compile` of user source: benign, but
    behaviour monitors that flag runtime code generation may notice it. The
    `context` injection mode avoids it.

@@ -25,6 +25,7 @@ from traigent.core_metrics.dtos import (
     ProjectPricingCatalogDTO,
     ProjectUsageDashboardDTO,
 )
+from traigent.utils.bounded_read import loads_json_depth_safe, read_response_text
 from traigent.utils.env_config import raise_if_backend_offline
 from traigent.utils.exceptions import (
     AuthenticationError,
@@ -240,7 +241,7 @@ class CoreMetricsClient:
             }
         )
         try:
-            manifest = json.loads(body)
+            manifest = loads_json_depth_safe(body)
         except ValueError as exc:
             raise ClientError(
                 "Unexpected response structure for fine-tuning manifest"
@@ -349,8 +350,8 @@ class CoreMetricsClient:
                 http_request, timeout=self.config.request_timeout
             ) as response:
                 status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
-                parsed = json.loads(body) if body else {}
+                body = read_response_text(response) if response else ""
+                parsed = loads_json_depth_safe(body) if body else {}
                 if status_code >= 400:
                     raise ClientError(
                         f"Core metrics request failed with status {status_code}",
@@ -360,7 +361,11 @@ class CoreMetricsClient:
                 return parsed
         except error.HTTPError as exc:
             try:
-                body = exc.read().decode("utf-8") if exc.fp else ""
+                body = (
+                    read_response_text(exc, truncate=True, errors="replace")
+                    if exc.fp
+                    else ""
+                )
             finally:
                 exc.close()
             if exc.code in {401, 403}:
@@ -396,7 +401,7 @@ class CoreMetricsClient:
                 http_request, timeout=self.config.request_timeout
             ) as response:
                 status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
+                body = read_response_text(response) if response else ""
                 headers = dict(getattr(response, "headers", {}) or {})
                 if status_code >= 400:
                     raise ClientError(
@@ -407,7 +412,11 @@ class CoreMetricsClient:
                 return body, headers
         except error.HTTPError as exc:
             try:
-                body = exc.read().decode("utf-8") if exc.fp else ""
+                body = (
+                    read_response_text(exc, truncate=True, errors="replace")
+                    if exc.fp
+                    else ""
+                )
             finally:
                 exc.close()
             if exc.code in {401, 403}:

@@ -681,7 +681,7 @@ class _FakeResponse:
         self._body = body.encode()
         self.status = status
 
-    def read(self) -> bytes:
+    def read(self, amount: int = -1) -> bytes:
         return self._body
 
     def __enter__(self):

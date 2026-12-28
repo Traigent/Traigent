@@ -42,10 +42,12 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import importlib.util
 import inspect
 import os
 import platform
 import re
+import site
 import subprocess  # nosec B404 - fixed argv, no shell, see _git
 import sys
 import sysconfig
@@ -57,6 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from traigent._import_time import IMPORTED_AT
 from traigent.identity.content_identity import (
     ContentIdentityError,
     compute_agent_build_digest,
@@ -80,11 +83,13 @@ __all__ = [
     "survey_agent_sources",
     "afp2_source_digest",
     "candidate_agent_version",
+    "changed_since_import",
     "collect_agent_build_base",
     "declare_agent_assets",
     "declared_asset_content",
     "declared_helper_digests",
     "dependency_lock_file",
+    "installed_package_modules",
     "is_bytecode_cache",
     "innermost_callable",
     "loaded_outside_files",
@@ -562,12 +567,56 @@ def _relative_text(path: str, root: str) -> str | None:
     return path[len(prefix) :]
 
 
-def _is_excluded_text(path: str) -> bool:
-    """:func:`_is_excluded` of a resolved path's text."""
-    if not _EXCLUDED_PATH_PARTS.isdisjoint(path.split(os.sep)):
+def _with_real_paths(paths: set[str]) -> tuple[str, ...]:
+    return tuple(paths | {os.path.realpath(path) for path in paths})
+
+
+def _install_locations() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(installed-package folders, interpreter prefixes)`` of this process."""
+    paths = sysconfig.get_paths()
+    folders = [paths.get("purelib"), paths.get("platlib")]
+    folders += getattr(site, "getsitepackages", list)()
+    folders.append(getattr(site, "getusersitepackages", str)())
+    # On Windows ``getsitepackages`` also names the prefix itself.
+    sites = {
+        folder
+        for folder in folders
+        if folder and os.path.basename(folder) in ("site-packages", "dist-packages")
+    }
+    prefixes = {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}
+    return _with_real_paths(sites), _with_real_paths(prefixes)
+
+
+def _has_excluded_part(relative: str) -> bool:
+    return not _EXCLUDED_PATH_PARTS.isdisjoint(relative.split(os.sep))
+
+
+def _is_below(path: str, folders: tuple[str, ...]) -> bool:
+    return any(_relative_text(path, folder) is not None for folder in folders)
+
+
+def _is_installed(path: str, locations: tuple[tuple[str, ...], ...]) -> bool:
+    """Whether ``path`` lies in a real installed-package location.
+
+    A folder that merely has such a name somewhere else does not count.
+    """
+    sites, prefixes = locations
+    if _is_below(path, sites):
         return True
+    return any(
+        relative is not None and _has_excluded_part(relative)
+        for relative in (_relative_text(path, prefix) for prefix in prefixes)
+    )
+
+
+def _is_sdk(path: str) -> bool:
     sdk = str(_SDK_ROOT)
     return path == sdk or _relative_text(path, sdk) is not None
+
+
+def _is_excluded_text(path: str) -> bool:
+    """:func:`_is_excluded` of a resolved path's text."""
+    return _has_excluded_part(path) or _is_sdk(path)
 
 
 def _is_excluded(path: Path) -> bool:
@@ -597,6 +646,7 @@ def _loaded_project_files(project_root: Path) -> dict[str, Path]:
     files: dict[str, Path] = {}
     directories: dict[str, str] = {}
     root = str(project_root)
+    sites = _install_locations()[0]
     for module in list(sys.modules.values()):
         filename = getattr(module, "__file__", None)
         if not isinstance(filename, str) or not filename.endswith(".py"):
@@ -607,7 +657,14 @@ def _loaded_project_files(project_root: Path) -> dict[str, Path]:
         except (OSError, RuntimeError, ValueError):
             continue
         relative = _relative_text(resolved, root)
-        if relative is None or _is_excluded_text(resolved):
+        # Folder names count below the project root only: a project may live
+        # inside a folder that happens to be called ``venv``.
+        if (
+            relative is None
+            or _has_excluded_part(relative)
+            or _is_sdk(resolved)
+            or _is_below(resolved, sites)
+        ):
             continue
         files[relative.replace(os.sep, "/")] = Path(resolved)
     return files
@@ -617,8 +674,8 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
     """``module name -> path`` of loaded code that the project scan cannot see.
 
     Every loaded ``.py`` module outside ``project_root`` that is not the
-    standard library, an installed package (site-/dist-packages, virtualenvs)
-    or the SDK: editable installs and extra ``sys.path`` entries. Modules with
+    standard library, in a real installed-package location (the interpreter's
+    prefixes and site folders) or the SDK: editable installs and extra ``sys.path`` entries. Modules with
     no real source file (namespace, zipped, notebook cells) are not listed.
     """
     paths = sysconfig.get_paths()
@@ -628,6 +685,7 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
     bases = stdlib | {str(_SDK_ROOT.parent / "traigent_validation")}
     directories: dict[str, str] = {}
     root = str(project_root)
+    locations = _install_locations()
     found: dict[str, Path] = {}
     for name, module in sys.modules.copy().items():
         filename = getattr(module, "__file__", None)
@@ -642,13 +700,108 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
         except (OSError, RuntimeError, ValueError):
             continue
         if _relative_text(resolved, root) is not None or any(
-            _is_excluded_text(path)
+            _is_sdk(path)
+            or _is_installed(path, locations)
             or any(_relative_text(path, base) is not None for base in bases)
             for path in names
         ):
             continue
         found[name] = Path(resolved)
     return dict(sorted(found.items()))
+
+
+def installed_package_modules(function: Any) -> dict[str, Path]:
+    """``module name -> path`` of the loaded modules of an installed function.
+
+    When ``function`` (a function or class) comes from an installed package,
+    that package is the user's code, which neither the project scan nor
+    :func:`loaded_outside_files` sees. Empty for any other function. Other
+    installed packages are dependencies and are not listed.
+    """
+    filename = _source_file(function)
+    if not filename:
+        return {}
+    try:
+        entry = str(Path(filename).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    parts = entry.split(os.sep)
+    installed = "site-packages" in parts or "dist-packages" in parts
+    if _is_sdk(entry) or not (installed or _is_below(entry, _install_locations()[0])):
+        return {}
+    folder = Path(entry).parent
+    # A module installed on its own is its own package.
+    single = folder.name in ("site-packages", "dist-packages")
+    nested = (folder / "__init__.py").is_file()
+    while nested and (folder.parent / "__init__.py").is_file():
+        folder = folder.parent
+    directories: dict[str, str] = {}
+    found: dict[str, Path] = {}
+    for name, module in sys.modules.copy().items():
+        loaded = getattr(module, "__file__", None)
+        if not isinstance(loaded, str) or not loaded.endswith(".py"):
+            continue
+        try:
+            path = _resolved_file(loaded, directories)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if single:
+            belongs = path == entry
+        elif nested:
+            belongs = _relative_text(path, str(folder)) is not None
+        else:  # a namespace folder: several packages may share what is below it
+            belongs = os.path.dirname(path) == str(folder)
+        if belongs:
+            found[name] = Path(path)
+    return dict(sorted(found.items()))
+
+
+def _bytecode_matches(cached: Any, source: str, info: os.stat_result) -> bool:
+    """Whether the module's bytecode file was made from the source as it is now."""
+    if not isinstance(cached, str):
+        return False
+    try:
+        with open(cached, "rb") as handle:
+            header = handle.read(16)
+        if len(header) != 16 or header[:4] != importlib.util.MAGIC_NUMBER:
+            return False
+        if int.from_bytes(header[4:8], "little") & 1:  # made from a source hash
+            return header[8:] == importlib.util.source_hash(Path(source).read_bytes())
+    except (OSError, ValueError):
+        return False
+    mtime = int.from_bytes(header[8:12], "little")
+    size = int.from_bytes(header[12:], "little")
+    return (mtime, size) == (
+        int(info.st_mtime) & 0xFFFFFFFF,
+        info.st_size & 0xFFFFFFFF,
+    )
+
+
+def changed_since_import(files: set[Path]) -> set[Path]:
+    """Those of the loaded ``files`` that may no longer be the code that runs.
+
+    A file counts when it was modified after ``traigent`` was imported and the
+    module's bytecode file does not match it. ``files`` are resolved paths.
+    """
+    directories: dict[str, str] = {}
+    changed: set[Path] = set()
+    for module in sys.modules.copy().values():
+        filename = getattr(module, "__file__", None)
+        if not isinstance(filename, str) or not filename.endswith(".py"):
+            continue
+        try:
+            resolved = _resolved_file(filename, directories)
+            path = Path(resolved)
+            if path not in files:
+                continue
+            info = os.stat(resolved)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if info.st_mtime > IMPORTED_AT and not _bytecode_matches(
+            getattr(module, "__cached__", None), resolved, info
+        ):
+            changed.add(path)
+    return changed
 
 
 #: The scans of one capture, by project root, so that it scans each root once.
@@ -667,6 +820,12 @@ def _scanned_project_files(
     return files
 
 
+def _file_digest(path: Path) -> str:
+    """The digest of a file, read in blocks."""
+    with path.open("rb") as handle:
+        return _SHA256_PREFIX + hashlib.file_digest(handle, "sha256").hexdigest()
+
+
 def _enumerate_helper_modules(
     project_root: Path,
     scans: ProjectScans | None = None,
@@ -683,11 +842,9 @@ def _enumerate_helper_modules(
             gaps.append("helper_module_name_not_representable")
             continue
         try:
-            data = files[name].read_bytes()
+            digests[name] = _file_digest(files[name])
         except OSError:
             gaps.append("helper_module_unreadable")
-            continue
-        digests[name] = _SHA256_PREFIX + hashlib.sha256(data).hexdigest()
     return digests, set(files), gaps
 
 
@@ -708,7 +865,7 @@ def _dependency_lock_digest(project_root: Path) -> str | None:
     if candidate is None:
         return None
     try:
-        return _SHA256_PREFIX + hashlib.sha256(candidate.read_bytes()).hexdigest()
+        return _file_digest(candidate)
     except OSError:
         return None
 

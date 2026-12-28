@@ -24,6 +24,10 @@ from traigent.cloud._credential_post import (
 from traigent.cloud.url_security import validate_cloud_base_url_async
 from traigent.core.constants import MAX_RETRIES
 from traigent.labels.transport_gate import gate_session
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.exceptions import NonRetryableError, RateLimitError
 
 if TYPE_CHECKING:
@@ -76,7 +80,9 @@ async def _oauth2_non_200_outcome(response: Any) -> tuple[AuthResult, bool]:
     """Failure result for a non-200 OAuth2 refresh, and whether it is ambiguous."""
     from traigent.cloud.auth import AuthResult, AuthStatus
 
-    await response.text()  # drain body; do not propagate upstream content
+    await async_text_from_response(
+        response, truncate=True
+    )  # drain body; do not propagate upstream content
     logger.warning(
         "OAuth2 token refresh failed with HTTP %s",
         response.status,
@@ -611,12 +617,16 @@ class TokenManager:
         if response.status == 401:
             raise RefreshRejectedError("Refresh token invalid or expired")
         if response.status == 429:
-            await response.text()  # drain body; do not propagate upstream content
+            await async_text_from_response(
+                response, truncate=True
+            )  # drain body; do not propagate upstream content
             raise RateLimitError("Token refresh failed with HTTP 429")
         if response.status != 200:
-            await response.text()  # drain body; do not propagate upstream content
+            await async_text_from_response(
+                response, truncate=True
+            )  # drain body; do not propagate upstream content
             raise RuntimeError(f"Token refresh failed with HTTP {response.status}")
-        data = await response.json()
+        data = await async_json_from_response(response)
         if not data.get("success"):
             raise RefreshRejectedError(_GENERIC_REFRESH_ERROR)
 
@@ -775,7 +785,9 @@ class TokenManager:
                             response
                         )
                         return rejection
-                    return cast(dict[str, Any], await response.json())
+                    return cast(
+                        dict[str, Any], await async_json_from_response(response)
+                    )
 
                 try:
                     return await post_no_redirect_async(

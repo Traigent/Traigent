@@ -21,6 +21,11 @@ from traigent.runtime.model import (
     RuntimeRequirementError,
 )
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    buffer_requests_response,
+    loads_json_depth_safe,
+)
 
 API_PREFIX = "/api/v1beta/projects"
 #: Project-level agent satellites (production breaches, next step) live on the stable mount.
@@ -182,16 +187,19 @@ class RuntimeClient:
                 headers=headers,
                 timeout=_TIMEOUT,
                 allow_redirects=False,
+                stream=True,
                 **kwargs,
             )
+            # Bounded read; the latch below reads ``.content`` on a 403.
+            raw = buffer_requests_response(response)
             observe_requests_response(response)
         except RuntimeRequirementError:
             raise
         except Exception:  # noqa: BLE001 - never surface transport text
             raise RuntimeRequirementError(E_BACKEND, "transport") from None
         try:
-            parsed = response.json()
-        except ValueError:
+            parsed = loads_json_depth_safe(raw)
+        except (ValueError, ResponseDepthError):
             parsed = None
         kept = {
             k.lower(): str(v)

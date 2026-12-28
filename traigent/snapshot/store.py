@@ -13,10 +13,12 @@ Layout (relative to the store's own prefix)::
 from __future__ import annotations
 
 import hashlib
+import inspect
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 from urllib.parse import urlsplit
 
 from traigent.snapshot.completeness import REASON_PARTS, snapshot_reasons, status_of
@@ -32,6 +34,7 @@ from traigent.snapshot.manifest import (
 
 __all__ = [
     "CreateResult",
+    "CappedReadStore",
     "SnapshotArtifactStore",
     "SnapshotRef",
     "SnapshotStore",
@@ -45,6 +48,16 @@ __all__ = [
 
 _KEY_RE = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
 _MAX_KEY = 512
+# Reads are capped by the store's own size policy, not the generic response cap:
+# a part the store accepted on write must stay readable. ``MAX_STORE_READ_BYTES``
+# is the ceiling (S3's single-PutObject limit); a manifest or idempotency record
+# is small by construction and gets a fixed cap.
+MAX_STORE_READ_BYTES = 5 * 1024**3
+MAX_MANIFEST_READ_BYTES = 16 * 1024**2
+# Total declared part size one snapshot may carry. ``load_snapshot`` returns every
+# part in memory, so each part being individually bounded is not enough: this
+# bounds the sum (checked from the manifest before any blob is read, and on publish).
+MAX_SNAPSHOT_TOTAL_BYTES = MAX_STORE_READ_BYTES
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _HTTPS = "https"
 _HTTP = "http"
@@ -73,11 +86,25 @@ class SnapshotStore(Protocol):
     def read(self, key: str) -> bytes | None:
         """The bytes at ``key``; ``None`` ONLY for a definite not-found.
 
-        Authentication and transport failures raise ``SnapshotStoreError``.
+        Authentication and transport failures raise ``SnapshotStoreError``. A
+        store that also accepts ``max_bytes`` (see :class:`CappedReadStore`)
+        is read within each part's declared size.
         """
 
     def locator(self) -> str:
         """A credential-free, query-free destination string."""
+
+
+class CappedReadStore(SnapshotStore, Protocol):
+    """A store whose ``read`` accepts a keyword ``max_bytes`` cap (optional extension).
+
+    An object larger than ``max_bytes`` (default: the store's own ceiling)
+    raises ``SnapshotStoreError(TOO_LARGE)``. ``verify_snapshot`` and
+    ``load_snapshot`` pass each part's declared size; a store without this
+    keyword keeps its own policy and is called as ``read(key)``.
+    """
+
+    def read(self, key: str, *, max_bytes: int | None = None) -> bytes | None: ...
 
 
 def validate_key(key: object) -> str:
@@ -171,6 +198,14 @@ def publish_snapshot(store: SnapshotStore, snapshot: ExecutionSnapshot) -> Snaps
         blobs[entry["sha256"]] = (path, data)
     if len(snapshot.parts) != sum(1 for _ in snapshot.present_parts()):
         raise SnapshotStoreError(SnapshotErrorCode.CORRUPT, part="manifest")
+    if len(snapshot.manifest_bytes) > MAX_MANIFEST_READ_BYTES:
+        # a manifest this size could never be read back
+        raise SnapshotStoreError(
+            SnapshotErrorCode.TOO_LARGE, part="manifest"
+        )  # no-echo-ok: closed error code and fixed part name
+    _check_total_size(
+        sum(entry["size"] for _, entry in snapshot.present_parts()), "manifest"
+    )
     limit = store.max_object_bytes
     if limit is not None:
         for path, data in [*blobs.values(), ("manifest", snapshot.manifest_bytes)]:
@@ -184,8 +219,60 @@ def publish_snapshot(store: SnapshotStore, snapshot: ExecutionSnapshot) -> Snaps
     return SnapshotRef(snapshot.manifest_digest, store.locator())
 
 
+def _check_total_size(total: int, part: str) -> None:
+    if total > MAX_SNAPSHOT_TOTAL_BYTES:
+        raise SnapshotStoreError(
+            SnapshotErrorCode.TOO_LARGE, part=part
+        )  # no-echo-ok: closed error code and fixed part name
+
+
+def _accepts_max_bytes(read: Callable[..., Any]) -> bool:
+    """True only when ``read`` explicitly names a ``max_bytes`` parameter.
+
+    ``**kwargs`` readers and ``functools.wraps``/``(*a, **k)`` decorated reads
+    (retry, logging, tracing wrappers) are called as ``read(key)``: forwarding
+    an unknown keyword would break a legacy ``read(key)`` behind them.
+    """
+    try:
+        params = inspect.signature(read, follow_wrapped=False).parameters
+    except (TypeError, ValueError):
+        return False
+    param = params.get("max_bytes")
+    return param is not None and param.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
+def read_capped(store: SnapshotStore, key: str, max_bytes: int) -> bytes | None:
+    """``store.read`` bounded to ``max_bytes`` (a store without the keyword keeps its own)."""
+    if _accepts_max_bytes(store.read):
+        return cast(CappedReadStore, store).read(key, max_bytes=max_bytes)
+    return store.read(key)
+
+
+def _read_part(store: SnapshotStore, path: str, entry: dict[str, Any]) -> bytes | None:
+    """Read one part within its declared size.
+
+    A stored blob longer than its declared size is a corrupt part (the same
+    answer every backend gives for a tampered blob), not a transport failure.
+    """
+    try:
+        return read_capped(store, blob_key(entry["sha256"]), entry["size"])
+    except SnapshotStoreError as error:
+        if error.code is SnapshotErrorCode.TOO_LARGE:
+            raise SnapshotStoreError(
+                SnapshotErrorCode.CORRUPT, part=path
+            ) from None  # no-echo-ok: closed error code and snapshot part path, no content
+        raise
+
+
 def _read_manifest(store: SnapshotStore, manifest_digest: str) -> bytes | None:
-    return store.read(manifest_key(_require_digest(manifest_digest)))
+    return read_capped(
+        store,
+        manifest_key(_require_digest(manifest_digest)),
+        MAX_MANIFEST_READ_BYTES,
+    )
 
 
 def verify_snapshot(store: SnapshotStore, manifest_digest: str) -> SnapshotVerification:
@@ -201,23 +288,54 @@ def verify_snapshot(store: SnapshotStore, manifest_digest: str) -> SnapshotVerif
     if digest_of(data) != manifest_digest:
         return SnapshotVerification(manifest_digest, "manifest_mismatch", "partial")
     manifest = parse_manifest(data)
+    _check_total_size(
+        sum(
+            entry["size"]
+            for entry in manifest["parts"].values()
+            if entry.get("status") != "unavailable"
+        ),
+        "manifest",
+    )
     unavailable = tuple(
         (path, entry["reason"])
         for path, entry in sorted(manifest["parts"].items())
         if entry.get("status") == "unavailable"
     )
     problems: list[tuple[str, str]] = []
+    outcome: dict[tuple[str, int], str | None] = {}  # one read per (sha, size)
     read: dict[str, bytes] = {}
+    reason_keys = {
+        (entry["sha256"], entry["size"])
+        for path, entry in manifest["parts"].items()
+        if path in REASON_PARTS and entry.get("status") != "unavailable"
+    }
+    reason_blobs: dict[tuple[str, int], bytes] = {}
     for path, entry in sorted(manifest["parts"].items()):
         if entry.get("status") == "unavailable":
             continue
-        blob = store.read(blob_key(entry["sha256"]))
-        if blob is None:
-            problems.append((path, "part_missing"))
-        elif len(blob) != entry["size"] or digest_of(blob) != entry["sha256"]:
-            problems.append((path, "part_corrupt"))
+        sha = entry["sha256"]
+        key = (sha, entry["size"])
+        if key not in outcome:
+            try:
+                blob = _read_part(store, path, entry)
+            except SnapshotStoreError as error:
+                if error.code is not SnapshotErrorCode.CORRUPT:
+                    raise
+                outcome[key] = "part_corrupt"
+            else:
+                if blob is None:
+                    outcome[key] = "part_missing"
+                elif len(blob) != entry["size"] or digest_of(blob) != sha:
+                    outcome[key] = "part_corrupt"
+                else:
+                    outcome[key] = None
+                    if key in reason_keys:
+                        reason_blobs[key] = blob
+        kind = outcome[key]
+        if kind is not None:
+            problems.append((path, kind))
         elif path in REASON_PARTS:
-            read[path] = blob
+            read[path] = reason_blobs[key]
     reasons = snapshot_reasons(manifest, read)
     # A part the rule reads that is not intact leaves completeness unproven.
     unread = any(path in REASON_PARTS for path, _ in problems)
@@ -244,10 +362,18 @@ def load_snapshot(store: SnapshotStore, manifest_digest: str) -> LoadedSnapshot:
         raise SnapshotStoreError(SnapshotErrorCode.CORRUPT, part="manifest")
     manifest = parse_manifest(data)
     parts: dict[str, bytes] = {}
+    _check_total_size(
+        sum(
+            entry["size"]
+            for entry in manifest["parts"].values()
+            if entry.get("status") != "unavailable"
+        ),
+        "manifest",
+    )
     for path, entry in sorted(manifest["parts"].items()):
         if entry.get("status") == "unavailable":
             continue
-        blob = store.read(blob_key(entry["sha256"]))
+        blob = _read_part(store, path, entry)
         if blob is None:
             raise SnapshotStoreError(SnapshotErrorCode.NOT_FOUND, part=path)
         if len(blob) != entry["size"] or digest_of(blob) != entry["sha256"]:
@@ -279,7 +405,7 @@ class SnapshotArtifactStore:
     def put(self, artifact: ExecutionSnapshot, idem_key: str) -> SnapshotRef:
         record_key = self._idem_key(idem_key)
         record = artifact.manifest_digest.encode("ascii")
-        existing = self._store.read(record_key)
+        existing = read_capped(self._store, record_key, MAX_MANIFEST_READ_BYTES)
         if existing is not None and existing != record:
             raise SnapshotStoreError(SnapshotErrorCode.CONFLICT, part="idem")
         ref = publish_snapshot(self._store, artifact)

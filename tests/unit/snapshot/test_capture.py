@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import operator
+import platform
+import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -528,3 +530,20 @@ def test_part_paths_validated() -> None:
         with pytest.raises(ValueError):
             validate_part_path(bad)
     assert validate_part_path("agent/source/pkg/mod.py") == "agent/source/pkg/mod.py"
+
+
+def test_the_environment_part_starts_no_program(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a program was started")
+
+    monkeypatch.setattr(platform, "_uname_cache", None, raising=False)
+    monkeypatch.setattr(platform, "_platform_cache", {}, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+
+    snapshot = build_execution_snapshot(config={"a": 1})
+
+    runtime = json.loads(snapshot.parts["environment/runtime.json"])
+    assert platform.system() in runtime["platform"]
+    assert platform.machine() in runtime["platform"]

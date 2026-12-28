@@ -31,6 +31,7 @@ from ..utils.file_lock import storage_lock
 from ..utils.function_identity import sanitize_identifier
 from ..utils.logging import get_logger
 from ..utils.objectives import is_minimization_objective
+from ..utils.private_files import mkdir_private, open_private
 from ..utils.relative_change import relative_change
 from ..utils.secure_path import PathTraversalError, safe_open, validate_path
 
@@ -316,11 +317,9 @@ class LocalStorageManager:
     def _ensure_directories(self) -> None:
         """Create necessary directories if they don't exist."""
         try:
-            (self.storage_path / "sessions").mkdir(parents=True, exist_ok=True)
-            (self.storage_path / "cache").mkdir(parents=True, exist_ok=True)
-            (self.storage_path / "cache" / "model_responses").mkdir(
-                parents=True, exist_ok=True
-            )
+            mkdir_private(self.storage_path / "sessions")
+            mkdir_private(self.storage_path / "cache")
+            mkdir_private(self.storage_path / "cache" / "model_responses")
             logger.debug("Initialized storage directories")
         except Exception as exc:
             # OS error text quotes the (customer-chosen) storage path
@@ -722,7 +721,7 @@ class LocalStorageManager:
                 must_exist=False,
             )
             try:
-                with safe_open(temp_path, session_file.parent, mode="w") as f:
+                with open_private(temp_path, "w") as f:
                     f.write(text)
                 st = temp_path.stat()
                 signature = (st.st_mtime_ns, st.st_size, st.st_ino)
@@ -1148,7 +1147,7 @@ class LocalStorageManager:
                     must_exist=False,
                 )
                 try:
-                    with open(tmp_path, "x") as f:
+                    with open_private(tmp_path, "x") as f:
                         json.dump(fresh, f)
                     os.replace(tmp_path, index_path)
                 finally:
@@ -1226,7 +1225,7 @@ class LocalStorageManager:
                 must_exist=False,
             )
             try:
-                with safe_open(temp_path, path_obj.parent, mode="w") as f:
+                with open_private(temp_path, "x") as f:
                     json.dump(session_data, f, indent=2, default=str)
                 temp_path.replace(path_obj)  # Atomic rename on POSIX
             finally:
@@ -1321,7 +1320,7 @@ class LocalStorageManager:
                 must_exist=False,
             )
             try:
-                with safe_open(temp_path, session_file.parent, mode="w") as f:
+                with open_private(temp_path, "w") as f:
                     json.dump(session_data, f)
                 temp_path.replace(session_file)  # Atomic rename on POSIX
                 self._append_cache.pop(session.session_id, None)

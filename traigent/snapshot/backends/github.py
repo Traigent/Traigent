@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import json
 import os
 import re
 import threading
@@ -18,6 +17,7 @@ from urllib3.util import parse_url
 from traigent.labels.transport_gate import gate_session
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.store import CreateResult, require_secure_endpoint, validate_key
+from traigent.utils.bounded_read import loads_json_depth_safe
 
 __all__ = ["GitHubStore"]
 
@@ -361,7 +361,8 @@ class GitHubStore:
         if status != 200:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         try:
-            info = json.loads(body)
+            # ResponseDepthError (pathological nesting) is a ValueError
+            info = loads_json_depth_safe(body)
         except ValueError:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
         if not isinstance(info, dict):
@@ -384,7 +385,9 @@ class GitHubStore:
     def _contents_path(self, key: str) -> str:
         return f"/repos/{self._repo}/contents/{quote(self._path(key), safe='/')}"
 
-    def read(self, key: str) -> bytes | None:
+    def read(self, key: str, *, max_bytes: int | None = None) -> bytes | None:
+        # ``max_bytes`` is accepted for the store protocol; the GitHub read keeps
+        # its own fixed ceiling (``_MAX_READ_BYTES``).
         return self._read(key, _WaitBudget())
 
     def _read(self, key: str, budget: _WaitBudget) -> bytes | None:

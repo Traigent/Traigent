@@ -204,7 +204,7 @@ def test_local_store_errors_hide_paths(
     def boom(*_a: Any, **_k: Any) -> Any:
         raise OSError(f"cannot open {root}/x")
 
-    monkeypatch.setattr(Path, "read_bytes", boom)
+    monkeypatch.setattr(Path, "open", boom)  # the bounded read opens the file
     with pytest.raises(SnapshotStoreError) as caught:
         store.read("blobs/x")
     text = "".join(

@@ -50,6 +50,7 @@ from traigent.core.trial_result_factory import (
 from traigent.core.types import TrialResult, TrialStatus
 from traigent.evaluators.base import Dataset
 from traigent.optimizers.grid import GridSearchOptimizer
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.error_handler import APIKeyError
 from traigent.utils.example_id import LOCAL_MARKER_KEY
 from traigent.utils.example_manifest import (
@@ -514,7 +515,9 @@ class TrialLifecycle:
         # (Fix for the tracked fix: constraint-rejected configs should not reduce actual evaluations)
         logger.info(
             "Pre-constraint failed for config %s: %s (not counting toward max_trials)",
-            config_for_run,
+            redact_mapping_for_log(
+                config_for_run
+            ),  # no-echo-ok: local log; config credentials masked, error is the caller's own constraint
             e,
         )
         # Keep the hashes the optimizer itself registered for this sample
@@ -583,7 +586,9 @@ class TrialLifecycle:
             if not permit.is_granted:
                 logger.info(
                     "Sequential trial cancelled due to cost limit reached (config=%s)",
-                    config_for_run,
+                    redact_mapping_for_log(
+                        config_for_run
+                    ),  # no-echo-ok: local log; credentials masked
                 )
                 # Mid-run cost limits are graceful by contract: return a partial
                 # result and surface result.stop_reason == "cost_limit".
@@ -722,7 +727,9 @@ class TrialLifecycle:
         )
 
         start_time = time.time()
-        logger.debug(f"Running trial {trial_id}: {config}")
+        logger.debug(
+            f"Running trial {trial_id}: {redact_mapping_for_log(config)}"
+        )  # no-echo-ok: local log; credentials masked
         evaluation_config = prepare_evaluation_config(config)
 
         # Phase 2: Setup progress tracking and budget
@@ -1267,7 +1274,7 @@ class TrialLifecycle:
                 dataset_name=dataset_name,
             )
             logger.debug(
-                f"Generated hash-based trial_id: {trial_id} for config: {config}"
+                f"Generated hash-based trial_id: {trial_id} for config: {redact_mapping_for_log(config)}"  # no-echo-ok: local log; credentials masked
             )
             return trial_id
         else:

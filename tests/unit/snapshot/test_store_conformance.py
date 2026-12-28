@@ -23,6 +23,7 @@ class TestLocalDirStoreConformance(StoreConformance):
             raise OSError(CANARY)
 
         monkeypatch.setattr(Path, "read_bytes", boom)
+        monkeypatch.setattr(Path, "open", boom)  # the bounded read opens the file
         monkeypatch.setattr(Path, "mkdir", boom)
 
     def test_locator_format(self, tmp_path: Path) -> None:

@@ -18,7 +18,7 @@ def test_bedrock_mock_env_does_not_short_circuit_invoke(monkeypatch) -> None:
     mock_client = MagicMock()
     mock_client.invoke_model.return_value = {
         "body": MagicMock(
-            read=lambda: json.dumps(
+            read=lambda amt=None: json.dumps(
                 {"content": [{"type": "text", "text": "from mocked boto3"}]}
             ).encode()
         )

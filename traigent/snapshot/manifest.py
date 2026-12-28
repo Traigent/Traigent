@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import Any
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
+from traigent.utils.bounded_read import loads_json_depth_safe
 
 __all__ = [
     "FORMAT",
@@ -177,7 +178,7 @@ def parse_manifest(manifest_bytes: bytes) -> dict[str, Any]:
     echoes manifest content.
     """
     try:
-        parsed = json.loads(
+        parsed = loads_json_depth_safe(
             manifest_bytes.decode("utf-8"),
             object_pairs_hook=_no_duplicate_keys,
             parse_constant=_reject_constant,

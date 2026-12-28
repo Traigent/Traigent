@@ -160,6 +160,11 @@ class HybridTransport(Protocol):
         ...
 
 
+#: Longest error-response body kept on a ``TransportError`` (a hostile server
+#: can send megabytes; the exception object travels through logs and pickles).
+MAX_ERROR_BODY_CHARS = 64 * 1024
+
+
 class TransportError(PicklableExceptionMixin, Exception):
     """Base exception for transport layer errors."""
 
@@ -172,6 +177,8 @@ class TransportError(PicklableExceptionMixin, Exception):
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        if isinstance(response_body, str):
+            response_body = response_body[:MAX_ERROR_BODY_CHARS]
         self.response_body = response_body
         self.cause = cause
 
