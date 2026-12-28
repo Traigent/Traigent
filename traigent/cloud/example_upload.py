@@ -49,7 +49,7 @@ _SHOWN_ROWS = 10
 
 
 class ExampleUploadError(SessionContractError):
-    """The run was not started because its examples could not be uploaded.
+    """The SDK stopped the run because its examples could not be uploaded.
 
     A :class:`SessionContractError`, so it is never absorbed into a local
     fallback or a retry with another request shape. Carries a status and a
@@ -74,8 +74,9 @@ class ExampleUploadError(SessionContractError):
             pass
         elif unconfirmed:
             reason = (
-                "the server did not confirm storing the examples. They were sent "
-                "to it; it may need an update"
+                "the examples were sent, and the server did not confirm that it "
+                "stored all of them; the server may have created the session. It "
+                "may need an update"
             )
         elif status_code == 413:
             reason = (
@@ -84,8 +85,11 @@ class ExampleUploadError(SessionContractError):
             )
         else:
             reason = f"the server did not accept or did not confirm the example upload{answer}"
+        outcome = (
+            "The SDK stopped the run" if unconfirmed else "The run was not started"
+        )
         super().__init__(
-            f"The run was not started: {reason}. It is not retried without the "
+            f"{outcome}: {reason}. It is not retried without the "
             "examples and nothing runs locally instead. Turn upload_examples off "
             "to run without uploading."
         )

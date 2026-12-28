@@ -84,9 +84,10 @@ the portal can show your examples:
   than 1,000 rows, a selection of a larger dataset, an empty input, and text
   over 50,000 characters or with a NUL or unpaired surrogate.
 - **The run starts only when the server confirms** it stored as many rows as
-  were sent. Otherwise it does not start: no trial, no retry without the
-  examples, no local run. If the server answered but did not confirm, the
-  examples were already sent to it.
+  were sent. Otherwise the SDK stops the run: no trial, no retry without the
+  examples, no local run. If the server answered success without that
+  confirmation, the examples were sent, the server did not confirm that it stored
+  all of them, and it may have created the session.
 - **Size:** about 1 MiB in total for one request.
 - **One server.** The address is resolved once, when the run starts. If
   `traigent.initialize(api_url=...)` names a different address from the one the
@@ -344,8 +345,8 @@ Beyond your run, the **numeric measures and tuned configuration values** may
 also be used in aggregate across customers: which settings tend to help which
 kinds of agent, and the statistics that inform how Traigent searches in future.
 Two things bound that, and they are the reason it stays private rather than a
-promise that it does. Your dataset and your model's responses are not part of
-it: they are not sent unless you turn on `upload_examples`, which stores your
+promise that it does. Your model's responses are not part of it. Your dataset's
+texts are not uploaded unless you turn on `upload_examples`, which stores your
 examples so the portal can show them to you. Your prompts are not part of it **unless you
 tune them as configuration values** - a prompt variant used as a tuned
 configuration value is sent on the default path (see *Data Boundary and

@@ -80,7 +80,7 @@ For current contract compatibility, keep auth policy consistent across all endpo
 
 ## Privacy-Preserving Mode (Default)
 
-Traigent Hybrid Mode is designed with privacy as the default. **Only configuration values and metrics are observed during optimization** - the actual content of inputs, outputs, and targets is never transmitted to Traigent. The one exception is the dataset you give the SDK, when you turn on [`upload_examples`](api-reference/telemetry.md#uploading-examples-opt-in).
+Traigent Hybrid Mode is designed with privacy as the default. **Only configuration values and metrics are observed during optimization** - the actual content of inputs, outputs, and targets is never transmitted to Traigent. With [`upload_examples`](api-reference/telemetry.md#uploading-examples-opt-in) on, your dataset's inputs and expected outputs are uploaded. See [telemetry](api-reference/telemetry.md) for what a connected run sends.
 
 ### How It Works
 

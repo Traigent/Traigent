@@ -3490,8 +3490,9 @@ def optimize(  # NOSONAR(S107)
             the hypothesis or intent, recorded before results are known. Trimmed to
             4000 characters. Like ``run_title`` it is a label only.
         upload_examples: Store this run's examples with the server so the portal
-            can show them (default off; env ``TRAIGENT_UPLOAD_EXAMPLES``). Off is
-            the only default under which no example text leaves your machine. When
+            can show them (default off; env ``TRAIGENT_UPLOAD_EXAMPLES``). Without
+            it the SDK does not upload the evaluation examples' texts (what a
+            connected run sends: docs/api-reference/telemetry.md). When
             on, the start of a connected run sends each row's position, input and
             expected output (nothing else: no ids, metadata or tags). Any place
             that says off wins: ``False`` here, or a false environment value. It needs an explicit

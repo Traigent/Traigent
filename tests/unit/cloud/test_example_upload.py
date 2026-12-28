@@ -556,7 +556,10 @@ async def test_a_server_that_does_not_confirm_the_rows_fails_the_start(
 ):
     caplog.set_level(logging.DEBUG)
     wire.stored = stored
-    with pytest.raises(eu.ExampleUploadError, match="did not confirm storing"):
+    with pytest.raises(
+        eu.ExampleUploadError,
+        match="SDK stopped the run.*did not confirm that it stored all",
+    ):
         await _run(upload_examples=True)
     assert len(_creates()) == 1
     assert calls == []
