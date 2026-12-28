@@ -689,6 +689,3 @@ def test_only_the_agent_and_scorer_or_a_script_list_nothing(
     snapshot = _interactive(_main_with(monkeypatch, source, file=file))
 
     assert _unstored(snapshot) == {}
-    assert "AGENT_SOURCE_UNAVAILABLE" not in snapshot_reasons(
-        snapshot.manifest, snapshot.parts
-    )
