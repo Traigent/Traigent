@@ -6,6 +6,29 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- A snapshot store is now three members: `max_object_bytes`, `create_if_absent(key, data, *, deadline)` and `read(key, *, max_bytes, deadline)`. `read` returns `None` only when the object is surely absent. A store of your own has to be updated; the built-in stores already follow it, and `locator()` is optional.
+- `publish_snapshot` takes a `deadline` (a `time.monotonic()` value).
+- `RunSnapshot` and `RunSnapshots` are now `RunEntry` and `RunEntries`, without `integrity`. `lookup_run` reports what was recorded and reads no parts; `verify_snapshot` and a restore check integrity.
+- `SnapshotArtifactStore` is removed.
+- The `repr` of a store is no longer its address; `locator()` and `result.snapshot_ref.locator` give it. The first-snapshot log line no longer names the folder.
+- Reading an absent object needs a list permission: `storage.objects.list` on Google Cloud Storage and `s3:ListBucket` on S3.
+
+### Added
+
+- Bring your own storage: a store object is accepted wherever a built-in address was, and `traigent.snapshot.conformance` ships the tests a store has to pass.
+- Each capture phase has a limit of 300 seconds (`traigent.snapshot.CAPTURE_PHASE_SECONDS`); when it passes, the run goes on and the result shows the snapshot as `unavailable` or `partial`.
+
+### Fixed
+
+- The end snapshot is kept, and found by run ID, when the capture at the start failed.
+- A part over the store's size limit is recorded as `TOO_LARGE` instead of losing the whole snapshot, and an oversized value is refused before an encoded copy of it is built.
+- `verify_snapshot` counts a stored Git diff as present.
+- A manifest too large to be restored is no longer stored.
+- Code imported from a zip file, or from a stray file in the standard-library folder, is reported as not stored (`AGENT_SOURCE_UNAVAILABLE`).
+- Functions and classes defined in a notebook or interactive session, beside the agent and its scorers, are reported as not stored.
+
 ## [0.37.0] - 2026-12-27
 
 ### Summary of changes since 0.36.0
