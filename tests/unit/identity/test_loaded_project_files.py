@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sys
+import sysconfig
 import types
 from pathlib import Path
 from typing import Any
@@ -168,3 +169,24 @@ def test_only_a_real_installed_location_hides_an_outside_module(
     found = agent_build.loaded_outside_files(base / "project")
     names = {name for name in found if name.startswith("folder_case_")}
     assert names == {"folder_case_1", "folder_case_2", "folder_case_3"}
+
+
+def test_a_standard_library_file_is_known_by_its_place_under_any_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    base = tmp_path.resolve()
+    folder = base / "python" / "lib"
+    paths = {**sysconfig.get_paths(), "stdlib": str(folder), "platstdlib": str(folder)}
+    monkeypatch.setattr(sysconfig, "get_paths", lambda: paths)
+    _load(
+        monkeypatch,
+        _file(folder / "zipfile" / "__init__.py"),  # as ``zipp`` loads it
+        _file(folder / "lib-dynload" / "_json.py"),
+        _file(folder / "stray.py"),
+        _file(folder / "lib-dynload" / "stray.py"),
+        _file(folder / "stray" / "zipfile.py"),
+        _file(base / "elsewhere" / "zipfile.py"),
+    )
+    found = agent_build.loaded_outside_files(base / "project")
+    names = {name for name in found if name.startswith("folder_case_")}
+    assert names == {f"folder_case_{index}" for index in (2, 3, 4, 5)}

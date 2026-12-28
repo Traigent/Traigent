@@ -687,8 +687,9 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
     interpreter's prefixes and site folders) or the SDK, and is not a source
     file below ``project_root``: editable installs, extra ``sys.path`` entries
     and modules imported from an archive, also one inside the project. The path
-    of the latter is inside the archive, so it is not a file. A module of the
-    standard-library folder counts as standard library only by its name.
+    of the latter is inside the archive, so it is not a file. A file in the
+    standard-library folder counts as standard library only if the module or the
+    file has a standard name.
     Modules with no file (namespace, notebook cells) are not listed.
     """
     paths = sysconfig.get_paths()
@@ -726,9 +727,13 @@ def loaded_outside_files(project_root: Path) -> dict[str, Path]:
             for path in names
         ):
             continue
-        if _is_standard_name(name, module) and (
-            any(_is_below(path, stdlib_folders) for path in names)
-            or (archive is not None and _is_standard_zip(archive))
+        folders = stdlib_folders
+        if archive is not None and _is_standard_zip(archive):
+            folders = (archive,)
+        if any(
+            _is_standard_file(path, folders)
+            or (_is_below(path, folders) and _is_standard_name(name, module))
+            for path in names
         ):
             continue
         # The project scan stores the source files below the root.
@@ -764,6 +769,23 @@ def _is_standard_name(name: str, module: Any) -> bool:
         or top.startswith("_sysconfigdata")  # generated when Python was built
         or top == "sitecustomize"  # run at start-up by the distribution
     )
+
+
+def _is_standard_file(path: str, folders: tuple[str, ...]) -> bool:
+    """Whether ``path`` is a standard-library module's file, by its place.
+
+    A package may load one under a name of its own (``zipp`` does).
+    """
+    for folder in folders:
+        relative = _relative_text(path, folder)
+        if relative is None:
+            continue
+        parts = relative.split(os.sep)
+        if parts[0] == "lib-dynload":  # the compiled modules
+            parts = parts[1:]
+        if parts and parts[0].partition(".")[0] in sys.stdlib_module_names:
+            return True
+    return False
 
 
 def _is_standard_zip(archive: str) -> bool:
