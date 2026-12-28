@@ -2807,7 +2807,7 @@ _EXISTING_HANDOFFS = {
     ),
     "snapshot/backends/github.py": (
         "_ensure_ready/_request _read/_request _require_branch/_request _send_once/send "
-        "create_if_absent/_request"
+        "_create/_request"
     ),
     "storage/local_storage.py": (
         "_cached_result_in_session/get _cached_result_in_session/get "
