@@ -220,6 +220,11 @@ class TestPrivacyCompliance:
             # on the value, and end to end in
             # test_crew_declaration_not_forwarded_by_privacy_session_create.
             "crew_declaration",
+            # Examples a run asked to upload (customer content). The dataclass always
+            # lists the field; a run in privacy mode that asks for the upload is refused
+            # before anything is sent (tests/unit/cloud/test_example_upload.py), so it is
+            # None here. Asserted below on the value.
+            "evaluation_examples",
         }
 
         for req in dummy_server.received_data:
@@ -229,6 +234,7 @@ class TestPrivacyCompliance:
                 assert req["evaluator_code_digest_sent"] is False
                 assert req["snapshot_g1_sent"] is False
                 assert req["crew_declaration_sent"] is False
+                assert req["evaluation_examples_sent"] is False
 
     @pytest.mark.filterwarnings("ignore::UserWarning", "ignore::DeprecationWarning")
     @pytest.mark.asyncio

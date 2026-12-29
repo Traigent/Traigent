@@ -15,7 +15,10 @@ The interactive optimization model enables a remote-guidance approach where:
 This approach is ideal when:
 
 - Your function cannot be serialized or executed remotely
-- Data privacy requirements prevent sending full datasets to the cloud
+- Data privacy requirements prevent sending full datasets to the cloud (the SDK
+  does not upload your evaluation examples' texts without
+  [`upload_examples`](../api-reference/telemetry.md#uploading-examples-opt-in);
+  see [telemetry](../api-reference/telemetry.md) for what is sent)
 - You need low-latency execution
 - You want to maintain full control over function execution
 
@@ -316,6 +319,10 @@ else:
 | Execution Speed      | ✅ Fast (local execution)  | ⚠️ Network dependent | ✅ Fast          |
 | Cost Efficiency      | ✅ 60-80% savings          | ❌ Full cost         | ✅ No cloud cost |
 | Scalability          | ✅ High                    | ✅ High              | ❌ Limited       |
+
+Without [`upload_examples`](../api-reference/telemetry.md#uploading-examples-opt-in),
+the SDK does not upload your evaluation examples' texts. For what a connected run
+does send, see [telemetry](../api-reference/telemetry.md).
 
 ## Common Use Cases
 

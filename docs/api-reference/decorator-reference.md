@@ -66,6 +66,10 @@ def optimize(
     best_config_stale_ok_ttl_seconds: int | None = None,
     enable_auto_load_dev_logs: bool | None = None,
 
+    # Store the run's examples so the portal can show them. Off by default:
+    # see telemetry.md, "Uploading examples (opt-in)"
+    upload_examples: bool | None = None,
+
     # Guided generation
     prompt_rewrite: dict[str, Any] | None = None,
     grow_dataset: dict[str, Any] | None = None,

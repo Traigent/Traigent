@@ -35,6 +35,9 @@ _SPLITS = frozenset({"train", "selection", SPLIT_UNDECLARED})
 DATASET_ROWS_ATTR = "_traigent_dataset_rows"
 #: Private attribute on a ``Dataset`` the SDK knows to be one split.
 DATASET_SPLIT_ATTR = "_traigent_dataset_split"
+#: Private attribute on an example that belongs to a held-out test split. It goes
+#: with the example object into copies and combined datasets.
+_HELD_OUT_EXAMPLE_ATTR = "_traigent_held_out_example"
 #: Private attribute on a ``TrialResult``: ``(owed rows, row count, split)``.
 TRIAL_OWED_ROWS_ATTR = "_traigent_owed_rows"
 
@@ -63,6 +66,12 @@ def dataset_split(dataset: Any) -> str:
 def declare_split(dataset: Any, split: str) -> None:
     """Record which split ``dataset`` is (only where the SDK made or was told it)."""
     setattr(dataset, DATASET_SPLIT_ATTR, split)
+    if split == SPLIT_TEST:
+        for example in getattr(dataset, "examples", None) or ():
+            try:
+                setattr(example, _HELD_OUT_EXAMPLE_ATTR, True)
+            except AttributeError:  # silent-ok: the dataset mark still holds
+                pass
 
 
 def is_held_out(dataset: Any) -> bool:
@@ -72,6 +81,13 @@ def is_held_out(dataset: Any) -> bool:
     aggregate metrics. Spans from threads the agent starts itself are not covered.
     """
     return dataset_split(dataset) == SPLIT_TEST
+
+
+def contains_held_out(dataset: Any) -> bool:
+    """Whether ``dataset`` is, or holds any example of, held-out test data."""
+    return is_held_out(dataset) or any(
+        getattr(example, _HELD_OUT_EXAMPLE_ATTR, False) for example in dataset.examples
+    )
 
 
 _HELD_OUT_METADATA = (

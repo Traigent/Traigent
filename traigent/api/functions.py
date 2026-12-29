@@ -337,6 +337,12 @@ def _reject_unsupported_overrides(overrides: dict[str, Any]) -> None:
     left the decorated function on its cloud-brain execution policy (#2837).
     """
 
+    if "upload_examples" in overrides:
+        raise TypeError(
+            "initialize() does not accept 'upload_examples'. Set it on the "
+            "decorator (@traigent.optimize(upload_examples=...)) or with "
+            "TRAIGENT_UPLOAD_EXAMPLES."
+        )
     if "offline" in overrides:
         raise TypeError(
             "initialize() does not accept 'offline': the global configuration "
@@ -408,6 +414,9 @@ def _configure_backend_url(
 
 def _apply_config_settings(config: TraigentConfig) -> None:
     """Merge TraigentConfig values into the global configuration."""
+
+    # Read by upload_examples: an offline global configuration uploads nothing.
+    _GLOBAL_CONFIG["offline"] = bool(getattr(config, "offline", False))
 
     if config.execution_mode:
         _GLOBAL_CONFIG["execution_mode"] = config.execution_mode

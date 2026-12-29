@@ -740,6 +740,16 @@ def _coerce_comparability_mode(value: Any) -> str:
     return mode
 
 
+def _refuse_upload_setting(params: Any) -> None:
+    """TraigentConfig has no upload switch; one put here must not be ignored."""
+    if isinstance(params, dict) and "upload_examples" in params:
+        raise ValueError(
+            "TraigentConfig does not accept 'upload_examples'. Set it on the "
+            "decorator (@traigent.optimize(upload_examples=...)) or with "
+            "TRAIGENT_UPLOAD_EXAMPLES."
+        )
+
+
 @dataclass
 class TraigentConfig:
     """Type-safe configuration container for Traigent optimization.
@@ -835,6 +845,7 @@ class TraigentConfig:
 
     def __post_init__(self) -> None:
         """Validate configuration parameters using unified validators."""
+        _refuse_upload_setting(self.custom_params)
         # Validate temperature
         if self.temperature is not None:
             result = Validators.validate_number(
@@ -1066,6 +1077,7 @@ class TraigentConfig:
                 value = {}
             if not isinstance(value, dict):
                 raise TypeError("custom_params must be a dictionary")
+            _refuse_upload_setting(value)
             object.__setattr__(self, key, value)
         else:
             object.__setattr__(self, key, value)
@@ -1077,6 +1089,7 @@ class TraigentConfig:
             setattr(self, key, value)
         else:
             # Add to custom parameters
+            _refuse_upload_setting({key: value})
             self.custom_params[key] = value
 
     def __contains__(self, key: str) -> bool:

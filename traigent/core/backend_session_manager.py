@@ -24,6 +24,7 @@ from traigent.api.types import (
     TrialResult,
     TrialStatus,
 )
+from traigent.cloud import example_upload
 from traigent.config.types import ExecutionIntent, TraigentConfig, _read_bool_env
 from traigent.utils.crew_declaration import CONFLICT_WARNING, NOT_SENT_MESSAGE
 from traigent.utils.wire_text import filter_agent_configuration
@@ -1871,6 +1872,7 @@ class BackendSessionManager:
         head_environment: str | None = None,
         head_environment_explicit: bool | None = None,
         content_less: Any = None,
+        evaluation_examples: Any = None,
     ) -> SessionContext:
         """Create backend session and return context.
 
@@ -1907,6 +1909,17 @@ class BackendSessionManager:
             experiment_display_name or function_descriptor.display_name
         )
         function_slug = function_descriptor.slug
+
+        if evaluation_examples is not None and (
+            self._egress_disabled() or not self._backend_client
+        ):
+            example_upload.log_nothing_uploaded()
+            evaluation_examples = None
+        upload_kwargs: dict[str, Any] = (
+            {}
+            if evaluation_examples is None
+            else {"evaluation_examples": evaluation_examples}
+        )
 
         if self._egress_disabled():
             return self._create_offline_session_context(
@@ -2023,6 +2036,7 @@ class BackendSessionManager:
                 **identity_kwargs,
                 **g1_kwargs,
                 **crew_kwargs,
+                **upload_kwargs,
             )
             result = self.normalize_session_creation_result(raw_result)
             self._refuse_disconnected_create(result)

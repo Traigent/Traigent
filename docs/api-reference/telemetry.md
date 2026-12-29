@@ -46,7 +46,8 @@ Traigent does **not** collect:
 
 - **User prompts or inputs**
 - **LLM responses or outputs**
-- **Evaluation dataset contents**
+- **Evaluation dataset contents** (unless you turn on `upload_examples`, see
+  [Uploading examples](#uploading-examples-opt-in))
 - **Personal identifiable information (PII)**
 - **API keys or credentials**
 - **Source code or function implementations**
@@ -59,7 +60,49 @@ winning configs. If a prompt variant, persona instruction, model name, or other
 string is part of the tuned configuration space, the default path sends that
 string value. It does not send dataset example inputs, expected outputs, model
 responses, or example metadata unless you put that content into the tuned
-configuration itself.
+configuration itself or turn on `upload_examples`.
+
+### Uploading examples (opt-in)
+
+The SDK does not upload your dataset by default. You can ask it to, so that
+the portal can show your examples:
+`@traigent.optimize(..., upload_examples=True)` or
+`TRAIGENT_UPLOAD_EXAMPLES=true`.
+
+- **Off wins.** `False` in the decorator, or a false environment value, turns
+  it off. An environment value that is neither true nor
+  false is a configuration error.
+- **What is sent**, once, when a connected run starts: for each row its 0-based
+  position, its input and its expected output. No ids, metadata or tags. A
+  missing expected output is left out. A run capped with `max_examples` still
+  uploads the whole dataset, so the limits and refusals here apply to all of
+  its rows.
+- **JSON text form.** Strings are sent as they are. Any other value is sent as
+  JSON text with sorted keys, no spaces and UTF-8 not escaped. NaN and infinity
+  are refused.
+- **You need** an explicit `EvaluationOptions(dataset_id=...)`.
+- **Refused before the run starts:** `content_less`, privacy mode,
+  `optimization_only`, a dataset that is or contains held-out test rows, more
+  than 1,000 rows, a selection of a larger dataset, an empty input, and text
+  over 50,000 characters or with a NUL or unpaired surrogate.
+- **The run starts only when the server confirms** it stored as many rows as
+  were sent. Otherwise the SDK stops the run: no trial, no retry without the
+  examples, no local run. If the server answered success without that
+  confirmation, the examples were sent, the server did not confirm that it stored
+  all of them, and it may have created the session.
+- **Size:** about 1 MiB in total for one request.
+- **One server.** The address is resolved once, when the run starts. If
+  `traigent.initialize(api_url=...)` names a different address from the one the
+  run uses, or the address changes before the request, nothing is uploaded and
+  the run does not start.
+- **Offline or without an API key**, nothing is uploaded and nothing is kept for
+  a later sync.
+- **Known limit:** a test set you never declared as a test set cannot be
+  recognised.
+- **Error messages are a separate path.** If your function raises an exception
+  whose message quotes an example, tracing (`TRAIGENT_TRACE_ENABLED=true`, off
+  by default) can send that message in the trial's trace span. Do not rely on
+  privacy mode to remove it; leave tracing off or use `offline=True`.
 
 Privacy-mode redaction applies to per-trial submissions, not to session
 creation. The full tuned configuration space — including string values — is
@@ -304,8 +347,9 @@ Beyond your run, the **numeric measures and tuned configuration values** may
 also be used in aggregate across customers: which settings tend to help which
 kinds of agent, and the statistics that inform how Traigent searches in future.
 Two things bound that, and they are the reason it stays private rather than a
-promise that it does. Your dataset and your model's responses are not part of
-it, because they are never sent. Your prompts are not part of it **unless you
+promise that it does. Your model's responses are not part of it. Your dataset's
+texts are not uploaded unless you turn on `upload_examples`, which stores your
+examples so the portal can show them to you. Your prompts are not part of it **unless you
 tune them as configuration values** - a prompt variant used as a tuned
 configuration value is sent on the default path (see *Data Boundary and
 No-Egress Runs* above) and is therefore inside this aggregate set;
