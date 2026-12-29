@@ -308,6 +308,7 @@ def wire(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[_Wire]:
         "TRAIGENT_BACKEND_URL": URL,
         "TRAIGENT_MOCK_LLM": "true",
         "TRAIGENT_COST_APPROVED": "true",
+        "TRAIGENT_RUN_APPROVED": "1",  # a CI machine asks for it
         "TRAIGENT_OFFLINE_MODE": "false",
         "TRAIGENT_OFFLINE": "false",
         "TRAIGENT_RESULTS_FOLDER": str(tmp_path / "results"),
