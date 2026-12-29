@@ -2657,6 +2657,52 @@ def test_jwks_fetch_is_one_bare_get_to_the_configured_address(
     assert not set(secrets.values()) & set(carried.values())
 
 
+@pytest.mark.parametrize("flag", (None, OFFLINE))
+@pytest.mark.parametrize("point", ("auth", "preflight"))
+def test_identity_completion_rechecks_before_its_post(monkeypatch, flag, point):
+    from traigent.cloud.client import CloudEgressBlockedError
+
+    client = backend_client.BackendIntegratedClient.__new__(
+        backend_client.BackendIntegratedClient
+    )
+    client.no_egress = False
+    client.api_base_url = ORIGIN
+    client.project_id = None
+
+    def headers(**kwargs):
+        if point == "auth":
+            _flip(monkeypatch, flag)
+        return dict(HEADERS)
+
+    client._get_sync_auth_headers = Mock(side_effect=headers)
+    preflight = backend_client.preflight_requests
+
+    def before_send(*args, **kwargs):
+        preflight(*args, **kwargs)
+        if point == "preflight":
+            _flip(monkeypatch, flag)
+
+    response = SimpleNamespace(
+        status_code=200, json=lambda: {"record_state": "complete"}
+    )
+    post = Mock(return_value=response)
+    monkeypatch.setattr(backend_client, "preflight_requests", before_send)
+    monkeypatch.setattr(requests, "post", post)
+
+    def send():
+        return client.request_identity_completion("session", 10.0)
+
+    if flag is None:
+        assert send() == (True, 200, "complete")
+        assert post.call_args.args[0].endswith(
+            "/sessions/session/identity-binding/complete"
+        )
+    else:
+        with pytest.raises(CloudEgressBlockedError):
+            send()
+        post.assert_not_called()
+
+
 # New HTTP sites go here with the name of the test that captures their handoff.
 _NEW_HANDOFF_CANARIES = {
     (
@@ -2671,6 +2717,10 @@ _NEW_HANDOFF_CANARIES = {
         "security/jwks_client.py",
         "fetch_data/open",
     ): "test_jwks_fetch_is_one_bare_get_to_the_configured_address",
+    (
+        "cloud/backend_client.py",
+        "request_identity_completion/post",
+    ): "test_identity_completion_rechecks_before_its_post",
 }
 
 # Baseline by module, enclosing function and method. Repeat entries for multiple

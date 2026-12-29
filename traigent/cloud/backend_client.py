@@ -198,6 +198,7 @@ _OP_RECORD_SNAPSHOT_LINK = "record a run snapshot link"
 # One run waits for at most two of these per link: a link never holds up a run for long.
 _SNAPSHOT_LINK_TIMEOUT_SECONDS = 5.0
 _SNAPSHOT_LINK_MAX_RETRIES = 1
+_OP_COMPLETE_IDENTITY_RECORD = "complete a run identity record"
 _ALLOWED_EXAMPLE_FEATURE_KINDS = frozenset({"simhash_v1"})
 # Service-side per-request cap on example features (HTTP 400 above it).
 _MAX_EXAMPLE_FEATURES_PER_REQUEST = 1000
@@ -637,8 +638,51 @@ def _refuse_redirect_response(response: Any, operation: str) -> None:
             )
 
 
+class _NoTimeLeft(Exception):
+    """A request's time was used up before it could be sent."""
+
+
+def _time_left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _NoTimeLeft
+    return remaining
+
+
+def _identity_completion_url(base_url: str, session_id: str) -> str | None:
+    """The completion address of a session; ``None`` when it cannot be built."""
+    if session_id in {"", ".", ".."}:
+        return None
+    return _backend_path_url(
+        base_url, f"/sessions/{quote(session_id, safe='')}/identity-binding/complete"
+    )
+
+
+def _identity_record_state(response: Any) -> str | None:
+    """``"complete"`` or ``"draft"`` as answered, else ``None``."""
+    try:
+        payload = json_from_response(response)
+    except ValueError:  # silent-ok: unreadable; the caller reports "unknown", warns
+        return None
+    if isinstance(payload, dict) and "success" in payload:
+        payload = payload.get("data") if payload["success"] is True else None
+    state = payload.get("record_state") if isinstance(payload, dict) else None
+    return state if state in ("complete", "draft") else None
+
+
 def _snapshot_link_url(base_url: str, project_id: str, run_ref: str) -> str | None:
     """The address of a run's snapshot links; ``None`` when it cannot be built."""
+    if project_id in {"", ".", ".."}:
+        return None
+    return _backend_path_url(
+        base_url,
+        f"/projects/{quote(project_id, safe='')}"
+        f"/experiment-runs/{quote(run_ref, safe='')}/snapshot-links",
+    )
+
+
+def _backend_path_url(base_url: str, tail: str) -> str | None:
+    """``base_url`` plus ``tail``; ``None`` for a base that is not a plain URL."""
     parsed = urlparse(base_url)
     if (
         parsed.scheme not in {"http", "https"}
@@ -648,14 +692,9 @@ def _snapshot_link_url(base_url: str, project_id: str, run_ref: str) -> str | No
         or parsed.params
         or parsed.query
         or parsed.fragment
-        or project_id in {"", ".", ".."}
     ):
         return None
-    path = (
-        f"{parsed.path.rstrip('/')}/projects/{quote(project_id, safe='')}"
-        f"/experiment-runs/{quote(run_ref, safe='')}/snapshot-links"
-    )
-    return urlunparse(parsed._replace(path=path))
+    return urlunparse(parsed._replace(path=parsed.path.rstrip("/") + tail))
 
 
 def _raise_for_unusable_link_answer(response: Any, link: Mapping[str, Any]) -> None:
@@ -3881,6 +3920,57 @@ class BackendIntegratedClient:
                 return "unknown"
             raise
         return _snapshot_link_outcome(int(response.status_code), maybe_stored)
+
+    def request_identity_completion(
+        self, session_id: str, timeout: float
+    ) -> tuple[bool, int | None, str | None]:
+        """``POST .../sessions/{id}/identity-binding/complete`` once, without a body.
+
+        Returns ``(a request left, status, record_state)``: status ``None`` is a
+        transport error and ``record_state`` is set only by a readable success.
+        No redirects and nothing sent after ``timeout``. Raises only when nothing
+        was sent.
+        """
+        import requests
+
+        deadline = time.monotonic() + timeout
+        self._raise_if_backend_egress_disabled(_OP_COMPLETE_IDENTITY_RECORD)
+        url = _identity_completion_url(self.api_base_url, session_id)
+        if url is None:
+            return False, None, None
+        headers = self._get_sync_auth_headers(target="backend")
+        if isinstance(self.project_id, str) and self.project_id.strip():
+            headers["X-Project-Id"] = self.project_id.strip()
+        try:
+            preflight_requests("POST", url, headers=headers)
+            response = requests.post(  # nosec B113 - timeout is provided
+                # Egress is checked again after preflight.
+                self._backend_url_for_send(url, _OP_COMPLETE_IDENTITY_RECORD),
+                headers=headers,
+                # Read last: nothing is sent once the time is used up.
+                timeout=_time_left(deadline),
+                allow_redirects=False,
+                stream=True,  # body is read through the response cap
+            )
+            status = int(response.status_code)
+            prebuffer_requests_response(response, truncate=status >= 400)
+        except _NoTimeLeft:
+            return False, None, None
+        except (CloudEgressBlockedError, TransportGateRefusal):
+            raise  # refused before anything left
+        except (
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+            requests.exceptions.ChunkedEncodingError,
+            ConnectionError,
+            TimeoutError,
+        ):
+            return True, None, None
+        except Exception:  # noqa: BLE001 - the request may have left
+            return True, 0, None
+        observe_requests_response(response)
+        state = _identity_record_state(response) if status in (200, 201) else None
+        return True, status, state
 
     def upload_example_features(
         self,

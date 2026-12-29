@@ -12,18 +12,17 @@ Each request runs on its own thread and is waited for at most
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import json
 import logging
 import os
 import re
 import stat
-import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
+from traigent.core.detached_call import start_detached
 from traigent.utils.snapshot_link_limits import SNAPSHOT_LINK_TOTAL_SECONDS
 
 logger = logging.getLogger(__name__)
@@ -108,28 +107,22 @@ def _body(phase: str, link: tuple[str, str, tuple[str, ...]]) -> dict[str, Any]:
 def _deliver(
     manager: Any, session_id: str | None, body: dict[str, Any]
 ) -> tuple[Future[_Settled], float]:
-    """Start one delivery off the event loop; returns it with its deadline.
+    """Start one delivery off the event loop; returns it with its deadline."""
+    answers: list[int] = []
 
-    A dedicated daemon thread, not the loop's executor: the executor is joined
-    when the loop closes, which would undo the limit.
-    """
-    future: Future[_Settled] = Future()
-    future.set_running_or_notify_cancel()  # the waiting side cannot cancel it
-    context = contextvars.copy_context()
+    def _last_answer() -> int | None:
+        return answers[-1] if answers else None
 
-    def _run() -> None:
-        answers: list[int] = []
-        outcome: str | None
-        try:
-            outcome = context.run(
-                manager.send_snapshot_link, session_id, body, answers.append
-            )
-        except BaseException:  # the waiting side reports it
-            outcome = UNKNOWN
-        future.set_result((outcome, answers[-1] if answers else None))
+    def _send() -> _Settled:
+        outcome = manager.send_snapshot_link(session_id, body, answers.append)
+        return outcome, _last_answer()
 
     deadline = time.monotonic() + SNAPSHOT_LINK_TOTAL_SECONDS
-    threading.Thread(target=_run, name="traigent-snapshot-link", daemon=True).start()
+    future = start_detached(
+        _send,
+        name="traigent-snapshot-link",
+        on_error=lambda: (UNKNOWN, _last_answer()),
+    )
     return future, deadline
 
 

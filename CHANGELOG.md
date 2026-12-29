@@ -18,6 +18,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - `@traigent.optimize(upload_examples=True)` or `TRAIGENT_UPLOAD_EXAMPLES=true` sends each row's position, input and expected output when a connected run starts, so the portal can show them. Off by default; any place that says off wins. It needs an explicit `dataset_id`, is refused for held-out test rows, `content_less`, privacy mode, `optimization_only` and more than 1,000 rows, and the run starts only when the server confirms it stored every row (about 1 MiB per request at most). A test set you never declared cannot be recognised. See `docs/api-reference/telemetry.md`.
+- A connected run that declares content identity now asks the server to complete the run's identity record after it ends normally. `result.metadata["identity_record_state"]` says `complete`, `draft` or `unknown`. The step never fails a run and takes at most 45 seconds. A trial's content identity now names the trial ID it is submitted under.
 - Bring your own storage: a store object is accepted wherever a built-in address was, and `traigent.snapshot.conformance` ships the tests a store has to pass.
 - Each capture phase has a limit of 300 seconds (`traigent.snapshot.CAPTURE_PHASE_SECONDS`); when it passes, the run goes on and the result shows the snapshot as `unavailable` or `partial`.
 

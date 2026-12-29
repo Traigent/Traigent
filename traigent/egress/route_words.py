@@ -102,6 +102,7 @@ ROUTE_WORDS: frozenset[str] = frozenset(
         "ingest",
         "insights",
         "interaction-policy",
+        "identity-binding",
         "intermediate-report",
         "issues",
         "items",

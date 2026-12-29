@@ -3562,6 +3562,8 @@ ALLOWED_ROUTES: tuple[Route, ...] = (
     _route("POST", r"/sessions/[^/]+/next-trial", PHASE_NEXT_TRIAL),
     _route("POST", r"/sessions/[^/]+/finalize", PHASE_FINALIZE),
     _route("POST", r"/sessions/[^/]+/intermediate-report", PHASE_INTERMEDIATE_REPORT),
+    # no body: the server evaluates its own records
+    _route("POST", r"/sessions/[^/]+/identity-binding/complete", None, "read"),
     _route("DELETE", r"/sessions/[^/]+", None, "read"),
     _route(
         "PUT",
