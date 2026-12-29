@@ -662,7 +662,7 @@ def _identity_record_state(response: Any) -> str | None:
     """``"complete"`` or ``"draft"`` as answered, else ``None``."""
     try:
         payload = json_from_response(response)
-    except ValueError:  # unreadable, or nested too deeply
+    except ValueError:  # silent-ok: unreadable; the caller reports "unknown", warns
         return None
     if isinstance(payload, dict) and "success" in payload:
         payload = payload.get("data") if payload["success"] is True else None
