@@ -272,7 +272,7 @@ def _as_text(value: Any) -> str | None:
             ensure_ascii=False,
             allow_nan=False,
         )
-    except (TypeError, ValueError, RecursionError):
+    except (TypeError, ValueError, RecursionError):  # silent-ok: the run is refused
         # The message could quote the value: it is dropped, not chained.
         return None
 
