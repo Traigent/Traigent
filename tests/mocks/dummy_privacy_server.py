@@ -430,6 +430,8 @@ class DummyPrivacyServer:
                 or request_dict.get("snapshot_g1_deadline_days") is not None,
                 "crew_declaration_sent": request_dict.get("crew_declaration")
                 is not None,
+                "evaluation_examples_sent": request_dict.get("evaluation_examples")
+                is not None,
             }
         )
 
