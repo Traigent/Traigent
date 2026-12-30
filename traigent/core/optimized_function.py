@@ -1413,6 +1413,10 @@ class OptimizedFunction[**P, R]:
         # The split the skill trainer is scoring now, the one dataset whose
         # declared-test rows optimize() accepts.
         self._skill_rollout_dataset: Dataset | None = None
+        # Rows optimize() has run on (by object id, digested only when a holdout
+        # is scored) and the results whose rows are all among them.
+        self._searched_rows: dict[int, EvaluationExample] = {}
+        self._searched_result_ids: set[str] = set()
 
         # Handle ObjectiveSchema creation
         resolved_schema = normalize_objectives(objectives)
@@ -3169,12 +3173,20 @@ class OptimizedFunction[**P, R]:
         result = await self._run_fixed_comparison(
             fixed,
             space,
-            resolve_dataset=lambda: self._resolve_comparison_dataset(eval_dataset),
+            resolve_dataset=lambda: self._unreserved_comparison_dataset(eval_dataset),
             repeats=repeats,
             budget=budget,
         )
         self.__dict__.setdefault("_comparison_history", []).append(result)
         return result
+
+    def _unreserved_comparison_dataset(
+        self, eval_dataset: Any
+    ) -> tuple[Dataset, int, Any, int | None, bool]:
+        """``compare``'s dataset, refused when it holds reserved holdout rows."""
+        resolved = self._resolve_comparison_dataset(eval_dataset)
+        refuse_held_out(resolved[0], declared_split_allowed=True)
+        return resolved
 
     async def _evaluate_on_holdout(
         self,
@@ -5132,6 +5144,10 @@ Remediation:
             declared_split_allowed=full_dataset
             is getattr(self, "_skill_rollout_dataset", None),
         )
+        # getattr: some tests drive this method on a stand-in wrapper.
+        getattr(self, "_searched_rows", {}).update(
+            (id(example), example) for example in full_dataset.examples
+        )
         dataset, max_total_examples_value, samples_include_pruned_value = (
             prepare_optimization_dataset(
                 full_dataset,
@@ -5319,7 +5335,7 @@ Remediation:
             used_implicit_default_max_trials,
         )
 
-        return await OptimizedFunction._run_prepared_optimization(
+        result = await OptimizedFunction._run_prepared_optimization(
             self,
             orchestrator,
             dataset,
@@ -5328,6 +5344,11 @@ Remediation:
             hybrid_discovery_state,
             evaluator,
         )
+        # A resumed result also holds trials whose rows were not seen here.
+        if resume_source is None:
+            known: set[str] = getattr(self, "_searched_result_ids", set())
+            known.add(result.optimization_id)
+        return result
 
     @staticmethod
     def _g1_intent(snapshot_run: Any) -> tuple[bool, bool]:

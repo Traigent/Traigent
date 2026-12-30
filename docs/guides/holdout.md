@@ -80,8 +80,22 @@ holdout row.
 
 `train_skill()` still scores its own test split, but refuses a reserved holdout.
 
-`compare()` is not restricted: it evaluates whatever you pass it, and it does not
-record an opening.
+`compare()` also refuses a row reserved in this process, whether you pass it or it
+is in the declared dataset. Other datasets, including ones declared as a test
+split, are compared as before, and `compare()` never records an opening.
+
+## What `score_holdout()` refuses
+
+It refuses a holdout that repeats an input the search used, before anything runs
+or is recorded, even if you never called `reserve_holdout`. It checks the rows of
+every `optimize()` run of that function in this process, whether they came from
+the decorator, `eval_dataset=`, a dataset override or guided generation.
+
+For a result the function did not produce in this process (loaded from disk, or
+resumed from an earlier run) it also checks the declared `eval_dataset`. It cannot
+know the per-call, override or generated rows of that earlier run. In every case
+inputs are matched exactly, and rows seen only by `compare()` or by another
+function are not checked.
 
 ## Scoring
 

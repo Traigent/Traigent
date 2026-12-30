@@ -499,6 +499,103 @@ else:
 """
 
 
+# ---- rows the search already used, and compare()
+
+
+def _as_dataset(rows: list[dict[str, Any]]) -> Dataset:
+    return Dataset(
+        examples=[
+            EvaluationExample(
+                input_data=row["input"], expected_output=row["expected_output"]
+            )
+            for row in rows
+        ]
+    )
+
+
+def _assert_refused_before_opening(
+    tmp_path: Path, calls: list[str], func: Any, result: Any, rows: Any
+) -> None:
+    calls.clear()
+    with pytest.raises(traigent.HoldoutLeakageError) as refused:
+        traigent.score_holdout(func, result, rows)
+    message = str(refused.value)
+    assert "3 of 3" in message and "positions [0, 1, 2]" in message
+    assert "item" not in message
+    assert calls == []
+    assert not (tmp_path / "results" / "holdout_openings").exists()
+    # A refused call reserves nothing, so the search can be run again.
+    assert holdout_module._reserved_inputs == set()
+
+
+@pytest.mark.parametrize("source", ["decorator", "per_call", "override"])
+def test_score_refuses_rows_the_search_used(source, tmp_path):
+    rows, other = _rows(12), _rows(24)[12:]
+    calls: list[str] = []
+    func = _agent(calls, rows if source == "decorator" else other)
+    options: dict[str, Any] = {}
+    if source == "per_call":
+        options["eval_dataset"] = rows
+    elif source == "override":
+        func.set_eval_dataset_override(_as_dataset(rows))
+    result = func.optimize_sync(algorithm="grid", max_trials=2, **options)
+
+    _assert_refused_before_opening(tmp_path, calls, func, result, rows[:3])
+
+
+def test_score_refuses_rows_an_earlier_run_of_the_function_searched(tmp_path):
+    rows = _rows(12)
+    calls: list[str] = []
+    func = _agent(calls, _rows(24)[12:])
+    func.optimize_sync(algorithm="grid", max_trials=2, eval_dataset=rows)
+    result = func.optimize_sync(algorithm="grid", max_trials=2)
+
+    _assert_refused_before_opening(tmp_path, calls, func, result, rows[:3])
+
+
+def test_a_result_from_elsewhere_is_checked_against_the_declared_dataset(tmp_path):
+    rows = _rows(12)
+    result = _agent([], rows).optimize_sync(algorithm="grid", max_trials=2)
+    # As in a new process: a function that has not run this result's search.
+    calls: list[str] = []
+    fresh = _agent(calls, rows)
+
+    _assert_refused_before_opening(tmp_path, calls, fresh, result, rows[:3])
+
+
+def test_declared_rows_that_were_not_searched_can_be_scored():
+    rows = _rows(12)
+    calls: list[str] = []
+    func = _agent(calls, rows)
+    result = func.optimize_sync(algorithm="grid", max_trials=2, eval_dataset=rows[6:])
+
+    assert traigent.score_holdout(func, result, rows[:6]).opening_number == 1
+
+
+@pytest.mark.parametrize("dataset", ["holdout", "declared"])
+def test_compare_refuses_reserved_rows_before_any_agent_call(dataset, tmp_path):
+    split = traigent.reserve_holdout(_rows(), count=6, seed=3)
+    calls: list[str] = []
+    func = _agent(calls, _rows())
+    options = {"eval_dataset": split.holdout} if dataset == "holdout" else {}
+
+    with pytest.raises(traigent.HoldoutLeakageError, match="score_holdout"):
+        func.compare([{"style": "plain"}, {"style": "upper"}], **options)
+
+    assert calls == []
+    assert not (tmp_path / "results" / "holdout_openings").exists()
+
+
+def test_compare_still_runs_on_rows_that_are_not_reserved():
+    split = traigent.reserve_holdout(_rows(), count=6, seed=3)
+    calls: list[str] = []
+    func = _agent(calls, split.search)
+
+    func.compare([{"style": "plain"}, {"style": "upper"}])
+
+    assert len(calls) == 2 * len(split.search.examples)
+
+
 def _spawn(gate: Path, name: str, expected: int) -> subprocess.Popen[str]:
     env = {**os.environ, "PYTHONPATH": str(REPO)}
     return subprocess.Popen(

@@ -159,8 +159,36 @@ def refuse_held_out(dataset: Dataset, *, declared_split_allowed: bool = False) -
         raise HoldoutLeakageError(  # no-echo-ok: row count and positions
             f"{len(positions)} row(s) of this dataset repeat the input of a "
             f"reserved holdout row (positions {positions[:_MAX_POSITIONS_SHOWN]}). "
-            "Optimize on the search side and score the holdout with "
+            "Use the search side here and score the holdout with "
             "traigent.score_holdout()."
+        )
+
+
+def _refuse_searched(
+    func: OptimizedFunction,
+    result: OptimizationResult,
+    input_digests: Sequence[str],
+) -> None:
+    """Raise when a holdout input is among the rows ``result`` was searched on.
+
+    These are the rows of every ``optimize()`` run of ``func`` in this process.
+    For a result whose run is not among them, the declared dataset too.
+    """
+    rows = list(func._searched_rows.values())
+    if (
+        result.optimization_id not in func._searched_result_ids
+        and func.eval_dataset is not None
+    ):
+        rows += func._dataset_from_source(func.eval_dataset).examples
+    searched = {_input_digest(example) for example in rows}
+    positions = [
+        position for position, digest in enumerate(input_digests) if digest in searched
+    ]
+    if positions:
+        raise HoldoutLeakageError(  # no-echo-ok: row counts and positions
+            f"{len(positions)} of {len(input_digests)} holdout row(s) repeat an "
+            "input this function was optimized on (positions "
+            f"{positions[:_MAX_POSITIONS_SHOWN]}). Score rows the search never saw."
         )
 
 
@@ -467,6 +495,13 @@ def score_holdout(
 ) -> HoldoutScore:
     """Score the selected winner of ``result`` on ``holdout``, once.
 
+    A holdout with an input the search used is refused before anything is
+    opened. Known to this check: the rows of every ``optimize()`` run of
+    ``func`` in this process. For a result it did not produce here (loaded from
+    disk, or resumed) the declared ``eval_dataset`` is checked too, but per-call,
+    override and generated rows of that earlier run are not known. Inputs are
+    matched exactly; ``compare()`` runs and other functions are not covered.
+
     Only the winner and, when given, ``baseline`` are evaluated, with the
     function's own evaluator and cost controls. The opening is recorded before
     the first agent call and keyed by the holdout's inputs, so it holds across
@@ -483,6 +518,7 @@ def score_holdout(
             200 characters) only in the local record.
 
     Raises:
+        HoldoutLeakageError: A holdout input was in the searched rows.
         HoldoutAlreadyOpenedError: Scored before and no ``reopen_reason``.
         HoldoutRecordError: The local record cannot be read or written.
         HoldoutEvaluationError: Evaluation failed after the holdout was opened.
@@ -506,6 +542,7 @@ def score_holdout(
     if not source.examples:
         raise ValueError("The holdout is empty.")
     input_digests = _required_digests(source)
+    _refuse_searched(func, result, input_digests)
     dataset = copy.copy(source)
     dataset.examples = [copy.copy(example) for example in source.examples]
     declare_split(dataset, SPLIT_TEST)
