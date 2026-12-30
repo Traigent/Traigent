@@ -257,7 +257,9 @@ def test_untracked_repeats_keep_single_trial_selection(network, monkeypatch, how
     if how == "no_key":
         monkeypatch.delenv("TRAIGENT_API_KEY")
 
-    result = _replicated_run("random", **({"offline": True} if how == "offline" else {}))
+    result = _replicated_run(
+        "random", **({"offline": True} if how == "offline" else {})
+    )
 
     assert result.best_config["m"] == "a"
     assert result.best_score == 1.0
