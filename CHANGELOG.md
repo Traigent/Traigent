@@ -26,6 +26,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A connected run with a local search algorithm such as `grid` or `random` now sends its session rollup when it finishes, so the portal has the winner check, the metrics rollup and the success rate. Offline and untracked runs still send nothing.
+- A connected `grid` or `random` run now chooses its best configuration the same way the default algorithm does, by the mean over repeats of a configuration, and its rollup carries the per-configuration counts. Offline and untracked runs select as before.
 - `traigent.with_usage(..., response_time_ms=...)` is now the recorded response time and latency; the SDK's own wall time no longer overwrites it. `execution_time_ms` is still the SDK's timing. A value that is not a finite, non-negative number is ignored.
 - The `latency` average now covers every measured row, using the reported time where there is one and the SDK's wall time otherwise, also when no per-example rows are kept.
 - The end snapshot is kept, and found by run ID, when the capture at the start failed.

@@ -96,6 +96,7 @@ def _make(**over: Any) -> OptimizationOrchestrator:
     )
     o.backend_session_manager = SimpleNamespace(
         result_source=MagicMock(return_value="local"),
+        tracks_runs=MagicMock(return_value=False),
         fallback_reason=None,
         fallback_reason_code=None,
         backend_rejection_reason=None,
@@ -271,6 +272,12 @@ class TestCertifiedSelection:
         assert kw["aggregate_configs"] is True
         assert kw["tie_breakers"] == ["cost"]
         assert kw["band_target"] == "band"
+
+    def test_tracked_local_mode_aggregates(self, env):
+        o = _make()
+        o.backend_session_manager.tracks_runs.return_value = True
+        _run(o, env)
+        assert env.select.call_args.kwargs["aggregate_configs"] is True
 
     def test_empty_tiebreakers_become_none(self, env):
         o = _make(_tie_breakers=[])

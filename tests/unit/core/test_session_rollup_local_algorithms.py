@@ -194,3 +194,101 @@ def test_local_mode_rollup_is_still_gated(monkeypatch, gate):
     result = Mock(metadata={"session_summary": {"metrics": {"accuracy": 1.0}}})
 
     assert manager.build_session_aggregation_payload(result, "s-1") is None
+
+
+def _replicated_run(algorithm: str, *, on_call: bool = False, **options):
+    """Six random trials that revisit two agent settings.
+
+    ``m="a"`` answers everything on its first trial and one row in four
+    afterwards; ``m="b"`` always answers three. So ``a`` has the best single
+    trial and ``b`` the best mean. ``t`` has two adjacent floats, which makes
+    random search repeat a configuration.
+    """
+    seen: list[tuple[str, str]] = []
+    named = {} if on_call else {"algorithm": algorithm}
+
+    @traigent.optimize(
+        **named,
+        agent_name="rollup_agent",
+        objectives=["accuracy"],
+        configuration_space={"m": ["a", "b"], "t": (0.5, 0.5000000000000001)},
+        evaluation=EvaluationOptions(
+            eval_dataset=[{"input": {"q": str(i)}, "output": "a"} for i in range(4)],
+            dataset_id="rollup-rows",
+        ),
+        injection_mode="parameter",
+        **options,
+    )
+    def agent(q: str, config) -> str:
+        first = (config["m"], q) not in seen
+        seen.append((config["m"], q))
+        correct = 3 if config["m"] == "b" else (4 if first else 1)
+        return "a" if int(q) < correct else "b"
+
+    call = {"algorithm": algorithm} if on_call else {}
+    return agent.optimize_sync(max_trials=6, random_seed=1, **call)
+
+
+def _tracked_replicated(**kwargs):
+    client = _TrackingClient(SessionCreationResult.connected("s-1"))
+    client.request_trial_slot = Mock(side_effect=[f"slot-{i}" for i in range(6)])
+    with patch.object(
+        BackendSessionManager, "create_backend_client", staticmethod(lambda _c: client)
+    ):
+        result = _replicated_run("random", **kwargs)
+    return result, client.finalize_session_sync.call_args
+
+
+@pytest.mark.parametrize("on_call", [False, True])
+def test_connected_repeats_are_selected_by_mean_however_named(network, on_call):
+    result, finalize = _tracked_replicated(on_call=on_call)
+
+    assert result.best_config["m"] == "b"
+    assert result.best_score == pytest.approx(0.75)
+    rollup = finalize.kwargs["session_aggregation"]
+    assert rollup["selection_mode"] == "aggregated_mean"
+    assert rollup["primary_objective"] == "accuracy"
+    assert rollup["total_examples"] == 6
+    assert sum(rollup["samples_per_config"].values()) == 6
+
+
+@pytest.mark.parametrize("how", ["offline", "no_key"])
+def test_untracked_repeats_keep_single_trial_selection(network, monkeypatch, how):
+    if how == "no_key":
+        monkeypatch.delenv("TRAIGENT_API_KEY")
+
+    result = _replicated_run("random", **({"offline": True} if how == "offline" else {}))
+
+    assert result.best_config["m"] == "a"
+    assert result.best_score == 1.0
+    assert "selection_mode" not in (result.metadata.get("session_summary") or {})
+
+
+def test_connected_grid_of_eight_close_versions_is_a_statistical_tie(network):
+    client = _TrackingClient(SessionCreationResult.connected("s-1"))
+    client.request_trial_slot = Mock(side_effect=[f"slot-{i}" for i in range(8)])
+
+    @traigent.optimize(
+        algorithm="grid",
+        agent_name="rollup_agent",
+        objectives=["accuracy"],
+        configuration_space={"m": [f"v{i}" for i in range(8)]},
+        evaluation=EvaluationOptions(
+            eval_dataset=[{"input": {"q": str(i)}, "output": "a"} for i in range(8)],
+            dataset_id="rollup-rows",
+        ),
+        injection_mode="parameter",
+    )
+    def agent(q: str, config) -> str:
+        return "a" if config["m"] == "v3" or int(q) < 7 else "b"
+
+    with patch.object(
+        BackendSessionManager, "create_backend_client", staticmethod(lambda _c: client)
+    ):
+        result = agent.optimize_sync(max_trials=8)
+
+    assert result.best_config == {"m": "v3"}
+    rollup = client.finalize_session_sync.call_args.kwargs["session_aggregation"]
+    assert rollup["selection"]["margin"]["verdict"] == "statistical_tie"
+    assert rollup["total_examples"] == 8
+    assert len(rollup["samples_per_config"]) == 8
