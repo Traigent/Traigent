@@ -3984,17 +3984,18 @@ class BackendSessionManager:
                 omitted when it is ``None`` or does not survive.
 
         Returns:
-            The allowlisted rollup dict, or ``None`` under the same skip
-            conditions the old submit path used: egress disabled, no backend
-            client, no session id, local/offline mode, backend tracking
-            disabled, or no ``session_summary`` to build from.
+            The allowlisted rollup dict, or ``None`` when the run is not
+            tracked by the backend (egress disabled, no backend client, no
+            session id, session already completed remotely, backend tracking
+            disabled) or there is no ``session_summary`` to build from. The
+            search algorithm does not matter: a connected ``grid`` or
+            ``random`` run has a local execution mode and is still tracked.
         """
         if (
             self._egress_disabled()
             or not self._backend_client
             or session_id is None
             or self._remote_session_completed(session_id)
-            or self._traigent_config.is_local_mode()
             or not self._backend_tracking_enabled
         ):
             return None
