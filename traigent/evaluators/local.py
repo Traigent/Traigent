@@ -27,6 +27,7 @@ from traigent.evaluators.base import (
     _accuracy_value_for_example,
     _example_correlation_key,
     _is_empty_expected_output,
+    _unwrap_usage_envelope,
     coercion_log_scope,
     quantile_for_metric_name,
 )
@@ -63,6 +64,10 @@ from traigent.utils.numeric_validation import validate_token_count
 from traigent.utils.response_model import (
     infer_response_model,
     resolve_pricing_model,
+)
+from traigent.utils.response_timing import (
+    REPORTED_RESPONSE_TIME_METADATA,
+    reported_response_time_ms,
 )
 from traigent.utils.trial_costs import MEASURED_SPEND_KEYS
 
@@ -1022,6 +1027,14 @@ class LocalEvaluator(BaseEvaluator):
         if example_result is None:
             return
 
+        if example_metric.response.response_time_reported:
+            reported = example_metric.response.response_time_ms
+            example_result.metrics["response_time_ms"] = reported
+            example_result.metadata = {
+                **(example_result.metadata or {}),
+                REPORTED_RESPONSE_TIME_METADATA: reported,
+            }
+
         example_result.metrics["input_tokens"] = example_metric.tokens.input_tokens
         example_result.metrics["output_tokens"] = example_metric.tokens.output_tokens
         example_result.metrics["total_tokens"] = example_metric.tokens.total_tokens
@@ -1571,6 +1584,7 @@ class LocalEvaluator(BaseEvaluator):
                 optimization objective would silently corrupt the search,
                 so the trial fails closed instead.
         """
+        output = _unwrap_usage_envelope(output)
         try:
             binding = resolve_metric_call_binding(
                 metric_func, output, example_obj, config, llm_payload, example_index
@@ -2208,8 +2222,12 @@ class LocalEvaluator(BaseEvaluator):
         if example_result is None:
             return
 
-        # Transfer execution time to response_time_ms (convert seconds to milliseconds)
-        if hasattr(example_result, "execution_time"):
+        # Transfer execution time to response_time_ms (convert seconds to
+        # milliseconds), unless the agent reported its own response time.
+        if (
+            hasattr(example_result, "execution_time")
+            and not example_metric.response.response_time_reported
+        ):
             example_metric.response.response_time_ms = (
                 example_result.execution_time * 1000
             )
@@ -2300,11 +2318,16 @@ class LocalEvaluator(BaseEvaluator):
             return
         try:
             response_time = usage["response_time_ms"]
+            if isinstance(response_time, bool) or not math.isfinite(response_time):
+                logger.warning("Invalid declared response_time_ms ignored")
+                return
             if response_time < 0:
                 logger.warning(
                     f"Negative response_time_ms clamped: {response_time} → 0.0"
                 )
             metrics.response.response_time_ms = max(0.0, float(response_time))
+            # Only a valid report replaces the SDK's wall time.
+            metrics.response.response_time_reported = response_time >= 0
         except Exception as e:
             logger.exception(f"Failed to inject response_time_ms: {e}")
 
@@ -2570,8 +2593,13 @@ class LocalEvaluator(BaseEvaluator):
             input_tokens=int(stored.get("input_tokens") or 0),
             output_tokens=int(stored.get("output_tokens") or 0),
         )
+        reported = reported_response_time_ms(example_result)
+        metric.response.response_time_reported = reported is not None
         metric.response.response_time_ms = max(
-            0.0, float(example_result.execution_time or 0.0) * 1000
+            0.0,
+            reported
+            if reported is not None
+            else float(example_result.execution_time or 0.0) * 1000,
         )
         LocalEvaluator._apply_stored_cost(metric, stored)
         metric.success = True

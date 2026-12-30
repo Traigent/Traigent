@@ -8,6 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- Scoring and metric functions (including functions added with `register_metric` and the surrogate scorer) now receive the value you passed to `traigent.with_usage()`, not the `{"text": ..., "__traigent_meta__": ...}` wrapper. A scorer that reads `output["text"]` or `output["__traigent_meta__"]` has to use `output` and `llm_metrics` instead (#2870).
 - A snapshot store is now three members: `max_object_bytes`, `create_if_absent(key, data, *, deadline)` and `read(key, *, max_bytes, deadline)`. `read` returns `None` only when the object is surely absent. A store of your own has to be updated; the built-in stores already follow it, and `locator()` is optional.
 - `publish_snapshot` takes a `deadline` (a `time.monotonic()` value).
 - `RunSnapshot` and `RunSnapshots` are now `RunEntry` and `RunEntries`, without `integrity`. `lookup_run` reports what was recorded and reads no parts; `verify_snapshot` and a restore check integrity.
@@ -24,6 +25,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `traigent.with_usage(..., response_time_ms=...)` is now the recorded response time and latency; the SDK's own wall time no longer overwrites it. `execution_time_ms` is still the SDK's timing. A value that is not a finite, non-negative number is ignored.
 - The end snapshot is kept, and found by run ID, when the capture at the start failed.
 - A part over the store's size limit is recorded as `TOO_LARGE` instead of losing the whole snapshot, and an oversized value is refused before an encoded copy of it is built.
 - `verify_snapshot` counts a stored Git diff as present.

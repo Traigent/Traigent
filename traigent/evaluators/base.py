@@ -66,6 +66,7 @@ from traigent.utils.logging import get_logger
 from traigent.utils.metric_name_tokens import metric_name_tokens
 from traigent.utils.removed_params import reject_removed_mock_parameters
 from traigent.utils.response_model import resolve_pricing_model
+from traigent.utils.response_timing import row_response_time_ms
 from traigent.utils.trial_costs import (
     is_cost_unmeasured,
     known_spend_lower_bound,
@@ -557,6 +558,23 @@ def _accuracy_values_match(actual: Any, expected: Any) -> bool:
 _TRAIGENT_META_KEY = "__traigent_meta__"
 
 
+def _unwrap_usage_envelope(output: Any) -> Any:
+    """Return the value the agent passed to ``with_usage()``.
+
+    Only a mapping carrying both the reserved ``__traigent_meta__`` key and a
+    ``text`` entry is a wrapper. Everything else, including a plain
+    ``{"text": ...}`` answer, is returned as-is. Call it once per value: the
+    agent's own value may itself look like a wrapper (Traigent#2870).
+    """
+    if (
+        isinstance(output, CollectionsMapping)
+        and _TRAIGENT_META_KEY in output
+        and "text" in output
+    ):
+        return output["text"]
+    return output
+
+
 def _normalize_output_for_accuracy_comparison(
     raw_output: Any, expected: Any = None
 ) -> Any:
@@ -622,7 +640,7 @@ def _normalize_output_for_accuracy_comparison(
     # shape, so a structured answer wrapped by ``with_usage()`` is compared as
     # itself against a structured gold value (Traigent#2523).
     if _TRAIGENT_META_KEY in output:
-        return output["text"]
+        return _unwrap_usage_envelope(output)
     if not isinstance(expected, CollectionsMapping):
         return output["text"]
     return output
@@ -1778,6 +1796,9 @@ class BaseEvaluator(ABC):
             "cost": self._compute_cost,
             "latency": self._compute_latency,
         }
+        # The built-ins handle the ``with_usage()`` wrapper themselves; any
+        # function registered later is a user scorer and gets unwrapped values.
+        self._builtin_metric_funcs = dict(self._metric_registry)
 
         self._ragas_metric_names: set[str] = set(POPULAR_RAGAS_METRICS)
 
@@ -2250,6 +2271,8 @@ class BaseEvaluator(ABC):
         metric_errors: list[dict[str, Any]] | None,
     ) -> None:
         metric_func = self._metric_registry[metric_name]
+        if metric_func != self._builtin_metric_funcs.get(metric_name):
+            outputs = [_unwrap_usage_envelope(output) for output in outputs]
         try:
             # Call metric function with all available data
             metric_value = metric_func(outputs, expected_outputs, errors, **context)
@@ -2608,7 +2631,9 @@ class BaseEvaluator(ABC):
     ) -> float:
         """Compute average latency (response time) in MILLISECONDS.
 
-        Returns the average execution time across every example with a
+        A row whose agent reported its own ``response_time_ms`` contributes that
+        value, including ``0``. Otherwise returns the average execution time
+        across every example with a
         recorded, positive ``execution_time`` -- converted to ms, the
         canonical unit for the bare ``latency`` metric on EVERY lane (#1855):
         the hybrid lane already aggregates per-result ``latency_ms`` into
@@ -2663,12 +2688,21 @@ class BaseEvaluator(ABC):
             example_results = context["example_results"]
             if example_results:
                 response_times = [
-                    r.execution_time
+                    value
                     for r in example_results
-                    if hasattr(r, "execution_time") and r.execution_time > 0
+                    if (value := row_response_time_ms(r)) is not None
                 ]
                 if response_times:
-                    return float(sum(response_times) / len(response_times)) * 1000.0
+                    return float(sum(response_times) / len(response_times))
+
+        # The non-detailed lane keeps no example rows; use what agents reported.
+        reported = [
+            m.response.response_time_ms
+            for m in context.get("example_metrics") or []
+            if m.response.response_time_reported
+        ]
+        if reported and not context.get("example_results"):
+            return float(sum(reported) / len(reported))
 
         # Fallback: look for latency in context directly (seconds; see above)
         if "latency" in context:
@@ -5192,6 +5226,7 @@ class SimpleScoringEvaluator(BaseEvaluator):
         """
         import inspect
 
+        output = _unwrap_usage_envelope(output)
         example_metrics = {}
         for metric_name, metric_func in self.metric_functions.items():
             try:
@@ -5238,7 +5273,7 @@ class SimpleScoringEvaluator(BaseEvaluator):
             params = list(sig.parameters.keys())
             kwargs = {}
             if "output" in params or "actual" in params:
-                kwargs["output"] = output
+                kwargs["output"] = _unwrap_usage_envelope(output)
             if "expected" in params:
                 kwargs["expected"] = example.expected_output
             if "llm_metrics" in params and llm_metrics:
