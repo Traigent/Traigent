@@ -339,6 +339,22 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "override_config": (_TRAIGENT_API_FUNCTIONS, "override_config"),
     "set_strategy": (_TRAIGENT_API_FUNCTIONS, "set_strategy"),
     "with_usage": (_TRAIGENT_API_FUNCTIONS, "with_usage"),
+    # Locked final test (holdout)
+    "reserve_holdout": ("traigent.core.holdout", "reserve_holdout"),
+    "score_holdout": ("traigent.core.holdout", "score_holdout"),
+    "HoldoutSplit": ("traigent.core.holdout", "HoldoutSplit"),
+    "HoldoutScore": ("traigent.core.holdout", "HoldoutScore"),
+    "HoldoutConfigScore": ("traigent.core.holdout", "HoldoutConfigScore"),
+    "PairedCounts": ("traigent.core.holdout", "PairedCounts"),
+    "HoldoutGate": ("traigent.core.holdout", "HoldoutGate"),
+    "HoldoutError": ("traigent.utils.exceptions", "HoldoutError"),
+    "HoldoutLeakageError": ("traigent.utils.exceptions", "HoldoutLeakageError"),
+    "HoldoutAlreadyOpenedError": (
+        "traigent.utils.exceptions",
+        "HoldoutAlreadyOpenedError",
+    ),
+    "HoldoutRecordError": ("traigent.utils.exceptions", "HoldoutRecordError"),
+    "HoldoutEvaluationError": ("traigent.utils.exceptions", "HoldoutEvaluationError"),
     # Experimental: shared cumulative execution budget (issue #1980)
     "ExecutionBudget": ("traigent.core.execution_budget", "ExecutionBudget"),
     # SE-friendly parameter range classes
@@ -694,6 +710,19 @@ __all__ = [
     "set_strategy",
     "with_usage",  # New: wrap multi-agent workflow responses with usage metadata
     "ExecutionBudget",  # Experimental: shared cumulative execution budget (#1980)
+    # Locked final test (holdout)
+    "reserve_holdout",
+    "score_holdout",
+    "HoldoutSplit",
+    "HoldoutScore",
+    "HoldoutConfigScore",
+    "PairedCounts",
+    "HoldoutGate",
+    "HoldoutError",
+    "HoldoutLeakageError",
+    "HoldoutAlreadyOpenedError",
+    "HoldoutRecordError",
+    "HoldoutEvaluationError",
     # Configuration types
     "TraigentConfig",
     "ExternalServiceEvaluator",

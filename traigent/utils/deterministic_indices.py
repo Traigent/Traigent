@@ -1,4 +1,4 @@
-"""Deterministic index ordering for skill-training dataset partitions."""
+"""Deterministic index ordering for dataset partitions."""
 
 from __future__ import annotations
 

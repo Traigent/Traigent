@@ -773,7 +773,10 @@ def test_a_held_out_run_carries_no_content_identity(
     declare_split(dataset, SPLIT_TEST)
     backend = _Backend(monkeypatch)
 
-    result = _run(tmp_path, dataset=dataset, snapshot_store=None)
+    decorated = _agent(tmp_path, dataset=dataset, snapshot_store=None)
+    # What the skill trainer does to score its own test split.
+    decorated._skill_rollout_dataset = dataset
+    result = decorated.optimize_sync(algorithm="grid", max_trials=2)
 
     assert "content_identity" not in backend.create_kwargs
     assert result.trials

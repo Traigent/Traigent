@@ -80,6 +80,10 @@ def _run(tmp_path, *, agent=_ok, dataset=None, optimize_kwargs=None, **decorator
         injection_mode="parameter",
         **decorator,
     )(agent)
+    if dataset is not None:
+        # As the skill trainer does for its own test split, which optimize()
+        # otherwise refuses.
+        wrapped._skill_rollout_dataset = dataset
     asyncio.run(wrapped.optimize(algorithm="grid", **(optimize_kwargs or {})))
     session = LocalStorageManager(str(tmp_path / "results")).list_sessions()[-1]
     assert session.trials

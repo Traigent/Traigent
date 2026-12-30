@@ -7,9 +7,9 @@ from typing import Any, Literal
 
 from traigent.evaluators.base import Dataset
 from traigent.generation.validators import looks_like_injection
+from traigent.utils.deterministic_indices import deterministic_sample_indices
 from traigent.utils.example_manifest import mark_derived
 
-from ._deterministic_indices import deterministic_sample_indices
 from .document import (
     PROTECTED_END,
     PROTECTED_START,
