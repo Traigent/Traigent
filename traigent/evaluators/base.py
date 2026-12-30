@@ -412,6 +412,34 @@ _RESUME_PREFILL: ContextVar[Any | None] = ContextVar(
 )
 
 
+# Per-row wall seconds of the non-detailed lane, which keeps no example rows.
+# A context variable because evaluators are shared across concurrent trials.
+_ROW_WALL_SECONDS: ContextVar[dict[int, float] | None] = ContextVar(
+    "traigent_row_wall_seconds", default=None
+)
+
+
+@contextmanager
+def row_wall_time_scope() -> Iterator[None]:
+    """Collect each row's wall time for one evaluation."""
+    token = _ROW_WALL_SECONDS.set({})
+    try:
+        yield
+    finally:
+        _ROW_WALL_SECONDS.reset(token)
+
+
+def row_wall_seconds(index: int) -> float | None:
+    """Wall seconds recorded for one row of the current evaluation."""
+    return (_ROW_WALL_SECONDS.get() or {}).get(index)
+
+
+def _record_row_wall_time(index: int, seconds: float) -> None:
+    recorded = _ROW_WALL_SECONDS.get()
+    if recorded is not None:
+        recorded[index] = seconds
+
+
 def bind_resume_prefill(prefill: Any) -> Any:
     """Bind a resume prefill for this context; returns the reset token."""
     return _RESUME_PREFILL.set(prefill)
@@ -2695,14 +2723,15 @@ class BaseEvaluator(ABC):
                 if response_times:
                     return float(sum(response_times) / len(response_times))
 
-        # The non-detailed lane keeps no example rows; use what agents reported.
-        reported = [
+        # The non-detailed lane keeps no example rows; its per-row metrics hold
+        # the reported value or, without one, the SDK's wall time.
+        measured = [
             m.response.response_time_ms
             for m in context.get("example_metrics") or []
-            if m.response.response_time_reported
+            if m.response.response_time_reported or m.response.response_time_ms > 0
         ]
-        if reported and not context.get("example_results"):
-            return float(sum(reported) / len(reported))
+        if measured and not context.get("example_results"):
+            return float(sum(measured) / len(measured))
 
         # Fallback: look for latency in context directly (seconds; see above)
         if "latency" in context:
@@ -3434,6 +3463,7 @@ class BaseEvaluator(ABC):
                     bound_lane_wait=True,
                 )
                 execution_time = time.time() - start_time
+                _record_row_wall_time(index, execution_time)
 
                 if span is not None:
                     _, record_fn, available = _get_tracing_functions()
@@ -4065,7 +4095,8 @@ class BaseEvaluator(ABC):
         )
         try:
             with capture_owner(idx):
-                return await self._execute_function(
+                start_time = time.time()
+                result = await self._execute_function(
                     func,
                     config,
                     example.input_data,
@@ -4074,6 +4105,8 @@ class BaseEvaluator(ABC):
                     worker_done_callback=cleanup_boundary.worker_done,
                     bound_lane_wait=True,
                 )
+                _record_row_wall_time(idx, time.time() - start_time)
+                return result
         except asyncio.CancelledError:
             cleanup_boundary.cancel()
             raise

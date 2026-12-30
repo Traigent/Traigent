@@ -30,6 +30,8 @@ from traigent.evaluators.base import (
     _unwrap_usage_envelope,
     coercion_log_scope,
     quantile_for_metric_name,
+    row_wall_seconds,
+    row_wall_time_scope,
 )
 from traigent.evaluators.metrics_tracker import (
     COST_SOURCE_MIXED,
@@ -2862,6 +2864,10 @@ class LocalEvaluator(BaseEvaluator):
             self._update_example_metric_from_result(
                 example_metric, example_results[index], index
             )
+        elif (
+            wall_seconds := row_wall_seconds(index)
+        ) is not None and not example_metric.response.response_time_reported:
+            example_metric.response.response_time_ms = wall_seconds * 1000
 
         # Add standard metrics to custom_metrics
         self._add_standard_metrics_to_custom(example_metric)
@@ -3552,7 +3558,7 @@ class LocalEvaluator(BaseEvaluator):
         lifecycle opens an outer scope per trial; this inner one keeps a DIRECT
         concurrent caller of ``evaluate()`` correct too, and nesting is safe.
         """
-        with coercion_log_scope():
+        with coercion_log_scope(), row_wall_time_scope():
             async with capture_scope():
                 history_token = _progress_capture_history.set(_CaptureOwnership([], []))
                 try:

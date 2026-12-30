@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -359,3 +360,36 @@ def test_resumed_row_keeps_reported_latency():
     metric = evaluator._example_metric_from_resumed(row, _dataset(), 0, None)
 
     assert metric.response.response_time_ms == pytest.approx(1109)
+
+
+@pytest.mark.parametrize("max_workers", [1, 2])
+@pytest.mark.parametrize("detailed", [True, False])
+def test_latency_averages_reported_and_unreported_rows(detailed, max_workers):
+    """One row reports 100 ms, the other takes 400 ms of wall time."""
+
+    def agent(q):
+        if q == "1":
+            return _wrapped("a", response_time_ms=100)
+        time.sleep(0.4)
+        return "a"
+
+    evaluator = LocalEvaluator(
+        ["accuracy", "latency"], detailed=detailed, max_workers=max_workers
+    )
+    result = asyncio.run(evaluator.evaluate(agent, {}, _dataset()))
+
+    assert 250 <= result.aggregated_metrics["latency"] < 600
+
+
+@pytest.mark.parametrize("max_workers", [1, 2])
+def test_non_detailed_latency_without_any_report_is_wall_time(max_workers):
+    def agent(q):
+        time.sleep(0.2)
+        return "a"
+
+    evaluator = LocalEvaluator(
+        ["accuracy", "latency"], detailed=False, max_workers=max_workers
+    )
+    result = asyncio.run(evaluator.evaluate(agent, {}, _dataset()))
+
+    assert result.aggregated_metrics["latency"] >= 200
