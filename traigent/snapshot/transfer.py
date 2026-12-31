@@ -103,6 +103,10 @@ class _Job:
     server_only: tuple[str, ...] = ()
     #: Said when its snapshot is copied.
     note: str | None = None
+    #: Snapshots no run record names that may be the phase with no record, and
+    #: what to say if one of them is not copied too.
+    other_half: tuple[str, ...] = ()
+    if_left: str = ""
 
 
 def _address(store: Any) -> str | None:
@@ -138,6 +142,8 @@ class _Copy:
         self.copied: dict[str, tuple[str, str | None]] = {}
         self.failed: set[str] = set()
         self.records: set[str] = set()
+        #: Runs whose other phase may be a snapshot no run record names.
+        self.halves: list[_Job] = []
         self.problems: list[str] = []
         self.notes: list[str] = []
 
@@ -229,8 +235,18 @@ class _Copy:
         for key, snapshot_id, data in job.records:
             if snapshot_id in self.copied and key not in self.records:
                 self.record(job, key, snapshot_id, data)
-        if job.note and all(i in self.copied for i in job.snapshot_ids):
+        if job.other_half:
+            self.halves.append(job)
+        elif job.note and all(i in self.copied for i in job.snapshot_ids):
             self.notes.append(f"{job.name}: {job.note}")
+
+    def judge_halves(self) -> None:
+        """A possible other half left behind is a problem; else the note stands."""
+        for job in self.halves:
+            if not self.copied.keys() >= set(job.other_half):
+                self.problem(job.name, job.if_left)
+            elif all(i in self.copied for i in job.snapshot_ids):
+                self.notes.append(f"{job.name}: {job.note}")
 
 
 def _one_phase(phases: set[str], unindexed: bool = False) -> str | None:
@@ -243,14 +259,36 @@ def _one_phase(phases: set[str], unindexed: bool = False) -> str | None:
     return note
 
 
-def _job_of_run(copy: _Copy, name: str, run: _Run, unindexed: bool) -> _Job:
+def _job_of_run(copy: _Copy, name: str, run: _Run, folder: _Folder) -> _Job:
     if run.conflicting:
         copy.problem(name, _DISAGREE)
     records = tuple(
         (_record_key(r.folder, r.phase), r.snapshot_id, r.data) for r in run.records
     )
-    note = _one_phase({r.phase for r in run.records}, unindexed)
-    return _Job(name, tuple(run.snapshots()), records, note=note)
+    phases = {r.phase for r in run.records}
+    other_half: tuple[str, ...] = ()
+    if_left = ""
+    if len(phases) == 1:
+        # A snapshot of the recorded phase cannot be the phase that is missing.
+        other_half = tuple(
+            i for i in folder.unindexed() if folder.manifests[i].phase not in phases
+        )
+        has = min(phases)
+        lacks = _PHASES[1 - _PHASES.index(has)]
+        if_left = (
+            f"only its {has} snapshot has a run record, and a snapshot that no run "
+            f"record names may be its {lacks} snapshot; name each such snapshot "
+            "too (`traigent snapshot-log` lists them)"
+        )
+    note = _one_phase(phases, bool(other_half))
+    return _Job(
+        name,
+        tuple(run.snapshots()),
+        records,
+        note=note,
+        other_half=other_half,
+        if_left=if_left,
+    )
 
 
 def _index_damaged(folder: _Folder) -> bool:
@@ -288,7 +326,7 @@ def _local_job(folder: _Folder, copy: _Copy, name: str, target: str) -> _Job | N
         copy.problem(name, "a run record is damaged and was not copied")
     elif _index_damaged(folder) and _may_miss_records(run):
         copy.problem(name, _COULD_BE_ITS)
-    return _job_of_run(copy, name, run, bool(folder.unindexed()))
+    return _job_of_run(copy, name, run, folder)
 
 
 @dataclass(frozen=True)
@@ -423,7 +461,7 @@ def copy_snapshots(
             jobs.append(job)
     if folder is not None and all_runs:
         loose = folder.unindexed()
-        jobs += [_job_of_run(copy, "a run", run, bool(loose)) for run in folder.runs]
+        jobs += [_job_of_run(copy, "a run", run, folder) for run in folder.runs]
         jobs += [_Job("a snapshot", (i,)) for i in loose]
         for label in folder.damaged:
             if label != STRAY_RUN_ENTRY:
@@ -456,6 +494,7 @@ def copy_snapshots(
                 jobs.append(_Job(name, (parent,)))
             else:
                 jobs.append(_local_job(folder, copy, name, parent) or _Job(name, ()))
+    copy.judge_halves()
     if server_only - both:
         copy.problems.append(_BY_SERVER_ID_ONLY)
     return CopyResult(

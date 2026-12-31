@@ -451,6 +451,18 @@ def load_inputs(folder: str | os.PathLike[str] = ".") -> RestoredInputs:
         "your code: import your agent and scorer yourself, after reviewing the "
         "copies under agent/source/ and evaluator/"
     )
+    if state:
+        missing.append(
+            "values the agent carried besides its source (such as closure cells, "
+            "defaults or attributes) are not applied: compare inputs.agent_state "
+            "with your own"
+        )
+    missing.extend(
+        f"{escape_text(path)}: values this scorer carried besides its source are "
+        "not applied: compare inputs.evaluator_state with your own"
+        for path, held_values in evaluator_state.items()
+        if held_values
+    )
     missing.extend(
         f"{escape_text(path)}: not in the snapshot"
         for path in sorted(unavailable)

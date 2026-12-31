@@ -33,6 +33,7 @@ from traigent.snapshot.backends import LocalDirStore
 from traigent.snapshot.checkout import checkout_snapshot
 from traigent.snapshot.completeness import REASON_PARTS
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
+from traigent.snapshot.lineage import CHECKOUT_FILE, read_checkout_parent
 from traigent.snapshot.runs import record_run_snapshot
 from traigent.snapshot.store import CreateResult, blob_key, manifest_key
 
@@ -692,11 +693,115 @@ def test_a_run_with_one_phase_recorded_is_said(
 
     assert result.complete
     assert result.notes == (f"target 1: only its {phase} snapshot has a run record",)
-    if kind == "folder":
-        _publish(store, text="loose")
-        result = copy_snapshots(["one"], to=tmp_path / "b", store=store)
-        assert result.complete
-        assert "snapshot-log` lists snapshots no run record names" in result.notes[0]
+
+
+@pytest.mark.parametrize("phase", ["start", "end"])
+def test_an_unnamed_snapshot_that_may_be_the_other_phase_is_a_problem(
+    tmp_path: Path, store: LocalDirStore, phase: str
+) -> None:
+    missing = "end" if phase == "start" else "start"
+    only = _publish(store, end=phase == "end")
+    _record(store, "one", phase, only)
+    other = _publish(store, end=missing == "end", text="loose")
+    args = ["--store", store.locator()]
+
+    result = copy_snapshots(["one"], to=tmp_path / "a", store=store)
+
+    assert result.snapshot_ids == (only,) and not result.complete
+    assert result.problems == (
+        f"target 1: only its {phase} snapshot has a run record, and a snapshot "
+        f"that no run record names may be its {missing} snapshot; name each such "
+        "snapshot too (`traigent snapshot-log` lists them)",
+    )
+    assert result.notes == ()
+    done = _cli("snapshot-copy", "one", *args, "--to", str(tmp_path / "b"))
+    assert done.exit_code == 3, done.output
+
+    for number, asked in enumerate((["one", other], [other, "one"])):
+        both = copy_snapshots(asked, to=tmp_path / f"c{number}", store=store)
+        assert both.complete, both.problems
+        assert set(both.snapshot_ids) == {only, other}
+        assert any(f"only its {phase} snapshot" in note for note in both.notes)
+    every = copy_snapshots(to=tmp_path / "d", store=store, all_runs=True)
+    assert every.complete and set(every.snapshot_ids) == {only, other}
+
+
+@pytest.mark.parametrize("phase", ["start", "end"])
+def test_an_unnamed_snapshot_of_the_recorded_phase_is_not_the_other_one(
+    tmp_path: Path, store: LocalDirStore, phase: str
+) -> None:
+    only = _publish(store, end=phase == "end")
+    _record(store, "one", phase, only)
+    _publish(store, end=phase == "end", text="loose")
+
+    result = copy_snapshots(["one"], to=tmp_path / "a", store=store)
+
+    assert result.complete
+    assert result.notes == (f"target 1: only its {phase} snapshot has a run record",)
+
+
+# ---- the run reference of a parent
+
+_OTHER_SERVER = "experiment_run_" + "e5" * 16
+
+
+def _child_of(store: Any, parent: str, run_ref: str | None) -> str:
+    lineage = {"parent_snapshot_id": parent, "parent_run_ref": run_ref}
+    snapshot = build_execution_snapshot(
+        dataset=[{"input": {"q": f"{_CANARY} child"}, "expected": "b"}],
+        trials=[],
+        capture_git_metadata=False,
+        lineage=lineage,
+    )
+    return publish_snapshot(store, snapshot, deadline=_FAR).manifest_digest
+
+
+def _disagreement(found: Any) -> list[str]:
+    return [n for n in found.notes if "local run records disagree" in n]
+
+
+@pytest.mark.parametrize("local", [_SERVER, _OTHER_SERVER])
+def test_history_shows_the_run_reference_the_child_recorded(
+    store: LocalDirStore, local: str
+) -> None:
+    parent = _publish(store)
+    _record(store, "one", "end", parent, local)
+    child = _child_of(store, parent, _SERVER)
+
+    found = snapshot_history(child, store=store)
+
+    assert found.entries[1].server_run_id == _SERVER
+    assert len(_disagreement(found)) == (local != _SERVER)
+
+
+@pytest.mark.parametrize("claimed", [None, _SERVER])
+def test_history_does_not_pick_between_two_local_records(
+    store: LocalDirStore, claimed: str | None
+) -> None:
+    parent = _publish(store)
+    _record(store, "one", "end", parent, _SERVER)
+    _record(store, "two", "end", parent, _OTHER_SERVER)
+    child = _child_of(store, parent, claimed)
+
+    found = snapshot_history(child, store=store)
+
+    assert found.entries[1].server_run_id == claimed
+    assert len(_disagreement(found)) == 1
+    shown = _cli("snapshot-log", child, "--store", store.locator())
+    assert shown.exit_code == 0 and "local run records disagree" in shown.output
+
+
+def test_log_says_an_unusable_checkout_file_leaves_no_parent(
+    tmp_path: Path, store: LocalDirStore
+) -> None:
+    (tmp_path / CHECKOUT_FILE).write_bytes(b"damaged")
+    lineage = read_checkout_parent(tmp_path)
+    assert lineage is None
+    only = _publish(store, old=True)
+
+    shown = _cli("snapshot-log", only, "--store", store.locator())
+
+    assert "`traigent-checkout.json` could not be used" in shown.output
 
 
 @pytest.mark.parametrize("damage", ["link", "file", "record folder"])

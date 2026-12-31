@@ -85,8 +85,8 @@ def _show_listing(found: RunListing) -> None:
 _ENDINGS = {
     "no_parent": "started without a parent",
     "not_recorded": (
-        "this snapshot does not record a parent (made by an older version, or "
-        "outside a run)"
+        "this snapshot does not record a parent (made by an older version or "
+        "outside a run, or `traigent-checkout.json` could not be used)"
     ),
     "missing": "parent {parent} is not in this store",
     "unreadable": "parent {parent} could not be read",

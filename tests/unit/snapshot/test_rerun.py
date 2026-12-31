@@ -292,6 +292,46 @@ def test_inputs_are_python_values_with_their_types(restored: Path) -> None:
     assert any("cost approval" in line for line in inputs.missing)
 
 
+_PLAIN_AGENT = """\
+import traigent
+from traigent.api.functions import with_usage
+
+
+def run(text):
+    config = traigent.get_config()
+    value = config["temperature"] * config["k"] * len(text)
+    return with_usage("1" if value > 2.0 else "0", total_cost=0.0)
+"""
+
+
+def _missing_after_a_run(tmp_path: Path, **project: str) -> tuple[str, ...]:
+    store = LocalDirStore(tmp_path / "store")
+    state = None if "agent" in project else "STATECANARY"
+    result = _optimize(store, _project(tmp_path, "project", **project), state=state)
+    checkout_snapshot(
+        result.optimization_id, store=store.locator(), to=tmp_path / "restored"
+    )
+    return load_inputs(tmp_path / "restored").missing
+
+
+def test_inputs_say_that_carried_values_are_not_applied(tmp_path: Path) -> None:
+    scorer = _SCORER.replace("expected):", 'expected, mark="SCORERCANARY"):')
+
+    missing = _missing_after_a_run(tmp_path, scorer=scorer)
+
+    agent = [line for line in missing if "inputs.agent_state" in line]
+    scorers = [line for line in missing if "inputs.evaluator_state" in line]
+    assert len(agent) == 1 and len(scorers) == 1
+    assert scorers[0].startswith("evaluator/")
+    assert "CANARY" not in "".join(missing)
+
+
+def test_inputs_say_nothing_about_empty_carried_values(tmp_path: Path) -> None:
+    missing = _missing_after_a_run(tmp_path, agent=_PLAIN_AGENT)
+
+    assert not [line for line in missing if "_state" in line]
+
+
 def test_restored_rows_are_the_rows_that_were_captured() -> None:
     plain = EvaluationExample({"text": "a", "pair": (1, 2)}, "1", {"example_id": "x"})
     named = EvaluationExample({"text": "b"}, None, {"id": "kept in metadata"})

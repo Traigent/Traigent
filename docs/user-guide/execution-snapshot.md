@@ -319,8 +319,10 @@ snapshot. Delete the file if a run should not record a parent. The parent is not
 an input: it changes no completeness, no difference and no exit code.
 
 The last line says why the history ends: the run started without a parent, the
-snapshot does not record one (made by an older version, or outside a run), or
-the parent is not in this store or could not be read.
+snapshot does not record one (made by an older version or outside a run, or
+`traigent-checkout.json` could not be used), or the parent is not in this store
+or could not be read. The run reference shown for a parent is the one the run
+started from it recorded; a note says when the local run records disagree.
 
 Neither form asks Traigent or changes anything. To tell completeness, history
 reads the settings, Git and trials parts, up to 32 MiB in all; above that it
@@ -392,9 +394,11 @@ elsewhere to snapshots you did not copy stop working, and so do saved
 first, then the manifest, then the run records, and reads all of it back, so run
 it again after an interruption. It exits 0 when everything asked for was copied
 and read back, 3 when only part of it was, 1 when nothing was and 2 on wrong
-usage. Damaged run records, and records that disagree, make it exit 3. A
-snapshot that no run record names is copied alone, and the command says so. In
-Python: `copy_snapshots(targets, to=new_store, store=old_store)`; go on only if
+usage. Damaged run records, and records that disagree, make it exit 3. So does a
+run with a record for only one of its two snapshots when a snapshot that no run
+record names may be the other one and is not copied too. A snapshot that no run
+record names is copied alone, and the command says so. In Python:
+`copy_snapshots(targets, to=new_store, store=old_store)`; go on only if
 `result.complete`.
 
 **Do not use lifecycle or expiry rules on a bucket that holds snapshots.** Equal
@@ -927,7 +931,8 @@ you edited.
 `dataset/examples.jsonl` is in Traigent's own format. Do not rename it over your
 original data file. It keeps Python types: a tuple, for example, is stored as
 `{"__tuple__": [...]}`, and only `load_inputs` turns it back. Your script can
-read the file directly only when your rows are plain JSON.
+read the file directly only when your rows are plain JSON with no dictionary
+whose only key is `__tuple__` or `__dict__`.
 
 The dataset's name is not stored. The restored dataset is named `restored`. If
 your rows carry their own `example_id` and you match examples across runs, set
@@ -939,6 +944,12 @@ against `traigent-manifest.json`, which must match the snapshot ID in
 `traigent-checkout.json`. You may edit the restored files; `inputs.edited` names
 the ones you changed. `inputs` also holds `best_config`, `declared_assets` (for
 `declare_agent_assets`), `agent_state`, `evaluator_state` and `settings`.
+
+`agent_state` and `evaluator_state` are the values your agent and scorers carried
+besides their source: closure cells, partial arguments, defaults and attributes.
+The two calls do not apply them, so an agent built differently reruns without an
+error. When a snapshot holds any, `inputs.missing` says so (for a scorer, which
+one): compare them with your own.
 
 When `inputs.gaps` is not empty (for example the scorer was not captured, so it
 is stored only under a positional name such as `evaluator_1`, or the dataset is
@@ -989,8 +1000,9 @@ cp dataset/examples.jsonl ../rerun/restored-dataset/
 
 The dataset is then in `../rerun/restored-dataset/`, which git ignores because
 it is data of the run and not code: load it from the restored folder with
-`load_inputs`, or point your script at it when your rows are plain JSON. Leave
-out those three lines when the snapshot has no dataset.
+`load_inputs`, or point your script at it when your rows are plain JSON with no
+dictionary whose only key is `__tuple__` or `__dict__`. Leave out those three
+lines when the snapshot has no dataset.
 
 The lines are one chain: if `../rerun` already exists, or a step fails, nothing
 after it runs. Leave out a line whose folder the snapshot does not have; the restored

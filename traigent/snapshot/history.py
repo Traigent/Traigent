@@ -570,12 +570,15 @@ def snapshot_history(
     def read(key: str, max_bytes: int) -> bytes | None:
         return store_read(opened, key, max_bytes=max_bytes, deadline=until)
 
-    #: What run records say of a snapshot: its gaps and its server run ID.
-    known: dict[str, tuple[set[str], str | None]] = {}
+    #: What run records say of a snapshot: its gaps and its server run IDs.
+    known: dict[str, tuple[set[str], set[str]]] = {}
 
     def note(snapshot_id: str, reasons: tuple[str, ...], server: str | None) -> None:
-        gaps, held = known.get(snapshot_id, (set(), None))
-        known[snapshot_id] = (gaps | set(reasons), held or server)
+        gaps, servers = known.get(snapshot_id, (set(), set()))
+        known[snapshot_id] = (
+            gaps | set(reasons),
+            servers | ({server} if server else set()),
+        )
 
     root = local_folder(store)
     if root is not None:
@@ -636,7 +639,19 @@ def snapshot_history(
                 )  # no-echo-ok: closed code and fixed part name
             return end("missing", snapshot_id)
         seen.add(snapshot_id)
-        gaps, server = known.get(snapshot_id, (set(), None))
+        gaps, servers = known.get(snapshot_id, (set(), set()))
+        # What the child recorded stands; two local records are not chosen from.
+        run_ref = claimed or (min(servers) if len(servers) == 1 else None)
+        if len(servers | ({claimed} if claimed else set())) > 1:
+            notes.append(
+                "the local run records disagree about the run reference of "
+                f"snapshot {snapshot_id}; "
+                + (
+                    "the one recorded by the run started from it is shown"
+                    if claimed
+                    else "none is shown"
+                )
+            )
         try:
             found = parts.reasons(manifest)
         except _UNREADABLE:
@@ -673,7 +688,7 @@ def snapshot_history(
                 manifest["created_at"],
                 manifest_phase(manifest),
                 completeness,
-                server or claimed,
+                run_ref,
             )
         )
         lineage = manifest.get("lineage")
