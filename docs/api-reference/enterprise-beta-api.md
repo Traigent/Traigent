@@ -23,10 +23,10 @@ Headers commonly used:
 - `X-API-Key: <key>`
 - `X-Tenant-Id: <tenant_id>` when tenant selection is needed in browser/API flows
 
-Path shape: every route is project-scoped. The analytics summary, pricing catalog and dashboards live under `/api/v1/projects/{project_id}/...`; the other routes on this page live under:
+Path shape: every route is project-scoped. The analytics and export routes live under `/api/v1/projects/{project_id}/analytics`; the membership routes live under:
 
 ```text
-/api/v1beta/projects/{project_id}/...
+/api/v1beta/projects/{project_id}/memberships
 ```
 
 Authorization rules:
@@ -136,7 +136,7 @@ Creates a fine-tuning manifest export job; read the manifest with `GET /export-j
 Authorization:
 - requires project `editor`
 
-Query params:
+JSON body fields, besides `kind` (an unknown field is refused):
 - `experiment_id`
 - `experiment_run_id`
 - `limit`
