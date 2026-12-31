@@ -18,7 +18,7 @@ from referencing import Registry, Resource
 import traigent
 from traigent.cloud import backend_client
 from traigent.cloud.auth import AuthenticationError
-from traigent.cloud.client import CloudEgressBlockedError
+from traigent.cloud.client import CloudEgressBlockedError, CloudServiceError
 from traigent.core import holdout as holdout_module
 from traigent.runtime.promotion_evidence import candidate_fingerprint
 from traigent.tvl.models import PromotionPolicy
@@ -352,11 +352,13 @@ def test_each_unknown_field_is_named_and_nothing_is_sent(portal, monkeypatch):
         _report(agent, published, score, agent_ref=None)
     with pytest.raises(ReleaseCandidateError, match="not a valid agent reference"):
         _report(agent, published, score, agent_ref="my agent")
-    unknown_run = {**published, "spec": {"config": published["spec"]["config"]}}
-    with pytest.raises(ReleaseCandidateError, match="configuration_space="):
-        _report(agent, unknown_run, score)
     with pytest.raises(ReleaseCandidateError, match="differs"):
         _report(agent, published, score, configuration_space={"style": ["upper"]})
+    recorded = dict(agent._searched_space_digests)
+    agent._searched_space_digests.clear()
+    with pytest.raises(ReleaseCandidateError, match="configuration_space="):
+        _report(agent, published, score)
+    agent._searched_space_digests.update(recorded)
     monkeypatch.setattr(
         "traigent.tuning.code_version.source_digest", lambda source: None
     )
@@ -446,3 +448,102 @@ def test_no_key_makes_no_request(portal, monkeypatch):
     with pytest.raises(AuthenticationError):
         _report(agent, published, score)
     assert state.requests == []
+
+
+def test_a_score_of_another_run_with_the_same_winner_is_refused(portal, monkeypatch):
+    state, url = portal
+    agent, first, published, score = _scored()
+    second = agent.optimize_sync(algorithm="grid", max_trials=2)
+    assert second.best_config == first.best_config
+    assert score.optimization_id == first.optimization_id != second.optimization_id
+    assert "optimization_id" not in score.to_dict()
+    # A publish now would name the latest run.
+    assert agent._csm._optimization_results.optimization_id == second.optimization_id
+    published["spec"]["provenance"]["optimization_id"] = second.optimization_id
+    _connect(monkeypatch, url)
+
+    with pytest.raises(ReleaseCandidateError, match="another optimization run"):
+        _report(agent, published, score)
+    assert state.requests == []
+
+
+@pytest.mark.parametrize("side", ["published", "score"])
+def test_an_unknown_run_on_either_side_is_refused(portal, monkeypatch, side):
+    state, url = portal
+    agent, _, published, score = _scored()
+    if side == "published":
+        del published["spec"]["provenance"]["optimization_id"]
+    else:
+        score = dataclasses.replace(score, optimization_id=None)
+    _connect(monkeypatch, url)
+
+    with pytest.raises(ReleaseCandidateError, match="cannot be matched"):
+        _report(agent, published, score)
+    assert state.requests == []
+
+
+@pytest.mark.parametrize("options", [{}, GATED], ids=["no_gate", "gated"])
+def test_a_reopened_holdout_is_not_reported(portal, monkeypatch, options):
+    state, url = portal
+    agent, _, published, score = _scored(**options)
+    _connect(monkeypatch, url)
+
+    with pytest.raises(ReleaseCandidateError, match="reserve new holdout rows") as no:
+        _report(agent, published, dataclasses.replace(score, opening_number=2))
+
+    assert no.value.code == "holdout_reopened"
+    assert state.requests == []
+
+
+def _sends_to(monkeypatch, base_url: str) -> tuple[Exception, list[str]]:
+    """What a send to ``base_url`` raises, and whether credentials were read."""
+    _connect(monkeypatch, "http://127.0.0.1:9")
+    client = backend_client.get_backend_client(enable_fallback=False)
+    client.api_base_url = base_url
+    read: list[str] = []
+
+    def headers(target: str = "backend") -> dict[str, str]:
+        read.append(target)
+        raise LookupError("credentials read")
+
+    monkeypatch.setattr(client, "_get_sync_auth_headers", headers)
+    try:
+        client.report_release_candidate_sync(AGENT_REF, {})
+    except (CloudServiceError, LookupError) as exc:
+        return exc, read
+    raise AssertionError("nothing was raised")
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "portal.example.com",
+        "localhost.example.com",
+        "127.0.0.1.example.com",
+        "app.localhost",
+        "10.0.0.5",
+        "[::ffff:127.0.0.1]",
+    ],
+)
+def test_plain_http_off_the_loopback_reads_no_credential(monkeypatch, host):
+    error, read = _sends_to(monkeypatch, f"http://{host}/api/v1")
+
+    assert isinstance(error, CloudServiceError)
+    assert "only over https" in str(error)
+    assert "example" not in str(error) and host not in str(error)
+    assert read == []
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://portal.example.com/api/v1",
+        "http://localhost:5000/api/v1",
+        "http://127.3.2.1/api/v1",
+        "http://[::1]:5000/api/v1",
+    ],
+)
+def test_https_and_loopback_go_on_to_the_credential(monkeypatch, base_url):
+    error, read = _sends_to(monkeypatch, base_url)
+
+    assert isinstance(error, LookupError) and read == ["backend"]

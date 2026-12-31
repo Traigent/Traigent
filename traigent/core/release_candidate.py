@@ -100,6 +100,23 @@ def _published_version(
     return best_config_id, version, str(environment), config
 
 
+def _require_same_run(published: Mapping[str, Any], score: HoldoutScore) -> None:
+    """Two runs can choose one configuration; only the published run's score counts."""
+    provenance = published["spec"].get("provenance")
+    run_id = (
+        provenance.get("optimization_id") if isinstance(provenance, Mapping) else None
+    )
+    if not run_id or not score.optimization_id:
+        raise _missing(
+            "the optimization run of the published version or of the score is not "
+            "known, so they cannot be matched."
+        )
+    if run_id != score.optimization_id:
+        raise _missing(
+            "the score is of another optimization run than the published version."
+        )
+
+
 def _gate(score: HoldoutScore) -> tuple[str, str]:
     """``(verdict, gate_result_digest)`` from the gate alone, never from a score."""
     if score.gate is None:
@@ -270,8 +287,8 @@ def report_decision(
     Args:
         func: The ``@traigent.optimize`` function.
         published: What ``func.publish_best_config()`` returned.
-        score: ``traigent.score_holdout(...)`` of that configuration. The verdict
-            is its gate's decision; without a gate (no ``gate_policy``) it is
+        score: ``traigent.score_holdout(...)`` of the published run, from the
+            first opening of its holdout. The verdict is its gate's decision; without a gate (no ``gate_policy``) it is
             ``no_decision`` with gate result ``no_gate_run``.
         agent_ref: The agent's ``agentref_...`` reference. Needed only when
             neither a content-less run, ``@optimize(agent_ref=...)`` nor
@@ -284,8 +301,9 @@ def report_decision(
         returns the same record.
 
     Raises:
-        ReleaseCandidateError: A field cannot be determined (nothing is sent),
-            or the server refused.
+        ReleaseCandidateError: A field cannot be determined, the score is of
+            another run or of a reopened holdout (``code="holdout_reopened"``;
+            nothing is sent), or the server refused.
         ReleaseCandidateConflictError: The version already has a different one.
         CloudEgressBlockedError: Offline mode or egress disabled.
         OptimizationOnlyRefusal: The workspace is ``optimization_only``.
@@ -299,7 +317,14 @@ def report_decision(
         raise TypeError("score must be what traigent.score_holdout() returned.")
     if func.offline:
         raise CloudEgressBlockedError("report release candidate")
+    if score.reopened:
+        raise ReleaseCandidateError(
+            "The holdout of this score was opened before: reserve new holdout "
+            "rows to report a decision.",
+            code="holdout_reopened",
+        )
     best_config_id, version, environment, config = _published_version(published, score)
+    _require_same_run(published, score)
     verdict, gate_digest = _gate(score)
     body: dict[str, Any] = {
         "environment": environment,

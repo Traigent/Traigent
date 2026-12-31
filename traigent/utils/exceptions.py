@@ -784,8 +784,9 @@ class HoldoutRecordError(HoldoutError):
 class ReleaseCandidateError(TraigentError):
     """A gate decision could not be reported as a release candidate.
 
-    ``code`` is the server's closed refusal code, or ``None`` when the refusal was
-    local or the answer carried none. Messages never carry server text.
+    ``code`` is a closed word: the server's refusal code, or ``holdout_reopened``
+    for a score of a reopened holdout; else ``None``. Messages never carry server
+    text.
     """
 
     def __init__(self, message: str, *, code: str | None = None) -> None:
