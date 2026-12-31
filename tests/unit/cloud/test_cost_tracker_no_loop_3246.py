@@ -17,7 +17,6 @@ def _tracker(tmp_path) -> CostTracker:
         CostTrackingConfig(
             cache_costs_locally=True,
             cost_cache_file=str(tmp_path / "cache.json"),
-            enable_server_sync=False,
         )
     )
 
@@ -59,9 +58,7 @@ def test_cache_failure_does_not_raise_or_double_count(tmp_path) -> None:
     blocker = tmp_path / "file"
     blocker.write_text("x")
     tracker = CostTracker(
-        CostTrackingConfig(
-            cost_cache_file=str(blocker / "sub" / "c.json"), enable_server_sync=False
-        )
+        CostTrackingConfig(cost_cache_file=str(blocker / "sub" / "c.json"))
     )
     tracker.track_custom_cost("s", CostCategory.STORAGE, "x", 0.5)
     assert tracker._total_cost == pytest.approx(0.5)

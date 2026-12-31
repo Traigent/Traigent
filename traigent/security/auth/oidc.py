@@ -23,6 +23,11 @@ from .models import User
 logger = get_logger(__name__)
 _OIDC_SUB_HASH_PREFIX = "sha256:"
 
+
+class _CachedEntryExpired(Exception):
+    """A cached token entry is past its lifetime or the token's expiry."""
+
+
 # Optional JWT dependency
 try:
     import jwt
@@ -217,7 +222,7 @@ class OIDCAuthProvider:
                 cached = self._token_cache[token_hash]
                 if not self._cache_entry_usable(cached):
                     del self._token_cache[token_hash]
-                    raise RuntimeError("cached token entry expired")
+                    raise _CachedEntryExpired()
                 claims = cached["claims"]
             else:
                 claims = jwt.decode(
@@ -301,11 +306,23 @@ class OIDCAuthProvider:
             logger.warning("OIDC token has expired")
             return None
         except jwt.InvalidTokenError as e:
-            logger.warning(f"Invalid OIDC token: {e}")
+            # The library's message can quote token fields: log the type only.
+            logger.warning(  # no-echo-ok: exception class name only
+                "Invalid OIDC token (%s)", type(e).__name__
+            )
             return None
+        except _CachedEntryExpired:
+            logger.warning("Cached OIDC token entry expired")
+            raise AuthenticationError(
+                "OIDC authentication failed: cached token entry expired"
+            ) from None
         except Exception as e:
-            logger.error(f"OIDC authentication error: {e}")
-            raise AuthenticationError(f"OIDC authentication failed: {e}") from None
+            logger.error(  # no-echo-ok: exception class name only
+                "OIDC authentication error (%s)", type(e).__name__
+            )
+            raise AuthenticationError(  # no-echo-ok: exception class name only
+                f"OIDC authentication failed ({type(e).__name__})"
+            ) from None
 
     def verify_access_token(self, access_token: str) -> dict[str, Any] | None:
         """Verify an OIDC access token."""

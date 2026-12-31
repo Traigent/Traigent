@@ -99,6 +99,21 @@ def test_sync_single_session_success_prints_finalization_warning():
     manager.sync_session_to_cloud.assert_called_once()
 
 
+def test_sync_says_when_the_recorded_status_is_unknown():
+    manager = _patched_manager()
+    manager.sync_session_to_cloud.return_value = {
+        "session_id": "s1",
+        "status": "success",
+        "cloud_experiment_id": "e1",
+        "finalization_status": "status_unknown",
+    }
+    with patch("traigent.cli.sync_commands.SyncManager", return_value=manager):
+        result = CliRunner().invoke(cli, ["sync", "s1", "--api-key", "k"])
+
+    assert result.exit_code == 0
+    assert "Experiment status unknown" in result.output
+
+
 def test_sync_status_needs_no_api_key():
     """Status-only `traigent sync` must work without an API key."""
     manager = _patched_manager()

@@ -138,8 +138,6 @@ class CostTrackingConfig:
     """Configuration for cost tracking."""
 
     enable_client_tracking: bool = True
-    enable_server_sync: bool = True
-    sync_interval: float = 60.0  # Sync every minute
     cache_costs_locally: bool = True
     cost_cache_file: str | None = None
     billing_tier: BillingTier = BillingTier.STANDARD
@@ -776,10 +774,10 @@ class BillingManager:
 
 
 class CostTracker:
-    """Client-side cost tracking with server synchronization.
+    """Client-side cost tracking.
 
-    This tracker monitors costs locally while synchronizing with the backend
-    server to ensure accurate billing and usage reporting.
+    Costs are tracked in this process and optionally cached to a local file.
+    Nothing is sent to a server.
     """
 
     def __init__(self, config: CostTrackingConfig | None = None) -> None:
@@ -801,17 +799,9 @@ class CostTracker:
         self._usage_metrics = UsageMetrics()
         self._total_cost = 0.0
 
-        # Synchronization state
-        self._sync_lock = asyncio.Lock()
-        self._sync_task: asyncio.Task[None] | None = None
-        self._last_sync_time = 0.0
-        self._pending_sync_items: list[CostItem] = []
-
         # Statistics
         self._stats: dict[str, Any] = {
             "total_items_tracked": 0,
-            "successful_syncs": 0,
-            "failed_syncs": 0,
             "cache_hits": 0,
             "alerts_triggered": 0,
         }
@@ -1098,10 +1088,6 @@ class CostTracker:
         if cost_item.session_id:
             self._add_session_cost_item(cost_item)
 
-        # Add to pending sync
-        if self.config.enable_server_sync:
-            self._pending_sync_items.append(cost_item)
-
         # Cache locally if enabled
         if self.config.cache_costs_locally:
             self._schedule_local_cache(cost_item)
@@ -1279,136 +1265,6 @@ class CostTracker:
             cost_breakdown=cost_breakdown,
         )
 
-    # Server Synchronization
-
-    async def start_sync(self) -> bool:
-        """Start automatic synchronization with server.
-
-        Returns:
-            True if sync started successfully
-        """
-        if not self.config.enable_server_sync:
-            logger.info("Server sync disabled")
-            return False
-
-        if self._sync_task and not self._sync_task.done():
-            logger.warning("Sync already running")
-            return False
-
-        logger.info(
-            f"Starting cost tracking sync (interval: {self.config.sync_interval}s)"
-        )
-        self._sync_task = asyncio.create_task(self._sync_loop())
-        return True
-
-    async def stop_sync(self) -> None:
-        """Stop automatic synchronization."""
-        if self._sync_task and not self._sync_task.done():
-            self._sync_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._sync_task
-
-        logger.info("Cost tracking sync stopped")
-
-    async def manual_sync(self) -> bool:
-        """Manually trigger synchronization with server.
-
-        Returns:
-            True if sync successful
-        """
-        if not self.config.enable_server_sync:
-            return False
-
-        return await self._sync_with_server()
-
-    async def _sync_loop(self) -> None:
-        """Background sync loop."""
-        while True:
-            try:
-                await asyncio.sleep(self.config.sync_interval)
-                await self._sync_with_server()
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                logger.exception(f"Sync loop error: {e}")
-                await asyncio.sleep(5)  # Wait before retrying
-
-    async def _sync_with_server(self) -> bool:
-        """Synchronize pending cost items with server."""
-        async with self._sync_lock:
-            if not self._pending_sync_items:
-                return True
-
-            try:
-                # Prepare sync payload
-                sync_payload: dict[str, Any] = {
-                    "cost_items": [
-                        {
-                            "item_id": item.item_id,
-                            "category": item.category.value,
-                            "description": item.description,
-                            "quantity": item.quantity,
-                            "unit_cost": item.unit_cost,
-                            "total_cost": item.total_cost,
-                            "currency": item.currency,
-                            "timestamp": item.timestamp,
-                            "session_id": item.session_id,
-                            "trial_id": item.trial_id,
-                            "metadata": item.metadata,
-                        }
-                        for item in self._pending_sync_items
-                    ],
-                    "usage_metrics": {
-                        "tokens_processed": self._usage_metrics.tokens_processed,
-                        "api_calls": self._usage_metrics.api_calls,
-                        "dataset_size": self._usage_metrics.dataset_size,
-                        "trials_executed": self._usage_metrics.trials_executed,
-                        "compute_minutes": self._usage_metrics.compute_minutes,
-                        "storage_gb_hours": self._usage_metrics.storage_gb_hours,
-                        "bandwidth_gb": self._usage_metrics.bandwidth_gb,
-                        "custom_metrics": self._usage_metrics.custom_metrics,
-                    },
-                    "billing_tier": self.config.billing_tier.value,
-                    "sync_timestamp": time.time(),
-                }
-
-                # Attempt server sync through the configured transport.
-                success = await self._send_costs_to_server(sync_payload)
-
-                if success:
-                    self._pending_sync_items.clear()
-                    self._last_sync_time = time.time()
-                    self._stats["successful_syncs"] += 1
-                    logger.debug(
-                        f"Successfully synced {len(sync_payload['cost_items'])} cost items"
-                    )
-                    return True
-                else:
-                    self._stats["failed_syncs"] += 1
-                    logger.warning("Failed to sync cost items with server")
-                    return False
-
-            except Exception as e:
-                logger.exception(f"Cost sync failed: {e}")
-                self._stats["failed_syncs"] += 1
-                return False
-
-    async def _send_costs_to_server(self, payload: dict[str, Any]) -> bool:
-        """Send cost data to server.
-
-        Args:
-            payload: Cost data payload
-
-        Returns:
-            True if successful
-        """
-        logger.debug(
-            "Cost server sync requested for %d items, but no billing sync "
-            "transport is configured",
-            len(payload["cost_items"]),
-        )
-        return False
-
     # Utility Methods
 
     async def _cache_cost_item(self, cost_item: CostItem) -> None:
@@ -1464,8 +1320,6 @@ class CostTracker:
         return {
             **self._stats,
             "total_cost": self._total_cost,
-            "pending_sync_items": len(self._pending_sync_items),
-            "last_sync_time": self._last_sync_time,
             "tracked_sessions": len(self._session_costs),
             "billing_tier": self.config.billing_tier.value,
         }
@@ -1477,7 +1331,6 @@ class CostTracker:
         self._session_costs.clear()
         self._usage_metrics = UsageMetrics()
         self._total_cost = 0.0
-        self._pending_sync_items.clear()
 
 
 # Global cost tracker instance

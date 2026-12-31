@@ -5,6 +5,7 @@ import logging
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -448,6 +449,26 @@ class TestCredentialStoreEdgeCases:
         )
         store.set("probe-key", "value1234", CredentialType.API_KEY)
         assert store.get("probe-key", check_env=False) == "value1234"
+
+    def test_load_failure_text_is_not_logged_or_audited(self, store):
+        """A load error can quote decrypted metadata: only its type is reported."""
+        marker = "harmless-marker-7f3a"
+        store.set("probe-key", "value1234", CredentialType.API_KEY)
+        events: list = []
+        store.audit_callback = events.append
+
+        with (
+            patch.object(
+                credentials_module, "_ensure_utc", side_effect=ValueError(marker)
+            ),
+            patch.object(credentials_module, "logger") as logger,
+            pytest.raises(AuthenticationError, match="Cannot load credentials"),
+        ):
+            store._load_secure_credentials()
+
+        assert marker not in str(logger.method_calls)
+        assert marker not in str(events)
+        assert events[-1]["details"] == {"error": "ValueError"}
 
     def test_retrieve_deleted_credential(self, store):
         """Test retrieving credential after deletion."""

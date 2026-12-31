@@ -8,6 +8,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- `CostTracker` no longer has `start_sync`, `stop_sync` or `manual_sync`, and `CostTrackingConfig` no longer has `enable_server_sync` or `sync_interval`: nothing was ever sent to a server. Positional arguments to `CostTrackingConfig` after `enable_client_tracking` now bind to different fields, so pass them by name. `CostTracker.get_statistics()` no longer returns `successful_syncs`, `failed_syncs`, `pending_sync_items` or `last_sync_time`.
+- `async with IntegrationManager(...)` raises `CloudServiceError` when initialization fails, instead of entering the block.
 - A snapshot store is now three members: `max_object_bytes`, `create_if_absent(key, data, *, deadline)` and `read(key, *, max_bytes, deadline)`. `read` returns `None` only when the object is surely absent. A store of your own has to be updated; the built-in stores already follow it, and `locator()` is optional.
 - `publish_snapshot` takes a `deadline` (a `time.monotonic()` value).
 - `RunSnapshot` and `RunSnapshots` are now `RunEntry` and `RunEntries`, without `integrity`. `lookup_run` reports what was recorded and reads no parts; `verify_snapshot` and a restore check integrity.
@@ -24,6 +26,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A failed Nous model discovery or feedback scrub logs the error type only, not the error text.
+- An invalid ID token or an unexpected error in `authenticate_oidc`, and a failed credential-store load, log the error type only, not the error text, which can quote token fields or stored metadata. `verify_access_token` and the chained cause of the credential load error still carry the original error.
+- A retry of a partial `traigent sync` skips only the trials uploaded to the cloud session it resumes. A run left partial by 0.37.2 or earlier did not record that session, so its next sync uploads its trials again and the cloud run can show them twice.
+- `traigent sync` states the `completed` outcome when it finalizes a run, and stores it as `synced` only when the reply confirms it: a `completed` status, or a typed-session reply for the same session. Any other reply leaves the run `partial`, to be tried again by the next sync and kept by `--clean`. It says so when the cloud run is recorded with another outcome.
+- `traigent sync` no longer says the budget was reached whenever no further trial is offered; it gives the reason the server sent.
 - The end snapshot is kept, and found by run ID, when the capture at the start failed.
 - A part over the store's size limit is recorded as `TOO_LARGE` instead of losing the whole snapshot, and an oversized value is refused before an encoded copy of it is built.
 - `verify_snapshot` counts a stored Git diff as present.

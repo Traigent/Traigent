@@ -51,8 +51,10 @@ except ImportError:
     AIOHTTP_AVAILABLE = False
 
 from traigent.utils.bounded_read import (
+    ResponseDepthError,
     ResponseTooLargeError,
     json_from_response,
+    loads_json_depth_safe,
     read_error_text_safely,
 )
 
@@ -174,6 +176,77 @@ def _safe_error_text(exc: BaseException, known: tuple[str | None, ...] = ()) -> 
     if _is_header_value_rejection(exc):
         return _INVALID_PROJECT_HEADER_TEXT
     return safe_foreign_text(str(exc), known, label=type(exc).__name__)
+
+
+# Closed list of reasons a next-trial reply may give for offering no more trials.
+# Anything outside it is never repeated to the user.
+_NEXT_TRIAL_STOP_REASONS = frozenset(
+    {
+        "max_trials_reached",
+        "max_samples_reached",
+        "timeout",
+        "cost_limit",
+        "execution_budget",
+        "metric_limit",
+        "optimizer",
+        "plateau",
+        "convergence",
+        "semantic_saturation",
+        "safety_constraint",
+        "safety_constraint_insufficient_evidence",
+        "no_usage_captured",
+        "user_cancelled",
+        "condition",
+        "error",
+        "vendor_error",
+        "network_error",
+        "budget_exhausted",
+        "max_wallclock_reached",
+        "smart_prune",
+        "search_complete",
+        "finalized",
+    }
+)
+_STOP_REASON_TEXTS = {
+    "search_complete": "backend reported the search is complete",
+    "finalized": "backend reported the session is finalized",
+}
+# Terminal recorded statuses, other than completed, a finalize reply may carry.
+_TERMINAL_NOT_COMPLETED_STATUSES = frozenset(
+    {"failed", "cancelled", "aborted", "expired"}
+)
+
+
+#: Closed error code of a refused run status change (the run already ended otherwise).
+_OUTCOME_CONFLICT_CODE = "INVALID_EXPERIMENT_RUN_STATUS_TRANSITION"
+
+
+def _finalize_error_text(response: Any) -> str:
+    """Content-free finalize error, naming an outcome conflict by its closed code."""
+    status_code = int(response.status_code)
+    raw_body = read_error_text_safely(response)
+    text = safe_http_error_summary(status_code, raw_body)
+    if status_code != 409:
+        return text
+    try:
+        parsed = loads_json_depth_safe(raw_body)
+    except (TypeError, ValueError, ResponseDepthError):
+        return text
+    if isinstance(parsed, dict) and parsed.get("error_code") == _OUTCOME_CONFLICT_CODE:
+        return (
+            f"{text}: the cloud run is recorded with another outcome; "
+            "the local copy is kept"
+        )
+    return text
+
+
+def _no_more_trials_text(reason: str | None) -> str:
+    """Say why no trial slot was offered, using only the closed reason."""
+    if reason is None:
+        return "backend reported no further trials"
+    return _STOP_REASON_TEXTS.get(
+        reason, f"backend reported no further trials: {reason}"
+    )
 
 
 class SyncManager:
@@ -1270,7 +1343,9 @@ class SyncManager:
         # dedup other creates, so a re-POST silently duplicates rows. We persist
         # each result as synced (keyed by its stable position) immediately after
         # its POST succeeds, and on resume we skip the ones already recorded.
-        already_synced_keys = SyncManager._already_synced_keys(reuse, prior_state)
+        already_synced_keys = SyncManager._already_synced_keys(
+            reuse, prior_state, session_cloud_id
+        )
 
         def _record_config_run_synced(
             key: str, configuration_run_id: str | None
@@ -1288,6 +1363,7 @@ class SyncManager:
                     trial_updates={
                         key: {
                             "status": "synced",
+                            "cloud_session_id": session_cloud_id,
                             "cloud_configuration_run_id": configuration_run_id,
                         }
                     },
@@ -1372,7 +1448,10 @@ class SyncManager:
             sync_result["status"] = "partial"  # Some steps succeeded
 
     @staticmethod
-    def _already_synced_keys(reuse: bool, prior_state: dict[str, Any]) -> set[str]:
+    def _already_synced_keys(
+        reuse: bool, prior_state: dict[str, Any], session_cloud_id: str
+    ) -> set[str]:
+        """Keys of the results already uploaded to this cloud session."""
         already_synced_keys: set[str] = set()
         if reuse:
             prior_trials = prior_state.get("trials")
@@ -1380,7 +1459,9 @@ class SyncManager:
                 already_synced_keys = {
                     key
                     for key, record in prior_trials.items()
-                    if isinstance(record, dict) and record.get("status") == "synced"
+                    if isinstance(record, dict)
+                    and record.get("status") == "synced"
+                    and record.get("cloud_session_id") == session_cloud_id
                 }
 
         return already_synced_keys
@@ -1434,13 +1515,13 @@ class SyncManager:
         current_status = finalize_result.get("current_status")
         if current_status:
             sync_result["finalization_current_status"] = current_status
-        if finalize_result.get("skipped"):
-            sync_result.setdefault("warnings", []).append(
-                f"Session finalization skipped: {finalize_result['message']}"
-            )
+        if finalization_status == "completed":
             successful_steps += 1
         elif finalize_result["success"]:
-            successful_steps += 1
+            # Accepted, but not confirmed completed: stay partial, so the run is
+            # tried again and its local copy is never treated as synced.
+            sync_result["status"] = "partial"
+            return successful_steps, True
         else:
             sync_result["errors"].append(
                 f"Session finalization failed: {finalize_result['error']}"
@@ -1714,9 +1795,10 @@ class SyncManager:
         attested in the /results body (config-binding). Mirrors the live SDK's
         ``TrialOperations.request_trial_slot`` request/response contract.
 
-        Returns ``{success, trial_id, complete, error}``: ``trial_id`` set when a
-        slot was granted; ``complete=True`` when the backend returned
-        ``should_continue=False`` with no slot (optimization budget reached).
+        Returns ``{success, trial_id, complete, stop_reason, error}``:
+        ``trial_id`` set when a slot was granted; ``complete=True`` when the
+        backend returned ``should_continue=False`` with no slot, with
+        ``stop_reason`` set only when the reply gives one from the closed list.
         """
         self._raise_if_backend_egress_disabled("sync next trial")
         try:
@@ -1749,7 +1831,11 @@ class SyncManager:
         if isinstance(trial_id, str) and trial_id:
             return {"success": True, "trial_id": trial_id}
         if payload.get("should_continue") is False:
-            return {"success": True, "complete": True}
+            done: dict[str, Any] = {"success": True, "complete": True}
+            reason = payload.get("stop_reason") or payload.get("reason")
+            if isinstance(reason, str) and reason in _NEXT_TRIAL_STOP_REASONS:
+                done["stop_reason"] = reason
+            return done
         return {"success": False, "error": "next-trial returned no trial slot"}
 
     def _sync_session_results(
@@ -1906,7 +1992,7 @@ class SyncManager:
         slot = self._sync_next_trial(session_id)
         if not slot.get("success") or not slot.get("trial_id"):
             detail = (
-                "backend reported the optimization budget was reached"
+                _no_more_trials_text(slot.get("stop_reason"))
                 if slot.get("complete")
                 else (slot.get("error") or "no trial slot returned")
             )
@@ -1925,12 +2011,17 @@ class SyncManager:
 
         POSTs ``/sessions/{id}/finalize`` with a content-free reason and the
         experiment_run_id (no certified_selection -- this is a content-free
-        historical import). Treats an already-finalized session as an
-        idempotent success.
+        historical import). An accepted request is not by itself a completed
+        run: ``classification`` is ``completed``, ``skipped_terminal_not_owned``
+        (with ``current_status``) or ``status_unknown``, as
+        ``_classify_finalize_reply`` decides.
         """
         self._raise_if_backend_egress_disabled("finalize session")
         try:
-            finalize_body: dict[str, Any] = {"reason": "offline_sync_finalization"}
+            finalize_body: dict[str, Any] = {
+                "reason": "offline_sync_finalization",
+                "optimization_outcome": "completed",
+            }
             if experiment_run_id is not None:
                 finalize_body["experiment_run_id"] = experiment_run_id
             finalize_body = oo_egress.project_for_send(
@@ -1945,13 +2036,46 @@ class SyncManager:
                 **self._project_request_kwargs(),
             )
             if response.status_code in (200, 201):
-                return {"success": True, "classification": "completed"}
+                return self._classify_finalize_reply(
+                    self._response_json(response), session_id
+                )
             return {
                 "success": False,
-                "error": _http_error_text(response),
+                "error": _finalize_error_text(response),
             }
         except Exception as e:
             return {"success": False, "error": _safe_error_text(e, (self.api_key,))}
+
+    @staticmethod
+    def _classify_finalize_reply(payload: Any, session_id: str) -> dict[str, Any]:
+        """Classify an accepted finalize reply; a stated status decides.
+
+        A typed session reply has no status, and the server refuses a finalize
+        whose outcome differs from the recorded one, so an accepted ``completed``
+        finalize answered in that contract's shape for this session is completed.
+        """
+        if not isinstance(payload, Mapping):
+            return {"success": True, "classification": "status_unknown"}
+        if "status" not in payload:
+            total_trials = payload.get("total_trials")
+            if (
+                payload.get("session_id") == session_id
+                and isinstance(payload.get("best_config"), dict)
+                and type(total_trials) is int
+                and total_trials >= 0
+            ):
+                return {"success": True, "classification": "completed"}
+        status = payload.get("status")
+        normalized = status.strip().lower() if isinstance(status, str) else ""
+        if normalized == "completed":
+            return {"success": True, "classification": "completed"}
+        if normalized in _TERMINAL_NOT_COMPLETED_STATUSES:
+            return {
+                "success": True,
+                "classification": "skipped_terminal_not_owned",
+                "current_status": normalized.upper(),
+            }
+        return {"success": True, "classification": "status_unknown"}
 
     def _post_no_redirect(self, url: str, **kwargs: Any) -> requests.Response:
         """The single sync send point: the shared no-redirect POST (egress-guarded).
