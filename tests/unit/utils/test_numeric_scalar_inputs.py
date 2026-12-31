@@ -14,13 +14,13 @@ from traigent.utils.validation import validate_max_trials_value, validate_timeou
 
 @pytest.mark.parametrize("value", [np.int64(5), np.int32(1)])
 def test_max_trials_accepts_numpy_integers(value: object) -> None:
-    validate_max_trials_value(value)
+    assert type(validate_max_trials_value(value)) is int
 
 
 def test_max_trials_still_rejects_bool_and_float() -> None:
     with pytest.raises(TypeError):
         validate_max_trials_value(True)
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError):
         validate_max_trials_value(2.5)
 
 

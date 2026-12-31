@@ -1602,7 +1602,9 @@ class OptimizedFunction[**P, R]:
         self.algorithm = kwargs.pop("algorithm", "random")
         kwargs["algorithm"] = self.algorithm
 
-        self.max_trials = kwargs.pop("max_trials", DEFAULT_MAX_TRIALS)
+        self.max_trials = validate_max_trials_value(
+            kwargs.pop("max_trials", DEFAULT_MAX_TRIALS)
+        )
         kwargs["max_trials"] = self.max_trials
 
         # Experiment display name: decorator param > TRAIGENT_EXPERIMENT_NAME > self-describing default > func.__name__
@@ -2001,7 +2003,6 @@ class OptimizedFunction[**P, R]:
         if not callable(self.func):
             raise TypeError("func must be callable") from None
 
-        validate_max_trials_value(self.max_trials)
         validate_timeout_value(self.timeout)
 
     def _validate_configuration(self) -> None:
@@ -2933,7 +2934,7 @@ class OptimizedFunction[**P, R]:
         logger.info(f"Starting optimization of {self.func.__name__}")
         # Per-call overrides: fail at the call with the field named, before cost
         # estimation can turn a NaN into an unrelated cost error.
-        validate_max_trials_value(max_trials)
+        max_trials = validate_max_trials_value(max_trials)
         validate_timeout_value(timeout)
         _emit_cost_warning_once()
         # Per-call dataset (#2541): resolved before any run state changes, so a bad

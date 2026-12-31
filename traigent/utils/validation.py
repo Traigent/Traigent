@@ -245,18 +245,23 @@ def _short_repr(value: Any) -> str:
     return text if len(text) <= 80 else text[:77] + "..."
 
 
-def validate_max_trials_value(value: Any) -> None:
-    """Reject a ``max_trials`` that is not ``None`` or a positive integer.
+def validate_max_trials_value(value: Any) -> int | None:
+    """Return ``max_trials`` as a plain ``int`` or ``None``, or refuse it.
 
-    bool (``True`` would silently become a 1-trial run), float/NaN/inf and
-    non-numbers are rejected with a message naming ``max_trials``.
+    An integer scalar such as ``numpy.int64`` is converted here, once, so that
+    everything behind the entry points sees an ``int``.
+
+    Raises:
+        ValueError: For a number that is not a positive integer (``5.0``, NaN, 0).
+        TypeError: For ``bool`` (``True`` would be a 1-trial run) and non-numbers.
     """
     if value is None:
-        return
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        return None
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise TypeError("max_trials must be a positive integer")
-    if value <= 0:
+    if not isinstance(value, numbers.Integral) or value <= 0:
         raise ValueError("max_trials must be a positive integer")
+    return int(value)
 
 
 def validate_timeout_value(value: Any) -> None:
@@ -275,7 +280,10 @@ def validate_timeout_value(value: Any) -> None:
     except OverflowError:  # an int too large for a float
         finite = False
     if not finite or value < 0:
-        raise ValueError("timeout must be non-negative and finite (seconds)")
+        raise ValueError(
+            "timeout must be non-negative and finite (seconds); "
+            "for no time limit, use timeout=None"
+        )
 
 
 class Validators:
