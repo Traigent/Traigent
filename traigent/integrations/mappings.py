@@ -193,6 +193,15 @@ PARAMETER_MAPPINGS: dict[str, dict[str, str]] = {
     },
 }
 
+# Pairs of tuned names that set the same provider argument and may not be used
+# together. Neither may win silently: up to 0.37.2 Cohere's own name was applied and
+# the canonical one ignored, while elsewhere in these tables the canonical name wins.
+_COHERE_EXCLUSIVE_NAMES = (("p", "top_p"), ("k", "top_k"))
+EXCLUSIVE_PARAMETER_NAMES: dict[str, tuple[tuple[str, str], ...]] = {
+    "cohere.Client": _COHERE_EXCLUSIVE_NAMES,
+    "cohere.AsyncClient": _COHERE_EXCLUSIVE_NAMES,
+}
+
 # NOTE: "stop" is canonical and must be listed AFTER its alias "stop_sequences" so it
 # wins when both are configured (the injection loop applies params in list order).
 # Method mappings: Maps class names to methods and which parameters each method accepts.
@@ -362,27 +371,51 @@ METHOD_MAPPINGS: dict[str, dict[str, list[str]]] = {
         "stream": ["model", "temperature", "max_tokens"],
         "astream": ["model", "temperature", "max_tokens"],
     },
-    # Cohere methods
+    # Cohere methods. Both spellings are accepted: the canonical "top_p"/"top_k" and
+    # Cohere's own "p"/"k", the only ones that worked up to 0.37.2. Setting both
+    # spellings of one argument is refused, see EXCLUSIVE_PARAMETER_NAMES.
     "cohere.Client": {
-        "generate": ["model", "temperature", "max_tokens", "top_p", "top_k", "stream"],
+        "generate": [
+            "model",
+            "temperature",
+            "max_tokens",
+            "top_p",
+            "top_k",
+            "p",
+            "k",
+            "stream",
+        ],
         "chat": [
             "model",
             "temperature",
             "max_tokens",
             "top_p",
             "top_k",
+            "p",
+            "k",
             "stream",
             "tools",
         ],
     },
     "cohere.AsyncClient": {
-        "generate": ["model", "temperature", "max_tokens", "top_p", "top_k", "stream"],
+        "generate": [
+            "model",
+            "temperature",
+            "max_tokens",
+            "top_p",
+            "top_k",
+            "p",
+            "k",
+            "stream",
+        ],
         "chat": [
             "model",
             "temperature",
             "max_tokens",
             "top_p",
             "top_k",
+            "p",
+            "k",
             "stream",
             "tools",
         ],

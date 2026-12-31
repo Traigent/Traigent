@@ -2809,6 +2809,18 @@ class OptimizedFunction[**P, R]:
             if sample_config:
                 self._provider.assert_injectable(self.func, sample_config)
 
+    def _refuse_exclusive_framework_names(self, configuration_space: Any) -> None:
+        """Refuse tuned names that overwrite each other, before the first trial."""
+        if not (self.auto_override_frameworks and self.framework_targets):
+            return
+        from traigent.integrations.framework_override import (
+            refuse_exclusive_parameter_names,
+        )
+
+        refuse_exclusive_parameter_names(
+            self.framework_targets, configuration_space or {}
+        )
+
     def _snapshot_run_options(self, **resolved: Any) -> dict[str, Any]:
         """The options this run uses, ``None`` where unused. Stored locally only."""
         mode = getattr(self.injection_mode, "value", self.injection_mode)
@@ -2969,6 +2981,11 @@ class OptimizedFunction[**P, R]:
         # function that is only ever called directly is unaffected; the
         # per-call checks in providers.py remain as defence in depth.
         self._assert_seamless_injectable(configuration_space)
+        self._refuse_exclusive_framework_names(
+            self.configuration_space
+            if configuration_space is None
+            else configuration_space
+        )
 
         original_schema = self.objective_schema
         runtime_objective_input = (
@@ -3321,6 +3338,7 @@ class OptimizedFunction[**P, R]:
 
         primary_metric, orientation, band = self._comparison_primary_objective()
         validate_objectives(self.objectives)
+        self._refuse_exclusive_framework_names(space)
 
         # ONE acquisition of the wrapper's exclusive slot for the whole
         # comparison: nothing else may advance or promote this wrapper while

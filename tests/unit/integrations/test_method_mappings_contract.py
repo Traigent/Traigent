@@ -10,6 +10,7 @@ import pytest
 from traigent.config.context import config_context, config_space_context
 from traigent.integrations.framework_override import FrameworkOverrideManager
 from traigent.integrations.mappings import (
+    EXCLUSIVE_PARAMETER_NAMES,
     METHOD_MAPPINGS,
     METHOD_PARAMETER_TRANSLATIONS,
     PARAMETER_MAPPINGS,
@@ -77,11 +78,16 @@ def test_langchain_invoke_does_not_list_constructor_only_streaming(cls):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("cls", ["cohere.Client", "cohere.AsyncClient"])
-def test_cohere_method_tables_use_canonical_names(cls):
-    canonical = set(PARAMETER_MAPPINGS[cls])
+def test_cohere_method_tables_list_canonical_names_and_declared_aliases(cls):
+    """Every name is canonical, or Cohere's own name paired with its canonical one."""
+    aliases = dict(EXCLUSIVE_PARAMETER_NAMES[cls])
+    for own, canonical in aliases.items():
+        assert PARAMETER_MAPPINGS[cls][canonical] == own
+    known = set(PARAMETER_MAPPINGS[cls]) | set(aliases)
     for method, params in METHOD_MAPPINGS[cls].items():
-        unknown = [p for p in params if p not in canonical]
-        assert not unknown, f"{cls}.{method} lists non-canonical params {unknown}"
+        unknown = [p for p in params if p not in known]
+        assert not unknown, f"{cls}.{method} lists unknown params {unknown}"
+        assert {*aliases, *aliases.values()} <= set(params)
 
 
 @pytest.mark.unit

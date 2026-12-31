@@ -1,0 +1,274 @@
+{
+ "openai.OpenAI": {
+  "chat.completions.parse": {},
+  "responses.create": {},
+  "responses.parse": {},
+  "completions.create": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p",
+   "frequency_penalty": "frequency_penalty",
+   "presence_penalty": "presence_penalty",
+   "seed": "seed",
+   "stop_sequences": "stop",
+   "stop": "stop",
+   "stream": "stream",
+   "tools": "tools"
+  },
+  "chat.completions.create": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p",
+   "frequency_penalty": "frequency_penalty",
+   "presence_penalty": "presence_penalty",
+   "seed": "seed",
+   "stop_sequences": "stop",
+   "stop": "stop",
+   "stream": "stream",
+   "tools": "tools"
+  }
+ },
+ "openai.AsyncOpenAI": {
+  "chat.completions.parse": {},
+  "responses.create": {},
+  "responses.parse": {},
+  "completions.create": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p",
+   "frequency_penalty": "frequency_penalty",
+   "presence_penalty": "presence_penalty",
+   "seed": "seed",
+   "stop_sequences": "stop",
+   "stop": "stop",
+   "stream": "stream",
+   "tools": "tools"
+  },
+  "chat.completions.create": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p",
+   "frequency_penalty": "frequency_penalty",
+   "presence_penalty": "presence_penalty",
+   "seed": "seed",
+   "stop_sequences": "stop",
+   "stop": "stop",
+   "stream": "stream",
+   "tools": "tools"
+  }
+ },
+ "anthropic.Anthropic": {
+  "messages.create": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p",
+   "top_k": "top_k",
+   "stop_sequences": "stop_sequences",
+   "stop": "stop_sequences",
+   "stream": "stream",
+   "tools": "tools",
+   "system": "system"
+  },
+  "messages.stream": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p",
+   "top_k": "top_k",
+   "stop_sequences": "stop_sequences",
+   "stop": "stop_sequences",
+   "tools": "tools",
+   "system": "system"
+  }
+ },
+ "anthropic.AsyncAnthropic": {
+  "messages.create": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p",
+   "top_k": "top_k",
+   "stop_sequences": "stop_sequences",
+   "stop": "stop_sequences",
+   "stream": "stream",
+   "tools": "tools",
+   "system": "system"
+  },
+  "messages.stream": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p",
+   "top_k": "top_k",
+   "stop_sequences": "stop_sequences",
+   "stop": "stop_sequences",
+   "tools": "tools",
+   "system": "system"
+  }
+ },
+ "langchain_openai.ChatOpenAI": {
+  "invoke": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "frequency_penalty": "frequency_penalty",
+   "presence_penalty": "presence_penalty",
+   "seed": "seed",
+   "stop_sequences": "stop",
+   "stop": "stop",
+   "streaming": "streaming"
+  },
+  "stream": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "frequency_penalty": "frequency_penalty",
+   "presence_penalty": "presence_penalty",
+   "seed": "seed",
+   "stop_sequences": "stop",
+   "stop": "stop"
+  },
+  "ainvoke": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "frequency_penalty": "frequency_penalty",
+   "presence_penalty": "presence_penalty",
+   "seed": "seed",
+   "stop_sequences": "stop",
+   "stop": "stop",
+   "streaming": "streaming"
+  },
+  "astream": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "frequency_penalty": "frequency_penalty",
+   "presence_penalty": "presence_penalty",
+   "seed": "seed",
+   "stop_sequences": "stop",
+   "stop": "stop"
+  }
+ },
+ "langchain_anthropic.ChatAnthropic": {
+  "invoke": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "streaming": "streaming"
+  },
+  "stream": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens"
+  },
+  "astream": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens"
+  }
+ },
+ "cohere.Client": {
+  "generate": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "p": "p",
+   "k": "k",
+   "stream": "stream"
+  },
+  "chat": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "p": "p",
+   "k": "k",
+   "stream": "stream",
+   "tools": "tools"
+  }
+ },
+ "cohere.AsyncClient": {
+  "generate": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "p": "p",
+   "k": "k",
+   "stream": "stream"
+  },
+  "chat": {
+   "model": "model",
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "p": "p",
+   "k": "k",
+   "stream": "stream",
+   "tools": "tools"
+  }
+ },
+ "huggingface_hub.InferenceClient": {
+  "text_generation": {
+   "model": "model",
+   "max_tokens": "max_new_tokens",
+   "temperature": "temperature",
+   "top_p": "top_p",
+   "top_k": "top_k",
+   "stop": "stop",
+   "stream": "stream"
+  },
+  "chat_completion": {
+   "model": "model",
+   "max_tokens": "max_tokens",
+   "temperature": "temperature",
+   "top_p": "top_p",
+   "stop": "stop",
+   "stream": "stream"
+  }
+ },
+ "huggingface_hub.AsyncInferenceClient": {
+  "text_generation": {
+   "model": "model",
+   "max_tokens": "max_new_tokens",
+   "temperature": "temperature",
+   "top_p": "top_p",
+   "top_k": "top_k",
+   "stop": "stop",
+   "stream": "stream"
+  },
+  "chat_completion": {
+   "model": "model",
+   "max_tokens": "max_tokens",
+   "temperature": "temperature",
+   "top_p": "top_p",
+   "stop": "stop",
+   "stream": "stream"
+  }
+ },
+ "pydantic_ai.Agent": {
+  "run": {
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p"
+  },
+  "run_sync": {
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p"
+  },
+  "run_stream": {
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p"
+  },
+  "run_stream_sync": {
+   "temperature": "temperature",
+   "max_tokens": "max_tokens",
+   "top_p": "top_p"
+  }
+ }
+}
