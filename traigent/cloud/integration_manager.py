@@ -172,8 +172,15 @@ class IntegrationManager:
             return False
 
     async def __aenter__(self) -> IntegrationManager:
-        """Async context manager entry."""
-        await self.initialize()
+        """Async context manager entry.
+
+        Raises:
+            CloudServiceError: if initialization failed. Anything it had already
+                opened is cleaned up first.
+        """
+        if not await self.initialize():
+            await self.cleanup()
+            raise CloudServiceError("Integration manager initialization failed")
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:

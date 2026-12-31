@@ -136,3 +136,31 @@ class TestCacheUsesIntegerExpiryCutoff:
         clock.now = NOW + 9.9
         assert provider.authenticate_oidc(TOKEN) is not None
         assert decode.call_count == 1
+
+
+MARKER = "harmless-marker-7f3a"
+
+
+@pytest.mark.parametrize("error_name", ["InvalidTokenError", "RuntimeError"])
+def test_token_error_text_is_not_logged_or_raised(
+    provider, clock, decode, monkeypatch, error_name
+):
+    error_type = (
+        RuntimeError
+        if error_name == "RuntimeError"
+        else oidc_module.jwt.InvalidTokenError
+    )
+    decode.side_effect = error_type(MARKER)
+    logger = MagicMock()
+    monkeypatch.setattr(oidc_module, "logger", logger)
+
+    raised = ""
+    try:
+        assert provider.authenticate_oidc(TOKEN) is None
+    except AuthenticationError as exc:
+        raised = str(exc)
+
+    assert logger.method_calls, "the failure is still logged"
+    assert MARKER not in str(logger.method_calls)
+    assert MARKER not in raised
+    assert error_name in str(logger.method_calls)

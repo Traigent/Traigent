@@ -102,11 +102,11 @@ class NousDiscovery(ModelDiscovery):
             logger.debug("OpenAI SDK not installed")
             raise
         except Exception as exc:
-            logger.warning(
+            # The message can hold the provider's response body: type only.
+            logger.warning(  # no-echo-ok: exception class name only
                 "Nous credentials present but token mint/discovery failed "
-                "(%s: %s); falling back to the static model catalog",
+                "(%s); falling back to the static model catalog",
                 type(exc).__name__,
-                exc,
             )
             raise
 
@@ -159,11 +159,11 @@ class NousDiscovery(ModelDiscovery):
             # then re-raise: base.list_models() catches it and falls back to the
             # models.yaml known-model list (never a mock). The shared base-class
             # fallback contract for other providers is intentionally untouched.
-            logger.warning(
+            # The message can hold the provider's response body: type only.
+            logger.warning(  # no-echo-ok: exception class name only
                 "Nous credentials present but token mint/discovery failed "
-                "(%s: %s); falling back to the static model catalog",
+                "(%s); falling back to the static model catalog",
                 type(exc).__name__,
-                exc,
             )
             raise
 
