@@ -26,7 +26,6 @@ import traigent
 from tests.unit.snapshot import helpers
 from tests.unit.snapshot.helpers import WRITE
 from traigent.cli.main import cli
-from traigent.core.run_snapshot_links import read_parent_run_ref
 from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.identity.agent_build import declare_agent_assets
 from traigent.snapshot import checkout as checkout_module
@@ -34,6 +33,7 @@ from traigent.snapshot import load_snapshot, restore
 from traigent.snapshot.backends import LocalDirStore
 from traigent.snapshot.checkout import CheckoutError, checkout_snapshot
 from traigent.snapshot.inputs import load_inputs
+from traigent.snapshot.lineage import read_checkout_parent
 from traigent.snapshot.manifest import (
     canonical_manifest_bytes,
     digest_of,
@@ -1329,7 +1329,7 @@ def test_the_link_senders_reader_takes_the_marker_checkout_writes(
 
     checkout_snapshot(target or run.end, store=run.locator, to=tmp_path / "r")
 
-    assert read_parent_run_ref(tmp_path / "r") == parent
+    assert read_checkout_parent(tmp_path / "r")["parent_run_ref"] == parent
 
 
 def test_a_start_gap_carried_into_the_end_link_is_no_disagreement(

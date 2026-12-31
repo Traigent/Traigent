@@ -33,10 +33,10 @@ from traigent.config.types import TraigentConfig
 from traigent.core import run_snapshot_links
 from traigent.core.backend_session_manager import BackendSessionManager
 from traigent.core.orchestrator import OptimizationOrchestrator
-from traigent.core.run_snapshot_links import CHECKOUT_FILE, read_parent_run_ref
 from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.snapshot import load_snapshot, lookup_run, publish_snapshot
 from traigent.snapshot.backends import LocalDirStore
+from traigent.snapshot.lineage import CHECKOUT_FILE, read_checkout_parent
 from traigent.snapshot.run_capture import (
     REASON_CODES,
     RunInputs,
@@ -504,7 +504,7 @@ def test_malformed_checkout_files_are_ignored_silently(
 ) -> None:
     (tmp_path / CHECKOUT_FILE).write_text(content)
     with caplog.at_level(logging.DEBUG):
-        assert read_parent_run_ref() is None
+        assert read_checkout_parent() is None  # unusable: nothing is claimed
     assert _CHECKOUT_CANARY not in caplog.text
 
 
@@ -515,19 +515,28 @@ def test_checkout_file_must_be_a_regular_file_in_this_directory(
     real.mkdir()
     target = _checkout(real)
     (tmp_path / CHECKOUT_FILE).symlink_to(target)
-    assert read_parent_run_ref() is None
+    assert read_checkout_parent() is None
     (tmp_path / CHECKOUT_FILE).unlink()
     (tmp_path / CHECKOUT_FILE).mkdir()
-    assert read_parent_run_ref() is None
+    assert read_checkout_parent() is None
 
     child = real / "child"  # no upward search
     child.mkdir()
     monkeypatch.chdir(child)
-    assert read_parent_run_ref() is None
+    assert read_checkout_parent() == {
+        "parent_snapshot_id": None,
+        "parent_run_ref": None,
+    }
     monkeypatch.chdir(real)
-    assert read_parent_run_ref() == _PARENT_REF
-    _checkout(real, parent=None)
-    assert read_parent_run_ref() is None
+    assert read_checkout_parent() == {
+        "parent_snapshot_id": _DIGEST,
+        "parent_run_ref": _PARENT_REF,
+    }
+    _checkout(real, parent=None)  # restored offline: only the snapshot is known
+    assert read_checkout_parent() == {
+        "parent_snapshot_id": _DIGEST,
+        "parent_run_ref": None,
+    }
 
 
 # ---- nothing is sent

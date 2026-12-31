@@ -43,6 +43,7 @@ from traigent.snapshot.completeness import (
     status_of,
 )
 from traigent.snapshot.errors import SnapshotStoreError
+from traigent.snapshot.lineage import read_checkout_parent
 from traigent.snapshot.manifest import ExecutionSnapshot
 from traigent.snapshot.runs import SERVER_RUN_RE, record_run_snapshot
 from traigent.snapshot.store import (
@@ -387,6 +388,11 @@ class RunInputs:
     capture_uncommitted_files: bool = True
     #: The store's limit. ``None``: publishing refuses what does not fit.
     max_part_bytes: int | None = None
+    #: The checkout file is read once, here, before the start capture; the start
+    #: and end snapshots and the start link all say the same.
+    lineage: dict[str, str | None] | None = field(
+        default_factory=read_checkout_parent, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.settings is None:
@@ -397,6 +403,10 @@ class RunInputs:
         for name in ("algorithm_kwargs", "options", "parallel"):
             settings[name] = dict(settings.get(name) or {})
         self.settings = settings
+
+    @property
+    def parent_run_ref(self) -> str | None:
+        return None if self.lineage is None else self.lineage["parent_run_ref"]
 
     def build(self, *, result: Any = None) -> ExecutionSnapshot:
         """Capture before the first trial, or with ``result`` after the run."""
@@ -433,6 +443,7 @@ class RunInputs:
             winner_expected=config is not None,
             capture_uncommitted_files=self.capture_uncommitted_files,
             max_part_bytes=self.max_part_bytes,
+            lineage=self.lineage,
         )
 
 
@@ -558,6 +569,11 @@ class PlainSnapshotRun:
     #: The end link request of this attempt, so it is sent once.
     end_delivery: Any = field(default=None, repr=False)
     sends_end_link: ClassVar[bool] = True
+
+    @property
+    def parent_run_ref(self) -> str | None:
+        """The run this one was restored from, as the start snapshot records it."""
+        return None if self._inputs is None else self._inputs.parent_run_ref
 
     def index_start(self, run_id: str, server_run_id: Any = None) -> None:
         """Index the start snapshot under the run's ID and its server ID."""

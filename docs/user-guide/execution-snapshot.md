@@ -80,7 +80,8 @@ store off; the environment variables treat an inherited store as a passed one.
 
 **Nothing is cleaned up automatically**, and every run adds to the folder.
 Delete it whenever you like (`rm -rf ~/.traigent/execution-snapshots`); you can then no
-longer restore or compare the runs it held.
+longer restore or compare the runs it held. To keep some of them, see
+[Free up space](#free-up-space).
 
 ## What is stored by default
 
@@ -291,6 +292,116 @@ written is tried once more; if that fails too, a warning names the snapshot and
 `result.snapshot_status` is `partial` instead of `complete`, with no reason code:
 the snapshot is stored, but the run ID does not find it.
 
+## History of runs: `traigent snapshot-log`
+
+```bash
+traigent snapshot-log                    # recent runs of the default folder
+traigent snapshot-log --store /data/snapshots --limit 50
+traigent snapshot-log <run id or sha256:...>
+```
+
+**Without a target** it lists the most recent runs of a local folder, newest
+first: time, status, phases, server run ID (or `local run`), snapshot ID and
+size. It also shows how many runs there are and how much space the folder uses.
+The IDs of local runs cannot be shown, because only their hash is stored: use the
+snapshot ID. A snapshot that no run record names is listed too. Its status is
+`unknown` unless its manifest already shows a gap. Damaged entries are counted
+and named. The listing reads manifests and run records only. Other stores cannot
+be listed: give a run ID or a snapshot ID.
+
+**With a target** it shows that snapshot and then the snapshots it was started
+from, newest first. This works with every built-in store. A run started in a
+folder that `traigent checkout` restored records that folder's snapshot as its
+parent, also offline: the manifest's optional `lineage` member holds
+`parent_snapshot_id` and, when known, `parent_run_ref`. The
+`traigent-checkout.json` in the current directory is read once, before the start
+snapshot. Delete the file if a run should not record a parent. The parent is not
+an input: it changes no completeness, no difference and no exit code.
+
+The last line says why the history ends: the run started without a parent, the
+snapshot does not record one (made by an older version, or outside a run), or
+the parent is not in this store or could not be read.
+
+Neither form asks Traigent or changes anything. To tell completeness, history
+reads the settings, Git and trials parts, up to 32 MiB in all; above that it
+says `unknown` and why. For a run ID the run's start counts too, as at
+checkout: an end snapshot whose start is missing or damaged is not `complete`.
+Other stored content is not checked: `traigent checkout` checks what it
+restores.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | shown, also when the default folder holds no snapshots yet |
+| 1 | the `--store` folder does not exist |
+| 3 | cannot tell: something could not be read |
+| 2 | wrong usage |
+
+In Python: `list_runs(store)` and `snapshot_history(target, store=store)` from
+`traigent.snapshot`.
+
+## Free up space
+
+Nothing deletes snapshots for you. Copy the runs you want to keep into a new
+folder, then delete the old one yourself.
+
+```bash
+# First stop the runs that write to the old folder.
+traigent snapshot-log                                       # choose what to keep
+traigent snapshot-copy <run id or sha256:...> --to /data/snapshots-kept
+```
+
+1. Stop every run that writes to the old folder. A run that is still going
+   would split its snapshots between the two, or lose them.
+2. Copy. A run ID copies both of its snapshots and its run records. A snapshot
+   ID copies its whole run too when the old store is a local folder; in other
+   stores it copies that snapshot only, so give the run ID there.
+   `--with-parents` adds the parent snapshots, `--all` takes every readable run
+   of a local folder, and `--store` names the old store when it is not the
+   default folder.
+3. Go on **only if the command exited 0**: what you named is then in the new
+   folder and was read back. Anything the command did not copy is lost when you
+   delete the old folder, so read the list the command printed and its notes first. As
+   an extra check you can restore one run from the new folder: `traigent checkout
+   <run id> --store /data/snapshots-kept --to check`.
+4. Delete the old folder yourself.
+
+`snapshot-log` on the new folder is not the check: it reads no stored content,
+so it can show a run whose content is missing.
+
+When you select runs by ID, other runs are not copied, and neither are
+snapshots that no run record names, unless you name them. `--with-parents` also
+copies the parent snapshots, and from a local folder each parent's whole run.
+What the command did not copy is lost when you delete the old folder.
+
+Copying by a server run ID from a store that cannot be listed (a bucket, for
+example) cannot find the records under the local run ID. The command says so and
+exits 3: the run is then found in the new store by its server run ID and snapshot IDs only.
+Copy by the local run ID, or from a local folder, to copy both.
+
+`--to` must not be the old store or overlap it: neither folder may contain the
+other, and in the same bucket, container or repository and branch neither prefix
+may contain the other.
+
+The new folder needs room for everything you keep before you delete the old one.
+The default folder is where runs look and write: move the new folder there, or
+pass it as `--store` (and as `snapshot_store` for new runs). Links saved
+elsewhere to snapshots you did not copy stop working, and so do saved
+`locator` addresses of the old folder.
+
+`snapshot-copy` never changes the old store. It checks every part, writes parts
+first, then the manifest, then the run records, and reads all of it back, so run
+it again after an interruption. It exits 0 when everything asked for was copied
+and read back, 3 when only part of it was, 1 when nothing was and 2 on wrong
+usage. Damaged run records, and records that disagree, make it exit 3. A
+snapshot that no run record names is copied alone, and the command says so. In
+Python: `copy_snapshots(targets, to=new_store, store=old_store)`; go on only if
+`result.complete`.
+
+**Do not use lifecycle or expiry rules on a bucket that holds snapshots.** Equal
+content is stored once and shared between snapshots, so an old object can belong
+to a new run. A rule that deletes by age breaks new snapshots. Copy what you keep
+into a new bucket or prefix instead.
+
 ## What can change a result without being reported
 
 A snapshot can be `complete` and the result still differ, because nothing sees:
@@ -486,6 +597,37 @@ Safety rules:
   in `repr` or put in an error. For GitHub Enterprise pass
   `api_url="https://<host>/api/v3"` (HTTPS required).
 
+### Reading a store you built with your own client
+
+A store's address, such as `s3://bucket/prefix`, does not keep the client you
+passed to it (a custom S3 endpoint, or your own S3, Azure or GitHub client or
+session). `--store` on the command line builds a default client from the
+address. To read such a store, pass the object in Python:
+
+```python
+import boto3
+
+from traigent.snapshot import load_snapshot, lookup_run
+from traigent.snapshot.backends import S3Store
+from traigent.snapshot.checkout import checkout_snapshot
+from traigent.snapshot.diff import compare_snapshots
+
+client = boto3.client("s3", endpoint_url="https://storage.example.com")
+store = S3Store("my-bucket", "traigent/snapshots", client=client)
+
+checkout_snapshot(run_id, store=store, to="restored")
+
+first = lookup_run(store, run_id).end.snapshot_id
+second = lookup_run(store, other_run_id).end.snapshot_id
+for group in compare_snapshots(
+    load_snapshot(store, first), load_snapshot(store, second)
+):
+    print(group.group, group.status)
+```
+
+`lookup_run(...).end` is `None` when the store holds no end snapshot of that
+run.
+
 ## Bring your own storage
 
 `snapshot_store` takes any object with these three members. There is no base
@@ -616,7 +758,8 @@ Limits of a store of your own:
   call itself, which may finish in the background: a write it then makes must
   still never change the bytes a name holds.
 - The shipped tests cannot check a store that is slow in the middle of a call.
-- The commands (`traigent checkout`, `traigent snapshot-diff`) take addresses
+- The commands (`traigent checkout`, `traigent snapshot-diff`,
+  `traigent snapshot-log`, `traigent snapshot-copy`) take addresses
   of the built-in stores only. Use the Python functions, which take your object,
   and `result.snapshot_ref.locator` is `None` unless the store has a
   `locator()`.
@@ -741,26 +884,55 @@ A failure raises `CheckoutError` and writes nothing.
 ## Rerun from a restored folder
 
 `load_inputs` returns what a rerun needs as Python values, in the form the
-decorator and `optimize()` take. Run it in the restored folder after reviewing
-the code:
+decorator and `optimize()` take.
+
+### Rerun a restored run
+
+Say the run optimized `agent` from `my_agent.py` and scored it with `scorer`
+from `my_scorer.py`. Restore it, and review the restored code:
+
+```bash
+traigent checkout <run id> --to ./restored
+```
+
+Save this as `rerun.py` and run `python rerun.py` in `./restored`. Your own code
+must be importable, for example with `PYTHONPATH` set to your project folder.
 
 ```python
 import traigent
 from traigent.identity.agent_build import declare_agent_assets
 from traigent.snapshot.inputs import load_inputs
 
-inputs = load_inputs(".")
+from my_agent import agent  # your own code
+from my_scorer import scorer
+
+inputs = load_inputs(".")  # the folder `traigent checkout` wrote
 print(inputs.missing)  # what you have to supply or check yourself
 print(inputs.edited)  # files changed since the restore
-print(inputs.gaps)  # what the snapshot lacks and a rerun depends on
-
-from your_project import agent, scorer  # your own code
+print(inputs.gaps)  # not empty: the two calls below refuse
 
 if inputs.declared_assets:  # the prompts and tools the snapshot holds
     declare_agent_assets(agent, **inputs.declared_assets)
 optimized = traigent.optimize(scoring_function=scorer, **inputs.decorator_kwargs())(agent)
 result = optimized.optimize_sync(**inputs.optimize_kwargs())
+print(result.best_config)
 ```
+
+`rerun.py` passes what the snapshot holds. Change your existing script instead
+when it sets things a snapshot does not hand out, such as callbacks,
+constraints or a budget. Point its `eval_dataset` at your original data, or at
+the restored copy (see below). `traigent snapshot-diff` then reports the script
+you edited.
+
+`dataset/examples.jsonl` is in Traigent's own format. Do not rename it over your
+original data file. It keeps Python types: a tuple, for example, is stored as
+`{"__tuple__": [...]}`, and only `load_inputs` turns it back. Your script can
+read the file directly only when your rows are plain JSON.
+
+The dataset's name is not stored. The restored dataset is named `restored`. If
+your rows carry their own `example_id` and you match examples across runs, set
+`inputs.dataset.name` to the name your run used before you call
+`decorator_kwargs()`. A connected run sends the dataset's name.
 
 It imports and runs nothing from the folder and checks every file it reads
 against `traigent-manifest.json`, which must match the snapshot ID in
@@ -774,9 +946,15 @@ missing), `decorator_kwargs()` and `optimize_kwargs()` raise `InputsError` and
 name the gaps, so a rerun never silently uses something else. Supply them,
 check them, and pass `accept_gaps=True`.
 
-A run that was not local, prompts or tools that were declared but not stored,
+A run that was not local is a gap, with one exception. A run connected to
+Traigent that searched with `grid` or `random` is not one: the SDK chose and
+evaluated those configurations on your machine. A `hybrid_api` run (an external
+service evaluates) stays a gap, and so does a run where the service chose the
+configurations. Prompts or tools that were declared but not stored,
 and a trial count the run did not state (when this SDK's default is another) are
-gaps too. A rerun states `max_trials` only when the run did, so the safety limit
+gaps too. A random search that had no seed is accepted, but it may choose other
+configurations than the run did; `inputs.missing` says so. A rerun states
+`max_trials` only when the run did, so the safety limit
 on unmeasured cost applies to it as it did to the run.
 
 The gaps include the blocking reasons that only the run index or Traigent's link
@@ -810,9 +988,9 @@ cp dataset/examples.jsonl ../rerun/restored-dataset/
 ```
 
 The dataset is then in `../rerun/restored-dataset/`, which git ignores because
-it is data of the run and not code: point your script at it, or load it from the
-restored folder with `load_inputs`. Leave out those three lines when the snapshot
-has no dataset.
+it is data of the run and not code: load it from the restored folder with
+`load_inputs`, or point your script at it when your rows are plain JSON. Leave
+out those three lines when the snapshot has no dataset.
 
 The lines are one chain: if `../rerun` already exists, or a step fails, nothing
 after it runs. Leave out a line whose folder the snapshot does not have; the restored
@@ -893,7 +1071,9 @@ The manifest (`tes1`, canonical JSON) lists every part with its SHA-256 and
 size, the legacy fingerprints (`dataset_fp1`, `config_space_fp1`, `agent_fp1`,
 `evaluator_fp1`), the evaluator code identity, the agent build digest, and
 `snapshot_coverage.agent` (`complete` only when callable, helper modules,
-prompts, tool definitions and bound state were all stored). The manifest digest
+prompts, tool definitions and bound state were all stored). The snapshots of a
+run also carry `lineage` (see
+[History of runs](#history-of-runs-traigent-snapshot-log)). The manifest digest
 is `sha256:` plus the SHA-256 of the manifest bytes.
 
 A part that cannot be captured is recorded as unavailable with a closed reason

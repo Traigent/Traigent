@@ -12,14 +12,9 @@ Each request runs on its own thread and is waited for at most
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import os
-import re
-import stat
 import time
 from concurrent.futures import Future
-from pathlib import Path
 from typing import Any
 
 from traigent.core.detached_call import start_detached
@@ -27,13 +22,7 @@ from traigent.utils.snapshot_link_limits import SNAPSHOT_LINK_TOTAL_SECONDS
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["CHECKOUT_FILE", "link_run_end", "link_run_start", "read_parent_run_ref"]
-
-#: Written into a restored working directory; names the run it came from.
-CHECKOUT_FILE = "traigent-checkout.json"
-_CHECKOUT_MAX_BYTES = 1024
-_RUN_REF = re.compile(r"experiment_run_[0-9a-f]{32}")
-_SNAPSHOT_ID = re.compile(r"sha256:[0-9a-f]{64}")
+__all__ = ["link_run_end", "link_run_start"]
 
 RECORDED = "recorded"
 CONFLICT = "conflict"
@@ -44,48 +33,11 @@ NOT_RECORDED = "not_recorded"
 _Settled = tuple[str | None, int | None]
 
 
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    if len({key for key, _ in pairs}) != len(pairs):
-        raise ValueError("duplicate member")
-    return dict(pairs)
-
-
-def read_parent_run_ref(directory: Path | None = None) -> str | None:
-    """``parent_run_ref`` of the checkout file in ``directory`` only, else ``None``.
-
-    Only a small regular file (never a symlink) of exactly the expected shape is
-    used. Anything else is ignored and its content is never reported.
-    """
-    try:
-        path = (directory or Path.cwd()) / CHECKOUT_FILE
-        if path.is_symlink():
-            return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
-        with os.fdopen(descriptor, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return None
-            data = handle.read(_CHECKOUT_MAX_BYTES + 1)
-        if len(data) > _CHECKOUT_MAX_BYTES:
-            return None
-        value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
-    except (OSError, ValueError, RecursionError):
-        return None
-    if (
-        not isinstance(value, dict)
-        or set(value) != {"format", "snapshot_id", "parent_run_ref"}
-        or value["format"] != "tco1"
-        or not isinstance(value["snapshot_id"], str)
-        or not _SNAPSHOT_ID.fullmatch(value["snapshot_id"])
-    ):
-        return None
-    parent = value["parent_run_ref"]
-    if not isinstance(parent, str) or not _RUN_REF.fullmatch(parent):
-        return None
-    return parent
-
-
-def _body(phase: str, link: tuple[str, str, tuple[str, ...]]) -> dict[str, Any]:
+def _body(
+    phase: str,
+    link: tuple[str, str, tuple[str, ...]],
+    parent_run_ref: str | None = None,
+) -> dict[str, Any]:
     snapshot_id, status, reasons = link
     body: dict[str, Any] = {
         "phase": phase,
@@ -93,14 +45,12 @@ def _body(phase: str, link: tuple[str, str, tuple[str, ...]]) -> dict[str, Any]:
         "status": status,
         "reasons": list(reasons),
     }
-    if phase == "start":
-        parent = read_parent_run_ref()
-        if parent is not None:
-            body["parent_run_ref"] = parent
-            logger.info(
-                "Parent run reference attached from traigent-checkout.json; "
-                "delete the file to stop this."
-            )
+    if parent_run_ref is not None:
+        body["parent_run_ref"] = parent_run_ref
+        logger.info(
+            "Parent run reference attached from traigent-checkout.json; "
+            "delete the file to stop this."
+        )
     return body
 
 
@@ -173,7 +123,8 @@ async def link_run_start(
         snapshot_run.start_link_status = NOT_RECORDED  # nothing sent yet
         link = snapshot_run.start_link()
         if link is not None:
-            delivery = _deliver(manager, session_id, _body("start", link))
+            body = _body("start", link, snapshot_run.parent_run_ref)
+            delivery = _deliver(manager, session_id, body)
             snapshot_run.start_link_status = UNKNOWN  # may be on its way
             snapshot_run.start_link_status, answer = await _outcome(delivery)
     except Exception:

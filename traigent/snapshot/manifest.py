@@ -53,6 +53,8 @@ _MAX_PARTS = 4096
 #: 4096 parts, each a short name and a digest.
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 _NONCE_RE = re.compile(r"[0-9a-f]{64}")
+_RUN_REF_RE = re.compile(r"experiment_run_[0-9a-f]{32}")
+_LINEAGE_KEYS = frozenset({"parent_snapshot_id", "parent_run_ref"})
 _CREATED_AT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 # Slots every ``tes1`` manifest declares (present or unavailable). The two groups
@@ -290,6 +292,25 @@ def _validate_metadata(manifest: Mapping[str, Any]) -> None:
         raise ValueError("bad snapshot_coverage")
 
 
+def _validate_lineage(lineage: Any) -> None:
+    """The optional ``lineage``: what the run was restored from, or two nulls.
+
+    A run reference without a snapshot ID is not valid.
+    """
+    if not isinstance(lineage, dict) or set(lineage) != _LINEAGE_KEYS:
+        raise ValueError("bad lineage")
+    snapshot_id = lineage["parent_snapshot_id"]
+    run_ref = lineage["parent_run_ref"]
+    if snapshot_id is not None and not is_valid_digest(snapshot_id):
+        raise ValueError("bad lineage")
+    if run_ref is not None and not (
+        snapshot_id is not None
+        and isinstance(run_ref, str)
+        and _RUN_REF_RE.fullmatch(run_ref)
+    ):
+        raise ValueError("bad lineage")
+
+
 def _validate_structure(manifest: Mapping[str, Any]) -> None:
     parts = manifest["parts"]
     required = manifest["required_parts"]
@@ -298,6 +319,8 @@ def _validate_structure(manifest: Mapping[str, Any]) -> None:
     if len(parts) > _MAX_PARTS:
         raise ValueError("bad shape")
     _validate_metadata(manifest)
+    if "lineage" in manifest:
+        _validate_lineage(manifest["lineage"])
     for path, entry in parts.items():
         _validate_part_entry(path, entry)
     if any(not isinstance(path, str) for path in required) or len(set(required)) != len(
