@@ -83,6 +83,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **W&B artifacts upload under their own names (#3042).** The tracker writes artifact JSON into `wandb.run.dir` and saves it with `base_path` set to the run dir; it no longer writes to the current directory or to a temp dir that was deleted before upload. With `WANDB_MODE=disabled` no artifact file is written.
 - **`traigent results list` lists every readable result (#3131).** A result whose metadata is incomplete (for example `{}` or a null `success_rate`) shows `N/A` cells instead of stopping the list, and a missing success rate shows `N/A`, not `0.0%`. Results that cannot be read are counted and named (#3026).
 - **Mock mode names the request arguments it ignores (#2798).** A LiteLLM call that passes `tools`, `tool_choice` or `response_format` without `mock_response=` still gets the canned text, and mock mode now logs one warning per argument.
+- **`traigent report-example-map` reads dataset rows like an optimization run does (#3056).** It accepts the same field names (`input_data`, `expected`, `answer`, `target`, `label`), does not require an expected output, and takes the first expected-output field when a row has several.
 
 ## [0.37.2] - 2026-12-28
 
