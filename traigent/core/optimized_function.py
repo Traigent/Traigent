@@ -90,6 +90,7 @@ from traigent.core.execution_policy_runtime import (
     policy_requires_cloud,
     unsupported_backend_smart_algorithm_message,
 )
+from traigent.core.holdout import refuse_held_out
 from traigent.core.model_config_keys import is_model_config_key, is_model_suffix_key
 from traigent.core.objectives import (
     ObjectiveSchema,
@@ -146,6 +147,7 @@ from traigent.utils.env_config import (
     strict_cost_accounting_origin,
     strict_cost_accounting_run_default,
 )
+from traigent.utils.example_manifest import is_held_out
 from traigent.utils.exceptions import (
     AuthenticationError,
     ConfigurationError,
@@ -1408,6 +1410,13 @@ class OptimizedFunction[**P, R]:
         # Guided generation may swap in a grown dataset that must persist across
         # rounds (see set_eval_dataset_override / optimize_with_guidance).
         self._dataset_override: Dataset | None = None
+        # The split the skill trainer is scoring now, the one dataset whose
+        # declared-test rows optimize() accepts.
+        self._skill_rollout_dataset: Dataset | None = None
+        # Rows optimize() has run on (by object id, digested only when a holdout
+        # is scored) and the results whose rows are all among them.
+        self._searched_rows: dict[int, EvaluationExample] = {}
+        self._searched_result_ids: set[str] = set()
 
         # Handle ObjectiveSchema creation
         resolved_schema = normalize_objectives(objectives)
@@ -3155,6 +3164,67 @@ class OptimizedFunction[**P, R]:
     ) -> Any:
         """Async form of :meth:`compare`."""
         from traigent.api.parameter_ranges import normalize_configuration_space
+        from traigent.core import comparison as cmp
+
+        if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
+            raise ValueError("compare() requires repeats to be an integer >= 1.")
+        space, _ = normalize_configuration_space(self.configuration_space or {})
+        fixed = cmp.validate_comparison_configs(configs, space)
+        result = await self._run_fixed_comparison(
+            fixed,
+            space,
+            resolve_dataset=lambda: self._unreserved_comparison_dataset(eval_dataset),
+            repeats=repeats,
+            budget=budget,
+        )
+        self.__dict__.setdefault("_comparison_history", []).append(result)
+        return result
+
+    def _unreserved_comparison_dataset(
+        self, eval_dataset: Any
+    ) -> tuple[Dataset, int, Any, int | None, bool]:
+        """``compare``'s dataset, refused when it holds reserved holdout rows."""
+        resolved = self._resolve_comparison_dataset(eval_dataset)
+        refuse_held_out(resolved[0], declared_split_allowed=True)
+        return resolved
+
+    async def _evaluate_on_holdout(
+        self,
+        configs: Sequence[dict[str, Any]],
+        dataset: Dataset,
+        *,
+        before_dispatch: Callable[[], None],
+    ) -> Any:
+        """``score_holdout``'s evaluation: every row, no search, no history."""
+        from traigent.api.parameter_ranges import normalize_configuration_space
+
+        # A baseline may lie outside the searched space, so configs are not
+        # validated against it.
+        space, _ = normalize_configuration_space(
+            self.configuration_space
+            or {name: [value] for name, value in configs[0].items()}
+        )
+        size = len(dataset.examples)
+        return await self._run_fixed_comparison(
+            list(configs),
+            space,
+            resolve_dataset=lambda: (dataset, size, None, None, True),
+            repeats=1,
+            budget=None,
+            before_dispatch=before_dispatch,
+        )
+
+    async def _run_fixed_comparison(
+        self,
+        fixed: list[dict[str, Any]],
+        space: dict[str, Any],
+        *,
+        resolve_dataset: Callable[[], tuple[Dataset, int, Any, int | None, bool]],
+        repeats: int,
+        budget: ExecutionBudget | None,
+        before_dispatch: Callable[[], None] | None = None,
+    ) -> Any:
+        """Evaluate fixed configs on one dataset (the body of ``compare``)."""
         from traigent.config.context import ConfigurationSpaceContext
         from traigent.core import comparison as cmp
         from traigent.utils.cost_calculator import (
@@ -3163,10 +3233,6 @@ class OptimizedFunction[**P, R]:
             reset_unpriced_runtime_models,
         )
 
-        if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
-            raise ValueError("compare() requires repeats to be an integer >= 1.")
-        space, _ = normalize_configuration_space(self.configuration_space or {})
-        fixed = cmp.validate_comparison_configs(configs, space)
         primary_metric, orientation, band = self._comparison_primary_objective()
         validate_objectives(self.objectives)
 
@@ -3183,7 +3249,7 @@ class OptimizedFunction[**P, R]:
                 holdout,
                 max_total_examples_value,
                 samples_include_pruned,
-            ) = self._resolve_comparison_dataset(eval_dataset)
+            ) = resolve_dataset()
 
             # Same policy surface as optimize(): local-only routing for the
             # resolved policy, and the CI approval gate before any evaluation.
@@ -3281,6 +3347,8 @@ class OptimizedFunction[**P, R]:
                     [{k: [v] for k, v in cfg.items()} for cfg in fixed],
                     repeats,
                 )
+                if before_dispatch is not None:
+                    before_dispatch()
 
                 (
                     rows,
@@ -3337,7 +3405,6 @@ class OptimizedFunction[**P, R]:
             strict_cost_accounting=bool(strict_effective),
             strict_cost_accounting_origin=strict_origin,
         )
-        self.__dict__.setdefault("_comparison_history", []).append(result)
         return result
 
     def _resolve_comparison_dataset(
@@ -5071,6 +5138,16 @@ Remediation:
         # Phase 3: Prepare dataset. ``call_dataset`` is this call's per-call
         # override (#2541), passed explicitly rather than through shared state.
         full_dataset = self._load_dataset(call_dataset)
+        # Held-out rows are refused here, before any agent call.
+        refuse_held_out(
+            full_dataset,
+            declared_split_allowed=full_dataset
+            is getattr(self, "_skill_rollout_dataset", None),
+        )
+        # getattr: some tests drive this method on a stand-in wrapper.
+        getattr(self, "_searched_rows", {}).update(
+            (id(example), example) for example in full_dataset.examples
+        )
         dataset, max_total_examples_value, samples_include_pruned_value = (
             prepare_optimization_dataset(
                 full_dataset,
@@ -5258,7 +5335,7 @@ Remediation:
             used_implicit_default_max_trials,
         )
 
-        return await OptimizedFunction._run_prepared_optimization(
+        result = await OptimizedFunction._run_prepared_optimization(
             self,
             orchestrator,
             dataset,
@@ -5267,6 +5344,11 @@ Remediation:
             hybrid_discovery_state,
             evaluator,
         )
+        # A resumed result also holds trials whose rows were not seen here.
+        if resume_source is None:
+            known: set[str] = getattr(self, "_searched_result_ids", set())
+            known.add(result.optimization_id)
+        return result
 
     @staticmethod
     def _g1_intent(snapshot_run: Any) -> tuple[bool, bool]:
@@ -5594,6 +5676,8 @@ Remediation:
             if guided_seed_source is not None
             else self._load_dataset()
         )
+        # Generation shows these rows to the rewrite model: check before that.
+        refuse_held_out(dataset)
 
         is_rewrite = kind is PlanKind.PROMPT_REWRITE
         rewriter = PromptRewriter(llm, prompt_opts) if is_rewrite else None
@@ -5701,6 +5785,12 @@ Remediation:
             fixed_config=fixed_config,
         )
         dataset = self._load_dataset()
+        # Before any model call: neither training data nor a caller's split may
+        # be a holdout. The trainer's own test split is declared later.
+        refuse_held_out(dataset, declared_split_allowed=not is_held_out(dataset))
+        for split in (selection_dataset, test_dataset):
+            if split is not None:
+                refuse_held_out(split, declared_split_allowed=True)
 
         def _evaluate_document(
             text: str, split_dataset: Dataset
@@ -5710,6 +5800,7 @@ Remediation:
             }
             evaluation_space[resolved_doc_param] = Choices([text])
             self.set_eval_dataset_override(split_dataset)
+            self._skill_rollout_dataset = split_dataset
             try:
                 result = self.optimize_sync(
                     configuration_space=evaluation_space,
@@ -5717,6 +5808,7 @@ Remediation:
                 )
             finally:
                 self.set_eval_dataset_override(None)
+                self._skill_rollout_dataset = None
             return self._skill_result_to_rollouts(result, options)
 
         trainer = SkillTrainer(

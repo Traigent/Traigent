@@ -760,3 +760,26 @@ class OverlappingOptimizationError(OptimizationStateError):
     this error. Promotion with ``apply_best_config()`` is refused the same way
     while an advancing run is in flight.
     """
+
+
+class HoldoutError(TraigentError):
+    """A locked final test (holdout) could not be reserved, protected or scored.
+
+    Messages carry positions and counts, never row content or user-given ids.
+    """
+
+
+class HoldoutLeakageError(HoldoutError, ConfigurationError):
+    """Held-out rows would be used for something other than the final scoring."""
+
+
+class HoldoutAlreadyOpenedError(HoldoutError):
+    """This holdout was already scored and no reason to reopen it was given."""
+
+
+class HoldoutRecordError(HoldoutError):
+    """The local record of holdout openings could not be read or written."""
+
+
+class HoldoutEvaluationError(HoldoutError):
+    """Scoring failed after the holdout was recorded as opened."""

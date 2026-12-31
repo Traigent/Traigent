@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import os
 import re
 import threading
@@ -21,6 +22,7 @@ from traigent.api.parameter_ranges import TextDocument
 from traigent.api.types import OptimizationStatus, TrialResult, TrialStatus
 from traigent.cloud.sync_manager import SyncManager
 from traigent.config.types import TraigentConfig
+from traigent.core import holdout as holdout_module
 from traigent.core.backend_session_manager import BackendSessionManager
 from traigent.core.orchestrator import OptimizationOrchestrator
 from traigent.core.trial_lifecycle import TrialLifecycle
@@ -279,8 +281,9 @@ def _marked_run(position: int, fail_all: bool, vendor: bool = False) -> None:
     def accuracy(output: Any, expected: Any) -> float:
         return _score(int(re.search(r"\d+", expected).group()))
 
+    dataset = _marked_part(position)
     optimized = traigent.optimize(
-        eval_dataset=_marked_part(position),
+        eval_dataset=dataset,
         objectives=["accuracy"],
         metric_functions={"accuracy": accuracy},
         configuration_space={"x": ["a", "b"] if vendor else ["a"]},
@@ -288,6 +291,9 @@ def _marked_run(position: int, fail_all: bool, vendor: bool = False) -> None:
         max_trials=2 if vendor else 1,
         algorithm="grid",
     )(agent)
+    # What the skill trainer does to score its own test split: optimize() itself
+    # refuses held-out rows.
+    optimized._skill_rollout_dataset = dataset
     if vendor:
         result = optimized.optimize_sync(
             max_trials=2, parallel_config={"trial_concurrency": 2}
@@ -430,6 +436,60 @@ async def test_every_result_of_a_held_out_run_is_reduced(tmp_path, monkeypatch):
     assert sent[0].metadata == {}
     assert "MARK" not in sent[0].error_message
     assert synthesized.error_message == "MARKERR"
+
+
+def test_scoring_a_holdout_sends_and_logs_nothing_of_it(
+    backend, otel_export, monkeypatch, caplog
+):
+    """Canary: no row text, user-given id or reason text in any request or log."""
+    monkeypatch.setattr(holdout_module, "_reserved_inputs", set())
+    rows = [
+        {
+            "input": {"text": f"MARKIN{i}x"},
+            "expected_output": f"MARKEXP{i}x",
+            "metadata": {"example_id": f"MARKID{i}x"},
+        }
+        for i in range(20)
+    ]
+    split = traigent.reserve_holdout(rows, holdout_rows=range(10, 20))
+
+    @observability.observe(name="inner")
+    def inner(text: str) -> str:
+        return text.replace("IN", "OBS")
+
+    def agent(text: str) -> str:
+        add_agent_span(f"MARKSPAN{text[6:]}")
+        inner(text)
+        if text == "MARKIN11x":
+            raise RuntimeError(f"MARKERR11x while reading {text}")
+        return text.replace("IN", "OUT")
+
+    observability.set_default_observability_client(observability.ObservabilityClient())
+    optimized = traigent.optimize(
+        eval_dataset=split.search,
+        objectives=["accuracy"],
+        configuration_space={"x": ["a"]},
+        max_trials=1,
+        algorithm="grid",
+    )(agent)
+    result = optimized.optimize_sync()
+    observability.get_default_observability_client().flush(timeout=5)
+    otel.flush(timeout=5)
+    wire = _Backend.current.wire
+    wire.clear()
+    caplog.clear()
+    caplog.set_level(logging.DEBUG)
+
+    traigent.score_holdout(optimized, result, split.holdout, baseline={"x": "a"})
+    traigent.score_holdout(
+        optimized, result, split.holdout, reopen_reason="MARKREASON1x"
+    )
+
+    observability.get_default_observability_client().flush(timeout=5)
+    otel.flush(timeout=5)
+    sent = "".join(path + body for _, path, body, _ in wire)
+    assert not re.findall(r"MARK[A-Z]+\d+x", sent)
+    assert not re.findall(r"MARK[A-Z]+\d+x", caplog.text)
 
 
 def test_held_out_wire_copy_keeps_the_trial_cost_totals():
