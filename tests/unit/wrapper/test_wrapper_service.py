@@ -6,6 +6,8 @@ and all decorator/handler functionality.
 
 from __future__ import annotations
 
+import contextlib
+import re
 import time
 from dataclasses import FrozenInstanceError
 from unittest.mock import MagicMock, patch
@@ -13,13 +15,23 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from traigent.hybrid.protocol import EstimatedTokensPerExample
-from traigent.wrapper.errors import BadRequestError
+from traigent.wrapper.errors import BadRequestError, ServerMisconfigurationError
 from traigent.wrapper.service import (
     EvaluationContext,
     ServiceConfig,
     Session,
     TraigentService,
 )
+
+
+@contextlib.contextmanager
+def _declaration_fault(pattern: str):
+    """Expect a server-fault 500 whose logged detail matches ``pattern``."""
+    with pytest.raises(ServerMisconfigurationError) as excinfo:
+        yield
+    assert excinfo.value.status_code == 500
+    assert str(excinfo.value) == "Internal server error"
+    assert re.search(pattern, excinfo.value.detail or "")
 
 
 # ---------------------------------------------------------------------------
@@ -380,9 +392,7 @@ class TestGetConfigSpace:
         async def declared_objectives():
             return [{"name": "accuracy", "direction": "maximize"}]
 
-        with pytest.raises(
-            ValueError, match="declaration handlers must be synchronous functions"
-        ):
+        with _declaration_fault("declaration handlers must be synchronous functions"):
             svc.get_config_space()
 
     def test_list_tvars_converted_to_enum(self) -> None:
@@ -688,8 +698,10 @@ class TestHandleExecute:
     async def test_no_handler_raises_value_error(self) -> None:
         """Test that execute without a handler raises ValueError."""
         svc = TraigentService()
-        with pytest.raises(ValueError, match="No execute handler registered"):
+        with pytest.raises(ServerMisconfigurationError) as excinfo:
             await svc.handle_execute({})
+        assert excinfo.value.status_code == 500
+        assert "execute" not in str(excinfo.value)
 
     @pytest.mark.asyncio
     async def test_sync_handler_dict_result(self) -> None:
@@ -879,6 +891,38 @@ class TestHandleExecute:
         assert "req-1" in svc._execute_idempotency_cache
         assert "req-3" in svc._execute_idempotency_cache
 
+    def test_fingerprint_is_fixed_size_and_memory_bounded(self) -> None:
+        import tracemalloc
+
+        svc = TraigentService()
+        small = svc._fingerprint_request({"request_id": "a", "x": 1})
+        big = svc._fingerprint_request({"request_id": "a", "x": "é" * 1024 * 1024})
+        assert len(small) == len(big) == 64
+        assert small == svc._fingerprint_request({"x": 1, "request_id": "b"})
+        assert small != svc._fingerprint_request({"request_id": "a", "x": 2})
+
+        # Key order is irrelevant (at every depth); list order is not.
+        assert svc._fingerprint_request(
+            {"a": 1, "b": {"y": 2, "x": 1}}
+        ) == svc._fingerprint_request({"b": {"x": 1, "y": 2}, "a": 1})
+        assert svc._fingerprint_request({"a": [1, 2]}) != svc._fingerprint_request(
+            {"a": [2, 1]}
+        )
+
+        tracemalloc.start()
+        try:
+            kept = []
+            for i in range(20):
+                kept.append(
+                    svc._fingerprint_request(
+                        {"request_id": str(i), "x": "é" * 1024 * 1024}
+                    )
+                )
+            current, _ = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert current < 64 * 1024, current  # 20 MiB of input, bytes retained
+
     @pytest.mark.asyncio
     async def test_fingerprint_non_json_serializable_fallback(self) -> None:
         """Non-JSON-serializable values should fall back to repr()."""
@@ -1039,8 +1083,10 @@ class TestHandleEvaluate:
     async def test_no_handler_raises_value_error(self) -> None:
         """Test that evaluate without handler raises ValueError."""
         svc = TraigentService()
-        with pytest.raises(ValueError, match="No evaluate handler registered"):
+        with pytest.raises(ServerMisconfigurationError) as excinfo:
             await svc.handle_evaluate({})
+        assert excinfo.value.status_code == 500
+        assert "evaluate" not in str(excinfo.value)
 
     @pytest.mark.asyncio
     async def test_sync_handler(self) -> None:
@@ -1481,12 +1527,40 @@ class TestComputeAggregateMetrics:
         assert svc._compute_aggregate_metrics([]) == {}
 
     def test_single_metric_zero_std(self) -> None:
-        """Test that a single metric has std=0."""
+        """Wire payload: n == 1 emits numeric 0.0 (published schemas require a number)."""
         svc = TraigentService()
         result = svc._compute_aggregate_metrics([{"accuracy": 0.9}])
         assert result["accuracy"]["mean"] == pytest.approx(0.9)
-        assert result["accuracy"]["std"] == pytest.approx(0.0)
+        assert isinstance(result["accuracy"]["std"], float)
+        assert result["accuracy"]["std"] == 0.0
         assert result["accuracy"]["n"] == 1
+
+    @pytest.mark.asyncio
+    async def test_handle_evaluate_single_example_wire_std_is_number(self) -> None:
+        """End to end: a one-example evaluate response carries std == 0.0."""
+        svc = TraigentService()
+
+        @svc.evaluate
+        def score(output, target, config):
+            return {"accuracy": 1.0}
+
+        resp = await svc.handle_evaluate(
+            {
+                "request_id": "eval-single",
+                "config": {},
+                "evaluations": [{"example_id": "e1", "output": "a", "target": "a"}],
+            }
+        )
+        std = resp["aggregate_metrics"]["accuracy"]["std"]
+        assert isinstance(std, float)
+        assert std == 0.0
+
+    def test_internal_describe_stats_keep_none_std(self) -> None:
+        """Internal describe statistics stay nullable for n < 2."""
+        from traigent.evaluators.hybrid_api import HybridAPIEvaluator
+
+        describe = HybridAPIEvaluator._compute_describe_stats
+        assert describe([0.9])["std"] is None
 
     def test_multiple_values(self) -> None:
         """Test aggregate stats with multiple values."""
@@ -1628,43 +1702,57 @@ class TestGetConfigSpaceValidation:
         def cfg():
             return ["not", "a", "dict"]
 
-        with pytest.raises(ValueError, match="tunables handler must return a dict"):
+        with pytest.raises(ServerMisconfigurationError) as excinfo:
             svc.get_config_space()
+        assert excinfo.value.status_code == 500
+        assert str(excinfo.value) == "Internal server error"
+
+    def test_invalid_tvar_name_is_a_server_fault_with_constant_text(self) -> None:
+        svc = TraigentService()
+
+        @svc.tvars
+        def cfg():
+            return {"bad-name": {"type": "float", "range": [0.0, 1.0]}}
+
+        with pytest.raises(ServerMisconfigurationError) as excinfo:
+            svc.get_config_space()
+        assert excinfo.value.status_code == 500
+        assert "bad-name" not in str(excinfo.value)
 
     def test_constraints_not_dict_or_list_raises(self) -> None:
         """Constraints that are not dict or list should raise ValueError."""
         svc = TraigentService(constraints="invalid")  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="constraints must be a dict or list"):
+        with _declaration_fault("constraints must be a dict or list"):
             svc.get_config_space()
 
     def test_objectives_not_list_raises(self) -> None:
         """Objectives that are not a list should raise ValueError."""
         svc = TraigentService(objectives="invalid")  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="objectives must be a list"):
+        with _declaration_fault("objectives must be a list"):
             svc.get_config_space()
 
     def test_exploration_not_dict_raises(self) -> None:
         """Exploration that is not a dict should raise ValueError."""
         svc = TraigentService(exploration="invalid")  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="exploration must be a dict"):
+        with _declaration_fault("exploration must be a dict"):
             svc.get_config_space()
 
     def test_promotion_policy_not_dict_raises(self) -> None:
         """Promotion policy that is not a dict should raise ValueError."""
         svc = TraigentService(promotion_policy="invalid")  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="promotion_policy must be a dict"):
+        with _declaration_fault("promotion_policy must be a dict"):
             svc.get_config_space()
 
     def test_defaults_not_dict_raises(self) -> None:
         """Defaults that is not a dict should raise ValueError."""
         svc = TraigentService(defaults="invalid")  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="defaults must be a dict"):
+        with _declaration_fault("defaults must be a dict"):
             svc.get_config_space()
 
     def test_measures_not_list_of_strings_raises(self) -> None:
         """Measures that is not a list of strings should raise ValueError."""
         svc = TraigentService(measures=[1, 2, 3])  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="measures must be a list of strings"):
+        with _declaration_fault("measures must be a list of strings"):
             svc.get_config_space()
 
     def test_sync_handler_returning_awaitable_raises(self) -> None:
@@ -1679,9 +1767,7 @@ class TestGetConfigSpaceValidation:
 
             return inner()
 
-        with pytest.raises(
-            ValueError, match="declaration handlers must be synchronous functions"
-        ):
+        with _declaration_fault("declaration handlers must be synchronous functions"):
             svc.get_config_space()
 
     def test_normalize_tvars_range_and_resolution(self) -> None:

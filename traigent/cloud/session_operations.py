@@ -1,7 +1,9 @@
 """Session management operations for Traigent Cloud Client.
 
 This module handles session creation, lifecycle management, and hybrid mode
-operations for both privacy-preserving and cloud-based optimization.
+operations for both privacy-preserving and cloud-based optimization. No example
+text is sent unless the user turns on ``upload_examples``
+(:mod:`traigent.cloud.example_upload`).
 """
 
 # Traceability: CONC-Layer-Infra CONC-Quality-Reliability FUNC-CLOUD-HYBRID REQ-CLOUD-009 SYNC-CloudHybrid
@@ -15,6 +17,8 @@ from collections.abc import Coroutine
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeVar, cast
 
+from traigent.cloud import example_upload
+from traigent.cloud._detached_raise import raise_detached
 from traigent.cloud.auth import AuthenticationError
 from traigent.cloud.backend_bridges import SessionExperimentMapping
 from traigent.cloud.client import (
@@ -44,14 +48,22 @@ from traigent.config.backend_config import (
     BackendConfig,
     EndpointNotConfiguredError,
 )
-from traigent.core.session_types import safe_http_error_summary
+from traigent.config.project import apply_project_header
+from traigent.core.session_types import (
+    PROJECT_CONTEXT_REQUIRED_MESSAGE,
+    safe_http_error_summary,
+)
 from traigent.labels.transport_gate import client_origins, gate_session, mark_explicit
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.env_config import is_backend_offline, resolve_environment_label
 from traigent.utils.exceptions import ValidationError as ValidationException
 from traigent.utils.logging import get_logger
+from traigent.utils.thread_timeout import run_in_thread_with_timeout
 from traigent.utils.validation import CoreValidators, validate_or_raise
-from traigent.utils.wire_text import filter_wire_metadata
 
 # Optional aiohttp dependency handling
 try:
@@ -65,6 +77,8 @@ if TYPE_CHECKING:
     from traigent.cloud.backend_client import BackendIntegratedClient
 
 logger = get_logger(__name__)
+
+_OP_DELETE_SESSION = "delete session"
 _SESSION_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
 
 
@@ -374,6 +388,7 @@ def _session_request(
     evaluator_id_source = context["evaluator_id_source"]
     content_identity = context["content_identity"]
     content_less = context["content_less"]
+    crew_declaration = context["crew_declaration"]
     evaluator_code_digest = context["evaluator_code_digest"]
     snapshot_g1_required = context["snapshot_g1_required"]
     snapshot_g1_deadline_days = context["snapshot_g1_deadline_days"]
@@ -388,6 +403,7 @@ def _session_request(
     )
 
     session_request = SessionCreationRequest(
+        evaluation_examples=context.get("evaluation_examples"),
         function_name=function_name,
         agent_key=agent_key,
         run_title=run_title,
@@ -403,7 +419,7 @@ def _session_request(
         smart_pruning=normalized_smart_pruning,
         dataset_metadata={
             "size": metadata.get("dataset_size", 0) if metadata else 0,
-            # Carry the dataset label (content is not submitted) so the
+            # Carry the dataset label (no content in this block) so the
             # portal "Dataset" column is populated instead of blank.
             "name": metadata.get("evaluation_set") if metadata else None,
             "privacy_mode": True,
@@ -427,12 +443,22 @@ def _session_request(
         task_type=task_type,
         dataset_id=dataset_id,
         content_less=content_less,
+        crew_declaration=crew_declaration,
         evaluator_code_digest=evaluator_code_digest,
         snapshot_g1_required=snapshot_g1_required is True,
         snapshot_g1_deadline_days=snapshot_g1_deadline_days,
     )
 
     return session_request
+
+
+def _without_owning_ids(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Caller metadata for a tracked session, minus the backend-owned scope ids."""
+    return {
+        key: value
+        for key, value in (metadata or {}).items()
+        if key not in ("project_id", "tenant_id")
+    }
 
 
 def _register_active_session(
@@ -490,13 +516,12 @@ def _register_active_session(
             updated_at=datetime.now(UTC),
             metadata={
                 "mode": "session_api",
+                **_without_owning_ids(metadata),
+                # The ids and the warm-start block are the ones the backend's
+                # CREATE response reports (#1683 Bug B).
                 "experiment_id": experiment_id,
                 "experiment_run_id": experiment_run_id,
                 **owning_context,
-                **(metadata or {}),
-                # After **(metadata or {}) so the backend's CREATE
-                # response block always wins over any inbound
-                # request metadata of the same name (#1683 Bug B).
                 **(
                     {"warm_start_transfer": dict(create_warm_start_transfer)}
                     if create_warm_start_transfer is not None
@@ -602,6 +627,25 @@ def _complete_session_creation(
         agent_id=bound_agent_id,
         agent_ref=bound_agent_ref,
         content_less=session_content_less,
+        crew_binding=getattr(session_api_result, "crew_binding", None),
+    )
+
+
+def _offline_session_creation_result(
+    self: "SessionOperations",
+    function_name: str,
+    search_space: dict[str, Any],
+    optimization_goal: str,
+    metadata: dict[str, Any] | None,
+) -> SessionCreationResult:
+    logger.debug("Offline mode enabled — skipping backend session creation")
+    fallback_id = self._create_local_fallback_session(
+        function_name, search_space, optimization_goal, metadata
+    )
+    return SessionCreationResult.fallback(
+        session_id=fallback_id,
+        reason=SessionCreationFailureReason.SESSION_FAILED,
+        detail="Offline mode enabled",
     )
 
 
@@ -616,9 +660,21 @@ async def _create_session_async(
     intends_cloud_egress = context["intends_cloud_egress"]
     preflight = _session_preflight(self, context)
     if preflight is not None:
+        if context.get("evaluation_examples") is not None:
+            example_upload.log_nothing_uploaded()
         return preflight
     max_trials_from_metadata = _session_max_trials(self, context)
     session_request = _session_request(context, max_trials_from_metadata)
+    upload = context.get("evaluation_examples")
+    if upload is not None:
+        # No handler below applies: any failure fails the start.
+        self._raise_if_backend_egress_disabled("create session")
+        return _complete_session_creation(
+            self,
+            context,
+            await self.client._create_traigent_session_via_api(session_request),
+            max_trials_from_metadata,
+        )
 
     try:
         logger.info("Creating session via Traigent session endpoints")
@@ -628,6 +684,13 @@ async def _create_session_async(
         )
         return _complete_session_creation(
             self, context, session_api_result, max_trials_from_metadata
+        )
+
+    except CloudEgressBlockedError:
+        if not is_backend_offline():
+            raise
+        return _offline_session_creation_result(
+            self, function_name, search_space, optimization_goal, local_record_metadata
         )
 
     except ValidationException:
@@ -761,6 +824,50 @@ def _raise_if_must_fail_loud(
 def _validate_session_metadata(metadata: dict[str, Any] | None) -> None:
     if metadata is not None and not isinstance(metadata, dict):
         raise ValidationException("metadata must be a dictionary if provided")
+
+
+def _outer_fallback(
+    self: "SessionOperations", context: dict[str, Any], failure: Exception
+) -> SessionCreationResult:
+    """How a failed create of a run without uploaded examples ends."""
+    function_name = context["function_name"]
+    search_space = context["search_space"]
+    optimization_goal = context["optimization_goal"]
+    local_record_metadata = context["local_record_metadata"]
+    governed = context["governed"]
+    intends_cloud_egress = context["intends_cloud_egress"]
+    if isinstance(failure, AuthenticationError):
+        _raise_if_must_fail_loud(failure, governed, intends_cloud_egress)
+        return _outer_auth_fallback(self, context, failure)
+
+    if isinstance(failure, (CloudServiceError, OSError)):
+        self._raise_if_quota_refusal(failure)
+        self._raise_if_closed_refusal(failure)
+        _raise_if_must_fail_loud(failure, governed, intends_cloud_egress)
+        return _outer_cloud_fallback(self, context, failure)
+
+    # Last-resort fallback for unexpected errors (e.g. from
+    # session_bridge or event loop machinery).  Ensures SDK
+    # never crashes during session creation — except for
+    # governed/contract failures, which must stay loud.
+    _raise_if_must_fail_loud(failure, governed, intends_cloud_egress)
+    # An unexpected error that degrades a managed run to local is still a
+    # downgrade — surface at WARNING and flag degraded (was debug-only).
+    logger.warning(  # no-echo-ok: moved unchanged; no upload run reaches it
+        "Unexpected error in create_session for '%s'; degrading to LOCAL "
+        "execution — results are NOT tracked on the backend: %s",
+        function_name,
+        failure,
+    )
+    fallback_id = self._create_local_fallback_session(
+        function_name, search_space, optimization_goal, local_record_metadata
+    )
+    return SessionCreationResult.fallback(
+        session_id=fallback_id,
+        reason=SessionCreationFailureReason.SESSION_FAILED,
+        detail=str(failure)[:200],
+        degraded=True,
+    )
 
 
 class SessionOperations:
@@ -1118,9 +1225,11 @@ class SessionOperations:
         evaluator_id_source: EvaluatorIdSource | None = None,
         content_identity: dict[str, Any] | None = None,
         content_less: Any = None,
+        crew_declaration: Any = None,
         evaluator_code_digest: str | None = None,
         snapshot_g1_required: bool = False,
         snapshot_g1_deadline_days: int | None = None,
+        evaluation_examples: Any = None,
     ) -> SessionCreationResult:
         """Create a session with backend metadata submission.
 
@@ -1134,6 +1243,9 @@ class SessionOperations:
             metadata: Additional metadata
             default_config: Optional user-declared baseline configuration to
                 project onto the session-create wire (omitted when None).
+            evaluation_examples: ``ExampleUpload`` of a run that opted in to
+                ``upload_examples``; without it no example text is sent. With it,
+                a create the server does not accept raises instead of falling back.
 
         Returns:
             SessionCreationResult with session_id and backend status
@@ -1174,17 +1286,14 @@ class SessionOperations:
         intends_cloud_egress = bool(getattr(self.client, "cloud_egress_intent", True))
 
         if is_backend_offline():
-            logger.debug(
-                "Offline mode enabled — skipping backend session creation for %s",
+            if evaluation_examples is not None:
+                example_upload.log_nothing_uploaded()
+            return _offline_session_creation_result(
+                self,
                 function_name,
-            )
-            fallback_id = self._create_local_fallback_session(
-                function_name, search_space, optimization_goal, local_record_metadata
-            )
-            return SessionCreationResult.fallback(
-                session_id=fallback_id,
-                reason=SessionCreationFailureReason.SESSION_FAILED,
-                detail="Offline mode enabled",
+                search_space,
+                optimization_goal,
+                local_record_metadata,
             )
 
         context = {
@@ -1193,8 +1302,10 @@ class SessionOperations:
             "content_identity": content_identity,
             "content_less": content_less,
             "cost_limit": cost_limit,
+            "crew_declaration": crew_declaration,
             "dataset_id": dataset_id,
             "default_config": default_config,
+            "evaluation_examples": evaluation_examples,
             "evaluator_code_digest": evaluator_code_digest,
             "evaluator_definition_id": evaluator_definition_id,
             "evaluator_id": evaluator_id,
@@ -1222,8 +1333,15 @@ class SessionOperations:
 
         # Run async method in sync context
         try:
+            # Detect the loop first so a RuntimeError raised by the work itself
+            # is not mistaken for "no running loop" (#3078).
             try:
                 asyncio.get_running_loop()
+                in_running_loop = True
+            except RuntimeError:
+                in_running_loop = False
+
+            if in_running_loop:
 
                 def _run_in_new_loop() -> SessionCreationResult:
                     return _run_on_private_loop(
@@ -1235,266 +1353,30 @@ class SessionOperations:
                 executor = _get_session_executor()
                 future = executor.submit(_run_in_new_loop)
                 return future.result(timeout=60)
-            except RuntimeError:
-                return _run_on_private_loop(
-                    _with_loop_local_session(
-                        self.client, _create_session_async(self, context)
-                    )
+            # Private loop: asyncio.run would clear a loop the caller had set on
+            # this thread (#3143).
+            return _run_on_private_loop(
+                _with_loop_local_session(
+                    self.client, _create_session_async(self, context)
                 )
+            )
 
         except ValidationException:
             raise  # User input errors must propagate
 
-        except AuthenticationError as exc:
-            _raise_if_must_fail_loud(exc, governed, intends_cloud_egress)
-            return _outer_auth_fallback(self, context, exc)
-
-        except (CloudServiceError, OSError) as exc:
-            self._raise_if_quota_refusal(exc)
-            self._raise_if_closed_refusal(exc)
-            if _must_fail_loud(exc, governed, intends_cloud_egress):
-                raise
-            return _outer_cloud_fallback(self, context, exc)
-
         except Exception as exc:
-            # Last-resort fallback for unexpected errors (e.g. from
-            # session_bridge or event loop machinery).  Ensures SDK
-            # never crashes during session creation — except for
-            # governed/contract failures, which must stay loud.
-            if _must_fail_loud(exc, governed, intends_cloud_egress):
-                raise
-            # An unexpected error that degrades a managed run to local is still a
-            # downgrade — surface at WARNING and flag degraded (was debug-only).
-            logger.warning(
-                "Unexpected error in create_session for '%s'; degrading to LOCAL "
-                "execution — results are NOT tracked on the backend: %s",
-                function_name,
-                exc,
-            )
-            fallback_id = self._create_local_fallback_session(
-                function_name, search_space, optimization_goal, local_record_metadata
-            )
-            return SessionCreationResult.fallback(
-                session_id=fallback_id,
-                reason=SessionCreationFailureReason.SESSION_FAILED,
-                detail=str(exc)[:200],
-                degraded=True,
-            )
-
-    async def create_hybrid_session(
-        self,
-        problem_statement: str,
-        search_space: dict[str, Any],
-        optimization_config: dict[str, Any],
-        metadata: dict[str, Any] | None = None,
-    ) -> tuple[str, str, str]:
-        """Create a hybrid execution session.
-
-        In hybrid mode, the client executes locally but submits metrics
-        directly to the optimizer for orchestration.
-
-        Args:
-            problem_statement: Problem description
-            search_space: Configuration search space
-            optimization_config: Optimization settings
-            metadata: Additional metadata
-
-        Returns:
-            Tuple of (session_id, token, optimizer_endpoint)
-        """
-        self._validate_non_empty_string(problem_statement, "problem_statement")
-        self._validate_mapping(search_space, "search_space")
-        self._validate_mapping(optimization_config, "optimization_config")
-        if metadata is not None and not isinstance(metadata, dict):
-            raise ValidationException("metadata must be a dictionary if provided")
-        if not AIOHTTP_AVAILABLE:
-            raise CloudServiceError("aiohttp not available for hybrid sessions")
-
-        logger.info("Creating hybrid execution session")
-        self._raise_if_backend_egress_disabled("create hybrid session")
-        # The backend refuses POST /hybrid/sessions for an optimization_only workspace
-        # unconditionally (hybrid_routes.py require_not_optimization_only): never send it.
-        oo_egress.refuse_if_active(
-            "hybrid_session_create", explicit=oo_egress.policy_of(self.client)
-        )
-
-        session = await self.client._ensure_session()
-
-        try:
-            # Make request to backend for hybrid session
-            api_base = (
-                self.client.backend_config.api_base_url
-                or BackendConfig.get_backend_api_url()
-            )
-            async with session.post(
-                f"{api_base}/hybrid/sessions",
-                json={
-                    "problem_statement": problem_statement,
-                    "search_space": search_space,
-                    "optimization_config": optimization_config,
-                    "metadata": (
-                        filter_wire_metadata(metadata) if metadata is not None else None
-                    ),
-                },
-                headers=await self.client.auth_manager.auth.get_headers(),
-            ) as response:
-                if response.status != 201:
-                    error_text = await response.text()
-                    await self._reset_client_session(
-                        "create_hybrid_session non-201 response"
+            if evaluation_examples is None:
+                return _outer_fallback(self, context, exc)
+            # Detached: inner frames hold the request body.
+            raise_detached(
+                exc
+                if isinstance(exc, example_upload.ExampleUploadError)
+                else example_upload.ExampleUploadError(
+                    getattr(
+                        _get_session_creation_failure_detail(exc), "status_code", None
                     )
-                    detail = SessionCreationFailureDetail.from_http_response(
-                        response.status, error_text
-                    )
-                    if detail.is_quota_refusal:
-                        raise SessionQuotaRefusedError.from_detail(detail)
-                    if detail.is_closed_refusal:
-                        refused = SessionBackendRefusedError(
-                            response.status, detail.safe_error_code
-                        )
-                        refused.session_creation_failure = SessionCreationFailureDetail(
-                            status_code=response.status,
-                            error_code=detail.safe_error_code,
-                        )
-                        raise refused from None
-                    # Status only: never embed the backend body (customer text).
-                    raise CloudServiceError(
-                        f"Failed to create hybrid session: HTTP {response.status}"
-                    )
-
-                data = await response.json()
-
-                # Store session info
-                session_id = data["session_id"]
-                with self.client._active_sessions_lock:
-                    self.client._active_sessions[session_id] = OptimizationSession(
-                        session_id=session_id,
-                        function_name=problem_statement,
-                        configuration_space=search_space,
-                        objectives=optimization_config.get("objectives", ["maximize"]),
-                        max_trials=optimization_config.get("max_trials", 50),
-                        status=OptimizationSessionStatus.ACTIVE,
-                        created_at=datetime.now(UTC),
-                        updated_at=datetime.now(UTC),
-                        metadata={
-                            "mode": "hybrid",
-                            "optimizer_endpoint": data.get("optimizer_endpoint", ""),
-                            "token": data.get("token", ""),
-                            **(metadata or {}),
-                        },
-                    )
-
-                return session_id, data["token"], data["optimizer_endpoint"]
-
-        except aiohttp.ClientError as e:
-            await self._reset_client_session("create_hybrid_session network error")
-            logger.exception(f"Network error creating hybrid session: {e}")
-            raise CloudServiceError(f"Network error: {e}") from None
-
-    async def get_hybrid_session_status(self, session_id: str) -> dict[str, Any]:
-        """Get status of a hybrid session.
-
-        Args:
-            session_id: Hybrid session ID
-
-        Returns:
-            Session status information
-        """
-        self._validate_non_empty_string(session_id, "session_id")
-        if not AIOHTTP_AVAILABLE:
-            raise CloudServiceError("aiohttp not available")
-
-        self._raise_if_backend_egress_disabled("get hybrid session status")
-        session = await self.client._ensure_session()
-
-        try:
-            api_base = (
-                self.client.backend_config.api_base_url
-                or BackendConfig.get_backend_api_url()
-            )
-            async with session.get(
-                f"{api_base}/hybrid/sessions/{session_id}/status",
-                headers=await self.client.auth_manager.auth.get_headers(),
-            ) as response:
-                if response.status == 200:
-                    return cast(dict[str, Any], await response.json())
-
-                error_text = await response.text()
-                if response.status == 403:
-                    self._raise_ownership_error(
-                        session_id,
-                        "Fetching hybrid session status",
-                        response.status,
-                        error_text,
-                    )
-
-                await self._reset_client_session(
-                    "get_hybrid_session_status unexpected response"
                 )
-                raise CloudServiceError(
-                    "Failed to get session status: "
-                    f"{safe_http_error_summary(response.status, error_text)}"
-                )
-
-        except aiohttp.ClientError as e:
-            await self._reset_client_session("get_hybrid_session_status network error")
-            logger.exception(f"Network error getting session status: {e}")
-            raise CloudServiceError(f"Network error: {e}") from None
-
-    async def finalize_hybrid_session(self, session_id: str) -> dict[str, Any]:
-        """Finalize hybrid session and get results.
-
-        Args:
-            session_id: Hybrid session ID
-
-        Returns:
-            Final session results
-        """
-        self._validate_non_empty_string(session_id, "session_id")
-        if not AIOHTTP_AVAILABLE:
-            raise CloudServiceError("aiohttp not available")
-
-        self._raise_if_backend_egress_disabled("finalize hybrid session")
-        session = await self.client._ensure_session()
-
-        try:
-            api_base = (
-                self.client.backend_config.api_base_url
-                or BackendConfig.get_backend_api_url()
             )
-            async with session.post(
-                f"{api_base}/hybrid/sessions/{session_id}/finalize",
-                headers=await self.client.auth_manager.auth.get_headers(),
-            ) as response:
-                if response.status == 200:
-                    # Remove from active sessions
-                    with self.client._active_sessions_lock:
-                        self.client._active_sessions.pop(session_id, None)
-                    self.client._revoke_security_session(session_id)
-
-                    return cast(dict[str, Any], await response.json())
-
-                error_text = await response.text()
-                if response.status == 403:
-                    self._raise_ownership_error(
-                        session_id,
-                        "Finalizing hybrid session",
-                        response.status,
-                        error_text,
-                    )
-
-                await self._reset_client_session(
-                    "finalize_hybrid_session unexpected response"
-                )
-                raise CloudServiceError(
-                    "Failed to finalize session: "
-                    f"{safe_http_error_summary(response.status, error_text)}"
-                )
-
-        except aiohttp.ClientError as e:
-            await self._reset_client_session("finalize_hybrid_session network error")
-            logger.exception(f"Network error finalizing session: {e}")
-            raise CloudServiceError(f"Network error: {e}") from None
 
     async def finalize_session(
         self,
@@ -1503,6 +1385,7 @@ class SessionOperations:
         certified_selection: dict[str, Any] | None = None,
         session_aggregation: dict[str, Any] | None = None,
         optimization_outcome: OptimizationOutcome | None = None,
+        stop_reason: str | None = None,
     ) -> OptimizationFinalizationResponse:
         """Finalize optimization session and get results.
 
@@ -1527,6 +1410,7 @@ class SessionOperations:
         """
         self._validate_non_empty_string(session_id, "session_id")
         self._validate_optimization_outcome(optimization_outcome)
+        self._validate_stop_reason(stop_reason)
         logger.info(f"Finalizing optimization session {session_id}")
 
         # Get session mapping for experiment_run_id, or reconstruct it from the
@@ -1549,6 +1433,7 @@ class SessionOperations:
                     certified_selection=certified_selection,
                     session_aggregation=session_aggregation,
                     optimization_outcome=optimization_outcome,
+                    stop_reason=stop_reason,
                 )
             except (CloudServiceError, EndpointNotConfiguredError):
                 raise
@@ -1904,6 +1789,7 @@ class SessionOperations:
         certified_selection: dict[str, Any] | None = None,
         session_aggregation: dict[str, Any] | None = None,
         optimization_outcome: OptimizationOutcome | None = None,
+        stop_reason: str | None = None,
     ) -> dict[str, Any] | None:
         """Call backend session finalization endpoint.
 
@@ -1955,59 +1841,22 @@ class SessionOperations:
                     certified_selection,
                     session_aggregation,
                     optimization_outcome,
+                    stop_reason,
                 )
                 finalize_body = oo_egress.project_for_send(
                     oo_egress.PHASE_FINALIZE,
                     finalize_body,
                     explicit=oo_egress.policy_of(self.client, headers, url),
                 )
+                if is_backend_offline():
+                    return None
                 async with session.post(
                     url,
                     json=finalize_body,
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=10),
                 ) as response:
-                    if response.status in [200, 201]:
-                        logger.info(
-                            f"✅ Finalized session {session_id} via backend API"
-                        )
-                        try:
-                            payload = await response.json()
-                            if not isinstance(payload, dict):
-                                logger.debug(
-                                    "Backend finalize returned non-dict body: %r",
-                                    type(payload).__name__,
-                                )
-                                return {}
-                            return payload
-                        except Exception:
-                            # Backend returned 2xx but body wasn't JSON or
-                            # was empty — finalize succeeded but no summary
-                            # payload to preserve.
-                            return {}
-                    elif response.status == 403:
-                        error_text = await response.text()
-                        self._raise_ownership_error(
-                            session_id,
-                            "Finalizing session via backend API",
-                            response.status,
-                            error_text,
-                        )
-                        raise AssertionError(
-                            "unreachable"
-                        )  # _raise_ownership_error never returns
-                    elif response.status == 401:
-                        # Auth failure is never "endpoint unavailable": fail closed.
-                        raise CloudServiceError(
-                            f"Finalizing session '{session_id}' via backend API "
-                            "failed: HTTP 401 Unauthorized. Re-authenticate and retry."
-                        )
-                    else:
-                        error_text = await response.text()
-                        logger.debug(
-                            f"Backend finalization endpoint returned {safe_http_error_summary(response.status, error_text)}"
-                        )
-                        return None
+                    return await self._read_finalize_response(session_id, response)
         except CloudServiceError:
             # Ownership (403) / auth (401) failures must reach the caller's
             # explicit rethrow; they are not "endpoint unavailable" (#2510).
@@ -2020,14 +1869,78 @@ class SessionOperations:
             logger.debug("Error calling backend finalization API: %s", type(e).__name__)
             return None
 
+    async def _read_finalize_response(
+        self, session_id: str, response: Any
+    ) -> dict[str, Any] | None:
+        """Interpret the finalize response; raise on ownership or auth failure."""
+        if response.status in [200, 201]:
+            logger.info(
+                f"✅ Finalized session {session_id} via backend API"
+            )  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+            try:
+                payload = await async_json_from_response(response)
+                if not isinstance(payload, dict):
+                    logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                        "Backend finalize returned non-dict body: %r",
+                        type(payload).__name__,
+                    )
+                    return {}
+                return payload
+            except Exception:
+                # Backend returned 2xx but body wasn't JSON or
+                # was empty — finalize succeeded but no summary
+                # payload to preserve.
+                return {}
+        elif response.status == 403:
+            error_text = await async_text_from_response(response, truncate=True)
+            self._raise_ownership_error(
+                session_id,
+                "Finalizing session via backend API",
+                response.status,
+                error_text,
+            )
+            raise AssertionError("unreachable")  # _raise_ownership_error never returns
+        elif response.status == 422 and (
+            SessionCreationFailureDetail.from_http_response(
+                422, await async_text_from_response(response, truncate=True)
+            ).is_project_context_required
+        ):
+            # Closed refusal: surface it, never degrade to None.
+            raise CloudServiceError(
+                PROJECT_CONTEXT_REQUIRED_MESSAGE
+            )  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+        elif response.status == 401:
+            # Auth failure is never "endpoint unavailable": fail closed.
+            raise CloudServiceError(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                f"Finalizing session '{session_id}' via backend API "
+                "failed: HTTP 401 Unauthorized. Re-authenticate and retry."
+            )
+        else:
+            error_text = await async_text_from_response(response, truncate=True)
+            logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                f"Backend finalization endpoint returned {safe_http_error_summary(response.status, error_text)}"
+            )
+            return None
+
+    def _with_project(self, headers: dict[str, str]) -> dict[str, str]:
+        """Copy backend request headers and add ``X-Project-Id`` (backend only)."""
+        merged = dict(headers)
+        project_id = getattr(self.client, "project_id", None)
+        apply_project_header(
+            merged, project_id if isinstance(project_id, str) else None
+        )
+        return merged
+
     @staticmethod
     def _finalization_body(
         experiment_run_id: str | None,
         certified_selection: dict[str, Any] | None,
         session_aggregation: dict[str, Any] | None,
         optimization_outcome: OptimizationOutcome | None = None,
+        stop_reason: str | None = None,
     ) -> dict[str, Any]:
         SessionOperations._validate_optimization_outcome(optimization_outcome)
+        SessionOperations._validate_stop_reason(stop_reason)
         finalize_body: dict[str, Any] = {
             "reason": "sdk_explicit_finalization",
         }
@@ -2038,6 +1951,8 @@ class SessionOperations:
             # An older backend ignores the unknown key and keeps its
             # COMPLETED behaviour, so deploy the Backend first.
             finalize_body["optimization_outcome"] = optimization_outcome
+        # #2508: ``stop_reason`` is deliberately NOT put on the wire yet; the
+        # field waits for the TraigentSchema finalize request contract.
         if certified_selection is not None:
             # Phase 8: the client-attested, content-free certified-
             # selection report — TOP-LEVEL key only (the backend
@@ -2089,16 +2004,9 @@ class SessionOperations:
         self.client._revoke_security_session(session_id)
 
         if cascade:
-            if is_backend_offline():
-                logger.debug(
-                    "Offline mode enabled — skipping backend deletion for %s",
-                    session_id,
-                )
-                backend_deleted = False
-            else:
-                backend_deleted = await self._delete_session_via_api(session_id)
-                if not backend_deleted:
-                    return False
+            backend_deleted = await self._cascade_backend_delete(session_id)
+            if backend_deleted is None:
+                return False
 
             mapping = self.client.session_bridge.get_session_mapping(session_id)
             if mapping:
@@ -2110,13 +2018,31 @@ class SessionOperations:
 
         return deleted
 
+    async def _cascade_backend_delete(self, session_id: str) -> bool | None:
+        """Delete backend session data; ``None`` means the backend refused it."""
+        if is_backend_offline():
+            logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                "Offline mode enabled — skipping backend deletion for %s",
+                session_id,
+            )
+            return False
+        try:
+            backend_deleted = await self._delete_session_via_api(session_id)
+        except CloudEgressBlockedError:
+            if not is_backend_offline():
+                raise
+            return False
+        if not backend_deleted:
+            return None
+        return backend_deleted
+
     async def _delete_session_via_api(self, session_id: str) -> bool:
         """Delete a session via the backend session endpoint."""
         if not AIOHTTP_AVAILABLE:
             logger.debug("aiohttp not available, skipping backend deletion")
             return False
 
-        self._raise_if_backend_egress_disabled("delete session")
+        self._raise_if_backend_egress_disabled(_OP_DELETE_SESSION)
         session = await self.client._ensure_session()
 
         try:
@@ -2126,10 +2052,15 @@ class SessionOperations:
             )
             url = f"{api_base}/sessions/{session_id}"
 
+            self._raise_if_backend_egress_disabled(_OP_DELETE_SESSION)
+            headers = self._with_project(
+                await self.client.auth_manager.auth.get_headers()
+            )
+            self._raise_if_backend_egress_disabled(_OP_DELETE_SESSION)
             async with session.delete(
                 url,
                 params={"cascade": "true"},
-                headers=await self.client.auth_manager.auth.get_headers(),
+                headers=headers,
             ) as response:
                 if response.status in {200, 202, 204}:
                     return True
@@ -2139,7 +2070,7 @@ class SessionOperations:
                     )
                     return False
                 if response.status == 403:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     self._raise_ownership_error(
                         session_id,
                         "Deleting session via backend API",
@@ -2150,7 +2081,7 @@ class SessionOperations:
                         "unreachable"
                     )  # _raise_ownership_error never returns
 
-                error_text = await response.text()
+                error_text = await async_text_from_response(response, truncate=True)
                 logger.warning(
                     "Failed to delete session %s: %s",
                     session_id,
@@ -2161,7 +2092,7 @@ class SessionOperations:
         except aiohttp.ClientError as e:
             await self._reset_client_session("delete_session network error")
             logger.exception(f"Network error deleting session: {e}")
-            raise CloudServiceError(f"Network error: {e}") from None
+            raise_detached(CloudServiceError(f"Network error: {e}"))
 
     def finalize_session_sync(
         self,
@@ -2170,12 +2101,12 @@ class SessionOperations:
         certified_selection: dict[str, Any] | None = None,
         session_aggregation: dict[str, Any] | None = None,
         optimization_outcome: OptimizationOutcome | None = None,
+        stop_reason: str | None = None,
     ) -> OptimizationFinalizationResponse | None:
         """Synchronous wrapper for finalize_session."""
-        import concurrent.futures
-
         self._validate_non_empty_string(session_id, "session_id")
         self._validate_optimization_outcome(optimization_outcome)
+        self._validate_stop_reason(stop_reason)
 
         def _run_in_new_loop() -> OptimizationFinalizationResponse | None:
             """Run the async operation on a private, never-installed loop."""
@@ -2188,6 +2119,7 @@ class SessionOperations:
                         certified_selection=certified_selection,
                         session_aggregation=session_aggregation,
                         optimization_outcome=optimization_outcome,
+                        stop_reason=stop_reason,
                     ),
                 )
             )
@@ -2204,9 +2136,7 @@ class SessionOperations:
                 # We're in an async context - run in a separate thread to avoid deadlock
                 # Cannot use run_coroutine_threadsafe + future.result() from the same
                 # thread as the event loop - that causes deadlock
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(_run_in_new_loop)
-                    return future.result(timeout=60)
+                return run_in_thread_with_timeout(_run_in_new_loop, 60)
             else:
                 # No async context, run directly
                 return _run_in_new_loop()
@@ -2223,14 +2153,19 @@ class SessionOperations:
                 "optimization_outcome must be completed, failed, or cancelled"
             )
 
+    @staticmethod
+    def _validate_stop_reason(value: Any) -> None:
+        if value is not None and (
+            not isinstance(value, str) or value not in oo_egress.FINALIZE_STOP_REASONS
+        ):
+            raise ValueError("stop_reason must be a known StopReason value")
+
     def delete_session_sync(self, session_id: str, cascade: bool = True) -> bool:
         """Synchronous wrapper for delete_session.
 
         This method safely handles being called from both sync and async contexts
         by using a ThreadPoolExecutor when a running event loop is detected.
         """
-        import concurrent.futures
-
         self._validate_non_empty_string(session_id, "session_id")
 
         def _run_in_new_loop() -> bool:
@@ -2253,9 +2188,7 @@ class SessionOperations:
                 # We're in an async context - run in a separate thread to avoid deadlock
                 # Cannot use run_coroutine_threadsafe + future.result() from the same
                 # thread as the event loop - that causes deadlock
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(_run_in_new_loop)
-                    return future.result(timeout=60)
+                return run_in_thread_with_timeout(_run_in_new_loop, 60)
             else:
                 # No async context, run directly
                 return _run_in_new_loop()

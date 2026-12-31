@@ -75,6 +75,8 @@ def test_missing_host_families_are_known_2811(host: str) -> None:
         "example.com",
         "bedrock.us-east-1.amazonaws.com.evil.example",
         "notaiplatform.com",
+        "ep.endpoints.huggingface.cloud.evil.example",
+        "notendpoints.huggingface.cloud",
     ],
 )
 def test_unrelated_hosts_are_not_blocked_2811(host: str) -> None:
@@ -307,3 +309,45 @@ def test_guard_fails_closed_when_host_extraction_fails_under_mock_2811() -> None
     wrapped = guard._wrap_sync(lambda self, request: "sent", boom)
     with pytest.raises(MockModeTransportBlockedError, match="could not determine"):
         wrapped(object(), object())
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "us-central1-aiplatform.mtls.googleapis.com",
+        "aiplatform.mtls.googleapis.com",
+        "generativelanguage.mtls.googleapis.com",
+    ],
+)
+def test_google_mtls_provider_hosts_are_known(host: str) -> None:
+    assert is_known_llm_provider_host(host)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "aiplatform.mtls.googleapis.com.evil.example",
+        "evil.aiplatform.mtls.googleapis.com",
+        "notgenerativelanguage.mtls.googleapis.com",
+        "storage.mtls.googleapis.com",
+    ],
+)
+def test_google_mtls_patterns_are_anchored(host: str) -> None:
+    assert not is_known_llm_provider_host(host)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://bedrock-runtime.us-east-1.amazonaws.com\\@evil.test/model/x/invoke",
+        "https://bedrock-runtime.us-east-1.amazonaws.com/model/x/invoke",
+    ],
+)
+def test_backslash_authority_cannot_hide_a_provider_host(url: str) -> None:
+    """Parsers disagree on ``\\``; a provider host in either reading blocks."""
+    with pytest.raises(MockModeTransportBlockedError):
+        guard._raise_if_blocked(url)
+
+
+def test_unlisted_host_with_backslash_is_not_blocked() -> None:
+    guard._raise_if_blocked("https://custom.example.test\\@evil.test/x")

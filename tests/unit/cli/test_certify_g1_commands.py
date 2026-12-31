@@ -66,7 +66,7 @@ def evidence_setup(tmp_path: Path) -> dict[str, Any]:
         config_space={"model": ["x", "y"]},
         evaluator=EvaluatorInputs(metric_functions={"a": helpers.metric_a}),
     )
-    publish_snapshot(store, snapshot)
+    publish_snapshot(store, snapshot, **helpers.WRITE)
     custody = ce.LocalFileCustody(tmp_path / "evidence")
     evidence = ce.build_client_evidence(snapshot, custody=custody)
     return {

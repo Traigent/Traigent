@@ -25,8 +25,36 @@ python scripts/security/behaviour_audit.py run optimize_mock token_count_llama -
 | `raw.githubusercontent.com` | 443 | No | **Not contacted by default** as of `traigent/__init__.py:72-77` / `traigent/utils/cost_calculator.py:30-46`: `import traigent` pins `LITELLM_LOCAL_MODEL_COST_MAP=True` before litellm's own import-time fetch runs, for every code path (including `from traigent.api.decorators import EvaluationOptions`, which used to re-set the pin unconditionally and mask a broken opt-out — fixed). Opt back in with `TRAIGENT_LITELLM_LIVE_PRICES=1` [R]. Residual: if the *application* imports `litellm` before `traigent`, the pin cannot retroactively apply — see "Residual risk — import order" below |
 | `raw.githubusercontent.com` (Anthropic beta-header config) | 443 | No | Not observed in any workload on litellm 1.98.0 [R]; litellm has the fetch (`litellm/__init__.py:416-419`, `anthropic_beta_headers_manager.py`); pinned the same way and by the same default as the price table above | `LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS=True` (also on by default) |
 | `huggingface.co` | 443 | No | **Not contacted by default**: pricing/counting tokens for a Llama-family model (`traigent/utils/cost_calculator.py:397` → `litellm.token_counter` → `huggingface_hub`) no longer downloads a tokenizer just to count tokens (fixed) [R] | `HF_HUB_OFFLINE=1` (redundant with the fix, kept as defense in depth) |
+| Your identity provider's key (JWKS) address | 443 | Only if JWT or OIDC checks are configured | A token is checked and its signing key is not cached (`traigent/security/jwks_client.py:37`) [S]. `TRAIGENT_OFFLINE_MODE` does not stop it: that switch covers Traigent cloud traffic | Do not configure JWT or OIDC checks |
 | LLM provider endpoints (OpenAI, Anthropic, …) | 443 | Yes, for real runs | Only when your own code calls a model; mock mode sends nothing [R] | n/a (your provider choice) |
 | Optional integrations: Langfuse (`cloud.langfuse.com`, `LANGFUSE_HOST`), a hybrid-API agent service you configure | 443 | Only if you enable them | `traigent/integrations/langfuse/client.py:269`; hybrid heartbeats every 30 s to *your* service when it advertises keep-alive (`traigent/evaluators/hybrid_api.py:437-441`) [S] | Do not configure them |
+
+**Example content.** The SDK does not upload your dataset by default. With
+`upload_examples=True` or `TRAIGENT_UPLOAD_EXAMPLES=true` (off by default), the
+session create of a connected run (`POST /api/v1/sessions`) carries each row's
+position, input and expected output, and the run starts only if the answer
+confirms the number stored; redirects are not followed
+(`traigent/cloud/example_upload.py`) [S]. A test set you never declared cannot be
+recognised.
+
+**Which project the API key belongs to.** With no project id configured, two
+callers ask `GET /api/v1/auth/context` on your Traigent backend
+(`traigent/cloud/key_project.py`) [S]: a connected `ObservabilityClient` (also
+the one `@observe` creates), and `EvaluationClient.create_typed_measure` /
+`update_typed_measure`.
+
+- **What is sent:** the headers that identify the caller, the same ones the
+  client's other requests carry: the API key or bearer token, the tenant id if
+  set, any `extra_headers` you configured, and the fixed `User-Agent` and
+  `Content-Type`. No request body, no query string and no trace content.
+- **When:** once per process and credential: by the observability client when it
+  is created, and again when traces are sent or read if it has not been answered
+  yet; for a typed measure, on the first such call. A failed request (network,
+  5xx, 429) is repeated; an answer, including 401 or 403, is not. The
+  observability client first checks an API key with `POST /api/v1/keys/validate`.
+- **To avoid it:** set the project id (`TRAIGENT_PROJECT_ID` or `project_id=`).
+  It is also not made in offline or mock mode or in optimization-only mode, and
+  the observability client does not make it with telemetry disabled.
 
 **Recommended environment for locked-down hosts** (all four together gave zero
 third-party contact in every workload [R]):
@@ -41,15 +69,17 @@ export TRAIGENT_OFFLINE_MODE=true
 ```
 
 **Residual risk — import order.** If the application imports `litellm` *before*
-`traigent`, litellm fetches its price table at its own import, before the SDK
-can set any default [R: workload `import_litellm_first`]. Only the environment
-variable set before the process starts prevents that; the SDK's own default
-pin cannot, because it only runs when `traigent/__init__.py` first executes,
-which is already too late. The egress test keeps this as a strict xfail
+`traigent`, litellm by default fetches its price table at its own import,
+before the SDK can set any default [R: workload `import_litellm_first`]. Setting
+`LITELLM_LOCAL_MODEL_COST_MAP=True` before the process starts, or in code before
+the first `litellm` import, is one way to prevent that; the SDK's own default pin cannot, because it
+only runs when `traigent/__init__.py` first executes, which is already too
+late. The egress test keeps this as a strict xfail
 (`test_litellm_imported_first_reaches_no_third_party_host`).
 
-**What happens when the network is blocked.** In `docker run --network none`
-every workload completed [R, evidence §5]. A refused DNS lookup costs litellm
+With litellm 1.111.0, that import-order case can also end the process with a non-zero exit status. It can exit with status 134 (observed intermittently; in one run of 10 fresh processes, 10 of 10 did). To reproduce, with the two LiteLLM variables unset, start a fresh Python process for each of 10 iterations of `import litellm` in a `python:3.12` container started with `--network none`, with litellm 1.111.0 installed from a local wheel directory (`pip install --no-index --find-links /wh litellm==1.111.0`), and check each exit status. In the same setup, importing `traigent` first with default settings, and setting `LITELLM_LOCAL_MODEL_COST_MAP=True` and `LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS=True` before the first `litellm` import, each gave 0 aborts in 10 runs. litellm accepts only `true` (any case) for these two variables, so `1` or `yes` do not count, and importing `traigent` first does not replace such a value.
+
+**What happens when the network is blocked.** In the recorder runs described here (litellm 1.98.0, `docker run --network none`), every workload completed [R]. A refused DNS lookup costs litellm
 well under a second (default vs pinned `optimize_mock`: 11.9 s vs 11.3/11.7 s),
 so the 5 s litellm timeout was not observed; it would apply only where a
 firewall silently *drops* packets — unmeasured. The Hugging Face path is
@@ -64,7 +94,7 @@ different: 8 attempts and about 22 s added (32.5 s vs 10.3 s with
 | Keyless quickstart (`traigent quickstart`) | no external host | no external host |
 | `@traigent.optimize`, mock LLM, dummy key, loopback stub backend | no external host (default pin, `--pins` not needed) [R]; `raw.githubusercontent.com:443` only if `TRAIGENT_LITELLM_LIVE_PRICES=1` | stub only |
 | Same, `injection_mode="seamless"` | same as above | stub only |
-| `import litellm` before `import traigent` | `raw.githubusercontent.com:443` (residual — see above; pins/opt-out cannot help here) | stub only |
+| `import litellm` before `import traigent` | `raw.githubusercontent.com:443` (residual — see above; Traigent's default settings are applied too late to prevent this fetch) | stub only |
 | Llama token count (`calculate_prompt_cost`) | no external host (fixed: no longer downloads a tokenizer to count tokens) [R] | none |
 | Mock run with built-in backend, production policy | `portal.traigent.ai` only (the `raw.githubusercontent.com` contact this row used to show is gone with the default pin) [R] | `portal.traigent.ai` only |
 
@@ -75,22 +105,17 @@ was not measured.
 
 ## Child processes
 
-**Known finding, fix in flight:** a pinned `optimize_mock` / `optimize_seamless`
-/ `import_litellm_first` run spawns one `subprocess.Popen: uname` [R,
-`test_pinned_run_spawns_no_process_and_loads_no_foreign_library`, currently
-failing on this branch]. Root cause: `import mlflow`
-(`traigent/integrations/observability/mlflow.py:13`), eagerly imported via
-`traigent/integrations/__init__.py:77` — mlflow's own import shells out to
-`uname` on Linux/macOS. No other workload launched a process [R]. Being fixed
-on a separate branch, `fix/lazy-mlflow-import` (make the mlflow integration a
-lazy import so it is not paid by every `import traigent`); this document
-should drop this paragraph once that lands and the test above passes again.
+A run launches `git` for its execution snapshot, which is on by default, and
+nothing else [R, `test_pinned_run_spawns_only_git_and_loads_no_foreign_library`].
+With `TRAIGENT_SNAPSHOTS=off` it launches no process [R,
+`test_pinned_run_without_snapshots_spawns_no_process`].
 
-The SDK source can also launch these [S]:
+The SDK source can launch these [S]:
 
 | Call site | Command (argv[0]) | Why | Trigger |
 |---|---|---|---|
 | `traigent/identity/agent_build.py:316` | `git -C <dir> rev-parse` / `status --porcelain` | Record the code revision of the optimized function for content identity | Connected run whose backend issued a content-identity grant (`traigent/core/orchestrator.py:3317`); no shell, fixed argv, timeout |
+| `traigent/identity/agent_build.py` (git runner) | `git -C <dir> rev-parse` / `status` / `ls-files` / `cat-file` / `diff` | Record the commit and changed files in an execution snapshot | Every `optimize()` run while snapshots are on (the default); turn off with `TRAIGENT_SNAPSHOTS=off`. No shell, fixed argv, timeout |
 | `traigent/cli/onboard_commands.py:125` | `traigent mcp register --help` | Check the MCP registration subcommand exists before offering it | `traigent onboard` CLI only |
 | `traigent/cli/onboard_commands.py:138` | `traigent mcp register --agent <name>` | Register the MCP server with a coding agent (offered only when the probe above succeeds) | `traigent onboard` CLI, after the user confirms |
 | `traigent/examples/providers/_bootstrap.py:98` | `python -m pip install <pkg>` | Install a missing example dependency | Packaged provider examples only, after an interactive `[y/N]` prompt |
@@ -104,7 +129,8 @@ own audit.
 |---|---|---|
 | `./.traigent/optimization_logs/…` (cwd) | Run logs: `.json`, `.jsonl`, `.txt`, a `.gitignore`; atomic `*.json.tmp` + rename | `traigent/utils/optimization_logger.py:507,642,665-667,681,870` |
 | `~/.traigent/` | Usage records and local session storage, atomic write + rename | `traigent/cloud/billing.py:212`, `traigent/storage/local_storage.py:256,944`, `traigent/utils/secure_path.py:212` |
-| `local_storage_path` (per function), else `TRAIGENT_RESULTS_FOLDER`, else `~/.traigent/` | `incentive_state.json` (hint counters, no hint written when `TRAIGENT_DISABLE_HINTS` is set) and `.analytics_id` (anonymous random id) | `traigent/utils/incentives.py`, `traigent/utils/local_analytics.py` |
+| `local_storage_path` (per function), else `TRAIGENT_RESULTS_FOLDER`, else `~/.traigent/` | The upgrade-hint path writes two files here, kept locally; nothing is sent: `incentive_state.json` (hint counters) and `cache/session_summary_index.json` (session summary index). `TRAIGENT_DISABLE_HINTS` set to `1`, `true`, `yes` or `on` (case-insensitive, surrounding spaces ignored) stops both. Any other value, including `0` and `false`, or no value, leaves both written after a local run. `traigent local list` and `traigent local show` write no new files | `traigent/utils/incentives.py`, `traigent/storage/local_storage.py` |
+| `<local storage path>/execution-snapshots/` (same path rule as the row above) | Execution snapshots, **on by default** for every `optimize()` run: dataset rows, configuration, prompts and agent and evaluator source in clear text, with a `.gitignore` containing `*`. Nothing is deleted automatically. A connected run sends only snapshot IDs, status and reason codes. `TRAIGENT_SNAPSHOTS=off` or `ExecutionOptions(snapshot_store=False)` turns it off | `traigent/utils/snapshot_default.py`, `traigent/snapshot/run_capture.py` |
 | System temp dir | A lock/staging dir created through `huggingface_hub`'s `filelock` when counting Llama tokens, also with `HF_HUB_OFFLINE=1` | via `traigent/utils/cost_calculator.py:397` |
 | `site-packages/…/__pycache__` | Ordinary Python bytecode cache on first import | the import system |
 
@@ -119,7 +145,7 @@ No file was made executable and no `.py` file was written in any workload [R].
 ## Code generation, explained plainly
 
 `injection_mode="seamless"` (opt-in; the default is `"context"`) lets the SDK
-change a hard-coded value such as `model = "gpt-4o-mini"` inside your function
+change a hard-coded value such as `model = "gpt-5.4-mini"` inside your function
 for each trial. It does this entirely in memory:
 
 1. `inspect.getsource(func)` reads your function's source (`traigent/config/providers.py:804`);
@@ -167,14 +193,13 @@ source is unavailable (frozen, obfuscated, or zipped apps) it fails with a
    the SDK's own pin cannot help, see "Residual risk — import order"), and
    (b) the documented opt-out `TRAIGENT_LITELLM_LIVE_PRICES=1`, which
    deliberately restores the `raw.githubusercontent.com` fetch on request.
-2. A pinned run spawns `subprocess.Popen: uname` via mlflow's own import
-   (`traigent/integrations/observability/mlflow.py:13`, eagerly imported
-   through `traigent/integrations/__init__.py:77`). Fix in flight on
-   `fix/lazy-mlflow-import` (lazy-import the mlflow integration).
+2. SDK 0.37.0 also launches `uname -p` once per snapshot, through Python's
+   `platform.platform()`; removed in 0.37.1.
 3. Seamless mode's in-memory AST rewrite + `compile` of user source: benign, but
    behaviour monitors that flag runtime code generation may notice it. The
    `context` injection mode avoids it.
-4. `git` subprocess during connected runs with content identity; `pip install`
+4. `git` subprocess during connected runs with content identity and, by
+   default, during every run for its execution snapshot; `pip install`
    subprocess in examples (prompted).
 5. `ctypes.memset` on an in-process buffer (credential wipe).
 6. Hybrid-API heartbeats every 30 s: periodic, but only to a service you configure.

@@ -61,6 +61,7 @@ def _clear_observability_offline_mode(monkeypatch, jwt_development_mode):
     monkeypatch.delenv("TRAIGENT_OBSERVABILITY_CONTENT", raising=False)
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
     monkeypatch.setenv("TRAIGENT_ENV", "development")
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_test")
 
 
 def _mock_public_backend_dns(monkeypatch):
@@ -390,6 +391,8 @@ def test_observe_propagates_tool_identity_and_execution_context():
 
 def test_observability_client_offline_mode_does_not_attempt_ingest(monkeypatch, caplog):
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "true")
+    from traigent.observability import client as client_module
+
     urlopen_calls = {"count": 0}
 
     def fake_urlopen(*args, **kwargs):
@@ -418,7 +421,10 @@ def test_observability_client_offline_mode_does_not_attempt_ingest(monkeypatch, 
     client.end_trace(trace_id)
 
     result = client.flush()
-    assert client._post_batch_sync([{"id": "trace_manual"}]) is None
+    assert (
+        client._post_batch_sync([{"id": "trace_manual"}])
+        is client_module._BATCH_SUPPRESSED
+    )
     close_result = client.close()
 
     assert client.config.offline_mode is True
@@ -3888,6 +3894,40 @@ def test_observability_client_withholds_non_serializable_feedback_correction_out
     client.close()
 
 
+def test_feedback_scrub_failure_log_names_the_error_type_only(monkeypatch):
+    """Scrubbing a caller's mapping can raise with its content: never log it."""
+    marker = "harmless-marker-7f3a"
+    client_module = importlib.import_module("traigent.observability.client")
+    client = ObservabilityClient(
+        ObservabilityConfig(
+            backend_origin="http://localhost:5000",
+            api_key="test-key",  # pragma: allowlist secret
+        ),
+        sender=lambda traces: None,
+    )
+    messages: list[str] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            messages.append(logging.Formatter().format(record))
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError(marker)
+
+    handler = _Capture()
+    client_module.logger.addHandler(handler)
+    monkeypatch.setattr(client_module, "redact_sensitive_data", _boom)
+    try:
+        assert client._gate_correction_output({"answer": "x"}, "record") is None
+    finally:
+        client_module.logger.removeHandler(handler)
+        client.close()
+
+    assert len(messages) == 1
+    assert marker not in messages[0]
+    assert "RuntimeError" in messages[0]
+
+
 def test_observability_client_surfaces_collaboration_error_paths():
     def missing_trace_request_sender(method: str, path: str, payload: dict | None):
         raise ClientError(
@@ -3949,7 +3989,7 @@ def test_observability_client_logs_ingest_warnings(monkeypatch, caplog):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self):
+        def read(self, amount=-1):
             return (
                 b'{"data":{"warnings":["Prompt reference could not be resolved for trace '
                 b"'trace_warn': support/missing (label=latest)\"]}}"
@@ -6733,3 +6773,77 @@ class TestFallbackSnapshotPreservesAbsentStatus:
             "static minimal snapshot" in record.getMessage()
             for record in caplog.records
         )
+
+
+class TestLegacyPrivacyModeEnvParity:
+    """#3269: the JS SDK's deprecated TRAIGENT_OBSERVABILITY_PRIVACY_MODE is
+    honoured here with its JS meaning (true -> metadata, false -> no opinion);
+    a disagreement with CAPTURE_CONTENT turns content capture off."""
+
+    @pytest.fixture(autouse=True)
+    def _clean(self, monkeypatch):
+        from traigent.observability import config as cfg
+
+        for name in (
+            "TRAIGENT_OBSERVABILITY_CONTENT",
+            "TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT",
+            "TRAIGENT_OBSERVABILITY_PRIVACY_MODE",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        cfg._legacy_warned.clear()
+
+    def test_privacy_mode_true_alone_restricts_a_record_request(self, monkeypatch):
+        from traigent.observability.config import resolve_client_content_mode
+
+        monkeypatch.setenv("TRAIGENT_OBSERVABILITY_PRIVACY_MODE", "true")
+        assert resolve_client_content_mode("record") == ("metadata", True)
+
+    def test_privacy_mode_false_alone_has_no_opinion(self, monkeypatch):
+        from traigent.observability.config import resolve_client_content_mode
+
+        monkeypatch.setenv("TRAIGENT_OBSERVABILITY_PRIVACY_MODE", "false")
+        assert resolve_client_content_mode("record") == ("record", True)
+        assert resolve_client_content_mode(None) == ("metadata", False)
+
+    def test_invalid_privacy_mode_raises_naming_variable(self, monkeypatch):
+        from traigent.observability.config import resolve_client_content_mode
+
+        monkeypatch.setenv("TRAIGENT_OBSERVABILITY_PRIVACY_MODE", "banana")
+        with pytest.raises(ValueError, match="TRAIGENT_OBSERVABILITY_PRIVACY_MODE"):
+            resolve_client_content_mode("record")
+
+    @pytest.mark.parametrize(
+        ("capture", "privacy"), [("true", "true"), ("false", "false")]
+    )
+    def test_disagreement_turns_capture_off_and_warns_without_values(
+        self, monkeypatch, caplog, capture, privacy
+    ):
+        import logging
+
+        from traigent.observability.config import resolve_client_content_mode
+
+        monkeypatch.setenv("TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT", capture)
+        monkeypatch.setenv("TRAIGENT_OBSERVABILITY_PRIVACY_MODE", privacy)
+        with caplog.at_level(logging.WARNING, logger="traigent.observability.config"):
+            assert resolve_client_content_mode("record") == ("metadata", True)
+            resolve_client_content_mode("record")
+        msgs = [r.getMessage() for r in caplog.records]
+        assert len(msgs) == 1
+        assert "TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT" in msgs[0]
+        assert "TRAIGENT_OBSERVABILITY_PRIVACY_MODE" in msgs[0]
+        assert f"={capture}" not in msgs[0] and "'true'" not in msgs[0]
+
+    def test_agreement_capture_true_privacy_false_still_records(self, monkeypatch):
+        from traigent.observability.config import resolve_client_content_mode
+
+        monkeypatch.setenv("TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT", "true")
+        monkeypatch.setenv("TRAIGENT_OBSERVABILITY_PRIVACY_MODE", "false")
+        assert resolve_client_content_mode("record") == ("record", True)
+
+    def test_capture_content_alone_unchanged(self, monkeypatch):
+        from traigent.observability.config import resolve_client_content_mode
+
+        monkeypatch.setenv("TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT", "false")
+        assert resolve_client_content_mode("record") == ("metadata", True)
+        monkeypatch.setenv("TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT", "true")
+        assert resolve_client_content_mode("record") == ("record", True)

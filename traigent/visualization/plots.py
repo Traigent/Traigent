@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import io
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,7 @@ from traigent.core.objective_directions import resolve_objective_orientation
 
 from ..api.types import OptimizationResult
 from ..utils.multi_objective import ParetoFrontCalculator
+from ..utils.secure_path import write_bytes_nofollow
 
 _NO_DATA_TO_PLOT = "No data to plot"
 
@@ -100,6 +103,21 @@ class PlotGenerator:
                 matplotlib.use("Agg")
             except ImportError:
                 self._matplotlib_available = False
+
+    def _save_figure(self, fig: Any, filename: str) -> Path:
+        """Write ``fig`` as a PNG in the output directory; return its path.
+
+        The directory is ``output_dir`` (the cwd if None) and must exist.
+        ``savefig(filename)`` would write through a link planted at the fixed
+        name; render to memory and use the no-follow writer instead.
+        """
+        buffer = io.BytesIO()
+        fig.savefig(buffer, format="png", dpi=150, bbox_inches="tight")
+        root = Path(self.output_dir or os.getcwd()).resolve()
+        write_bytes_nofollow(
+            root / filename, buffer.getvalue(), overwrite=True, root=root, mode=None
+        )
+        return Path(self.output_dir or ".") / filename
 
     def plot_optimization_progress(
         self, result: OptimizationResult, objective: str | None = None
@@ -210,10 +228,8 @@ class PlotGenerator:
         ax.grid(True, alpha=0.3)
 
         # Save plot
-        path = self._output_path(
-            f"optimization_progress_{_safe_filename_part(objective)}.png"
-        )
-        fig.savefig(path, dpi=150, bbox_inches="tight")
+        filename = f"optimization_progress_{_safe_filename_part(objective)}.png"
+        path = self._save_figure(fig, filename)
         self.plt.close(fig)
 
         return f"Plot saved: {path}"
@@ -405,10 +421,10 @@ class PlotGenerator:
         ax.grid(True, alpha=0.3)
 
         # Save plot
-        path = self._output_path(
+        filename = (
             f"pareto_front_{_safe_filename_part(obj1)}_{_safe_filename_part(obj2)}.png"
         )
-        fig.savefig(path, dpi=150, bbox_inches="tight")
+        path = self._save_figure(fig, filename)
         self.plt.close(fig)
 
         return f"Plot saved: {path}"
@@ -515,8 +531,17 @@ class PlotGenerator:
             return "No importance data to plot"
 
         # Extract parameter names and importance scores
-        params = list(importance_results.keys())
-        scores = [result.importance_score for result in importance_results.values()]
+        # Parameters whose importance is not measurable (score None) are left
+        # out of the chart rather than plotted as zero.
+        measurable = {
+            name: result.importance_score
+            for name, result in importance_results.items()
+            if result.importance_score is not None
+        }
+        if not measurable:
+            return "No measurable importance data to plot"
+        params = list(measurable.keys())
+        scores = list(measurable.values())
 
         if self._matplotlib_available:
             return self._plot_importance_matplotlib(params, scores)
@@ -556,8 +581,7 @@ class PlotGenerator:
         ax.grid(True, axis="x", alpha=0.3)
 
         # Save plot
-        path = self._output_path("parameter_importance.png")
-        fig.savefig(path, dpi=150, bbox_inches="tight")
+        path = self._save_figure(fig, "parameter_importance.png")
         self.plt.close(fig)
 
         return f"Plot saved: {path}"
@@ -595,10 +619,6 @@ class PlotGenerator:
         lines.append(f"Scale: 0 to {max_score:.3f}")
 
         return "\n".join(lines)
-
-    def _output_path(self, filename: str) -> Path:
-        """Resolve a plot filename inside the configured output directory."""
-        return Path(self.output_dir or ".") / filename
 
     def generate_optimization_report(
         self,

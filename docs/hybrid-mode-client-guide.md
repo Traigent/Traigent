@@ -30,7 +30,7 @@ Before running optimization, verify:
 
 ## Privacy-Preserving Mode (Default)
 
-Traigent Hybrid Mode is designed with **privacy as the default**. Only configuration values and metrics are observed during optimization - your actual data content is never transmitted to Traigent.
+Traigent Hybrid Mode is designed with **privacy as the default**. Only configuration values and metrics are observed during optimization - your actual data content is never transmitted to Traigent. With [`upload_examples`](api-reference/telemetry.md#uploading-examples-opt-in) on, your dataset's inputs and expected outputs are uploaded. See [telemetry](api-reference/telemetry.md) for what a connected run sends.
 
 ### What Gets Transmitted
 
@@ -144,7 +144,7 @@ app = TraigentService(tunable_id="my_agent")
 @app.tunables
 def config_space():
     return {
-        "model": {"type": "enum", "values": ["gpt-4.1", "claude-3"]},
+        "model": {"type": "enum", "values": ["gpt-5.2", "claude-3"]},
         "temperature": {"type": "float", "range": [0.0, 1.0]},
     }
 
@@ -177,7 +177,7 @@ async def score_output(
 ) -> dict:
     accuracy = compute_accuracy(output, target)
     if kwargs.get("strict_mode") and context.execution_config:
-        if context.execution_config.get("model") == "gpt-4.1":
+        if context.execution_config.get("model") == "gpt-5.2":
             accuracy = min(accuracy, 0.95)
     return {
         "accuracy": accuracy,
@@ -207,8 +207,8 @@ Use for model selection, prompt templates, or discrete options:
 {
   "name": "model",
   "type": "enum",
-  "domain": {"values": ["gpt-4o", "claude-3-sonnet", "llama-70b"]},
-  "default": "gpt-4o"
+  "domain": {"values": ["gpt-5.2", "claude-3-sonnet", "llama-70b"]},
+  "default": "gpt-5.2"
 }
 ```
 
@@ -265,13 +265,13 @@ For services with multiple agents, use the `agent` field:
     {
       "name": "model",
       "type": "enum",
-      "domain": {"values": ["gpt-4o", "claude-3"]},
+      "domain": {"values": ["gpt-5.2", "claude-3"]},
       "agent": "planner"
     },
     {
       "name": "model",
       "type": "enum",
-      "domain": {"values": ["gpt-4o-mini", "claude-3-haiku"]},
+      "domain": {"values": ["gpt-5.4-mini", "claude-3-haiku"]},
       "agent": "executor"
     }
   ]
@@ -731,7 +731,7 @@ def execute():
         }), 429
     except Exception as e:
         return jsonify({
-            "error": {"code": "INTERNAL_ERROR", "message": str(e)}
+            "error": {"code": "INTERNAL_ERROR", "message": "Internal server error"}
         }), 500
 ```
 
@@ -744,9 +744,12 @@ Status-code handling matrix (recommended client behavior):
 | `404` | Route/session/capability missing | Re-discover or recreate state before retry |
 | `408` | Request timeout | Retry with backoff and/or increase `timeout_ms` |
 | `409` | State conflict (e.g. stale session/execution state) | Recreate state/session, then retry |
+| `413` | Request body too large (`PAYLOAD_TOO_LARGE`) | No retry; send a smaller body |
 | `429` | Rate-limited | Retry with backoff; honor `Retry-After` |
 | `500` | Internal server error | Retry with bounded backoff |
 | `503` | Temporary outage | Retry with backoff; honor `Retry-After` |
+
+When you serve a `TraigentService` with `traigent.wrapper.server.create_app`, request size is bounded: `create_app(service, max_body_bytes=10 * 1024 * 1024, max_json_depth=64, max_buffered_bytes=None, body_read_timeout_s=30.0)`; `service.run(..., max_body_bytes=..., max_json_depth=..., max_buffered_bytes=..., body_read_timeout_s=...)` passes the same options through. A body over `max_body_bytes` is answered `413 PAYLOAD_TOO_LARGE`, JSON nested deeper than `max_json_depth` is answered `400 INVALID_JSON`, and request bodies must be UTF-8. The default 10 MiB cap is a ceiling, not a recommendation: one request at the cap can cost several seconds of CPU and a few hundred MB of memory. Measured on a development machine, the nesting scan of a 9 MiB body took about 0.25 s of CPU at worst (a body that is almost all brackets; an array of empty objects 0.17 s, an array of strings 0.06 s, an array of numbers 0.01 s), and `json.loads` of a 10 MiB body raised peak RSS by roughly 230 to 350 MB depending on its shape (about 230 MB for small nested containers such as `[[]]`, about 330 MB for a flat array of empty objects such as `[{}]`; a flat array of numbers, about 25 MB). The nesting scan runs off the event loop for bodies above 64 KiB, but `json.loads` still holds the interpreter for roughly 0.05 to 0.3 s per 10 MiB body, and the idempotency fingerprint of a request that carries a `request_id` (hashing a canonical JSON encoding of the parsed request, computed once per request on the event loop) for roughly 0.07 to 0.3 s more, so other requests can pause for up to about half a second. At most two large bodies (over 1 MiB) are decoded and parsed at once per process; bodies of 1 MiB or less are never queued behind them. Request bytes are also budgeted per app (each `create_app` call has its own budget): the requests an app is serving may hold at most `max_buffered_bytes` in total (default 8 times `max_body_bytes`, 80 MiB at the default). A body is charged once it exceeds 64 KiB (bodies of 64 KiB or less are never charged, so small control requests still get through while large uploads are pending; their number is bounded by connections, not bytes), and the charge is kept until the response has been sent: a parsed request counts as the size of the body it came from, for as long as its handler runs, and a parse still running on a worker thread keeps it until the worker finishes. A request that would exceed the budget is answered `503 TOO_MANY_BUFFERED_BYTES` with `Retry-After: 1` and its body is no longer read. The whole body must arrive within `body_read_timeout_s` (default 30 seconds, a total deadline that a trickling client cannot extend); a slower one is answered `408 REQUEST_TIMEOUT` and returns its bytes to the budget, so stalled uploads cannot hold it past the deadline (raise it if clients upload a large body over a slow link). A client that disconnects mid-body gets no response and is never parsed. The budget counts body bytes only, not the memory of a parsed object, decoded text or handler work, so put a concurrency-limiting proxy in front of any exposed deployment. The idempotency caches store a fixed-size digest of each request, not the request itself. For a server exposed beyond localhost, set `max_body_bytes` to the largest request you actually expect (for example 1 MiB), and put a reverse proxy in front that enforces a concurrency limit, rate limits and its own body limit. Raise the limits only if your payloads need it, and put an authenticating reverse proxy with its own limits in front of a server exposed beyond localhost; the default host `0.0.0.0` listens on all interfaces.
 
 If you use `TraigentService`, you can raise explicit wrapper errors to map directly:
 

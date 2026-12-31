@@ -348,6 +348,24 @@ class TestLocalStorageManager:
         assert exported_data["function_name"] == "export_test"
         assert len(exported_data["trials"]) == 1
 
+    def test_export_session_file_is_owner_only_under_permissive_umask(self):
+        """The exported session can hold trial data: 0600 whatever the umask."""
+        import os
+        import stat
+
+        session_id = self.storage.create_session("export_mode")
+        self.storage.add_trial_result(session_id, {"x": 1}, 0.8)
+        export_path = Path(self.temp_dir) / "exported_mode.json"
+
+        old_umask = os.umask(0o022)
+        try:
+            result = self.storage.export_session(session_id, str(export_path), "json")
+        finally:
+            os.umask(old_umask)
+
+        assert result is True
+        assert stat.S_IMODE(export_path.stat().st_mode) == 0o600
+
     def test_export_session_unsupported_format(self):
         """Test exporting session with unsupported format."""
         session_id = self.storage.create_session("export_test")
@@ -375,19 +393,17 @@ class TestLocalStorageManager:
 
     def test_file_io_error_handling(self):
         """Test handling of file I/O errors."""
-        # Test with read-only directory
-        readonly_dir = Path(self.temp_dir) / "readonly"
-        readonly_dir.mkdir()
-        readonly_dir.chmod(0o444)  # Read-only
+        # A storage root nested under a regular file can never be created, for
+        # any uid. (A chmod-read-only directory is not a failure for root, which
+        # bypasses permission bits and made this test fail on root CI runners.)
+        blocker = Path(self.temp_dir) / "not_a_directory"
+        blocker.write_text("regular file", encoding="utf-8")
 
-        try:
-            # Should raise when trying to create directories
-            with pytest.raises(
-                TraigentStorageError, match="Failed to create storage directories"
-            ):
-                LocalStorageManager(str(readonly_dir))
-        finally:
-            readonly_dir.chmod(0o755)  # Restore permissions for cleanup
+        # Should raise when trying to create directories
+        with pytest.raises(
+            TraigentStorageError, match="Failed to create storage directories"
+        ):
+            LocalStorageManager(str(blocker / "storage"))
 
     def test_concurrent_access_simulation(self):
         """Test handling of simulated concurrent access."""

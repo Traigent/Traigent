@@ -51,10 +51,25 @@ def _text_delta(text: str) -> dict:
     }
 
 
+class _ShortReadAsyncBody:
+    """aiohttp-like body: each ``read(n)`` returns at most 4 KiB, ``b""`` at EOF."""
+
+    def __init__(self, data: bytes, per_call: int = 4096) -> None:
+        self._data = data
+        self._pos = 0
+        self._per_call = per_call
+
+    async def read(self, amt: int | None = None) -> bytes:
+        step = self._per_call if amt is None else min(amt, self._per_call)
+        chunk = self._data[self._pos : self._pos + step]
+        self._pos += len(chunk)
+        return chunk
+
+
 def _mock_invoke_client(payload: dict) -> MagicMock:
     mock_client = MagicMock()
     mock_client.invoke_model.return_value = {
-        "body": MagicMock(read=lambda: json.dumps(payload).encode())
+        "body": MagicMock(read=lambda amt=None: json.dumps(payload).encode())
     }
     return mock_client
 
@@ -365,7 +380,7 @@ class TestBedrockChatClientInvoke:
         mock_client = MagicMock()
         mock_response = {
             "body": MagicMock(
-                read=lambda: json.dumps(
+                read=lambda amt=None: json.dumps(
                     {
                         "content": [{"type": "text", "text": "Response text"}],
                         "usage": {"input_tokens": 5, "output_tokens": 10},
@@ -399,7 +414,7 @@ class TestBedrockChatClientInvoke:
         mock_client = MagicMock()
         mock_response = {
             "body": MagicMock(
-                read=lambda: json.dumps(
+                read=lambda amt=None: json.dumps(
                     {
                         "content": [{"type": "text", "text": "Test"}],
                     }
@@ -671,7 +686,7 @@ class TestBedrockChatClientInvokeAI21:
         mock_client = MagicMock()
         mock_response = {
             "body": MagicMock(
-                read=lambda: json.dumps(
+                read=lambda amt=None: json.dumps(
                     {
                         "choices": [{"message": {"content": "AI21 response"}}],
                         "usage": {"input_tokens": 8, "output_tokens": 12},
@@ -708,7 +723,7 @@ class TestBedrockChatClientInvokeAI21:
         mock_client = MagicMock()
         mock_response = {
             "body": MagicMock(
-                read=lambda: json.dumps(
+                read=lambda amt=None: json.dumps(
                     {
                         "outputText": "Fallback text",
                         "tokenUsage": {"input": 5, "output": 7},
@@ -949,14 +964,14 @@ class TestBedrockChatClientAsyncInvoke:
         mock_session.client.return_value = mock_client_context
 
         # Mock invoke response
-        mock_body = AsyncMock()
-        mock_body.read = AsyncMock(
-            return_value=json.dumps(
+        mock_body = _ShortReadAsyncBody(
+            json.dumps(
                 {
                     "content": [{"type": "text", "text": "Async response"}],
                     "usage": {"input_tokens": 7, "output_tokens": 14},
                 }
-            ).encode()
+            ).encode(),
+            per_call=16,
         )
 
         mock_client.invoke_model = AsyncMock(return_value={"body": mock_body})
@@ -1386,13 +1401,28 @@ class TestStreamingParsesAnthropicEvents:
 @pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
 def test_non_finite_stream_usage_is_unmeasured_not_a_crash(literal: str) -> None:
     """json.loads accepts NaN/Infinity; such a count must not abort the stream."""
-    from traigent.integrations.bedrock_client import _int_or_none, _StreamState
+    from traigent.integrations.bedrock_client import _StreamState
 
-    state = _StreamState()
+    state = _StreamState("anthropic.claude-3-5-sonnet-20240620-v1:0")
     event = json.loads(
         '{"type": "message_delta", "usage": {"output_tokens": ' + literal + "}}"
     )
 
     assert state.feed(event) == ""
     assert state.usage is None
-    assert _int_or_none(float(literal.lower().replace("infinity", "inf"))) is None
+
+
+def test_invalid_final_stream_usage_drops_the_earlier_partial_count() -> None:
+    """The one output token of ``message_start`` must not stand in for the total."""
+    from traigent.integrations.bedrock_client import _StreamState
+
+    state = _StreamState("anthropic.claude-3-5-sonnet-20240620-v1:0")
+    state.feed(
+        {
+            "type": "message_start",
+            "message": {"usage": {"input_tokens": 12, "output_tokens": 1}},
+        }
+    )
+    state.feed({"type": "message_delta", "usage": {"output_tokens": -3}})
+
+    assert state.usage == {"input_tokens": 12}

@@ -101,9 +101,24 @@ class _FakePost:
         self._body = body if body is not None else {}
         self.calls: list[dict] = []
 
-    def __call__(self, url, *, json=None, headers=None, timeout=None):  # noqa: A002
+    def __call__(
+        self,
+        url,
+        *,
+        json=None,  # noqa: A002
+        headers=None,
+        timeout=None,
+        stream=False,
+        allow_redirects=True,
+    ):
         self.calls.append(
-            {"url": url, "json": json, "headers": headers, "timeout": timeout}
+            {
+                "url": url,
+                "json": json,
+                "headers": headers,
+                "timeout": timeout,
+                "allow_redirects": allow_redirects,
+            }
         )
         return _FakeResponse(self.status_code, self._body)
 
@@ -113,8 +128,18 @@ class _FakeResponse:
         self.status_code = status_code
         self._body = body
 
+    headers: dict = {}
+
     def json(self) -> object:
         return self._body
+
+    def iter_content(self, _size: int):
+        import json as _json
+
+        yield _json.dumps(self._body).encode()
+
+    def close(self) -> None:
+        return None
 
 
 @pytest.fixture(autouse=True)
@@ -537,7 +562,7 @@ def test_token_endpoint_non_200_raises(monkeypatch, status):
     with pytest.raises(NousAuthError) as exc:
         get_nous_api_key()
     assert str(status) in str(exc.value)
-    assert "https://token.example/refresh" in str(exc.value)
+    assert "token.example" not in str(exc.value)  # the configured URL is not shown
     assert fake_post.calls, "the token endpoint should have been called"
 
 
@@ -722,3 +747,38 @@ def test_first_use_logs_one_value_free_unverified_warning(monkeypatch, caplog):
     assert "secret-static-key-value" not in message
     assert "auth.json" in message  # names the schema, never a path or token
     assert "/" not in message
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_blank_nous_urls_fall_back_to_defaults_3270(monkeypatch, blank):
+    """A set-but-blank override is treated as unset, not used as a real URL."""
+    monkeypatch.setenv("TRAIGENT_NOUS_TOKEN_URL", blank)
+    assert nous_auth._token_url() == nous_auth._DEFAULT_NOUS_TOKEN_URL
+    monkeypatch.setenv("TRAIGENT_NOUS_BASE_URL", blank)
+    # NOUS_BASE_URL is resolved at access time, so no module reload is needed
+    # (a reload would redefine the exception classes for later tests).
+    assert nous_auth.NOUS_BASE_URL == nous_auth._DEFAULT_NOUS_BASE_URL
+
+
+def test_base_url_is_read_at_call_time_3270(monkeypatch):
+    """Changing the env after import takes effect (no reload needed)."""
+    monkeypatch.delenv("TRAIGENT_NOUS_BASE_URL", raising=False)
+    assert nous_auth.get_nous_base_url() == nous_auth._DEFAULT_NOUS_BASE_URL
+    monkeypatch.setenv("TRAIGENT_NOUS_BASE_URL", " https://example.test/v1 ")
+    assert nous_auth.get_nous_base_url() == "https://example.test/v1"
+    assert nous_auth.NOUS_BASE_URL == "https://example.test/v1"
+    monkeypatch.setenv("TRAIGENT_NOUS_BASE_URL", "  ")
+    assert nous_auth.get_nous_base_url() == nous_auth._DEFAULT_NOUS_BASE_URL
+
+
+def test_real_nous_url_overrides_are_stripped_3270(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_NOUS_TOKEN_URL", "  https://example.test/refresh ")
+    assert nous_auth._token_url() == "https://example.test/refresh"
+
+
+def test_llms_package_nous_base_url_is_lazy_and_importable_3270(monkeypatch):
+    import traigent.integrations.llms as llms
+
+    monkeypatch.setenv("TRAIGENT_NOUS_BASE_URL", "https://lazy.test/v1")
+    assert llms.NOUS_BASE_URL == "https://lazy.test/v1"
+    assert llms.get_nous_base_url() == "https://lazy.test/v1"

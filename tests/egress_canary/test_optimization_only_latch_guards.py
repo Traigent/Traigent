@@ -55,14 +55,6 @@ async def _hosted_agent_execution() -> None:
     await _cloud().execute_agent({"name": "a"}, {}, {}, {})
 
 
-async def _hybrid_create() -> None:
-    await _client().create_hybrid_session(
-        problem_statement="free text",
-        search_space={"m": ["a"]},
-        optimization_config={"objectives": ["accuracy"]},
-    )
-
-
 async def _dataset_upload() -> None:
     from traigent.cloud.dataset_converter import DatasetConverter
     from traigent.evaluators.base import Dataset, EvaluationExample
@@ -156,7 +148,6 @@ REFUSING_SITES = {
     "hosted_optimization": _hosted_optimization,
     "hosted_agent_optimization": _hosted_agent_optimization,
     "hosted_agent_execution": _hosted_agent_execution,
-    "hybrid_create": _hybrid_create,
     "dataset_upload": _dataset_upload,
     "economics_telemetry": _economics,
     "optimization_plan": _plan,
@@ -220,39 +211,6 @@ def test_latched_credential_projects_the_sync_manager_bodies() -> None:
     assert json.loads(post.body) == oo.project_for_phase(
         oo.PHASE_SESSION_CREATE_AUTO, DIRTY_TYPED_SESSION
     )
-
-
-def test_latched_credential_projects_optimizer_metric_bodies() -> None:
-    from traigent.cloud.optimizer_client import OptimizerDirectClient
-
-    token = "tok_" + "t" * 40
-    oo.note_response(
-        403,
-        CLOSED,
-        oo.credential_scope(
-            f"{BACKEND_URL}/api/v1/hybrid/optimizer",
-            {"Authorization": f"Bearer {token}"},
-        ),
-    )
-
-    async def go() -> None:
-        async with OptimizerDirectClient(
-            f"{BACKEND_URL}/api/v1/hybrid/optimizer", token
-        ) as direct:
-            direct.set_batch_size(1)
-            await direct.submit_metrics(
-                "hybrid-oo",
-                "trial-oo-1",
-                {"accuracy": 0.5, "patient_diabetes": 1.0},
-                0.1,
-            )
-
-    with capture_egress() as cap:
-        asyncio.run(go())
-    (post,) = [
-        r for r in cap.requests if r.method == "POST" and "/hybrid/optimizer/" in r.path
-    ]
-    assert "patient_diabetes" not in post.body.decode()
 
 
 def test_latched_credential_projects_best_config_publish() -> None:

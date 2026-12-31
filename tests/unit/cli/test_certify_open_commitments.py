@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -30,7 +31,9 @@ from traigent.cli.certify_commands import certify  # noqa: E402
 from traigent.cloud.process_record_linkage import (  # noqa: E402
     BUNDLE_SCHEMA,
     DISCLOSURE_LINE,
+    CommitmentLinkageClientError,
     ProcessRecordRequestError,
+    read_private_json,
 )
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "certification"
@@ -38,7 +41,7 @@ FP_DATASET = "sha256:" + "ab" * 32
 FP_CONFIG = "sha256:" + "cd" * 32
 OPEN_DATASET = bytes(range(32))
 OPEN_CONFIG = bytes(range(32, 64))
-SESSION = "bsess_" + "0" * 32
+SESSION = "bsn:" + "0" * 43
 
 _PRIVATE = ed25519.Ed25519PrivateKey.from_private_bytes(bytes(range(64, 96)))
 _DER = _PRIVATE.public_key().public_bytes(
@@ -135,7 +138,7 @@ def _bundle_file(
 ) -> Path:
     data: dict[str, Any] = {
         "schema": BUNDLE_SCHEMA,
-        "build_session_row_id": SESSION,
+        "build_session_ref": SESSION,
         "commitment_linkage": linkage,
     }
     if openings:
@@ -510,7 +513,7 @@ def _finalize(
 ):
     monkeypatch.setattr(cc, "_make_backend_client", lambda: backend)
     request = tmp_path / "req.json"
-    request.write_text(json.dumps({"project_ref": "p"}))
+    request.write_text(json.dumps({"project_ref": "p", "build_session_ref": SESSION}))
     return CliRunner().invoke(
         certify,
         [
@@ -571,3 +574,53 @@ def test_finalize_backend_refusal_is_a_closed_code_with_no_echo(
     )  # bundle survived the failure
     for value in stored["openings"].values():
         assert value not in result.output
+
+
+@pytest.mark.parametrize(
+    "argument",
+    ["build_session_" + "0" * 32, "bsn:short", "bsn:" + "0" * 43 + "x", "run-1"],
+)
+def test_finalize_refuses_anything_but_a_build_session_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argument: str
+) -> None:
+    made: list[int] = []
+    monkeypatch.setattr(cc, "_make_backend_client", lambda: made.append(1))
+    request = tmp_path / "req.json"
+    request.write_text("{}")
+
+    result = CliRunner().invoke(
+        certify,
+        [
+            "finalize",
+            argument,
+            "--request",
+            str(request),
+            "--bundle",
+            str(tmp_path / "b.json"),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert result.stderr.splitlines() == [
+        "FINALIZE_REFUSED BUILD_SESSION_REFERENCE_REQUIRED",
+        "Process records are issued for a certificate build session. Pass its "
+        "reference (bsn:...). A run without a build session cannot get one.",
+    ]
+    assert made == []
+    assert not (tmp_path / "b.json").exists()
+
+
+def test_open_commitments_refuses_a_bundle_naming_a_run_row_id(tmp_path: Path) -> None:
+    path = tmp_path / "commitments.json"
+    path.write_text(
+        json.dumps({"schema": BUNDLE_SCHEMA, "build_session_row_id": "row"})
+    )
+    os.chmod(path, 0o600)
+
+    with pytest.raises(click.exceptions.Exit):
+        cc._load_commitments_payload(
+            path,
+            read_private_json=read_private_json,
+            error_cls=CommitmentLinkageClientError,
+            bundle_schema=BUNDLE_SCHEMA,
+        )

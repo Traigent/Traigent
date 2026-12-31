@@ -415,7 +415,7 @@ def _dump_example_results(
             # "claude-3-5-haiku-latest",
             "claude-sonnet-4-6",
             "claude-haiku-4-5-20251001",
-            # "claude-opus-4-5-20251101",
+            # "claude-opus-4-8",
         ],
         "temperature": [0.1],
         "max_tokens": [128],
@@ -437,7 +437,8 @@ def answer(
     The SDK handles all error logging and metrics collection.
     """
     if MOCK:
-        return _evaluate_expression(question)
+        # No model is called in mock mode, so the measured cost is exactly $0.
+        return traigent.with_usage(_evaluate_expression(question), total_cost=0.0)
 
     assert os.getenv("ANTHROPIC_API_KEY"), "Missing ANTHROPIC_API_KEY"
 

@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import time
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -122,6 +122,9 @@ else:
 
 
 from traigent.api.types import OptimizationResult, TrialResult
+from traigent.integrations.observability._offline_guard import offline_guarded
+from traigent.security.redaction import redact_mapping_for_log
+from traigent.utils.callbacks import OptimizationCallback
 
 from ...utils.logging import get_logger
 from ...utils.secure_path import safe_write_text
@@ -129,9 +132,47 @@ from ...utils.secure_path import safe_write_text
 logger = get_logger(__name__)
 
 
+def _mlflow_name(name: str) -> str:
+    """``name`` as MLflow accepts it when masking rewrote part of it.
+
+    MLflow refuses the brackets and ``*`` of a redaction marker and would abort
+    the trial's logging. Every other name is passed through unchanged.
+    """
+    if "[REDACTED" not in name and "***" not in name:
+        return name
+    return re.sub(r"[^A-Za-z0-9_\-. /]", "_", name)
+
+
+#: Run-name prefix when the optimized function's name is not available.
+_DEFAULT_RUN_LABEL = "traigent"
+
+
+def _extract_best_metrics(
+    run_metrics: dict[str, Any], metrics: list[str] | None
+) -> dict[str, Any]:
+    best_metrics = {}
+    for key, value in run_metrics.items():
+        if key.startswith("best_"):
+            metric_name = key.replace("best_", "", 1)
+            if metrics is not None and metric_name not in metrics:
+                continue
+            best_metrics[metric_name] = value
+    return best_metrics
+
+
+def _extract_best_config(run_params: dict[str, Any]) -> dict[str, Any]:
+    best_config = {}
+    for key, value in run_params.items():
+        if key.startswith("best_"):
+            param_name = key.replace("best_", "")
+            best_config[param_name] = value
+    return best_config
+
+
 class TraigentMLflowTracker:
     """MLflow experiment tracker for Traigent optimizations."""
 
+    @offline_guarded("MLflow tracking")
     def __init__(
         self,
         tracking_uri: str | None = None,
@@ -160,24 +201,33 @@ class TraigentMLflowTracker:
         if tracking_uri:
             mlflow.set_tracking_uri(tracking_uri)
 
-        self.experiment_id: str | None
+        # No server contact here: the tracker may be built before an
+        # ``offline=True`` run starts. The experiment is looked up or created on
+        # the first guarded call (``start_optimization_run``).
+        self.experiment_name = experiment_name
+        self.experiment_id: str | None = None
+        self._experiment_ready = False
 
-        # Set or create experiment
+        self.current_run = None
+
+    def _ensure_experiment(self) -> None:
+        """Look up / create the experiment once, on first use inside a run."""
+        if self._experiment_ready:
+            return
         try:
-            experiment = mlflow.get_experiment_by_name(experiment_name)
+            experiment = mlflow.get_experiment_by_name(self.experiment_name)
             if experiment is None:
-                experiment_id = mlflow.create_experiment(experiment_name)
-                self.experiment_id = experiment_id
+                self.experiment_id = mlflow.create_experiment(self.experiment_name)
             else:
                 self.experiment_id = experiment.experiment_id
         except Exception as e:
             logger.warning(f"Failed to set MLflow experiment: {e}")
             self.experiment_id = None
 
-        mlflow.set_experiment(experiment_name)
+        mlflow.set_experiment(self.experiment_name)
+        self._experiment_ready = True
 
-        self.current_run = None
-
+    @offline_guarded("MLflow tracking")
     def start_optimization_run(
         self,
         function_name: str,
@@ -198,6 +248,7 @@ class TraigentMLflowTracker:
         Returns:
             MLflow run ID
         """
+        self._ensure_experiment()
         if not run_name:
             timestamp = int(time.time())
             run_name = f"{function_name}_optimization_{timestamp}"
@@ -215,7 +266,9 @@ class TraigentMLflowTracker:
                 mlflow.set_tag(key, value)
 
         # Log configuration space
-        mlflow.log_dict(configuration_space, "configuration_space.json")
+        mlflow.log_dict(
+            redact_mapping_for_log(configuration_space), "configuration_space.json"
+        )
 
         # Log parameters
         mlflow.log_param("num_objectives", len(objectives))
@@ -224,6 +277,38 @@ class TraigentMLflowTracker:
         logger.info(f"Started MLflow run: {self.current_run.info.run_id}")  # type: ignore[attr-defined]
         return cast(str, self.current_run.info.run_id)  # type: ignore[attr-defined]
 
+    def _ensure_run_active(self) -> bool:
+        """Re-activate ``current_run`` on the calling thread if needed.
+
+        Returns True when this call pushed the run onto the calling thread's
+        stack; the caller must then hand it back with ``_release_resumed_run``
+        unless it is about to end the run (otherwise a pooled worker keeps the
+        run active and its next ``start_run`` fails).
+
+        MLflow's active-run stack is thread-local, while ``CallbackManager`` may
+        dispatch successive hooks on different worker threads. Resuming by run
+        id keeps trial logging and run termination bound to our run (#3187).
+        """
+        run = self.current_run
+        active_run = getattr(mlflow, "active_run", None)
+        if run is None or not callable(active_run):
+            return False
+        active = active_run()
+        if active is not None and active.info.run_id == run.info.run_id:
+            return False
+        mlflow.start_run(run_id=run.info.run_id)
+        return True
+
+    @staticmethod
+    def _release_resumed_run() -> None:
+        """Pop a run resumed on this thread without finishing it.
+
+        ``end_run(status="RUNNING")`` clears the thread-local entry and keeps the
+        run open; ``end_optimization_run`` still finishes it.
+        """
+        mlflow.end_run(status="RUNNING")
+
+    @offline_guarded("MLflow tracking")
     def log_trial(
         self, trial: TrialResult, trial_number: int, step: int | None = None
     ) -> None:
@@ -237,13 +322,24 @@ class TraigentMLflowTracker:
         if not self.current_run:
             logger.warning("No active MLflow run. Call start_optimization_run first.")
             return
+        resumed = self._ensure_run_active()
+        try:
+            self._log_trial_body(trial, trial_number, step)
+        finally:
+            if resumed:
+                self._release_resumed_run()
 
+    def _log_trial_body(
+        self, trial: TrialResult, trial_number: int, step: int | None
+    ) -> None:
         if step is None:
             step = trial_number
 
         # Log trial configuration as parameters
-        for param_name, param_value in trial.config.items():
-            mlflow.log_param(f"trial_{trial_number}_{param_name}", param_value)
+        for param_name, param_value in redact_mapping_for_log(trial.config).items():
+            mlflow.log_param(
+                _mlflow_name(f"trial_{trial_number}_{param_name}"), param_value
+            )
 
         # Log trial metrics
         for metric_name, metric_value in trial.metrics.items():
@@ -257,7 +353,7 @@ class TraigentMLflowTracker:
         trial_data = {
             "trial_id": trial.trial_id,
             "trial_number": trial_number,
-            "config": trial.config,
+            "config": redact_mapping_for_log(trial.config),
             "metrics": trial.metrics,
             "duration": trial.duration,
             "status": trial.status.value,
@@ -280,11 +376,11 @@ class TraigentMLflowTracker:
 
     @staticmethod
     def _log_result_metadata(metadata: dict[str, Any]) -> None:
-        for key, value in metadata.items():
+        for key, value in redact_mapping_for_log(metadata).items():
             if isinstance(value, (int, float)):
-                mlflow.log_metric(f"metadata_{key}", value)
+                mlflow.log_metric(_mlflow_name(f"metadata_{key}"), value)
             else:
-                mlflow.log_param(f"metadata_{key}", str(value))
+                mlflow.log_param(_mlflow_name(f"metadata_{key}"), str(value))
 
     @staticmethod
     def _log_trial_statistics(result: OptimizationResult) -> None:
@@ -316,6 +412,7 @@ class TraigentMLflowTracker:
                 ** 0.5,
             )
 
+    @offline_guarded("MLflow tracking")
     def log_optimization_result(
         self, result: OptimizationResult, dataset_path: str | None = None
     ) -> None:
@@ -328,11 +425,22 @@ class TraigentMLflowTracker:
         if not self.current_run:
             logger.warning("No active MLflow run. Call start_optimization_run first.")
             return
+        resumed = self._ensure_run_active()
+        try:
+            self._log_result_body(result, dataset_path)
+        finally:
+            if resumed:
+                self._release_resumed_run()
 
+    def _log_result_body(
+        self, result: OptimizationResult, dataset_path: str | None
+    ) -> None:
         # Log best configuration as parameters
         if result.best_config:
-            for param_name, param_value in result.best_config.items():
-                mlflow.log_param(f"best_{param_name}", param_value)
+            for param_name, param_value in redact_mapping_for_log(
+                result.best_config
+            ).items():
+                mlflow.log_param(_mlflow_name(f"best_{param_name}"), param_value)
 
         # Log best metrics
         if result.best_metrics:
@@ -354,12 +462,12 @@ class TraigentMLflowTracker:
 
         # Log complete result as artifact
         result_data = {
-            "best_config": result.best_config,
+            "best_config": redact_mapping_for_log(result.best_config),
             "best_metrics": result.best_metrics,
             "total_trials": len(result.trials),
             "duration": result.duration,
             "status": result.status.value,
-            "metadata": result.metadata,
+            "metadata": redact_mapping_for_log(result.metadata),
         }
 
         mlflow.log_dict(result_data, "optimization_result.json")
@@ -368,13 +476,15 @@ class TraigentMLflowTracker:
         if dataset_path and Path(dataset_path).exists():
             mlflow.log_artifact(dataset_path, "datasets")
 
-        logger.info(
-            f"Logged optimization result to MLflow run: {self.current_run.info.run_id}"
-        )
+        run = self.current_run
+        if run is not None:
+            logger.info(f"Logged optimization result to MLflow run: {run.info.run_id}")
 
+    @offline_guarded("MLflow tracking")
     def end_optimization_run(self) -> None:
         """End current MLflow run."""
         if self.current_run:
+            self._ensure_run_active()
             # mlflow.end_run() is the real API. This called mlflow.finish() until
             # #2183 -- a method MLflow has never exposed -- so every real-MLflow
             # run raised AttributeError here. It passed CI only because the mock
@@ -383,6 +493,7 @@ class TraigentMLflowTracker:
             logger.info(f"Ended MLflow run: {self.current_run.info.run_id}")
             self.current_run = None
 
+    @offline_guarded("MLflow tracking")
     def compare_optimizations(
         self, run_ids: list[str], metrics: list[str] | None = None
     ) -> dict[str, Any]:
@@ -405,19 +516,8 @@ class TraigentMLflowTracker:
             try:
                 run = client.get_run(run_id)
 
-                # Extract best metrics
-                best_metrics = {}
-                for key, value in run.data.metrics.items():
-                    if key.startswith("best_"):
-                        metric_name = key.replace("best_", "")
-                        best_metrics[metric_name] = value
-
-                # Extract best config
-                best_config = {}
-                for key, value in run.data.params.items():
-                    if key.startswith("best_"):
-                        param_name = key.replace("best_", "")
-                        best_config[param_name] = value
+                best_metrics = _extract_best_metrics(run.data.metrics, metrics)
+                best_config = _extract_best_config(run.data.params)
 
                 comparison_data[run_id] = {
                     "run_name": run.info.run_name,
@@ -435,6 +535,7 @@ class TraigentMLflowTracker:
 
         return comparison_data
 
+    @offline_guarded("MLflow tracking")
     def get_best_run(
         self, experiment_name: str, metric_name: str, maximize: bool = True
     ) -> dict[str, Any] | None:
@@ -485,52 +586,48 @@ class TraigentMLflowTracker:
             return None
 
 
-#: Run name used when neither the hook nor the constructor names the function.
-_DEFAULT_RUN_FUNCTION_NAME = "traigent_optimization"
-
-
-class MLflowOptimizationCallback:
+class MLflowOptimizationCallback(OptimizationCallback):
     """Callback for automatic MLflow logging during optimization."""
 
-    def __init__(
-        self, tracker: TraigentMLflowTracker, function_name: str | None = None
-    ) -> None:
+    def __init__(self, tracker: TraigentMLflowTracker) -> None:
         """Initialize callback with MLflow tracker.
 
         Args:
             tracker: TraigentMLflowTracker instance
-            function_name: Name the run is logged under when the start hook is
-                called by ``CallbackManager``, which does not pass one.
         """
         self.tracker = tracker
         self.trial_count = 0
-        self.function_name = function_name
+        self._function_name: str | None = None
 
-    def on_optimization_start(
+    def on_run_settings(self, settings: dict[str, Any]) -> None:
+        """Remember the optimized function's name for the MLflow run name."""
+        name = settings.get("function_name")
+        if isinstance(name, str) and name:
+            self._function_name = name
+
+    def on_optimization_start(  # type: ignore[override]
         self,
         config_space: dict[str, Any] | None = None,
         objectives: list[str] | None = None,
-        algorithm: str | Mapping[str, Any] | None = None,
+        algorithm: str | None = None,
         *,
         function_name: str | None = None,
         configuration_space: dict[str, Any] | None = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         """Called when optimization starts.
 
-        ``CallbackManager`` calls this as ``(config_space, objectives,
-        algorithm)``, the same contract as every other callback. The keyword
-        form ``function_name=..., configuration_space=...`` is also accepted.
+        Accepts the ``OptimizationCallback`` signature
+        ``(config_space, objectives, algorithm)``. The legacy keyword form
+        ``function_name=..., configuration_space=...`` still works.
         """
         if isinstance(config_space, str):
-            # Legacy order (function_name, objectives, configuration_space),
-            # used before CallbackManager's contract; the space may come
-            # third by position or as configuration_space=.
+            # Legacy positional order (function_name, objectives, config_space),
+            # possibly mixed with keywords.
             function_name = function_name or config_space
-            config_space = dict(algorithm) if isinstance(algorithm, Mapping) else None
-            algorithm = None
-        space = configuration_space if configuration_space is not None else config_space
-        name = function_name or self.function_name or _DEFAULT_RUN_FUNCTION_NAME
+            config_space = algorithm if isinstance(algorithm, dict) else None
+        space = config_space if config_space is not None else configuration_space
+        name = function_name or self._function_name or _DEFAULT_RUN_LABEL
         self.tracker.start_optimization_run(
             function_name=name,
             objectives=list(objectives or []),
@@ -539,11 +636,13 @@ class MLflowOptimizationCallback:
         )
 
     def on_trial_start(self, trial_number: int, config: dict[str, Any]) -> None:
-        """Called when a trial starts. No-op: W&B/MLflow log per completed trial."""
+        """Called when a trial starts (nothing to log until it completes)."""
         return None
 
-    def on_trial_complete(self, trial: TrialResult, progress: Any = None) -> None:
-        """Called when trial completes; ``progress`` is passed by CallbackManager."""
+    def on_trial_complete(  # type: ignore[override]
+        self, trial: TrialResult, progress: Any = None
+    ) -> None:
+        """Called when trial completes."""
         self.trial_count += 1
         self.tracker.log_trial(trial, self.trial_count)
 

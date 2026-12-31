@@ -595,6 +595,19 @@ class TestGetJWTValidator:
             assert validator.issuer == env_vars["TRAIGENT_JWT_ISSUER"]
             assert validator.audience == env_vars["TRAIGENT_JWT_AUDIENCE"]
 
+    def test_get_secure_jwt_validator_requires_nbf_and_jti(self):
+        """The factory's validator must demand both claims."""
+        env_vars = {
+            "TRAIGENT_JWKS_URL": "https://example.com/.well-known/jwks.json",
+            "TRAIGENT_JWT_ISSUER": "https://example.com",
+            "TRAIGENT_JWT_AUDIENCE": "test-audience",
+        }
+        with patch.dict(os.environ, env_vars):
+            validator = get_secure_jwt_validator(mode=ValidationMode.PRODUCTION)
+
+        assert validator.require_nbf is True
+        assert validator.require_jti is True
+
     def test_get_secure_jwt_validator_development_mode(self, caplog):
         """Test getting JWT validator in development mode."""
         env_vars = {"TRAIGENT_ENVIRONMENT": "development"}

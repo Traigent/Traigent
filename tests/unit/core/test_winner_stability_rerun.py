@@ -158,7 +158,7 @@ def _build_orchestrator(
         optimizer=optimizer,
         evaluator=evaluator,
         max_trials=3,
-        config=TraigentConfig(no_egress=True, enable_usage_analytics=False),
+        config=TraigentConfig(no_egress=True),
         **extra_kwargs,
     )
 

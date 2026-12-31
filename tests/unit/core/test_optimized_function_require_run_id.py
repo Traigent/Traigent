@@ -77,7 +77,7 @@ def _build_orchestrator(optimized_func: OptimizedFunction) -> Any:
         max_total_examples_value=None,
         timeout=None,
         callbacks=None,
-        traigent_config=TraigentConfig(no_egress=True, enable_usage_analytics=False),
+        traigent_config=TraigentConfig(no_egress=True),
         effective_parallel_trials=None,
         samples_include_pruned_value=True,
         algorithm_kwargs={},

@@ -30,7 +30,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
+from traigent.config.project import (
+    PROJECT_CONTEXT_REQUIRED_MESSAGE,
+    is_project_context_required,
+    project_header_for,
+    read_optional_project_env,
+)
+from traigent.config.tenant import read_optional_env
 from traigent.runtime import manifest
 from traigent.runtime.client import RuntimeClient
 from traigent.runtime.model import (
@@ -40,7 +48,10 @@ from traigent.runtime.model import (
 )
 
 SCHEMA_VERSION = 1
-REACTIVE_PREFIX = "/api/v1/production-reactive/agents"
+# Project-scoped production-reactive routes: ``{REACTIVE_PREFIX}/{project}/agents/{agent}/
+# production-reactive/<tail>``.  ``{agent}`` is the agent id (not the ``agentref_`` digest).
+REACTIVE_PREFIX = "/api/v1/projects"
+REACTIVE_SEGMENT = "production-reactive"
 HEAD_PREFIX = "/api/v1/best-configs/agent-heads"
 _BEST_CONFIG_ID = r"[A-Za-z0-9_-]{1,128}"
 MAX_JS_INT = 9_007_199_254_740_991
@@ -120,6 +131,14 @@ PHASES = ("collect", "freeze", "authority", "seal")
 HOSTED_TOKEN_RE = re.compile(r"t[A-Za-z0-9_-]{16}")
 _DIGEST = r"[0-9a-f]{64}"
 _AGENT_REF = r"agentref_[0-9a-f]{32}"
+# Reactive routes address the agent by its id (1-128 characters, one path segment; "." and
+# ".." are refused because the transport normalizes them away).
+_AGENT_ID = r"(?!\.\.?\Z)(?!agentref_[0-9a-f]{32}\Z)[^/]{1,128}"
+#: The vendored tvl_reactive_endpoints.json pins project_id to this shape (schema :23).
+_PROJECT_ID = r"project_(default_[0-9a-f]{16}|personal_[0-9a-f]{32}|[0-9a-f]{32})"
+#: Env fallback for the reactive agent id.  Deliberately not ``TRAIGENT_AGENT_ID``, which
+#: is the observability execution-context variable.
+REACTIVE_AGENT_ID_ENV = "TRAIGENT_REACTIVE_AGENT_ID"
 _ATTEMPT_REF = r"attemptref_[0-9a-f]{32}"
 _GRANT_REF = r"grantref_[0-9a-f]{32}"
 _RESERVATION_REF = r"reservationref_[0-9a-f]{32}"
@@ -163,6 +182,18 @@ class ReactiveError(RuntimeRequirementError):
 
 
 # --- tiny strict validators -----------------------------------------------------------------
+
+
+class ProjectContextRequiredError(ReactiveError):
+    """The backend refused a flat head or publish call for want of a project (never retried)."""
+
+    def __init__(self, *, status: int | None = None) -> None:
+        super().__init__("project_context_required", "project_id", status=status)
+        Exception.__init__(self, PROJECT_CONTEXT_REQUIRED_MESSAGE)
+
+
+class ReactiveNotFoundError(ReactiveError):
+    """The backend answered the closed 404 ``reference_not_found`` (masked: absent or not visible)."""
 
 
 class _Bad(Exception):
@@ -741,46 +772,145 @@ def build_candidate(candidate: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class ReactiveClient:
-    """The reactive and deploy routes of one agent, request bodies closed, responses strict."""
+    """The reactive and deploy routes of one agent, request bodies closed, responses strict.
+
+    Two agent identifiers, one per route family:
+
+    * ``agent_ref`` is the ``agentref_<32 hex>`` digest.  Only the release-family head
+      routes (``best-configs/agent-heads``) use it.
+    * ``agent_id`` is the id the agents API returns (1-128 characters, no ``/``).  The
+      production-reactive routes use it; it falls back to ``TRAIGENT_REACTIVE_AGENT_ID``.
+      A reactive call without one raises before any request.
+
+    ``project_id`` falls back to ``TRAIGENT_PROJECT_ID``; the reactive routes need it.
+    """
 
     def __init__(
         self,
         agent_ref: str,
         tokens: TokenMap,
         *,
-        project_id: str = "",
+        project_id: str | None = None,
+        agent_id: str | None = None,
         base_url: str | None = None,
         api_key: str | None = None,
         transport: Transport | None = None,
     ) -> None:
+        # agent_ref: the ``agentref_`` digest, used only by the release-family head routes.
+        # agent_id: the id the agents API returns, used by the production-reactive routes.
         self.agent_ref = _need(_AGENT_REF, agent_ref, "agent_ref")
+        # The reactive ids are resolved once here and validated only when a reactive path is
+        # built, so no bad reactive value can block the digest-only head reads.  None means
+        # "not given": the agent id then reads TRAIGENT_REACTIVE_AGENT_ID, the project reads
+        # TRAIGENT_PROJECT_ID.  An explicit value, even "" or whitespace, is never replaced.
+        self._agent_id_from_env = agent_id is None
+        self.agent_id: Any = (
+            read_optional_env(REACTIVE_AGENT_ID_ENV) if agent_id is None else agent_id
+        )
+        self._project_given = project_id is not None
+        self.project_id: Any = (
+            (read_optional_project_env() or "") if project_id is None else project_id
+        )
+        # Head calls use the project only for the client's transport, never in a path.
+        head_project = self.project_id if isinstance(self.project_id, str) else ""
         self.tokens = tokens
         if transport is None:
-            http = RuntimeClient(project_id, base_url=base_url, api_key=api_key)
+            http = RuntimeClient(head_project, base_url=base_url, api_key=api_key)
 
             def _default(
                 method: str,
                 path: str,
                 params: Mapping[str, Any] | None,
                 body: Mapping[str, Any] | None,
+                headers: Mapping[str, str] | None = None,
             ) -> tuple[int, Any, Mapping[str, str]]:
-                status, parsed, headers = http.send(
+                status, parsed, response_headers = http.send(
                     method,
                     f"{http.origin}{path}",
                     dict(body) if body is not None else None,
                     params=dict(params) if params else None,
+                    extra_headers=dict(headers) if headers else None,
                 )
-                return status, parsed, headers
+                return status, parsed, response_headers
 
+            _default.accepts_headers = True  # type: ignore[attr-defined]
             transport = _default
         self._transport: Transport = transport
+        # The SDK's own default transport always gets the request headers.  A custom
+        # transport gets them (as ``headers=``) only if it opts in with a truthy
+        # ``accepts_headers`` attribute; any other is called with four arguments and
+        # carries no project header.
+        self._pass_headers = getattr(transport, "accepts_headers", False) is True
 
     # -- plumbing ---------------------------------------------------------------------------
     def _path(self, tail: str) -> str:
-        return f"{REACTIVE_PREFIX}/{self.agent_ref}{tail}"
+        # Every reactive id check runs here, before any request is built or sent.
+        if self.agent_id is None:
+            raise RuntimeRequirementError("invalid_request", REACTIVE_AGENT_ID_ENV)
+        problem = _agent_id_problem(self.agent_id)
+        if problem is not None:
+            at = REACTIVE_AGENT_ID_ENV if self._agent_id_from_env else problem
+            raise RuntimeRequirementError("invalid_request", at)
+        # An explicit project id is trimmed before validation, as the JS SDK does.  A value
+        # that is blank after trimming fails the pattern too; it never falls back to the env.
+        project_id = (
+            self.project_id.strip()
+            if isinstance(self.project_id, str)
+            else self.project_id
+        )
+        if not isinstance(project_id, str) or not re.fullmatch(_PROJECT_ID, project_id):
+            raise RuntimeRequirementError("invalid_request", "project_id")
+        project = quote(project_id, safe="")
+        agent = quote(self.agent_id, safe="")
+        return f"{REACTIVE_PREFIX}/{project}/agents/{agent}/{REACTIVE_SEGMENT}{tail}"
+
+    def require_head_project(self) -> None:
+        """Refuse an invalid explicit project now, before any request or state change."""
+        self._head_headers()
 
     def _head_path(self, tail: str) -> str:
+        # Best-config head and publish routes stay on the release-family digest.
         return f"{HEAD_PREFIX}/{self.agent_ref}{tail}"
+
+    def _head_headers(self) -> dict[str, str]:
+        """``X-Project-Id`` for a head or publish request; empty when no project is set.
+
+        Built at request time and never in the constructor, so head reads used by other
+        paths keep working.  An explicit blank raises before any request and never falls
+        back to the environment; with no project nothing is sent and the backend decides.
+        """
+        return project_header_for(
+            self.project_id if self._project_given else (self.project_id or None),
+            lambda: RuntimeRequirementError("invalid_request", "project_id"),
+        )
+
+    def _send_transport(
+        self,
+        method: str,
+        path: str,
+        params: Mapping[str, Any] | None,
+        body: Mapping[str, Any] | None,
+        request_headers: Mapping[str, str] | None,
+    ) -> tuple[Any, Any, Any]:
+        """Call the transport, mapping every transport failure to a closed error."""
+        try:
+            # Only an opted-in transport (the default one always is) gets the headers,
+            # as ``headers=``; every other transport is called with four arguments.
+            if request_headers and self._pass_headers:
+                status, parsed, headers = self._transport(  # type: ignore[call-arg]
+                    method, path, params, body, headers=request_headers
+                )
+            else:
+                status, parsed, headers = self._transport(method, path, params, body)
+        except ReactiveError:
+            raise
+        except RuntimeRequirementError as exc:
+            if exc.code == E_BACKEND:
+                raise ReactiveError(E_BACKEND, "transport", ambiguous=True) from None
+            raise
+        except Exception:  # noqa: BLE001 - never surface transport text
+            raise ReactiveError(E_BACKEND, "transport", ambiguous=True) from None
+        return status, parsed, headers
 
     def _call(
         self,
@@ -791,17 +921,11 @@ class ReactiveClient:
         ok: tuple[int, ...] = (200,),
         body: Mapping[str, Any] | None = None,
         params: Mapping[str, Any] | None = None,
+        request_headers: Mapping[str, str] | None = None,
     ) -> Any:
-        try:
-            status, parsed, headers = self._transport(method, path, params, body)
-        except ReactiveError:
-            raise
-        except RuntimeRequirementError as exc:
-            if exc.code == E_BACKEND:
-                raise ReactiveError(E_BACKEND, "transport", ambiguous=True) from None
-            raise
-        except Exception:  # noqa: BLE001 - never surface transport text
-            raise ReactiveError(E_BACKEND, "transport", ambiguous=True) from None
+        status, parsed, headers = self._send_transport(
+            method, path, params, body, request_headers
+        )
         if status in ok:
             try:
                 return parser(parsed)
@@ -809,9 +933,13 @@ class ReactiveClient:
                 raise ReactiveError(
                     E_BACKEND, "response", status=status, ambiguous=True
                 ) from None
+        if request_headers is not None and is_project_context_required(status, parsed):
+            raise ProjectContextRequiredError(status=status)
         code = parse_refusal(parsed)
         if code is None:
             raise ReactiveError(E_BACKEND, "response", status=status, ambiguous=True)
+        if status == 404 and code == "reference_not_found":
+            raise ReactiveNotFoundError(code, status=status)
         raise ReactiveError(
             code,
             status=status,
@@ -1129,7 +1257,7 @@ class ReactiveClient:
         }
         doc = self._call(
             "POST",
-            self._path(f"/attempts/{attempt_ref}/reservations"),
+            self._path(f"/attempts/{attempt_ref}/reserve"),
             _PARSERS["reservation"],
             ok=(201,),
             body=body,
@@ -1195,7 +1323,7 @@ class ReactiveClient:
         body.update(extra)
         doc: dict[str, Any] = self._call(
             "POST",
-            self._path(f"/attempts/{reservation.attempt_ref}/results"),
+            self._path(f"/attempts/{reservation.attempt_ref}/report-result"),
             _PARSERS["outcome_receipt"],
             body=body,
         )
@@ -1292,6 +1420,7 @@ class ReactiveClient:
             self._head_path(f"/publish-results/{key}/finalize"),
             _parse_publish_result,
             body={"schema_version": SCHEMA_VERSION},
+            request_headers=self._head_headers(),
         )
         return self._publish_result(doc, key)
 
@@ -1315,6 +1444,7 @@ class ReactiveClient:
             self._head_path(f"/publish-results/{key}"),
             _parse_publish_result,
             body=body,
+            request_headers=self._head_headers(),
         )
         return self._publish_result(doc, key)
 
@@ -1323,7 +1453,12 @@ class ReactiveClient:
 
         ``GET /best-configs/agent-heads/{agent_ref}/config`` (ETag = generation).
         """
-        doc = self._call("GET", self._head_path("/config"), _parse_pinned)
+        doc = self._call(
+            "GET",
+            self._head_path("/config"),
+            _parse_pinned,
+            request_headers=self._head_headers(),
+        )
         return PinnedConfig(doc["generation"], doc["version"], doc["spec"])
 
     def _publish_result(self, doc: Mapping[str, Any], key: str) -> PublishResult:
@@ -1343,6 +1478,17 @@ def _closed(fact: Mapping[str, Any], allowed: set[str], field: str) -> None:
         raise RuntimeRequirementError("invalid_request", field)
 
 
+def _agent_id_problem(value: Any) -> str | None:
+    """The closed reason an agent id is unusable for the reactive routes, else None."""
+    if not isinstance(value, str):
+        return "agent_id"
+    if re.fullmatch(_AGENT_REF, value):
+        return "agent_id:not_the_agentref_digest"  # takes the agents-API id, not the digest
+    if not re.fullmatch(_AGENT_ID, value):
+        return "agent_id"
+    return None
+
+
 def _retry_after(headers: Mapping[str, str]) -> int | None:
     raw = next((v for k, v in headers.items() if k.lower() == "retry-after"), None)
     if raw is None or not raw.isdigit():
@@ -1355,6 +1501,7 @@ __all__ = [
     "PublishResult",
     "ReactiveClient",
     "ReactiveError",
+    "ReactiveNotFoundError",
     "ReservationHandle",
     "TokenMap",
     "build_candidate",

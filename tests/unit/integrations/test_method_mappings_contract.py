@@ -71,7 +71,8 @@ def test_openai_legacy_completions_create_does_not_list_tools():
     "cls", ["langchain_openai.ChatOpenAI", "langchain_anthropic.ChatAnthropic"]
 )
 def test_langchain_invoke_does_not_list_constructor_only_streaming(cls):
-    assert "streaming" not in METHOD_MAPPINGS[cls]["invoke"]
+    for method in ("invoke", "ainvoke"):
+        assert "streaming" not in METHOD_MAPPINGS[cls].get(method, [])
 
 
 @pytest.mark.unit

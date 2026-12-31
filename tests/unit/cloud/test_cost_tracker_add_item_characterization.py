@@ -45,13 +45,19 @@ class _Logger:
         self._trace.append(("error", msg))
 
 
+class _FakeCoro(tuple):
+    """Tuple stand-in for a coroutine object (supports ``close``)."""
+
+    def close(self):
+        pass
+
+
 @pytest.fixture
 def env(monkeypatch):
     trace: list = []
     monkeypatch.setattr(billing_module, "logger", _Logger(trace))
 
     def make(**config):
-        config.setdefault("enable_server_sync", False)
         config.setdefault("cache_costs_locally", False)
         config.setdefault("enable_real_time_alerts", False)
         tracker = CostTracker(CostTrackingConfig(**config))
@@ -62,7 +68,8 @@ def env(monkeypatch):
             tracker,
             "_cache_cost_item",
             lambda item: (
-                trace.append(("cache", item.item_id)) or ("coro", item.item_id)
+                trace.append(("cache", item.item_id))
+                or _FakeCoro(("coro", item.item_id))
             ),
         )
         monkeypatch.setattr(
@@ -77,6 +84,9 @@ def env(monkeypatch):
         return ("task", coro)
 
     monkeypatch.setattr(billing_module.asyncio, "create_task", fake_create_task)
+    # Characterize the in-loop path; the no-loop path is covered in
+    # test_cost_tracker_no_loop_3246.py (Traigent#3246).
+    monkeypatch.setattr(billing_module.asyncio, "get_running_loop", lambda: object())
     return SimpleNamespace(make=make, trace=trace)
 
 
@@ -93,7 +103,6 @@ class TestGlobalBookkeeping:
         assert tracker._total_cost == 3.75
         assert tracker._stats["total_items_tracked"] == 2
         assert tracker._session_costs == {}
-        assert tracker._pending_sync_items == []
         assert env.trace == []
 
     def test_one_below_limit_does_not_prune(self, env):
@@ -239,15 +248,6 @@ class TestSessionBookkeeping:
 
 
 class TestOptionalSteps:
-    def test_sync_queue_only_when_enabled(self, env):
-        off = env.make(enable_server_sync=False)
-        off._add_cost_item(_item("a"))
-        assert off._pending_sync_items == []
-        on = env.make(enable_server_sync=True)
-        item = _item("b")
-        on._add_cost_item(item)
-        assert on._pending_sync_items == [item]
-
     def test_cache_task_is_created_and_registered(self, env):
         tracker = env.make(cache_costs_locally=True)
         tracker._add_cost_item(_item("a"))
@@ -270,7 +270,6 @@ class TestOptionalSteps:
 
     def test_full_order_of_steps(self, env):
         tracker = env.make(
-            enable_server_sync=True,
             cache_costs_locally=True,
             enable_real_time_alerts=True,
         )
@@ -285,12 +284,11 @@ class TestOptionalSteps:
             "register",
             "alerts",
         ]
-        assert len(tracker._pending_sync_items) == 2
 
 
 class TestFailurePaths:
     def test_zero_session_limit_fails_after_global_bookkeeping(self, env):
-        tracker = env.make(enable_server_sync=True)
+        tracker = env.make()
         tracker._max_sessions = 0
         with pytest.raises(ValueError):
             tracker._add_cost_item(_item("a", "s", total=2.0))
@@ -298,10 +296,9 @@ class TestFailurePaths:
         assert tracker._total_cost == 2.0
         assert tracker._stats["total_items_tracked"] == 1
         assert tracker._session_costs == {}
-        assert tracker._pending_sync_items == []
 
     def test_alert_error_propagates_after_everything_else(self, env):
-        tracker = env.make(enable_real_time_alerts=True, enable_server_sync=True)
+        tracker = env.make(enable_real_time_alerts=True)
 
         def boom():
             raise RuntimeError("alerts")
@@ -310,18 +307,21 @@ class TestFailurePaths:
         with pytest.raises(RuntimeError, match="alerts"):
             tracker._add_cost_item(_item("a", "s"))
         assert _ids(tracker._session_costs["s"]) == ["a"]
-        assert len(tracker._pending_sync_items) == 1
 
-    def test_task_creation_error_propagates_before_alerts(self, env, monkeypatch):
+    def test_task_creation_error_is_logged_and_does_not_skip_alerts(
+        self, env, monkeypatch
+    ):
+        """Scheduling the optional cache write must not fail a recorded charge
+        (a caller retry would double count it, Traigent#3246)."""
         tracker = env.make(cache_costs_locally=True, enable_real_time_alerts=True)
 
         def boom(coro):
             raise RuntimeError("no loop")
 
         monkeypatch.setattr(billing_module.asyncio, "create_task", boom)
-        with pytest.raises(RuntimeError, match="no loop"):
-            tracker._add_cost_item(_item("a"))
-        assert ("alerts",) not in env.trace
+        tracker._add_cost_item(_item("a"))
+        assert ("alerts",) in env.trace
+        assert ("warning", "Could not schedule local cost cache write") in env.trace
         assert _ids(tracker._cost_items) == ["a"]
 
 
@@ -345,7 +345,7 @@ class _FlakySessionItem(CostItem):
 class TestAccessorReads:
     def test_third_session_id_read_error_propagates_before_grouping(self, env):
         _FlakySessionItem.reads = 0
-        tracker = env.make(enable_server_sync=True)
+        tracker = env.make()
         item = _FlakySessionItem(
             item_id="a",
             category=CostCategory.COMPUTE,
@@ -362,7 +362,6 @@ class TestAccessorReads:
         assert tracker._total_cost == 2.0
         assert tracker._stats["total_items_tracked"] == 1
         assert tracker._session_costs == {}
-        assert tracker._pending_sync_items == []
 
 
 class TestUnorderedSessionLimit:

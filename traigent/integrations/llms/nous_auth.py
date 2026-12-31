@@ -43,10 +43,16 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from traigent.labels.transport_gate import preflight_requests
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    closing_response,
+    loads_json_depth_safe,
+    read_requests_json,
+)
 from traigent.utils.exceptions import TraigentError
 
 logger = logging.getLogger(__name__)
@@ -87,9 +93,26 @@ _DEFAULT_NOUS_TOKEN_URL = "https://portal.nousresearch.com/api/auth/refresh"
 # ``tokens`` object), update the parse in :func:`_read_refresh_token_from_file`.
 _AUTH_FILE_REFRESH_KEYS = ("refresh_token", "refreshToken")
 
-# Effective inference base URL (env-overridable at import). Exported so discovery
-# and the example pass the SAME value — the single source of the base_url.
-NOUS_BASE_URL: str = os.environ.get("TRAIGENT_NOUS_BASE_URL", _DEFAULT_NOUS_BASE_URL)
+
+def get_nous_base_url() -> str:
+    """Return the effective inference base URL, read from the env at call time.
+
+    A blank or whitespace-only ``TRAIGENT_NOUS_BASE_URL`` is treated as unset
+    (Traigent#3270). Discovery and the example both call this so they pass the
+    SAME value, and an env change after import takes effect.
+    """
+    return (
+        os.environ.get("TRAIGENT_NOUS_BASE_URL") or ""
+    ).strip() or _DEFAULT_NOUS_BASE_URL
+
+
+def __getattr__(name: str) -> str:
+    # Back-compat: ``NOUS_BASE_URL`` stays importable but is resolved at access
+    # time rather than frozen at import. Prefer :func:`get_nous_base_url`.
+    if name == "NOUS_BASE_URL":
+        return get_nous_base_url()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Env var names, in resolution order.
 _STATIC_KEY_ENV = "NOUS_API_KEY"
@@ -117,7 +140,7 @@ class NousAuthError(TraigentError):
 class _TokenState:
     """In-process cache of a minted access JWT and its absolute expiry."""
 
-    jwt: str
+    jwt: str = field(repr=False)
     expires_at: float
     refresh_binding: str
 
@@ -141,7 +164,7 @@ def _auth_file_path() -> Path:
 
 def _token_url() -> str:
     """Resolve the token endpoint (``TRAIGENT_NOUS_TOKEN_URL`` override)."""
-    return os.environ.get(_TOKEN_URL_ENV, _DEFAULT_NOUS_TOKEN_URL)
+    return (os.environ.get(_TOKEN_URL_ENV) or "").strip() or _DEFAULT_NOUS_TOKEN_URL
 
 
 def has_nous_credentials() -> bool:
@@ -401,12 +424,16 @@ def _request_new_token(
         json={"refresh_token": refresh_token},
         headers={"Content-Type": "application/json"},
         timeout=timeout,
+        stream=True,
+        # A redirect would replay the refresh token to wherever it points.
+        allow_redirects=False,
     )
-    if response.status_code != 200:
-        raise NousAuthError(
-            f"Nous token endpoint {token_url} returned HTTP {response.status_code}."
-        )
-    data = response.json()
+    with closing_response(response):
+        if response.status_code != 200:
+            raise NousAuthError(  # no-echo-ok: HTTP status number only
+                f"Nous token endpoint returned HTTP {response.status_code}."
+            )
+        data = read_requests_json(response)
     if not isinstance(data, dict):
         raise NousAuthError(
             f"Nous token endpoint {token_url} returned a non-object JSON body."
@@ -473,8 +500,8 @@ def _decode_jwt_exp(token: str) -> int | None:
     padding = "=" * (-len(payload_segment) % 4)
     try:
         decoded = base64.urlsafe_b64decode(payload_segment + padding)
-        claims = json.loads(decoded)
-    except ValueError:
+        claims = loads_json_depth_safe(decoded)
+    except (ValueError, ResponseDepthError):
         # Malformed base64 (``binascii.Error``), non-UTF-8 bytes / non-JSON
         # payload (``ValueError`` / ``json.JSONDecodeError``): treat as "no
         # decodable exp" and return None so the caller fails loud with a clean
@@ -489,7 +516,7 @@ def _decode_jwt_exp(token: str) -> int | None:
 
 
 __all__ = [
-    "NOUS_BASE_URL",
+    "get_nous_base_url",
     "NousAuthError",
     "get_nous_api_key",
     "has_nous_credentials",

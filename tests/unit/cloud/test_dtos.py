@@ -1177,15 +1177,50 @@ class TestLocalDtoHelpers:
         assert experiment.metadata["execution_mode"] == "local"
         assert "mode" not in experiment.metadata
 
-    def test_local_experiment_run_metadata_uses_execution_mode_local(self):
-        """Local run helper emits execution_mode=local in metadata."""
-        run = cloud_dtos.create_local_experiment_run(
-            run_id="run-local",
-            experiment_id="exp-local",
-            function_name="optimize_me",
-            configuration_space={"temperature": [0.1, 0.2]},
-            objectives=["accuracy"],
-        )
 
-        assert run.metadata["execution_mode"] == "local"
-        assert "mode" not in run.metadata
+class TestStrictValidationEnvSpellings:
+    """TRAIGENT_STRICT_VALIDATION fails closed: only explicit off-spellings relax it."""
+
+    @staticmethod
+    def _failing_validator(monkeypatch: pytest.MonkeyPatch) -> ExperimentDTO:
+        class _Validator:
+            def validate_json(self, *_args: Any, **_kwargs: Any) -> list[str]:
+                return ["schema error"]
+
+        monkeypatch.setattr(
+            cloud_dtos, "_get_schema_validator_class", lambda: _Validator
+        )
+        return ExperimentDTO(id="exp-s", name="n", description="d")
+
+    @pytest.mark.parametrize("value", ["true", "1", "yes", " true", "on", "TRUE\n"])
+    def test_truthy_or_unknown_spellings_stay_strict(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        exp = self._failing_validator(monkeypatch)
+        monkeypatch.setenv("TRAIGENT_STRICT_VALIDATION", value)
+
+        with pytest.raises(DTOSerializationError):
+            exp.validate()
+
+    @pytest.mark.parametrize("value", ["false", "0", "no", "off", " False "])
+    def test_explicit_off_spellings_relax(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        exp = self._failing_validator(monkeypatch)
+        monkeypatch.setenv("TRAIGENT_STRICT_VALIDATION", value)
+
+        assert exp.validate() is False
+
+
+def test_experiment_run_dtos_carry_the_public_run_ref() -> None:
+    ref = "experiment_run_" + "0123456789abcdef" * 2
+    run = ExperimentRunDTO(id="r1", experiment_id="e1", experiment_run_ref=ref)
+    assert run.to_dict()["experiment_run_ref"] == ref
+    assert (
+        "experiment_run_ref"
+        not in ExperimentRunDTO(id="r1", experiment_id="e1").to_dict()
+    )
+    summary = ExperimentListRunSummaryDTO(
+        id="r1", experiment_id="e1", status="completed", experiment_run_ref=ref
+    )
+    assert summary.to_dict()["experiment_run_ref"] == ref

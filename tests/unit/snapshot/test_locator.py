@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit.snapshot.helpers import READ
 from traigent.snapshot import backends
 from traigent.snapshot import locator as locator_module
 from traigent.snapshot.backends import GitHubStore, LocalDirStore
@@ -254,9 +255,9 @@ def test_file_locator_traversal_and_symlink_contained(tmp_path: Path) -> None:
     (root / "link").symlink_to(outside)
     for key in ("../outside/k", "link/k", "/etc/passwd"):
         with pytest.raises(Exception) as info:
-            store.read(key)
+            store.read(key, **READ)
         assert "leak" not in str(info.value)
-    assert store.read("missing") is None
+    assert store.read("missing", **READ) is None
 
 
 def test_azure_extra_provides_default_credential() -> None:

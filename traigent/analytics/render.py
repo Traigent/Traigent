@@ -19,12 +19,15 @@ optional dependency (``pip install 'traigent[analytics]'`` or
 
 from __future__ import annotations
 
+import io
 import math
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
 
 from traigent.utils.logging import get_logger
+from traigent.utils.secure_path import write_bytes_nofollow
 
 logger = get_logger(__name__)
 
@@ -65,19 +68,46 @@ def _resolve_output_path(
     kind: str,
     run_id: str | None,
     fmt: str,
+    root: Path,
+    raw_root: Path | None = None,
 ) -> Path:
+    """Return the destination, lexically confined to ``root``.
+
+    ``output_path`` may be relative to ``root`` or absolute under it. Nothing
+    here touches the filesystem; the write itself refuses symlinks.
+    """
     if output_path is not None:
         path = Path(output_path).expanduser()
         if path.suffix.lower().lstrip(".") not in _SUPPORTED_FORMATS:
             raise ChartRenderError(
                 f"output_path must end in one of {sorted(_SUPPORTED_FORMATS)}: {path}"
             )
-        return path
+        if not path.is_absolute():
+            path = root / path
+        # ``root`` is resolved; accept the spelling of it the caller used (a
+        # symlinked cwd such as /var -> /private/var) and rebase it onto the
+        # resolved root so the no-follow walk still starts from the real dir.
+        for base in (root, raw_root):
+            if base is not None and path.is_relative_to(base):
+                return root / path.relative_to(base)
+        # A path spelled through a symlinked directory (e.g. a symlinked cwd
+        # reached by its alias): accept it when its parent really resolves
+        # inside the root, and rebase onto the real location. The final name
+        # is not resolved, so the writer still refuses a symlink there.
+        try:
+            real_parent = path.parent.resolve()
+        except (OSError, RuntimeError):
+            real_parent = None
+        if real_parent is not None and real_parent.is_relative_to(root):
+            return real_parent / path.name
+        raise ChartRenderError(  # no-echo-ok: output directory and path on the caller's machine
+            f"output_path must stay inside the output directory ({root}): {path}"
+        )
 
     safe_run = "".join(
         ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in (run_id or "run")
     )
-    return Path.cwd() / f"{kind}.{safe_run}.{fmt}"
+    return root / f"{kind}.{safe_run}.{fmt}"
 
 
 def _as_float(value: Any) -> float | None:
@@ -318,6 +348,8 @@ def render_chart(
     output_path: str | Path | None = None,
     *,
     fmt: str | None = None,
+    output_root: str | Path | None = None,
+    output_root_id: tuple[int, int] | None = None,
 ) -> str:
     """Render a canonical analytics payload to an image file and return its path.
 
@@ -331,13 +363,23 @@ def render_chart(
             The extension (``.png`` / ``.svg``) determines the format.
         fmt: Optional explicit format (``"png"`` or ``"svg"``) used only when
             ``output_path`` is ``None``.
+        output_root: Directory the image must stay inside (default: the
+            current working directory). ``output_path`` is resolved against it
+            and anything outside it is refused; missing directories are not
+            created and no symlink is followed when writing.
+        output_root_id: Optional ``(st_dev, st_ino)`` of ``output_root`` as
+            validated by the caller; the write is refused if the directory
+            opened is a different one (swapped after that check), or if it
+            is not owned by the current user or is group/world-writable.
 
     Returns:
         The absolute path to the written image, as a string.
 
     Raises:
         ChartRenderError: If ``kind`` is unsupported, ``matplotlib`` is missing,
-            the format is unsupported, or the payload has no plottable data.
+            the format is unsupported, the payload has no plottable data, or
+            the destination is outside ``output_root`` / a symlink / not
+            writable.
     """
     if kind not in _SUPPORTED_KINDS:
         raise ChartRenderError(
@@ -353,6 +395,16 @@ def render_chart(
             f"Supported formats: {sorted(_SUPPORTED_FORMATS)}."
         )
 
+    raw_root = Path(output_root).expanduser() if output_root else Path(os.getcwd())
+    if not raw_root.is_absolute():
+        raw_root = Path(os.getcwd()) / raw_root
+    root = raw_root.resolve()
+    if root.parent == root:
+        raise ChartRenderError(  # no-echo-ok: the caller's own directory path
+            f"Refusing to render into the filesystem root ({root}): the server's "
+            "working directory is '/'. Set the chart directory "
+            "(TRAIGENT_CHART_DIR for the MCP server) or pass output_root."
+        )
     resolved = _resolve_output_path(
         output_path,
         kind=kind,
@@ -360,8 +412,9 @@ def render_chart(
             payload.get("run_id") if isinstance(payload.get("run_id"), str) else None
         ),
         fmt=chosen_fmt,
+        root=root,
+        raw_root=raw_root,
     )
-    resolved.parent.mkdir(parents=True, exist_ok=True)
 
     plt = _import_pyplot()
     if kind == "run_pareto":
@@ -369,10 +422,33 @@ def render_chart(
     else:
         fig = _render_correlations(plt, payload)
 
+    # Render to memory, then write with the no-follow writer: savefig(path)
+    # would follow a symlink planted at the destination.
+    buffer = io.BytesIO()
     try:
-        fig.savefig(str(resolved))
+        fig.savefig(buffer, format=resolved.suffix.lower().lstrip("."))
     finally:
         plt.close(fig)
 
+    try:
+        write_bytes_nofollow(
+            resolved,
+            buffer.getvalue(),
+            overwrite=True,
+            root=root,
+            mode=None,
+            expected_root_id=output_root_id,
+        )
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError):
+            raise ChartRenderError(  # no-echo-ok: the caller's own output path
+                f"Cannot write chart to {resolved}: directory does not exist; "
+                "create it first"
+            ) from exc
+        raise ChartRenderError(  # no-echo-ok: local output path and file-system error text
+            f"Cannot write chart to {resolved} (outside the output directory, "
+            f"a symlink, or not writable): {exc}"
+        ) from exc
+
     logger.debug("Rendered %s chart to %s", kind, resolved)
-    return str(resolved.resolve())
+    return str(resolved)

@@ -1,10 +1,10 @@
 """``respond``: a human-approved fix for an open breach.
 
 The response is a request to run the function's existing ``.optimize()`` under
-a declared cost ceiling.  Nothing is deployed.  If the optimize run raises, the occurrence is marked failed
+a declared cost limit.  Nothing is deployed.  If the optimize run raises, the occurrence is marked failed
 (spend is never undone) and a retry needs a new approval.  Every start is preceded by a
 fresh, locally recorded human approval bound to the full-policy digest, rule,
-breach, occurrence, attempt, cost ceiling and an expiry, and by a second round of
+breach, occurrence, attempt, cost limit and an expiry, and by a second round of
 checks immediately before the run.  Any failed check holds: nothing runs.
 
 Two paths.  With ``agent_ref`` the HOSTED path runs (``respond_hosted``):
@@ -376,14 +376,26 @@ async def respond(
     enforced (see the module docstring).
     """
     if agent_ref is not None or reactive is not None:
+        # Validate first (pure), so errors surface before the client is built.
+        _validate_hosted_response(fn, requirement)
+        ref = agent_ref or (reactive.agent_ref if reactive else "")
+        state = state_dir or manifest.default_state_dir()
+        # The respond() agent id is the id the agents API returns (reactive routes).
+        # A given ``reactive`` client is used as is; its ids are not overridden.
+        hosted_client = reactive or ReactiveClient(
+            ref,
+            TokenMap(state),
+            project_id=project_id,
+            agent_id=agent_id,
+        )
         return await respond_hosted(
             fn,
             requirement,
-            agent_ref=agent_ref or (reactive.agent_ref if reactive else ""),
+            agent_ref=ref,
             attempt_ref=attempt_ref,
-            client=reactive,
+            client=hosted_client,
             max_fix_cost_usd=max_fix_cost_usd,
-            state_dir=state_dir,
+            state_dir=state,
             clock=clock,
         )
     if confirm is None:
@@ -750,7 +762,18 @@ def _validate_hosted_grant(
         or grant["attempt_ref"] != attempt["attempt_ref"]
     ):
         raise RuntimeRequirementError(E_APPROVAL_REQUIRED, "grant")
-    if "expires_at" in grant and _parse_ts(grant["expires_at"]) <= clock():
+    # A grant without an expiry, or with an unusable one, is treated as expired.
+    try:
+        raw = grant.get("expires_at")
+        if not isinstance(raw, str):
+            raise ValueError("expires_at must be a string")
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            raise ValueError("expires_at needs an explicit offset")
+        expired = stamp <= clock()
+    except (OverflowError, TypeError, ValueError):
+        expired = True
+    if expired:
         raise RuntimeRequirementError(E_APPROVAL_EXPIRED)
 
 
@@ -835,7 +858,8 @@ async def respond_hosted(
     reservation -> report the result with the reservation generation.  A second start
     is never requested: a start that cannot be confirmed holds, and the Backend lapses
     the attempt for a person to cancel.  A lost lease cancels the run.  Nothing here
-    sends a prompt, an output or any text: only closed facts.
+    sends a prompt, an output or any text: only closed facts.  A caller that needs
+    explicit ids passes ``client=ReactiveClient(..., project_id=, agent_id=)``.
     """
     rule_id = _validate_hosted_response(fn, requirement)
     state = state_dir or manifest.default_state_dir()

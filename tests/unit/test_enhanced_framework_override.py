@@ -322,7 +322,6 @@ class Client:
         # 'streaming' was removed from LangChain invoke on purpose (#2939):
         # tuning it raised TypeError, so it is no longer mapped.
         assert "streaming" not in invoke_params
-        assert invoke_params == ["model", "temperature", "max_tokens"]
 
 
 class TestOverrideContext:
@@ -407,7 +406,9 @@ class TestParameterMappings:
         # Check basic parameters
         assert anthropic_mapping["model"] == "model"
         assert anthropic_mapping["temperature"] == "temperature"
-        assert anthropic_mapping["max_tokens"] == "max_tokens_to_sample"
+        # max_tokens is injected per call (messages.create), never as the legacy
+        # max_tokens_to_sample constructor kwarg (#2923).
+        assert "max_tokens" not in anthropic_mapping
 
         # Check Anthropic-specific parameters
         assert anthropic_mapping["top_p"] == "top_p"

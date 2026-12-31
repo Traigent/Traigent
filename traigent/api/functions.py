@@ -19,11 +19,15 @@ from traigent.config.parallel import (
     ParallelConfig,
     coerce_parallel_config,
     merge_parallel_configs,
+    validate_parallel_config_fields,
+    validate_parallel_workers,
 )
 from traigent.config.types import TraigentConfig, validate_execution_mode
 from traigent.core.cache_usage import normalize_cache_usage
+from traigent.core.utils import set_configured_strict_metrics_nulls
 from traigent.optimizers import list_optimizers
 from traigent.optimizers.registry import _is_smart_algorithm
+from traigent.security.redaction import is_secret_key_name
 from traigent.utils.exceptions import (
     ConfigAccessWarning,
     OptimizationError,
@@ -33,19 +37,61 @@ from traigent.utils.insights import (
     get_optimization_insights as _get_optimization_insights,
 )
 from traigent.utils.logging import get_logger, setup_logging
+from traigent.utils.numeric_validation import (
+    MAX_TOKEN_COUNT,
+    validate_positive_int,
+    validate_token_count,
+)
 from traigent.utils.validation import Validators, validate_or_raise
 
 logger = get_logger(__name__)
 
-# Global configuration
-_GLOBAL_CONFIG: dict[str, Any] = {
-    "default_storage_backend": "local",
-    "parallel_workers": 1,
-    "cache_policy": "memory",
-    "logging_level": "INFO",
-    "api_keys": {},  # Kept for backward compatibility
-    "parallel_config": ParallelConfig(),
-}
+
+def _default_global_config() -> dict[str, Any]:
+    """Fresh default global configuration."""
+    return {
+        "default_storage_backend": "local",
+        "parallel_workers": 1,
+        "cache_policy": "memory",
+        "logging_level": "INFO",
+        "api_keys": {},  # Kept for backward compatibility
+        "parallel_config": ParallelConfig(),
+    }
+
+
+# Global configuration: the single source of truth. traigent.api.config_builder
+# reads and writes this same dict (#3162); do not create a second store.
+_GLOBAL_CONFIG: dict[str, Any] = _default_global_config()
+
+_CONFIGURED_KEY_PLACEHOLDER = "***"
+
+
+def _mask_api_keys(api_keys: Any) -> Any:
+    """Names-only view of ``api_keys``.
+
+    A non-mapping value would otherwise be iterated (a string would leak its
+    characters as "names"), so anything that is not a mapping is replaced whole.
+    """
+    if isinstance(api_keys, Mapping):
+        return dict.fromkeys(api_keys, _CONFIGURED_KEY_PLACEHOLDER)
+    return _CONFIGURED_KEY_PLACEHOLDER
+
+
+def _public_global_config() -> dict[str, Any]:
+    """Copy of the global config that is safe to print or paste into a report.
+
+    ``api_keys`` values are always masked, even if something wrote a real key
+    into the mirror directly, and so is the value of any other top-level key whose
+    name is credential-like (``openai_api_key``, ``backend_token``: ``initialize``
+    keeps unknown keyword arguments here); callers needing a key use
+    :func:`get_api_key`.
+    """
+    config = _GLOBAL_CONFIG.copy()
+    for name, value in list(config.items()):
+        if isinstance(name, str) and value is not None and is_secret_key_name(name):
+            config[name] = _CONFIGURED_KEY_PLACEHOLDER
+    config["api_keys"] = _mask_api_keys(_GLOBAL_CONFIG.get("api_keys", {}))
+    return config
 
 
 if TYPE_CHECKING:
@@ -84,9 +130,13 @@ def configure(
     """Configure global Traigent SDK settings.
 
     Args:
-        default_storage_backend: Default storage ("local", "s3", "gcs")
+        default_storage_backend: Deprecated and has no effect. Nothing in the SDK
+            reads it; a ``DeprecationWarning`` is emitted and the value is ignored.
         parallel_workers: Default number of parallel workers
-        cache_policy: Cache policy ("memory", "disk", "distributed")
+        cache_policy: Deprecated and has no effect. The per-run cache policy is
+            the ``cache_policy`` argument of ``.optimize()`` (e.g.
+            ``"allow_repeats"``). Valid legacy values are still checked, then a
+            ``DeprecationWarning`` is emitted and the value is ignored.
         logging_level: Logging verbosity ("DEBUG", "INFO", "WARNING", "ERROR")
         api_keys: API keys for external services
         objectives: Default objectives (list of names or ObjectiveSchema)
@@ -103,11 +153,24 @@ def configure(
         True
     """
     if default_storage_backend is not None:
-        _GLOBAL_CONFIG["default_storage_backend"] = default_storage_backend
+        warnings.warn(
+            "configure(default_storage_backend=...) has no effect: no SDK "
+            "component reads it, so the value is ignored.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+
+    # Validate every parallel input before storing any of it, so a rejected call
+    # leaves global state untouched.
+    if parallel_config is not None:
+        _coerced_parallel = coerce_parallel_config(parallel_config)
+        if _coerced_parallel is not None:
+            validate_parallel_config_fields(_coerced_parallel)
 
     if parallel_workers is not None:
         result = Validators.validate_positive_int(parallel_workers, "parallel_workers")
         validate_or_raise(result)
+        validate_parallel_workers(parallel_workers)
         _GLOBAL_CONFIG["parallel_workers"] = parallel_workers
 
     if cache_policy is not None:
@@ -116,7 +179,12 @@ def configure(
             cache_policy, "cache_policy", valid_policies
         )
         validate_or_raise(result)
-        _GLOBAL_CONFIG["cache_policy"] = cache_policy
+        warnings.warn(
+            "configure(cache_policy=...) has no effect: the run cache policy is "
+            "set per run via .optimize(cache_policy=...), so the value is ignored.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
 
     if logging_level is not None:
         valid_levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -130,10 +198,12 @@ def configure(
     if api_keys is not None:
         result = Validators.validate_type(api_keys, dict, "api_keys")
         validate_or_raise(result)
-        _GLOBAL_CONFIG["api_keys"].update(api_keys)  # Keep for backward compatibility
-        # Also set in the secure manager
+        # The secure manager is the only holder of key material. The public
+        # ``api_keys`` mirror records WHICH providers were configured, never
+        # the values, so printing the global config cannot disclose a key.
         for provider, key in api_keys.items():
             _API_KEY_MANAGER.set_api_key(provider, key, source="code")
+            _GLOBAL_CONFIG["api_keys"][provider] = _CONFIGURED_KEY_PLACEHOLDER
 
     if feature_flags is not None:
         result = Validators.validate_type(feature_flags, dict, "feature_flags")
@@ -162,6 +232,7 @@ def _apply_parallel_config(
         )
         return
 
+    validate_parallel_config_fields(coerced)
     existing_config = _GLOBAL_CONFIG.get("parallel_config", ParallelConfig())
     merged_config, _ = merge_parallel_configs(
         [
@@ -266,6 +337,12 @@ def _reject_unsupported_overrides(overrides: dict[str, Any]) -> None:
     left the decorated function on its cloud-brain execution policy (#2837).
     """
 
+    if "upload_examples" in overrides:
+        raise TypeError(
+            "initialize() does not accept 'upload_examples'. Set it on the "
+            "decorator (@traigent.optimize(upload_examples=...)) or with "
+            "TRAIGENT_UPLOAD_EXAMPLES."
+        )
     if "offline" in overrides:
         raise TypeError(
             "initialize() does not accept 'offline': the global configuration "
@@ -338,6 +415,9 @@ def _configure_backend_url(
 def _apply_config_settings(config: TraigentConfig) -> None:
     """Merge TraigentConfig values into the global configuration."""
 
+    # Read by upload_examples: an offline global configuration uploads nothing.
+    _GLOBAL_CONFIG["offline"] = bool(getattr(config, "offline", False))
+
     if config.execution_mode:
         _GLOBAL_CONFIG["execution_mode"] = config.execution_mode
 
@@ -349,6 +429,8 @@ def _apply_config_settings(config: TraigentConfig) -> None:
 
     if config.auto_sync is not None:
         _GLOBAL_CONFIG["auto_sync"] = config.auto_sync
+
+    set_configured_strict_metrics_nulls(config.is_strict_metrics_nulls_enabled())
 
     _GLOBAL_CONFIG["default_storage_backend"] = (
         "local" if config.is_local_mode() else "cloud"
@@ -382,7 +464,7 @@ def get_global_config() -> dict[str, Any]:
     Returns:
         Dictionary with current global settings
     """
-    return _GLOBAL_CONFIG.copy()
+    return _public_global_config()
 
 
 def get_api_key(provider: str) -> str | None:
@@ -652,9 +734,9 @@ def override_config(
         override["timeout"] = timeout
 
     if max_total_examples is not None:
-        if max_total_examples <= 0:
-            raise ValueError("max_total_examples must be > 0")
-        override["max_total_examples"] = max_total_examples
+        override["max_total_examples"] = validate_positive_int(
+            "max_total_examples", max_total_examples
+        )
 
     if samples_include_pruned is not None:
         override["samples_include_pruned"] = bool(samples_include_pruned)
@@ -713,7 +795,7 @@ def configure_for_budget(
 
     This helper pre-filters candidate models to those that can run at least
     ``min_instances`` evaluations within budget, then derives trial/parallel
-    limits to keep optimization spend bounded.
+    limits sized to the budget.
 
     Args:
         budget_usd: Total spend budget in USD.
@@ -1039,7 +1121,7 @@ def get_version_info() -> dict[str, Any]:
             ),
         },
         "plugins": registry.list_plugins(),  # List installed plugins
-        "global_config": _GLOBAL_CONFIG.copy(),
+        "global_config": _public_global_config(),
     }
 
 
@@ -1114,13 +1196,44 @@ def _build_usage_dict(
     if input_tokens is None and output_tokens is None and response_time_ms is None:
         return None
     usage: dict[str, Any] = {}
-    if input_tokens is not None:
-        usage["input_tokens"] = int(input_tokens)
-    if output_tokens is not None:
-        usage["output_tokens"] = int(output_tokens)
+    for name, declared in (
+        ("input_tokens", input_tokens),
+        ("output_tokens", output_tokens),
+    ):
+        if declared is None:
+            continue
+        valid = validate_token_count(declared)
+        if valid is None:
+            # Unknown, never clamped to a fake measured zero (Traigent#3252).
+            # The value is deliberately not echoed.
+            logger.warning(
+                "with_usage(): ignoring invalid %s (expected a non-negative "
+                "int up to %d); token usage is unknown",
+                name,
+                MAX_TOKEN_COUNT,
+            )
+            usage["tokens_invalid"] = True
+        else:
+            usage[name] = valid
     if response_time_ms is not None:
-        usage["response_time_ms"] = float(response_time_ms)
+        _add_response_time(usage, response_time_ms)
     return usage
+
+
+def _add_response_time(usage: dict[str, Any], declared: Any) -> None:
+    """Keep a finite number; ignore anything else and leave latency to the SDK."""
+    if not isinstance(declared, (bool, str, bytes)):
+        try:
+            value = float(declared)
+        except (TypeError, ValueError, OverflowError):
+            value = math.nan
+        if math.isfinite(value):
+            usage["response_time_ms"] = value
+            return
+    logger.warning(
+        "with_usage(): ignoring invalid response_time_ms (expected a finite "
+        "number); the SDK's own timing is recorded"
+    )
 
 
 def _apply_cache_usage(meta: dict[str, Any], provider_usage: dict[str, Any]) -> None:
@@ -1245,8 +1358,10 @@ def with_usage(
         input_tokens: Number of input tokens consumed (informational, for UI display).
             If only one token count is provided, the other defaults to 0.
         output_tokens: Number of output tokens generated (informational, for UI display).
-        response_time_ms: Response time in milliseconds (optional, for latency tracking).
-            If only one token count is provided, the other defaults to 0.
+        response_time_ms: Response time in milliseconds (optional). A finite,
+            non-negative value (``0`` included) is recorded as the example's
+            latency instead of the SDK's own timing; ``execution_time_ms`` stays
+            the SDK's timing. Any other value is ignored.
         model_costs: Optional per-call/per-model cost breakdown for multi-model
             and multi-step agents (Traigent#1598) -- e.g. a cheap model that
             decomposes a query and a strong model that generates the answer,
@@ -1268,7 +1383,8 @@ def with_usage(
                     "total_cost": float,
                     "usage": {  # Optional
                         "input_tokens": int,
-                        "output_tokens": int
+                        "output_tokens": int,
+                        "response_time_ms": float
                     }
                 }
             }
@@ -1291,8 +1407,8 @@ def with_usage(
         - `total_cost` is REQUIRED because cost is not recalculated from tokens
         - Token counts are informational only (for UI display)
         - Cost is injected AFTER SDK's cost calculation, overriding any calculated value
-        - Custom metric functions receive the unwrapped output (the value under
-          ``"text"``), as built-in accuracy does; usage is in their ``llm_metrics``
+        - Scoring and metric functions receive the value you passed as ``text``,
+          not the wrapper dict
         - `__traigent_meta__` is a reserved key. If your function output already contains
           this key for other purposes, it will be treated as usage metadata.
 

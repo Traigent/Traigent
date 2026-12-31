@@ -172,11 +172,45 @@ production, where the exemption does not apply.
 - Fast execution — those calls are intercepted and replaced with canned
   responses so those trials don't hit the provider network. Embeddings
   (`litellm.embedding`, LangChain `Embeddings`) and other chat classes (for
-  example `ChatGoogleGenerativeAI`) are not mocked.
+  example `ChatGoogleGenerativeAI`) are not mocked. Every LiteLLM `@client`
+  function other than `completion`/`acompletion` (embedding, rerank, image,
+  audio, responses, and so on) and each of these raises an error in mock mode
+  instead of reaching the provider: `moderation`, `ocr`, `aocr`, `ahealth_check`,
+  `anthropic_messages`, `anthropic_messages_handler`, `completion_with_retries`,
+  `acompletion_with_retries`, `responses_with_retries`,
+  `aresponses_with_retries`, `aresponses_api_with_mcp`, the Assistants API
+  functions (`get_assistants`, `create_assistants`, `delete_assistant`,
+  `create_thread`, `get_thread`, `add_message`, `get_messages`, `run_thread`,
+  `run_thread_stream` and their async forms: `aget_assistants`,
+  `acreate_assistants`, `adelete_assistant`, `acreate_thread`, `aget_thread`,
+  `a_add_message`, `aget_messages`, `arun_thread`, `arun_thread_stream`),
+  `cancel_batch`/`acancel_batch`, `list_fine_tuning_jobs`/
+  `alist_fine_tuning_jobs`, `file_content_streaming` (one form only) and
+  `acount_tokens` (async only), plus LiteLLM's Rust bridge dispatch
+  (`litellm.rust_bridge.runtime` `run`/`arun`). `adapter_completion` and
+  `aadapter_completion`, and any completion LiteLLM makes through its own
+  internal references, are blocked, not mocked: the error says the call is not
+  mocked. `Router` completion and `batch_completion`/`batch_completion_models` are mocked
+  and return the mock response (not blocked).
+  Residual: an unwrapped-call reference (`moderation`, Assistants API, batches,
+  ...) captured before mock mode was activated and held anywhere other than a module
+  global (dict, class attribute, closure, default argument) still reaches an
+  unlisted custom `api_base`; listed provider hosts stay blocked by the
+  transport guard. With `TRAIGENT_MOCK_LLM=true` in the environment or in a `.env` read by
+  `import traigent`, the LiteLLM guards are installed at `import traigent` (or at
+  the first `import litellm`, when LiteLLM is not imported yet), so references
+  captured after that are guarded. A flag set in `os.environ` after `import
+  traigent` takes effect at the first evaluation (or call
+  `enable_mock_mode_for_quickstart()`).
 - Raw SDK calls such as `openai.chat.completions.create(...)` and
   `anthropic.messages.create(...)` are not intercepted by mock mode. A request to
   a known provider host over httpx, aiohttp, requests, botocore (boto3) or gRPC
-  is blocked with an error; other transports and unlisted hosts are not blocked.
+  is blocked with an error. Covered hosts are the defaults of OpenAI, Anthropic,
+  Google/Vertex, Mistral, Cohere, Hugging Face, Azure OpenAI, AWS Bedrock and
+  SageMaker, Nous, Replicate, Voyage, watsonx, GitHub Copilot, GigaChat, ChatGPT
+  and a list of LiteLLM-routed providers (Groq, Together, DeepSeek, OpenRouter,
+  xAI, Fireworks, Perplexity, Cerebras, SambaNova, Jina, AI21, Codestral, NVIDIA);
+  other providers, other transports and unlisted custom endpoints are not blocked.
 - The pre-run cost estimate still runs in mock mode. For a dry run use a smaller
   dataset slice, or `TRAIGENT_COST_PREFLIGHT_MOCK_EXEMPT=true` with
   `ENVIRONMENT=development`; do not use `cost_approved=True` /
@@ -222,7 +256,7 @@ TRAIGENT_MOCK_LLM=true TRAIGENT_OFFLINE=1 pytest --cov=traigent --cov-report=ter
 
 # Run linters
 ruff check traigent/
-black traigent/ --check
+ruff format traigent/ --check
 mypy traigent/
 ```
 

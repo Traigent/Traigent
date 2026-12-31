@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from traigent.api.functions import _GLOBAL_CONFIG, get_global_parallel_config
@@ -33,7 +33,9 @@ from traigent.core.trace_env import is_trace_enabled
 from traigent.evaluators.base import BaseEvaluator, Dataset
 from traigent.evaluators.local import LocalEvaluator
 from traigent.utils.env_config import is_mock_llm
+from traigent.utils.example_manifest import mark_derived
 from traigent.utils.logging import get_logger
+from traigent.utils.numeric_validation import validate_positive_int
 from traigent.utils.validation import validate_config_space
 
 if TYPE_CHECKING:
@@ -194,6 +196,7 @@ def prepare_optimization_dataset(
                 "capped_count": max_examples_value,
             },
         )
+        mark_derived(capped_dataset, dataset, range(max_examples_value))
         logger.info(
             f"Dataset capped from {len(dataset.examples)} to {max_examples_value} examples"
         )
@@ -202,6 +205,10 @@ def prepare_optimization_dataset(
     max_total_examples_value = algorithm_kwargs.pop("max_total_examples", None)
     if max_total_examples_value is None:
         max_total_examples_value = max_total_examples
+    if max_total_examples_value is not None:
+        max_total_examples_value = validate_positive_int(
+            "max_total_examples", max_total_examples_value
+        )
 
     samples_include_pruned_value = algorithm_kwargs.pop("samples_include_pruned", None)
     if samples_include_pruned_value is None:
@@ -827,7 +834,7 @@ class HybridAPIEvaluatorOptions:
     keep_alive: bool = True
     heartbeat_interval: float = 30.0
     timeout: float | None = None
-    auth_header: str | None = None
+    auth_header: str | None = field(default=None, repr=False)
     auto_discover_tvars: bool = False
 
 

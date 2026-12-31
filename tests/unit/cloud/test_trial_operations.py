@@ -4,6 +4,7 @@ import json
 import logging
 from datetime import datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -90,6 +91,53 @@ class TestRedactSensitiveFields:
         assert result["config"]["name"] == "test"
 
 
+class TestSubmissionDebugPreview:
+    """The DEBUG submission preview masks credentials by key and by text shape."""
+
+    def _ops(self) -> TrialOperations:
+        mock_client = Mock()
+        mock_client.backend_config = Mock()
+        mock_client.backend_config.backend_base_url = "https://api.example.com"
+        mock_client.auth_manager = Mock()
+        return TrialOperations(mock_client)
+
+    def _preview(self, caplog, result_data):
+        with caplog.at_level(logging.DEBUG, logger="traigent.cloud.trial_operations"):
+            self._ops()._log_submission_debug("trial-1", result_data)
+        return "\n".join(r.getMessage() for r in caplog.records)
+
+    def test_credentials_in_config_are_masked(self, caplog):
+        header_canary = "Hx7HEADERcanaryVALUE11"  # pragma: allowlist secret
+        dsn_canary = "Dq3DSNcanaryPASSWORD22"  # pragma: allowlist secret
+        key_canary = "Kk5KEYcanaryVALUE33"  # pragma: allowlist secret
+        nested_canary = "Nn8NESTEDcanaryVALUE44"  # pragma: allowlist secret
+        data = {
+            "metadata": {
+                "config": {
+                    "api_key": key_canary,
+                    "headers": {"Authorization": f"Bearer {header_canary}"},
+                    "note": f"Authorization: Bearer {header_canary}",
+                    "dsn": f"postgres://user:{dsn_canary}@db.example.com/x",
+                    "provider": [{"name": "x", "token": nested_canary}],
+                    "temperature": 0.5,
+                }
+            }
+        }
+        blob = self._preview(caplog, data)
+        assert "temperature" in blob and "0.5" in blob, "preview did not render"
+        for canary in (header_canary, dsn_canary, key_canary, nested_canary):
+            assert canary not in blob
+
+    def test_list_items_beyond_the_old_cap_are_masked(self, caplog):
+        canary = "Ll6LISTcanaryVALUE55"  # pragma: allowlist secret
+        data = {"items": [{"x": i} for i in range(8)] + [{"password": canary}]}
+        assert canary not in self._preview(caplog, data)
+
+    def test_prompt_content_still_masked(self, caplog):
+        blob = self._preview(caplog, {"prompt": "very secret prompt text" * 3})
+        assert "secret prompt" not in blob
+
+
 class TestCreateLocalhostConnector:
     """Tests for _create_localhost_connector method."""
 
@@ -170,6 +218,41 @@ class TestMeasuresDictValidationInSubmission:
         assert metadata["custom"] == "value"
         assert "execution_mode" not in metadata
         assert "mode" not in metadata
+
+    @pytest.mark.parametrize(
+        ("metadata", "metrics", "expected"),
+        [
+            ({"duration": 1.5}, {"accuracy": 0.9}, 1.5),
+            (None, {"duration": 0.25}, 0.25),
+            (None, {"execution_time_ms": 250.0}, 0.25),
+            ({"duration": 2.0}, {"duration": 9.0}, 2.0),
+            (None, {"accuracy": 0.9}, None),
+            ({"duration": -1.0}, {"duration": float("nan")}, None),
+            ({"duration": True}, {}, None),
+        ],
+    )
+    def test_trial_result_data_carries_top_level_duration(
+        self, metadata, metrics, expected
+    ) -> None:
+        """#3238: the results POST carries the measured top-level duration
+        (seconds), and omits it rather than inventing 0 when unmeasured."""
+        mock_client = Mock()
+        mock_client.backend_config = Mock()
+        mock_client.auth_manager = Mock()
+        ops = TrialOperations(mock_client)
+
+        result_data = ops._build_trial_result_data(
+            trial_id="trial_001",
+            config={"temperature": 0.2},
+            clean_metrics=metrics,
+            backend_status="COMPLETED",
+            metadata=metadata,
+        )
+
+        if expected is None:
+            assert "duration" not in result_data
+        else:
+            assert result_data["duration"] == pytest.approx(expected)
 
     def test_trial_result_data_snapshots_live_submission_dicts(self) -> None:
         """Submission payload dicts are detached before serialization."""
@@ -912,6 +995,7 @@ class TestWeightedScoreUpdates:
     async def test_missing_configuration_run_is_not_counted_as_update(self) -> None:
         """Backend not-found responses should not report an applied update."""
         mock_client = Mock()
+        mock_client.project_id = "proj_1"
         mock_client.backend_config = Mock()
         mock_client.backend_config.backend_base_url = "https://api.example.com"
         mock_client.backend_config.api_base_url = "https://api.example.com"
@@ -954,6 +1038,84 @@ class TestWeightedScoreUpdates:
 
         assert result is False
         mock_session.put.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("project_id", "expected_url"),
+        [
+            (
+                "proj_1",
+                "https://api.example.com/projects/proj_1"
+                "/configuration-runs/trial_1/summary-stats",
+            ),
+            (
+                "my proj/x",
+                "https://api.example.com/projects/my%20proj%2Fx"
+                "/configuration-runs/trial_1/summary-stats",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_weighted_score_url_is_project_scoped(
+        self, project_id: str, expected_url: str
+    ) -> None:
+        """The summary-stats write goes to the project path, id quoted."""
+        ops, session = self._ops_with_session(project_id)
+        result = await ops.update_trial_weighted_scores(
+            trial_id="trial_1", weighted_score=0.5
+        )
+        assert result is True
+        assert session.put.call_args.args[0] == expected_url
+
+    @pytest.mark.asyncio
+    async def test_weighted_score_without_project_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No project id: nothing is sent, no unscoped URL is tried."""
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        ops, session = self._ops_with_session(None)
+        result = await ops.update_trial_weighted_scores(
+            trial_id="trial_1", weighted_score=0.5
+        )
+        assert result is False
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_blank_project_id_falls_back_to_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An empty client project id resolves like the header resolver does."""
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", "env_proj")
+        ops, session = self._ops_with_session("")
+        assert await ops.update_trial_weighted_scores("trial_1", 0.5) is True
+        assert session.put.call_args.args[0] == (
+            "https://api.example.com/projects/env_proj"
+            "/configuration-runs/trial_1/summary-stats"
+        )
+
+    @staticmethod
+    def _ops_with_session(project_id: str | None) -> tuple[Any, Mock]:
+        mock_client = Mock()
+        mock_client.project_id = project_id
+        mock_client.backend_config = Mock()
+        mock_client.backend_config.backend_base_url = "https://api.example.com"
+        mock_client.backend_config.api_base_url = "https://api.example.com"
+        mock_client.auth_manager = AsyncMock()
+        mock_client.auth_manager.augment_headers = AsyncMock(return_value={})
+        ops = TrialOperations(mock_client)
+
+        response = Mock()
+        response.status = 200
+        response.text = AsyncMock(return_value="{}")
+        put_ctx = AsyncMock()
+        put_ctx.__aenter__ = AsyncMock(return_value=response)
+        put_ctx.__aexit__ = AsyncMock(return_value=False)
+        session = AsyncMock()
+        session.put = Mock(return_value=put_ctx)
+        session_ctx = AsyncMock()
+        session_ctx.__aenter__ = AsyncMock(return_value=session)
+        session_ctx.__aexit__ = AsyncMock(return_value=False)
+        ops._trial_http_session = Mock(return_value=session_ctx)  # type: ignore[method-assign]
+        return ops, session
 
 
 class TestSummaryStatsLogging:

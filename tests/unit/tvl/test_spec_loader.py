@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import tempfile
-import time
 import warnings
 from pathlib import Path
 
@@ -95,98 +94,71 @@ def test_loads_configuration_space_and_objectives() -> None:
     assert artifact.metadata["spec_id"] == "rag-campus-orientation"
 
 
-def test_environment_overrides_budget_and_space() -> None:
-    """Environment overlays update the merged spec before normalization."""
-
-    artifact = load_tvl_spec(spec_path=FIXTURE_SPEC, environment="finals_week")
-
-    # TVL 0.9 uses exploration_budgets instead of legacy budget
-    assert artifact.exploration_budgets is not None
-    assert artifact.exploration_budgets.max_trials == 90
-    # Integer tvars produce int ranges, not float
-    assert artifact.configuration_space["retrieval_depth"] == (3, 8)
-
-
-def test_environment_overlay_out_of_domain_default_fails_closed(
-    tmp_path: Path,
-) -> None:
-    """Invalid defaults introduced by the active environment fail closed."""
-    spec_content = """
-configuration_space:
-  temperature:
-    type: continuous
-    range: [0.0, 1.0]
-    default: 0.5
-
-environments:
-  production:
-    overrides:
-      configuration_space:
-        temperature:
-          default: 2.0
-
+_BASE_OBJECTIVE_SPEC = """
+tvl:
+  module: test.noncanonical
+tvars:
+  - name: depth
+    type: int
+    domain:
+      range: [1, 4]
 objectives:
   - name: accuracy
     direction: maximize
 """
-    spec_file = tmp_path / "env-invalid-default.tvl.yml"
-    spec_file.write_text(spec_content)
-
-    with pytest.raises(TVLValidationError) as exc_info:
-        load_tvl_spec(spec_path=spec_file, environment="production")
-
-    message = str(exc_info.value)
-    assert "TVL schema validation failed" in message
-    assert "temperature" in message
-    assert "outside declared domain" in message
 
 
-def test_environment_overlay_valid_default_loads(tmp_path: Path) -> None:
-    """Valid defaults introduced by the active environment still load."""
-    spec_content = """
-configuration_space:
-  temperature:
-    type: continuous
-    range: [0.0, 1.0]
-    default: 0.5
+def test_root_environments_map_rejected(tmp_path: Path) -> None:
+    """Canonical tvl-spec 2.0.0 has no multi-environment overlays."""
+    spec_file = tmp_path / "with-environments.tvl.yml"
+    spec_file.write_text(
+        _BASE_OBJECTIVE_SPEC
+        + "environments:\n  production:\n    overrides:\n      exploration: {}\n"
+    )
 
-environments:
-  production:
-    overrides:
-      configuration_space:
-        temperature:
-          default: 0.7
-
-objectives:
-  - name: accuracy
-    direction: maximize
-"""
-    spec_file = tmp_path / "env-valid-default.tvl.yml"
-    spec_file.write_text(spec_content)
-
-    artifact = load_tvl_spec(spec_path=spec_file, environment="production")
-
-    assert artifact.default_config == {"temperature": 0.7}
-    assert artifact.configuration_space["temperature"] == (0.0, 1.0)
+    with pytest.raises(TVLValidationError, match="'environments'"):
+        load_tvl_spec(spec_path=spec_file)
+    with pytest.raises(TVLValidationError, match="'environments'"):
+        load_tvl_spec(spec_path=spec_file, validate_schema=False)
 
 
-def test_base_out_of_domain_default_still_fails_before_overlay(
-    tmp_path: Path,
-) -> None:
-    """Base-spec validation still fails before considering environment overlays."""
+def test_environment_selection_parameter_removed(tmp_path: Path) -> None:
+    spec_file = tmp_path / "plain.tvl.yml"
+    spec_file.write_text(_BASE_OBJECTIVE_SPEC)
+
+    with pytest.raises(TypeError):
+        load_tvl_spec(spec_path=spec_file, environment="production")  # type: ignore[call-arg]
+
+
+def test_objective_weight_rejected(tmp_path: Path) -> None:
+    """Canonical tvl-spec 2.0.0 objectives carry no weight."""
+    spec_file = tmp_path / "with-weight.tvl.yml"
+    spec_file.write_text(_BASE_OBJECTIVE_SPEC + "    weight: 2.0\n")
+
+    with pytest.raises(TVLValidationError, match="'weight'") as exc_info:
+        load_tvl_spec(spec_path=spec_file)
+    assert "2.0" not in str(exc_info.value)
+
+
+def test_singular_environment_section_still_loads(tmp_path: Path) -> None:
+    """The canonical singular ``environment`` snapshot keeps loading."""
+    spec_file = tmp_path / "singular-env.tvl.yml"
+    spec_file.write_text(
+        _BASE_OBJECTIVE_SPEC + 'environment:\n  snapshot_id: "2026-06-05T00:00:00Z"\n'
+    )
+
+    artifact = load_tvl_spec(spec_path=spec_file)
+    assert artifact.environment_snapshot is not None
+
+
+def test_base_out_of_domain_default_fails_closed(tmp_path: Path) -> None:
+    """Out-of-domain defaults fail schema validation."""
     spec_content = """
 configuration_space:
   temperature:
     type: continuous
     range: [0.0, 1.0]
     default: 2.0
-
-environments:
-  production:
-    overrides:
-      configuration_space:
-        temperature:
-          default: 0.5
 
 objectives:
   - name: accuracy
@@ -196,7 +168,7 @@ objectives:
     spec_file.write_text(spec_content)
 
     with pytest.raises(TVLValidationError) as exc_info:
-        load_tvl_spec(spec_path=spec_file, environment="production")
+        load_tvl_spec(spec_path=spec_file)
 
     message = str(exc_info.value)
     assert "TVL schema validation failed" in message
@@ -2767,6 +2739,15 @@ objectives:
         assert "secret_marker" not in msgs[0]
 
 
+def test_leading_bang_constraint_compiles_3229():
+    from traigent.tvl.spec_loader import compile_constraint_expression as c
+
+    assert c("!params.b", label="x")({"b": False}, {}) is True
+    assert c("!params.b", label="x")({"b": True}, {}) is False
+    assert c("!params.i == 1", label="x")({"i": 2}, {}) is True
+    assert c("params.i > 0 && !params.b", label="x")({"i": 1, "b": False}, {})
+
+
 class TestDuplicateTvarsAndValuesRejected:
     """Duplicate TVAR names and repeated enum values fail loudly (#3240).
 
@@ -2870,20 +2851,20 @@ objectives:
     def test_huge_int_range_with_resolution_is_not_materialised(
         self, tmp_path: Path
     ) -> None:
-        """A 5e11-point grid loads as a lazy dict in well under a second (#3241).
+        """A 5e11-point grid is kept as a lazy dict, not expanded (#3241).
 
         Materialising the list would allocate about 500 billion Python ints.
+        Asserted structurally, not by wall-clock time, so a busy runner cannot
+        flake it.
         """
-        started = time.perf_counter()
         artifact = self._load(
             tmp_path, "      range: [0, 1000000000000]\n      resolution: 2\n"
         )
-        elapsed = time.perf_counter() - started
 
         entry = artifact.configuration_space["ti10"]
         assert isinstance(entry, dict)
+        assert not isinstance(entry, list)
         assert entry == {"type": "int", "low": 0, "high": 10**12, "step": 2}
-        assert elapsed < 1.0
 
     def test_random_search_samples_huge_int_grid_without_materialising(
         self, tmp_path: Path
@@ -2935,6 +2916,53 @@ objectives:
         """The spec check names the TVAR (it used to be a bare ValueError)."""
         with pytest.raises(TVLValidationError, match="'ti10'.*positive integer"):
             self._load(tmp_path, "      range: [0, 100]\n      resolution: 2.5\n")
+
+    def _load_float(self, tmp_path: Path, domain_block: str):
+        spec_file = tmp_path / "float-grid.tvl.yml"
+        spec_file.write_text(
+            "tvars:\n"
+            "  - name: tf\n"
+            "    type: float\n"
+            "    domain:\n" + domain_block + self._OBJECTIVES
+        )
+        return load_tvl_spec(spec_path=spec_file)
+
+    def test_float_tvar_with_int_looking_bounds_and_fractional_resolution_loads(
+        self, tmp_path: Path
+    ) -> None:
+        """Only an int TVAR gets the int-grid rules; a float TVAR keeps the float grid."""
+        artifact = self._load_float(
+            tmp_path, "      range: [0, 1]\n      resolution: 0.1\n"
+        )
+
+        entry = artifact.configuration_space["tf"]
+        assert isinstance(entry, list)
+        assert len(entry) == 11
+        assert entry[0] == 0.0 and entry[1] == pytest.approx(0.1)
+        assert entry[-1] == pytest.approx(1.0)
+
+    def test_float_tvar_integer_bounds_half_resolution_loads(
+        self, tmp_path: Path
+    ) -> None:
+        artifact = self._load_float(
+            tmp_path, "      range: [0, 10]\n      resolution: 0.5\n"
+        )
+
+        entry = artifact.configuration_space["tf"]
+        assert isinstance(entry, list)
+        assert len(entry) == 21
+        assert entry[-1] == pytest.approx(10.0)
+
+    def test_float_tvar_integer_resolution_stays_a_float_grid(
+        self, tmp_path: Path
+    ) -> None:
+        artifact = self._load_float(
+            tmp_path, "      range: [0, 10]\n      resolution: 2\n"
+        )
+
+        entry = artifact.configuration_space["tf"]
+        assert isinstance(entry, list)
+        assert entry == [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
 
 
 class TestBandAlphaMustBeNumber:

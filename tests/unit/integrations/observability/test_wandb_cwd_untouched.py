@@ -16,6 +16,10 @@ import pytest
 from traigent.api.types import TrialStatus
 from traigent.integrations.observability import wandb as wandb_module
 
+# Real tracker, mocked or offline wandb: the tracker is gated while offline
+# (#3186), so run these in the connected lane.
+pytestmark = pytest.mark.backend_online
+
 USER_FILES = ("configuration_space.json", "trial_1.json", "optimization_result.json")
 USER_CONTENT = json.dumps({"user": "data"})
 

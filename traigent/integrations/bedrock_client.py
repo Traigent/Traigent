@@ -15,14 +15,20 @@ Notes
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import json
-import math
-import numbers
 import time
 from collections.abc import AsyncGenerator, Generator, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from traigent.utils.bounded_read import (
+    ResponseTooLargeError,
+    check_text_size,
+    loads_json_depth_safe,
+    max_response_bytes,
+    read_response_bytes,
+)
+from traigent.utils.numeric_validation import validate_token_count
 
 _JSON_CONTENT_TYPE = "application/json"
 
@@ -86,25 +92,19 @@ def _resolve_model_id(method: str, model_id: str | None, model: str | None) -> s
     return resolved
 
 
-def _int_or_none(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        return None
-    number = float(value)
-    # json.loads accepts NaN/Infinity: a non-finite count is unmeasured.
-    return int(number) if math.isfinite(number) else None
-
-
 class _StreamState:
-    """Accumulate text and token usage from Anthropic messages stream events.
+    """Accumulate text and token usage from one model's stream events.
 
-    Bedrock delivers one JSON event per chunk (``message_start``,
+    Bedrock delivers one JSON event per chunk. Anthropic: ``message_start``,
     ``content_block_delta`` with ``delta.text``, ``message_delta`` with
-    cumulative ``usage.output_tokens``, ``message_stop`` carrying
-    ``amazon-bedrock-invocationMetrics``). Text pieces are passed through
+    cumulative ``usage.output_tokens``. AI21 Jamba: chat-completions chunks, the
+    last one with ``usage``. The last chunk of both can carry
+    ``amazon-bedrock-invocationMetrics``. Text pieces are passed through
     verbatim: stripping a piece would drop the whitespace that separates words.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, model_id: str | None) -> None:
+        self._model_id = model_id
         self.text_parts: list[str] = []
         self._usage: dict[str, int] = {}
 
@@ -113,7 +113,9 @@ class _StreamState:
         if not isinstance(data, Mapping):
             return ""
         event_type = data.get("type")
-        if event_type == "message_start":
+        if _is_ai21(self._model_id):
+            self._merge_usage(data.get("usage"), "prompt_tokens", "completion_tokens")
+        elif event_type == "message_start":
             message = data.get("message")
             usage = message.get("usage") if isinstance(message, Mapping) else None
             self._merge_usage(usage)
@@ -121,29 +123,30 @@ class _StreamState:
             self._merge_usage(data.get("usage"))
         metrics = data.get("amazon-bedrock-invocationMetrics")
         if isinstance(metrics, Mapping):
-            self._merge_usage(
-                {
-                    "input_tokens": metrics.get("inputTokenCount"),
-                    "output_tokens": metrics.get("outputTokenCount"),
-                }
-            )
-        if event_type != "content_block_delta":
-            return ""
-        delta = data.get("delta")
-        if not isinstance(delta, Mapping) or delta.get("type") != "text_delta":
-            return ""
-        text = delta.get("text")
-        if not isinstance(text, str) or not text:
-            return ""
-        self.text_parts.append(text)
+            self._merge_usage(metrics, "inputTokenCount", "outputTokenCount")
+        text = _extract_stream_text(self._model_id, data)
+        if text:
+            self.text_parts.append(text)
         return text
 
-    def _merge_usage(self, usage: Any) -> None:
+    def _merge_usage(
+        self,
+        usage: Any,
+        input_key: str = "input_tokens",
+        output_key: str = "output_tokens",
+    ) -> None:
         if not isinstance(usage, Mapping):
             return
-        for key in ("input_tokens", "output_tokens"):
-            value = _int_or_none(usage.get(key))
-            if value is not None:
+        for key, source in (("input_tokens", input_key), ("output_tokens", output_key)):
+            raw = usage.get(source)
+            if raw is None:
+                continue
+            value = validate_token_count(raw)
+            if value is None:
+                # An invalid count (json.loads accepts NaN/Infinity) is unknown;
+                # an earlier, partial count must not stand in for it (#3252).
+                self._usage.pop(key, None)
+            else:
                 self._usage[key] = value
 
     @property
@@ -212,25 +215,142 @@ class BedrockChatResponse:
     model: str | None = None
 
 
-def _stream_payload(
+_PROFILE_REGION_PREFIXES = ("us.", "eu.", "apac.", "us-gov.", "global.")
+# Families whose Bedrock request schema differs from both the Anthropic Messages
+# and the AI21 Jamba chat schema. Sending them the Anthropic body is wrong, so
+# fail up front instead of silently ignoring max_tokens/temperature/top_p (#2931).
+_UNSUPPORTED_FAMILIES = frozenset(
+    {"meta", "amazon", "mistral", "cohere", "writer", "deepseek", "stability"}
+)
+
+
+def _base_model_id(model_id: str | None) -> str:
+    """Return the bare ``<provider>.<model>`` id.
+
+    Accepts plain ids, cross-region inference-profile ids (``us.amazon...``) and
+    ARNs (``arn:...:foundation-model/ai21...``), which Bedrock all take as modelId.
+    """
+    base = str(model_id).rsplit("/", 1)[-1]
+    for prefix in _PROFILE_REGION_PREFIXES:
+        if base.startswith(prefix):
+            return base[len(prefix) :]
+    return base
+
+
+def _is_ai21(model_id: str | None) -> bool:
+    """True for AI21 Jamba (chat-completions schema) model ids."""
+    return _base_model_id(model_id).startswith("ai21.jamba")
+
+
+def _load_body(raw_body: Any) -> Any:
+    """Parse an ``invoke_model`` body through the response cap, depth-safely.
+
+    A streaming body is read at most ``cap + 1`` bytes; a plain string/bytes body
+    is size-checked before parsing.
+    """
+    if hasattr(raw_body, "read"):
+        try:
+            return loads_json_depth_safe(read_response_bytes(raw_body))
+        finally:
+            close = getattr(raw_body, "close", None)
+            if callable(close):
+                close()
+    check_text_size(raw_body)
+    return loads_json_depth_safe(raw_body)
+
+
+_ASYNC_READ_CHUNK = 65536
+
+
+async def _read_async_capped(raw_body: Any) -> bytes:
+    """Capped read of an aioboto3 streaming body.
+
+    ``read(n)`` on an aiohttp-backed body may return fewer than ``n`` bytes, so the
+    body is read in chunks until EOF and the running total is checked against the
+    cap; one ``read(limit + 1)`` is never assumed to return everything.
+    """
+    limit = max_response_bytes()
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = bytes(await raw_body.read(_ASYNC_READ_CHUNK))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ResponseTooLargeError(  # no-echo-ok: byte limit only
+                f"Bedrock response exceeded the {limit}-byte limit",
+                details={"max_bytes": limit},
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _build_request_payload(
+    model_id: str,
     messages: list[Mapping[str, Any]] | str | Iterable[str],
     max_tokens: int,
     temperature: float,
     top_p: float | None,
     extra_params: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "anthropic_version": _default_anthropic_version(),
-        "max_tokens": int(max_tokens),
-        "messages": _coerce_user_messages(messages),
-        "temperature": float(temperature),
-    }
+    """Build the per-family request body shared by every invoke path.
+
+    * ``anthropic.*`` and unknown ids: Anthropic Messages body
+      (``anthropic_version``, ``max_tokens``, ``messages``, ``temperature``,
+      optional ``top_p``).
+    * ``ai21.*`` (Jamba): chat-completions body (``messages`` with plain-text
+      content, ``max_tokens``, ``temperature``, optional ``top_p``).
+    * Other known families (``meta``, ``amazon``, ``mistral``, non-Jamba
+      ``ai21`` such as Jurassic-2, ...): not supported; ``ValueError``.
+    * ``model_id`` may be a plain id, a cross-region profile id or an ARN.
+    """
+    model = str(model_id)
+    family = _base_model_id(model).split(".", 1)[0]
+    if family in _UNSUPPORTED_FAMILIES or (family == "ai21" and not _is_ai21(model)):
+        raise ValueError(
+            f"BedrockChatClient does not support model family of {model!r}: "
+            "only Anthropic Claude and AI21 Jamba request shapes are implemented."
+        )
+    payload: dict[str, Any]
+    if _is_ai21(model):
+        payload = {
+            "messages": _ai21_request_messages(messages),
+            "max_tokens": int(max_tokens),
+            "temperature": float(temperature),
+        }
+    else:
+        payload = {
+            "anthropic_version": _default_anthropic_version(),
+            "max_tokens": int(max_tokens),
+            "messages": _coerce_user_messages(messages),
+            "temperature": float(temperature),
+        }
     if top_p is not None:
         payload["top_p"] = float(top_p)
     if extra_params:
         payload.update(dict(extra_params))
-
     return payload
+
+
+def _extract_stream_text(model_id: str | None, data: Any) -> str:
+    """Extract incremental text from one streamed chunk for the model family."""
+    if _is_ai21(model_id):
+        pieces: list[str] = []
+        choices = data.get("choices") if isinstance(data, Mapping) else None
+        for choice in choices or []:
+            delta = choice.get("delta") if isinstance(choice, Mapping) else None
+            content = delta.get("content") if isinstance(delta, Mapping) else None
+            if content:
+                pieces.append(str(content))
+        return "".join(pieces)
+    if not isinstance(data, Mapping) or data.get("type") != "content_block_delta":
+        return ""
+    delta = data.get("delta")
+    if not isinstance(delta, Mapping) or delta.get("type") != "text_delta":
+        return ""
+    text = delta.get("text")
+    return text if isinstance(text, str) else ""
 
 
 class BedrockChatClient:
@@ -336,7 +456,7 @@ class BedrockChatClient:
         start_time = time.perf_counter()
         client = self._ensure_client()
 
-        if str(model_id).startswith("ai21."):
+        if _is_ai21(model_id):
             return self._capture_response(
                 self._invoke_ai21(
                     model_id=model_id,
@@ -344,22 +464,16 @@ class BedrockChatClient:
                     max_tokens=max_tokens,
                     temperature=temperature,
                     top_p=top_p,
+                    extra_params=extra_params,
                 ),
                 model_id=model_id,
                 start_time=start_time,
                 capture=_capture,
             )
 
-        payload: dict[str, Any] = {
-            "anthropic_version": _default_anthropic_version(),
-            "max_tokens": int(max_tokens),
-            "messages": _coerce_user_messages(messages),
-            "temperature": float(temperature),
-        }
-        if top_p is not None:
-            payload["top_p"] = float(top_p)
-        if extra_params:
-            payload.update(dict(extra_params))
+        payload = _build_request_payload(
+            model_id, messages, max_tokens, temperature, top_p, extra_params
+        )
 
         resp = client.invoke_model(
             modelId=model_id,
@@ -370,10 +484,7 @@ class BedrockChatClient:
 
         # `body` can be streaming-like; ensure we read and parse JSON
         raw_body = resp.get("body")
-        if hasattr(raw_body, "read"):
-            data = json.loads(raw_body.read())
-        else:
-            data = json.loads(raw_body)
+        data = _load_body(raw_body)
 
         text = _extract_text_from_messages_response(data)
         usage = data.get("usage") if isinstance(data, Mapping) else None
@@ -392,15 +503,14 @@ class BedrockChatClient:
         max_tokens: int,
         temperature: float,
         top_p: float | None,
+        extra_params: Mapping[str, Any] | None = None,
     ) -> BedrockChatResponse:
         """Invoke an AI21 Jamba family model via Bedrock."""
 
-        request_messages = _ai21_request_messages(messages)
-
+        payload = _build_request_payload(
+            model_id, messages, max_tokens, temperature, top_p, extra_params
+        )
         client = self._ensure_client()
-        payload = {
-            "messages": request_messages,
-        }
 
         resp = client.invoke_model(
             modelId=model_id,
@@ -409,10 +519,7 @@ class BedrockChatClient:
             body=json.dumps(payload),
         )
         raw_body = resp.get("body")
-        if hasattr(raw_body, "read"):
-            data = json.loads(raw_body.read())
-        else:
-            data = json.loads(raw_body)
+        data = _load_body(raw_body)
 
         text, usage = _ai21_text_and_usage(data)
         return BedrockChatResponse(text=text, raw=data, usage=usage, model=model_id)
@@ -442,11 +549,11 @@ class BedrockChatClient:
         start_time = time.perf_counter()
         client = self._ensure_client()
 
-        payload = _stream_payload(
-            messages, max_tokens, temperature, top_p, extra_params
+        payload = _build_request_payload(
+            model_id, messages, max_tokens, temperature, top_p, extra_params
         )
 
-        state = _StreamState()
+        state = _StreamState(model_id)
         resp = client.invoke_model_with_response_stream(
             modelId=model_id,
             accept=_JSON_CONTENT_TYPE,
@@ -515,19 +622,20 @@ class BedrockChatClient:
         except ImportError:
             start_time = time.perf_counter()
             loop = asyncio.get_running_loop()
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                response = await loop.run_in_executor(
-                    executor,
-                    lambda: self.invoke(
-                        model_id=model_id,
-                        messages=messages,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        top_p=top_p,
-                        extra_params=extra_params,
-                        _capture=False,
-                    ),
-                )
+            # Default executor, not a ``with`` pool: pool exit would join the
+            # worker and block the loop on cancellation (#3142).
+            response = await loop.run_in_executor(
+                None,
+                lambda: self.invoke(
+                    model_id=model_id,
+                    messages=messages,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    extra_params=extra_params,
+                    _capture=False,
+                ),
+            )
             return self._capture_response(
                 response,
                 model_id=model_id,
@@ -547,16 +655,9 @@ class BedrockChatClient:
         """Internal async implementation using aioboto3."""
         import aioboto3
 
-        payload: dict[str, Any] = {
-            "anthropic_version": _default_anthropic_version(),
-            "max_tokens": int(max_tokens),
-            "messages": _coerce_user_messages(messages),
-            "temperature": float(temperature),
-        }
-        if top_p is not None:
-            payload["top_p"] = float(top_p)
-        if extra_params:
-            payload.update(dict(extra_params))
+        payload = _build_request_payload(
+            model_id, messages, max_tokens, temperature, top_p, extra_params
+        )
 
         session = (
             aioboto3.Session(profile_name=self._profile_name)
@@ -574,13 +675,16 @@ class BedrockChatClient:
             )
             raw_body = resp.get("body")
             if hasattr(raw_body, "read"):
-                body_bytes = await raw_body.read()
-                data = json.loads(body_bytes)
+                body_bytes = await _read_async_capped(raw_body)
+                data = loads_json_depth_safe(body_bytes)
             else:
-                data = json.loads(raw_body)
+                data = _load_body(raw_body)
 
-        text = _extract_text_from_messages_response(data)
-        usage = data.get("usage") if isinstance(data, Mapping) else None
+        if _is_ai21(model_id):
+            text, usage = _ai21_text_and_usage(data)
+        else:
+            text = _extract_text_from_messages_response(data)
+            usage = data.get("usage") if isinstance(data, Mapping) else None
         return BedrockChatResponse(text=text, raw=data, usage=usage, model=model_id)
 
     async def ainvoke_stream(
@@ -613,7 +717,7 @@ class BedrockChatClient:
             import aioboto3  # noqa: F401 - used for availability check and async stream
 
             start_time = time.perf_counter()
-            state = _StreamState()
+            state = _StreamState(model_id)
             async for chunk in self._ainvoke_stream_aioboto3(
                 model_id=model_id,
                 messages=messages,
@@ -649,8 +753,7 @@ class BedrockChatClient:
                     )
                 )
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                chunks = await loop.run_in_executor(executor, _collect_chunks)
+            chunks = await loop.run_in_executor(None, _collect_chunks)
             for chunk in chunks:
                 yield chunk
 
@@ -666,11 +769,11 @@ class BedrockChatClient:
         state: _StreamState | None = None,
     ) -> AsyncGenerator[str, None]:
         """Internal async streaming implementation using aioboto3."""
-        state = state if state is not None else _StreamState()
+        state = state if state is not None else _StreamState(model_id)
         import aioboto3
 
-        payload = _stream_payload(
-            messages, max_tokens, temperature, top_p, extra_params
+        payload = _build_request_payload(
+            model_id, messages, max_tokens, temperature, top_p, extra_params
         )
 
         session = (

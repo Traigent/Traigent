@@ -16,6 +16,7 @@ class SnapshotErrorCode(StrEnum):
     AUTH = "auth"
     BACKEND_UNAVAILABLE = "backend_unavailable"
     CORRUPT = "corrupt"
+    DEADLINE_EXCEEDED = "deadline_exceeded"
     UNSUPPORTED_BACKEND = "unsupported_backend"
     UNSAFE_DESTINATION = "unsafe_destination"
 

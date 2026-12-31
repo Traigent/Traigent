@@ -1,0 +1,6 @@
+# Hash-locked tooling for .github/workflows/release-review.yml (redis integration check, bandit, pip-audit, PyYAML). Regenerate:
+#   uv pip compile --python-version 3.12 --generate-hashes --universal scripts/ci/release-review-tools.in -o scripts/ci/release-review-tools.txt
+redis
+bandit
+pip-audit
+PyYAML

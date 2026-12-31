@@ -95,20 +95,12 @@ class TestMaskString:
     def test_empty(self) -> None:
         assert _mask_string("") == "***"
 
-    def test_short_le4(self) -> None:
-        assert _mask_string("abcd") == "***"
-        assert _mask_string("ab") == "***"
-
-    def test_medium_5_to_8(self) -> None:
-        assert _mask_string("abcde") == "ab..."
-        assert _mask_string("abcdefgh") == "ab..."
-
-    def test_long_gt8(self) -> None:
-        result = _mask_string("abcdefghi")
-        assert result == "abcd...fghi"
-
-    def test_boundary_9_chars(self) -> None:
-        assert _mask_string("123456789") == "1234...6789"
+    def test_every_secret_is_fully_masked(self) -> None:
+        for secret in ("abcd", "ab", "abcde", "abcdefgh", "abcdefghi", "123456789"):
+            assert _mask_string(secret) == "***REDACTED***"
+        long_secret = "sk-" + "a" * 60  # pragma: allowlist secret
+        assert _mask_string(long_secret) == "***REDACTED***"
+        assert "sk-" not in _mask_string(long_secret)
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +190,7 @@ class TestLooksLikeSecret:
         assert _looks_like_secret(pem) is True
 
     def test_long_token_like(self) -> None:
-        token = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_=-XYZ"
+        token = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_=-XYZ"  # pragma: allowlist secret
         assert _looks_like_secret(token) is True
 
     @pytest.mark.parametrize(
@@ -873,6 +865,28 @@ class TestLogSessionEnd:
         assert len(status_files) == 1
         status_data = json.loads(status_files[0].read_text())
         assert status_data["status"] == "completed"
+
+    @pytest.mark.parametrize(
+        ("result_status", "expected"),
+        [
+            (OptimizationStatus.COMPLETED, "completed"),
+            (OptimizationStatus.CANCELLED, "cancelled"),
+            (OptimizationStatus.FAILED, "failed"),
+            (OptimizationStatus.UNKNOWN, "unknown"),
+        ],
+    )
+    def test_session_end_records_real_terminal_status_3258(
+        self, tmp_path: Path, result_status: OptimizationStatus, expected: str
+    ) -> None:
+        log = _make_logger(tmp_path)
+        result = _make_opt_result()
+        result.status = result_status
+        log.log_session_end(result)
+
+        status_file = next(log.run_path.glob("status_v*.json"))
+        assert json.loads(status_file.read_text())["status"] == expected
+        session_file = next((log.run_path / "meta").glob("session_v*.json"))
+        assert json.loads(session_file.read_text())["status"] == expected
 
     def test_session_end_with_error(self, tmp_path: Path) -> None:
         log = _make_logger(tmp_path)

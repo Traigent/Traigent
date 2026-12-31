@@ -456,7 +456,6 @@ class TestLazyImportModules:
             "traigent.core.orchestrator",
             "traigent.core.backend_session_manager",
             "traigent.plugins.registry",
-            "traigent.utils.local_analytics",
             "traigent.agents.executor",
             "traigent.agents.config_mapper",
             "traigent.agents.specification_generator",

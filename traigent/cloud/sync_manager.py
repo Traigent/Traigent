@@ -18,19 +18,30 @@ from urllib.parse import quote, urlencode
 
 import requests  # Always needed for synchronous operations
 
+from traigent.cloud._credential_post import (
+    CredentialRedirectRefused,
+    post_no_redirect_sync,
+)
+from traigent.cloud._safe_text import safe_foreign_text
 from traigent.cloud.api_operations import _typed_configuration_space
+from traigent.cloud.benchmark_client import _is_header_value_rejection
 from traigent.cloud.client import raise_if_cloud_egress_disabled
 from traigent.cloud.models import (
     DECLARED_DATASET_IDENTITY_METADATA_KEY,
     dataset_identity_from_record,
 )
 from traigent.cloud.url_security import validate_cloud_base_url
+from traigent.config.project import PROJECT_HEADER, apply_project_header
 from traigent.core.session_types import (
     normalize_next_trial_payload,
     safe_http_error_summary,
 )
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.example_manifest import (
+    EXAMPLE_MANIFEST_KEY,
+    closed_example_manifest,
+)
 
 try:
     import aiohttp  # noqa: F401 - Import check only
@@ -38,6 +49,14 @@ try:
     AIOHTTP_AVAILABLE = True
 except ImportError:
     AIOHTTP_AVAILABLE = False
+
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    ResponseTooLargeError,
+    json_from_response,
+    loads_json_depth_safe,
+    read_error_text_safely,
+)
 
 from ..config.backend_config import (
     BackendConfig,
@@ -53,6 +72,7 @@ from ..storage.local_storage import (
 )
 from ..utils.exceptions import TraigentStorageError
 from ..utils.logging import get_logger
+from ..utils.metric_name_tokens import depends_on_cost
 from ..utils.trial_costs import is_cost_unmeasured
 
 logger = get_logger(__name__)
@@ -64,7 +84,7 @@ PAYLOAD_HASH_VERSION = 3
 _MAX_EXAMPLE_MEASURES = 1000
 _MAX_EXAMPLE_METRICS = 50
 _MAX_EXAMPLE_METRIC_KEY_LENGTH = 100
-_EXAMPLE_METRIC_KEY_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+_EXAMPLE_METRIC_KEY_RE = re.compile(r"^[a-zA-Z_]\w*\Z", re.ASCII)
 
 # SDK-minted example ids (traigent/core/metadata_helpers.py, utils/example_id):
 # only the index digits are ever read from them.
@@ -72,6 +92,13 @@ _SDK_EXAMPLE_ID_RE = re.compile(r"(?:example_([0-9]{1,9})|ex_[0-9a-f]+_([0-9]{1,
 
 _BACKEND_NAME_DISALLOWED = re.compile(r"[^a-zA-Z0-9 _-]+")
 _BACKEND_NAME_SPACES = re.compile(r"\s+")
+
+
+def _http_error_text(response: Any) -> str:
+    """Error text for a failed POST (a 3xx never reaches here: the send refuses it)."""
+    return safe_http_error_summary(
+        int(response.status_code), read_error_text_safely(response)
+    )
 
 
 def build_experiment_url(
@@ -128,6 +155,98 @@ def sanitize_backend_name(value: str, fallback: str = "Local Dataset") -> str:
     sanitized = _BACKEND_NAME_DISALLOWED.sub(" ", value)
     sanitized = _BACKEND_NAME_SPACES.sub(" ", sanitized).strip()
     return sanitized or fallback
+
+
+_INVALID_PROJECT_HEADER_TEXT = (
+    "A configured header value (TRAIGENT_PROJECT_ID or the API key) contains "
+    "characters not allowed in an HTTP header"
+)
+
+
+def _safe_error_text(exc: BaseException, known: tuple[str | None, ...] = ()) -> str:
+    """``str(exc)``, except an invalid header is named without quoting its value.
+
+    ``requests`` quotes the offending header value in ``InvalidHeader``; the
+    header values are the project id (``TRAIGENT_PROJECT_ID``) and the API key.
+    """
+    if isinstance(exc, requests.exceptions.InvalidHeader):
+        return _INVALID_PROJECT_HEADER_TEXT
+    # A non-Latin-1 value passes requests' own check and is rejected later by
+    # http.client.putheader, whose UnicodeEncodeError carries the character.
+    if _is_header_value_rejection(exc):
+        return _INVALID_PROJECT_HEADER_TEXT
+    return safe_foreign_text(str(exc), known, label=type(exc).__name__)
+
+
+# Closed list of reasons a next-trial reply may give for offering no more trials.
+# Anything outside it is never repeated to the user.
+_NEXT_TRIAL_STOP_REASONS = frozenset(
+    {
+        "max_trials_reached",
+        "max_samples_reached",
+        "timeout",
+        "cost_limit",
+        "execution_budget",
+        "metric_limit",
+        "optimizer",
+        "plateau",
+        "convergence",
+        "semantic_saturation",
+        "safety_constraint",
+        "safety_constraint_insufficient_evidence",
+        "no_usage_captured",
+        "user_cancelled",
+        "condition",
+        "error",
+        "vendor_error",
+        "network_error",
+        "budget_exhausted",
+        "max_wallclock_reached",
+        "smart_prune",
+        "search_complete",
+        "finalized",
+    }
+)
+_STOP_REASON_TEXTS = {
+    "search_complete": "backend reported the search is complete",
+    "finalized": "backend reported the session is finalized",
+}
+# Terminal recorded statuses, other than completed, a finalize reply may carry.
+_TERMINAL_NOT_COMPLETED_STATUSES = frozenset(
+    {"failed", "cancelled", "aborted", "expired"}
+)
+
+
+#: Closed error code of a refused run status change (the run already ended otherwise).
+_OUTCOME_CONFLICT_CODE = "INVALID_EXPERIMENT_RUN_STATUS_TRANSITION"
+
+
+def _finalize_error_text(response: Any) -> str:
+    """Content-free finalize error, naming an outcome conflict by its closed code."""
+    status_code = int(response.status_code)
+    raw_body = read_error_text_safely(response)
+    text = safe_http_error_summary(status_code, raw_body)
+    if status_code != 409:
+        return text
+    try:
+        parsed = loads_json_depth_safe(raw_body)
+    except (TypeError, ValueError, ResponseDepthError):
+        return text
+    if isinstance(parsed, dict) and parsed.get("error_code") == _OUTCOME_CONFLICT_CODE:
+        return (
+            f"{text}: the cloud run is recorded with another outcome; "
+            "the local copy is kept"
+        )
+    return text
+
+
+def _no_more_trials_text(reason: str | None) -> str:
+    """Say why no trial slot was offered, using only the closed reason."""
+    if reason is None:
+        return "backend reported no further trials"
+    return _STOP_REASON_TEXTS.get(
+        reason, f"backend reported no further trials: {reason}"
+    )
 
 
 class SyncManager:
@@ -215,6 +334,23 @@ class SyncManager:
         """Public access to the HTTP session for testing."""
         return self._session
 
+    def _project_request_kwargs(self) -> dict[str, Any]:
+        """Per-request ``headers`` carrying ``X-Project-Id`` when a project is set.
+
+        Resolved on every call (``TRAIGENT_PROJECT_ID``) like the other backend
+        clients; empty when no project is configured so behaviour is unchanged.
+        """
+        # A project header already on the shared session wins over the env value:
+        # requests would otherwise let the per-request header override it.
+        session_headers = getattr(self._http_session, "headers", None)
+        if isinstance(session_headers, Mapping) and any(
+            str(k).lower() == PROJECT_HEADER.lower() for k in session_headers
+        ):
+            return {}
+        headers: dict[str, str] = {}
+        apply_project_header(headers)
+        return {"headers": headers} if headers else {}
+
     def _optimization_only_policy(self) -> oo_egress.Policy:
         """Policy for this sync client's credential (its API key header)."""
         return oo_egress.policy_from_headers(self.base_url, self.headers)
@@ -261,9 +397,9 @@ class SyncManager:
                 )
                 continue
 
-            if timeout_value <= 0:
+            if not math.isfinite(timeout_value) or timeout_value <= 0:
                 logger.warning(
-                    "%s provided non-positive sync HTTP timeout (%s). "
+                    "%s provided non-finite or non-positive sync HTTP timeout (%s). "
                     "Using default %s seconds.",
                     source_name,
                     timeout_value,
@@ -644,8 +780,9 @@ class SyncManager:
         for objective in objectives:
             value = measures.get(objective)
             if not isinstance(value, (int, float)) or isinstance(value, bool):
-                if cost_unmeasured and "cost" in objective.lower():
-                    # Unknown cost is omitted, never the score or 0.0.
+                if cost_unmeasured and depends_on_cost(objective):
+                    # Unknown cost (or anything derived from it) is omitted, never
+                    # the score or 0.0.
                     continue
                 measures[objective] = fallback
 
@@ -683,6 +820,13 @@ class SyncManager:
             )
             if example_measures:
                 configuration_run["example_measures"] = example_measures
+            manifest = (
+                self._synced_example_manifest(result.get("metadata"))
+                if include_example_measures
+                else None
+            )
+            if manifest is not None:
+                configuration_run[EXAMPLE_MANIFEST_KEY] = manifest
             configuration_runs.append(configuration_run)
 
         return configuration_runs
@@ -720,6 +864,23 @@ class SyncManager:
                 measures[key] = value
 
         return measures
+
+    @classmethod
+    def _synced_example_manifest(cls, metadata: Any) -> dict[str, Any] | None:
+        """The recorded row report, with the example ids sync sends.
+
+        :meth:`_content_free_example_measures` re-mints every id as
+        ``example_<index>``; the report must name the same ids.
+        """
+        if not isinstance(metadata, Mapping):
+            return None
+        manifest = closed_example_manifest(metadata.get(EXAMPLE_MANIFEST_KEY))
+        if manifest is None:
+            return None
+        for entry in manifest["entries"]:
+            index = cls._dataset_example_index(entry["example_id"])
+            entry["example_id"] = None if index is None else f"example_{index}"
+        return closed_example_manifest(manifest)
 
     @classmethod
     def _content_free_example_measures(cls, metadata: Any) -> list[dict[str, Any]]:
@@ -1102,8 +1263,12 @@ class SyncManager:
                 )
             except Exception as e:
                 sync_result["status"] = "error"
-                sync_result["errors"].append(f"Sync failed: {str(e)}")
-                logger.exception(f"Failed to sync session {session_id}: {e}")
+                safe_text = _safe_error_text(e, (self.api_key,))
+                sync_result["errors"].append(f"Sync failed: {safe_text}")
+                logger.exception(  # no-echo-ok: scrubbed text, traceback suppressed
+                    f"Failed to sync session {session_id}: {type(e).__name__}: {safe_text}",
+                    exc_info=False,
+                )
 
             # Record the outcome on EVERY non-trivial exit (success, partial, or
             # error) so a retry can reuse the cloud ids a prior attempt created
@@ -1178,7 +1343,9 @@ class SyncManager:
         # dedup other creates, so a re-POST silently duplicates rows. We persist
         # each result as synced (keyed by its stable position) immediately after
         # its POST succeeds, and on resume we skip the ones already recorded.
-        already_synced_keys = SyncManager._already_synced_keys(reuse, prior_state)
+        already_synced_keys = SyncManager._already_synced_keys(
+            reuse, prior_state, session_cloud_id
+        )
 
         def _record_config_run_synced(
             key: str, configuration_run_id: str | None
@@ -1196,6 +1363,7 @@ class SyncManager:
                     trial_updates={
                         key: {
                             "status": "synced",
+                            "cloud_session_id": session_cloud_id,
                             "cloud_configuration_run_id": configuration_run_id,
                         }
                     },
@@ -1280,7 +1448,10 @@ class SyncManager:
             sync_result["status"] = "partial"  # Some steps succeeded
 
     @staticmethod
-    def _already_synced_keys(reuse: bool, prior_state: dict[str, Any]) -> set[str]:
+    def _already_synced_keys(
+        reuse: bool, prior_state: dict[str, Any], session_cloud_id: str
+    ) -> set[str]:
+        """Keys of the results already uploaded to this cloud session."""
         already_synced_keys: set[str] = set()
         if reuse:
             prior_trials = prior_state.get("trials")
@@ -1288,7 +1459,9 @@ class SyncManager:
                 already_synced_keys = {
                     key
                     for key, record in prior_trials.items()
-                    if isinstance(record, dict) and record.get("status") == "synced"
+                    if isinstance(record, dict)
+                    and record.get("status") == "synced"
+                    and record.get("cloud_session_id") == session_cloud_id
                 }
 
         return already_synced_keys
@@ -1342,13 +1515,13 @@ class SyncManager:
         current_status = finalize_result.get("current_status")
         if current_status:
             sync_result["finalization_current_status"] = current_status
-        if finalize_result.get("skipped"):
-            sync_result.setdefault("warnings", []).append(
-                f"Session finalization skipped: {finalize_result['message']}"
-            )
+        if finalization_status == "completed":
             successful_steps += 1
         elif finalize_result["success"]:
-            successful_steps += 1
+            # Accepted, but not confirmed completed: stay partial, so the run is
+            # tried again and its local copy is never treated as synced.
+            sync_result["status"] = "partial"
+            return successful_steps, True
         else:
             sync_result["errors"].append(
                 f"Session finalization failed: {finalize_result['error']}"
@@ -1455,7 +1628,7 @@ class SyncManager:
                     {
                         "session_id": session.session_id,
                         "status": "error",
-                        "errors": [str(e)],
+                        "errors": [_safe_error_text(e, (self.api_key,))],
                     }
                 )
 
@@ -1522,17 +1695,16 @@ class SyncManager:
                 session_create,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions",
                 json=session_create,
                 timeout=self._request_timeout,
+                **self._project_request_kwargs(),
             )
             if response.status_code not in (200, 201):
                 return {
                     "success": False,
-                    "error": safe_http_error_summary(
-                        response.status_code, response.text
-                    ),
+                    "error": _http_error_text(response),
                 }
             payload = self._response_json(response)
             if not isinstance(payload, Mapping):
@@ -1598,7 +1770,7 @@ class SyncManager:
                 "tenant_id": tenant_id,
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": _safe_error_text(e, (self.api_key,))}
 
     @staticmethod
     def _optional_context_id(value: Any) -> str | None:
@@ -1623,13 +1795,14 @@ class SyncManager:
         attested in the /results body (config-binding). Mirrors the live SDK's
         ``TrialOperations.request_trial_slot`` request/response contract.
 
-        Returns ``{success, trial_id, complete, error}``: ``trial_id`` set when a
-        slot was granted; ``complete=True`` when the backend returned
-        ``should_continue=False`` with no slot (optimization budget reached).
+        Returns ``{success, trial_id, complete, stop_reason, error}``:
+        ``trial_id`` set when a slot was granted; ``complete=True`` when the
+        backend returned ``should_continue=False`` with no slot, with
+        ``stop_reason`` set only when the reply gives one from the closed list.
         """
         self._raise_if_backend_egress_disabled("sync next trial")
         try:
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/next-trial",
                 json=oo_egress.project_for_send(
                     oo_egress.PHASE_NEXT_TRIAL,
@@ -1638,13 +1811,14 @@ class SyncManager:
                     session_id=session_id,
                 ),
                 timeout=self._request_timeout,
+                **self._project_request_kwargs(),
             )
         except Exception as exc:
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": _safe_error_text(exc, (self.api_key,))}
         if response.status_code not in (200, 201):
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _http_error_text(response),
             }
         payload = self._response_json(response)
         if not isinstance(payload, Mapping):
@@ -1657,7 +1831,11 @@ class SyncManager:
         if isinstance(trial_id, str) and trial_id:
             return {"success": True, "trial_id": trial_id}
         if payload.get("should_continue") is False:
-            return {"success": True, "complete": True}
+            done: dict[str, Any] = {"success": True, "complete": True}
+            reason = payload.get("stop_reason") or payload.get("reason")
+            if isinstance(reason, str) and reason in _NEXT_TRIAL_STOP_REASONS:
+                done["stop_reason"] = reason
+            return done
         return {"success": False, "error": "next-trial returned no trial slot"}
 
     def _sync_session_results(
@@ -1710,15 +1888,9 @@ class SyncManager:
                 continue
             trial_config, trial_id = prepared
 
-            result_payload = {
-                "trial_id": trial_id,
-                "config": trial_config,
-                "status": configuration_run.get("status") or "COMPLETED",
-                "metrics": configuration_run.get("measures", {}),
-            }
-            if configuration_run.get("example_measures"):
-                # Same top-level ``measures`` list the live path submits.
-                result_payload["measures"] = configuration_run["example_measures"]
+            result_payload = SyncManager._build_sync_result_payload(
+                trial_id, trial_config, configuration_run
+            )
             try:
                 result_payload = oo_egress.project_for_send(
                     oo_egress.PHASE_RESULTS,
@@ -1726,13 +1898,18 @@ class SyncManager:
                     explicit=self._optimization_only_policy(),
                     session_id=session_id,
                 )
-                response = self._session.post(
+                response = self._post_no_redirect(
                     f"{self.base_url}/sessions/{session_id}/results",
                     json=result_payload,
                     timeout=self._request_timeout,
+                    **self._project_request_kwargs(),
                 )
             except Exception as exc:
-                errors.append(f"trial {ordinal}: {exc}")
+                errors.append(
+                    f"trial {ordinal}: {_safe_error_text(exc, (self.api_key,))}"
+                )
+                if isinstance(exc, CredentialRedirectRefused):
+                    break  # terminal: no further sends after a refused redirect
                 continue
 
             if response.status_code in (200, 201):
@@ -1742,9 +1919,7 @@ class SyncManager:
                 )
                 continue
 
-            errors.append(
-                f"trial {ordinal}: {safe_http_error_summary(response.status_code, response.text)}"
-            )
+            errors.append(f"trial {ordinal}: {_http_error_text(response)}")
 
         return {
             "success": not errors,
@@ -1753,6 +1928,27 @@ class SyncManager:
             "errors": errors,
             "configuration_run_ids": configuration_run_ids,
         }
+
+    @staticmethod
+    def _build_sync_result_payload(
+        trial_id: Any,
+        trial_config: Any,
+        configuration_run: dict[str, Any],
+    ) -> dict[str, Any]:
+        result_payload: dict[str, Any] = {
+            "trial_id": trial_id,
+            "config": trial_config,
+            "status": configuration_run.get("status") or "COMPLETED",
+            "metrics": configuration_run.get("measures", {}),
+        }
+        if configuration_run.get("example_measures"):
+            # Same top-level ``measures`` list the live path submits.
+            result_payload["measures"] = configuration_run["example_measures"]
+        if configuration_run.get(EXAMPLE_MANIFEST_KEY):
+            result_payload[EXAMPLE_MANIFEST_KEY] = configuration_run[
+                EXAMPLE_MANIFEST_KEY
+            ]
+        return result_payload
 
     @staticmethod
     def _record_synced_result(
@@ -1796,7 +1992,7 @@ class SyncManager:
         slot = self._sync_next_trial(session_id)
         if not slot.get("success") or not slot.get("trial_id"):
             detail = (
-                "backend reported the optimization budget was reached"
+                _no_more_trials_text(slot.get("stop_reason"))
                 if slot.get("complete")
                 else (slot.get("error") or "no trial slot returned")
             )
@@ -1815,12 +2011,17 @@ class SyncManager:
 
         POSTs ``/sessions/{id}/finalize`` with a content-free reason and the
         experiment_run_id (no certified_selection -- this is a content-free
-        historical import). Treats an already-finalized session as an
-        idempotent success.
+        historical import). An accepted request is not by itself a completed
+        run: ``classification`` is ``completed``, ``skipped_terminal_not_owned``
+        (with ``current_status``) or ``status_unknown``, as
+        ``_classify_finalize_reply`` decides.
         """
         self._raise_if_backend_egress_disabled("finalize session")
         try:
-            finalize_body: dict[str, Any] = {"reason": "offline_sync_finalization"}
+            finalize_body: dict[str, Any] = {
+                "reason": "offline_sync_finalization",
+                "optimization_outcome": "completed",
+            }
             if experiment_run_id is not None:
                 finalize_body["experiment_run_id"] = experiment_run_id
             finalize_body = oo_egress.project_for_send(
@@ -1828,25 +2029,75 @@ class SyncManager:
                 finalize_body,
                 explicit=self._optimization_only_policy(),
             )
-            response = self._session.post(
+            response = self._post_no_redirect(
                 f"{self.base_url}/sessions/{session_id}/finalize",
                 json=finalize_body,
                 timeout=self._request_timeout,
+                **self._project_request_kwargs(),
             )
             if response.status_code in (200, 201):
-                return {"success": True, "classification": "completed"}
+                return self._classify_finalize_reply(
+                    self._response_json(response), session_id
+                )
             return {
                 "success": False,
-                "error": safe_http_error_summary(response.status_code, response.text),
+                "error": _finalize_error_text(response),
             }
         except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": _safe_error_text(e, (self.api_key,))}
+
+    @staticmethod
+    def _classify_finalize_reply(payload: Any, session_id: str) -> dict[str, Any]:
+        """Classify an accepted finalize reply; a stated status decides.
+
+        A typed session reply has no status, and the server refuses a finalize
+        whose outcome differs from the recorded one, so an accepted ``completed``
+        finalize answered in that contract's shape for this session is completed.
+        """
+        if not isinstance(payload, Mapping):
+            return {"success": True, "classification": "status_unknown"}
+        if "status" not in payload:
+            total_trials = payload.get("total_trials")
+            if (
+                payload.get("session_id") == session_id
+                and isinstance(payload.get("best_config"), dict)
+                and type(total_trials) is int
+                and total_trials >= 0
+            ):
+                return {"success": True, "classification": "completed"}
+        status = payload.get("status")
+        normalized = status.strip().lower() if isinstance(status, str) else ""
+        if normalized == "completed":
+            return {"success": True, "classification": "completed"}
+        if normalized in _TERMINAL_NOT_COMPLETED_STATUSES:
+            return {
+                "success": True,
+                "classification": "skipped_terminal_not_owned",
+                "current_status": normalized.upper(),
+            }
+        return {"success": True, "classification": "status_unknown"}
+
+    def _post_no_redirect(self, url: str, **kwargs: Any) -> requests.Response:
+        """The single sync send point: the shared no-redirect POST (egress-guarded).
+
+        A 3xx raises ``CredentialRedirectRefused`` (fixed text) before any body
+        read; callers report it as the failure text and write nothing. The egress
+        policy guard fails closed before any send.
+        """
+        return post_no_redirect_sync(
+            self._session.post,
+            url,
+            operation="sync POST",
+            no_egress=self.no_egress,
+            **kwargs,
+        )
 
     @staticmethod
     def _response_json(response: requests.Response) -> Any:
         try:
-            return response.json()
-        except ValueError:
+            return json_from_response(response)
+        # silent-ok: unreadable (malformed, too deep or oversize) body means "no payload"; callers treat a missing payload as such and the HTTP status is reported separately
+        except (ValueError, ResponseTooLargeError):
             return None
 
     @staticmethod

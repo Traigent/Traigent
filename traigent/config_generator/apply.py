@@ -9,17 +9,29 @@ from __future__ import annotations
 import ast
 import os
 import re
-import shutil
+import tokenize
 from collections.abc import Sequence
 from pathlib import Path
 
 from traigent.config_generator.types import AutoConfigResult
+from traigent.utils.secure_path import write_bytes_nofollow
 
 # Optional base directory override for path containment checks (S2083).
 # If unset, the current working directory is treated as the trusted base.
 # ``_SAFE_BASE_DIR`` is an explicit programmatic override; when it is None the
 # environment variable is read on every call, as the CLI does (#3161).
 _SAFE_BASE_DIR: str | None = None
+
+
+def read_source_text(path: Path) -> tuple[str, str]:
+    """Read Python source honouring its PEP 263 declaration (UTF-8 default).
+
+    Never uses the locale encoding (#3260). Newline handling matches
+    ``Path.read_text`` (universal newlines). Returns ``(text, encoding)``.
+    """
+    with path.open("rb") as raw:
+        encoding, _ = tokenize.detect_encoding(raw.readline)
+    return path.read_text(encoding=encoding), encoding
 
 
 def _get_safe_base_dir() -> Path:
@@ -78,7 +90,9 @@ def apply_config(
     function_name:
         Which function to decorate. Required.
     backup:
-        If ``True``, create a ``.py.bak`` copy before modifying.
+        If ``True``, create a ``.py.bak`` copy before modifying. The copy keeps
+        the source's permission bits (not its mtime) and is refused (``OSError``,
+        source untouched) if the ``.bak`` name is a symlink or hard link.
 
     Returns
     -------
@@ -95,7 +109,7 @@ def apply_config(
 
     safe_path = _sanitize_source_path(file_path)
 
-    source = safe_path.read_text()  # NOSONAR(S2083)
+    source, source_encoding = read_source_text(safe_path)  # NOSONAR(S2083)
     lines = source.splitlines(keepends=True)
 
     try:
@@ -142,9 +156,17 @@ def apply_config(
     # Write back
     if backup:
         backup_path = safe_path.parent / f"{safe_path.name}.bak"
-        shutil.copy2(safe_path, backup_path)
+        # `.bak` is a deterministic name next to the source: never write
+        # through a pre-planted symlink there (no-follow, keeps source mode).
+        write_bytes_nofollow(
+            backup_path,
+            safe_path.read_bytes(),
+            overwrite=True,
+            root=_get_safe_base_dir(),
+            mode=safe_path.stat().st_mode & 0o777,
+        )
 
-    safe_path.write_text("".join(lines))  # NOSONAR(S2083)
+    safe_path.write_text("".join(lines), encoding=source_encoding)  # NOSONAR(S2083)
     return safe_path
 
 

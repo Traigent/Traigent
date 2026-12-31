@@ -9,8 +9,9 @@ import json
 import os
 import time
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -162,10 +163,7 @@ class TestSanitizeForLog:
 
 class TestValidateLegacyToken:
     def test_valid_token_with_future_expiry(self) -> None:
-        # Naive datetimes are interpreted as UTC (not host local time).
-        future = (
-            (datetime.now(UTC) + timedelta(hours=1)).replace(tzinfo=None).isoformat()
-        )
+        future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
         token = {"approved_by": "tester", "expires_at": future}
         assert _validate_legacy_token(token) is True
 
@@ -183,7 +181,7 @@ class TestValidateLegacyToken:
         assert "legacy-approver:" in caplog.text
 
     def test_expired_token(self) -> None:
-        past = (datetime.now(UTC) - timedelta(hours=1)).replace(tzinfo=None).isoformat()
+        past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
         token = {"approved_by": "tester", "expires_at": past}
         assert _validate_legacy_token(token) is False
 
@@ -206,48 +204,39 @@ class TestValidateLegacyToken:
         assert _validate_legacy_token(token) is True
 
     def test_far_future_unsigned_token_rejected(self) -> None:
-        token = {"approved_by": "tester", "expires_at": "9999-12-31T23:59:59"}
+        token = {"approved_by": "tester", "expires_at": "9999-12-31T23:59:59Z"}
         assert _validate_legacy_token(token) is False
 
 
 class TestValidateLegacyTokenUtcConsistency:
-    """Naive expires_at must be interpreted as UTC, not host local time.
+    """Offsets are explicit, so host local time cannot skew expiry (#3164).
 
-    Regression coverage for the bug where an already-UTC-expired token could
-    still pass (host local clock behind UTC), or the 24h TTL cap could be
-    bypassed (host local clock ahead of UTC).
+    A naive timestamp used to be guessed as UTC; it is now rejected outright.
     """
 
-    def test_naive_past_expiry_rejected_when_host_tz_behind_utc(self) -> None:
-        # Etc/GMT+12 is UTC-12: local wall-clock trails UTC by 12h, which
-        # made an already-UTC-expired naive timestamp look "still valid"
-        # under the old datetime.now() (local) comparison.
-        expired_naive = (
-            (datetime.now(UTC) - timedelta(minutes=1)).replace(tzinfo=None).isoformat()
-        )
-        token = {"approved_by": "tester", "expires_at": expired_naive}
-        with _simulated_local_tz("Etc/GMT+12"):
-            assert _validate_legacy_token(token) is False
-
-    def test_naive_ttl_cap_enforced_when_host_tz_ahead_of_utc(self) -> None:
-        # Etc/GMT-14 is UTC+14: local wall-clock leads UTC by 14h, which
-        # shrank the apparent (expires_at - now) gap under the old local-time
-        # comparison and let a >24h TTL slip through the cap.
-        far_future_naive = (
-            (datetime.now(UTC) + timedelta(hours=30)).replace(tzinfo=None).isoformat()
-        )
-        token = {"approved_by": "tester", "expires_at": far_future_naive}
-        with _simulated_local_tz("Etc/GMT-14"):
-            assert _validate_legacy_token(token) is False
-
-    def test_naive_valid_future_expiry_accepted_regardless_of_host_tz(self) -> None:
-        valid_naive = (
+    def test_naive_expiry_rejected_regardless_of_host_tz(self) -> None:
+        naive = (
             (datetime.now(UTC) + timedelta(hours=1)).replace(tzinfo=None).isoformat()
         )
-        token = {"approved_by": "tester", "expires_at": valid_naive}
+        token = {"approved_by": "tester", "expires_at": naive}
         for tz in ("Etc/GMT+12", "Etc/GMT-14", "UTC"):
             with _simulated_local_tz(tz):
-                assert _validate_legacy_token(token) is True
+                assert _validate_legacy_token(token) is False
+
+    def test_aware_non_utc_offset_compared_as_instant(self) -> None:
+        tz = timezone(timedelta(hours=14))
+        future = (datetime.now(tz) + timedelta(hours=1)).isoformat()
+        past = (datetime.now(tz) - timedelta(minutes=1)).isoformat()
+        for tz_name in ("Etc/GMT+12", "Etc/GMT-14", "UTC"):
+            with _simulated_local_tz(tz_name):
+                assert (
+                    _validate_legacy_token({"approved_by": "t", "expires_at": future})
+                    is True
+                )
+                assert (
+                    _validate_legacy_token({"approved_by": "t", "expires_at": past})
+                    is False
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -355,8 +344,11 @@ class TestValidateHmacToken:
             assert _validate_hmac_token(token) is False
 
 
+SECRET = "test-secret"  # pragma: allowlist secret
+
+
 class TestValidateHmacTokenUtcConsistency:
-    """Naive expires_iso must be interpreted as UTC, not host local time."""
+    """A naive expires_iso is rejected (no guessing UTC), whatever the host tz."""
 
     @staticmethod
     def _make_signed_token_naive(
@@ -404,7 +396,7 @@ class TestValidateHmacTokenUtcConsistency:
         ):
             assert _validate_hmac_token(token) is False
 
-    def test_naive_valid_future_expiry_accepted_regardless_of_host_tz(self) -> None:
+    def test_naive_future_expiry_rejected_regardless_of_host_tz(self) -> None:
         valid_naive = (
             (datetime.now(UTC) + timedelta(hours=1)).replace(tzinfo=None).isoformat()
         )
@@ -414,12 +406,10 @@ class TestValidateHmacTokenUtcConsistency:
                 _simulated_local_tz(tz),
                 patch.dict(
                     os.environ,
-                    {
-                        "TRAIGENT_APPROVAL_SECRET": "test-secret"
-                    },  # pragma: allowlist secret
+                    {"TRAIGENT_APPROVAL_SECRET": SECRET},
                 ),
             ):
-                assert _validate_hmac_token(token) is True
+                assert _validate_hmac_token(token) is False
 
 
 # ---------------------------------------------------------------------------
@@ -433,9 +423,7 @@ class TestCheckTokenFileApproval:
         assert _check_token_file_approval(missing, tmp_path) is False
 
     def test_valid_legacy_token_file(self, tmp_path: Path) -> None:
-        future = (
-            (datetime.now(UTC) + timedelta(hours=1)).replace(tzinfo=None).isoformat()
-        )
+        future = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
         token = {"approved_by": "tester", "expires_at": future}
         token_file = tmp_path / "approval.token"
         token_file.write_text(json.dumps(token))
@@ -519,3 +507,93 @@ class TestCheckCiApproval:
             patch.dict(os.environ, {"TRAIGENT_RUN_APPROVED": "1"}),
         ):
             check_ci_approval(config)
+
+
+def test_identifier_for_log_is_keyed_not_plain_sha256():
+    import hashlib
+
+    from traigent.core.ci_approval import _identifier_for_log
+
+    out = _identifier_for_log("alice@example.com", prefix="u")
+    assert hashlib.sha256(b"alice@example.com").hexdigest()[:12] not in out
+    assert out == _identifier_for_log("alice@example.com", prefix="u")
+    assert out.startswith("u:") and len(out) == len("u:") + 12
+
+
+_BAD_KEY = {"TRAIGENT_PSEUDONYM_KEY": "short"}
+
+
+def _hmac_token_dict(secret: str) -> dict[str, str]:
+    expires = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload = f"alice|{expires}|n1".encode()
+    sig = base64.b64encode(
+        hmac.new(secret.encode(), payload, hashlib.sha256).digest()
+    ).decode()
+    return {
+        "approver": "alice",
+        "expires_iso": expires,
+        "nonce": "n1",
+        "signature": sig,
+    }
+
+
+class TestBadPseudonymKeyFailsLoud:
+    def test_env_approval_raises_configuration_error(self) -> None:
+        with patch.dict(os.environ, {"TRAIGENT_RUN_APPROVED": "1", **_BAD_KEY}):
+            with pytest.raises(ConfigurationError, match="TRAIGENT_PSEUDONYM_KEY"):
+                _check_env_var_approval()
+
+    def test_legacy_token_raises_configuration_error(self) -> None:
+        expires = (datetime.now(UTC) + timedelta(hours=1)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        token = {"approved_by": "alice", "expires_at": expires}
+        with patch.dict(os.environ, _BAD_KEY):
+            with pytest.raises(ConfigurationError, match="TRAIGENT_PSEUDONYM_KEY"):
+                _validate_legacy_token(token)
+
+    def test_hmac_token_raises_configuration_error(self) -> None:
+        secret = "s3cret-approval-secret"  # pragma: allowlist secret
+        with patch.dict(os.environ, {"TRAIGENT_APPROVAL_SECRET": secret, **_BAD_KEY}):
+            with pytest.raises(ConfigurationError, match="TRAIGENT_PSEUDONYM_KEY"):
+                _validate_hmac_token(_hmac_token_dict(secret))
+
+    def test_token_file_path_raises_configuration_error(self, tmp_path: Path) -> None:
+        expires = (datetime.now(UTC) + timedelta(hours=1)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        token_file = tmp_path / "approval.token"
+        token_file.write_text(json.dumps({"approved_by": "a", "expires_at": expires}))
+        with patch.dict(os.environ, _BAD_KEY):
+            with pytest.raises(ConfigurationError, match="TRAIGENT_PSEUDONYM_KEY"):
+                _check_token_file_approval(token_file, tmp_path)
+
+    def test_non_utf8_env_key_raises_configuration_error_without_key_bytes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_get = os.environ.get
+
+        def fake_get(name: str, default: Any = None) -> Any:
+            if name == "TRAIGENT_PSEUDONYM_KEY":
+                return "\ud800" * 40
+            return real_get(name, default)
+
+        monkeypatch.setattr(os.environ, "get", fake_get)
+        monkeypatch.setenv("TRAIGENT_RUN_APPROVED", "1")
+        with pytest.raises(ConfigurationError, match="valid UTF-8 text") as ei:
+            _check_env_var_approval()
+        assert "\ud800" not in str(ei.value)
+
+    def test_all_paths_still_approve_without_key(self) -> None:
+        secret = "s3cret-approval-secret"  # pragma: allowlist secret
+        expires = (datetime.now(UTC) + timedelta(hours=1)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "TRAIGENT_PSEUDONYM_KEY"}
+        env.update({"TRAIGENT_RUN_APPROVED": "1", "TRAIGENT_APPROVAL_SECRET": secret})
+        with patch.dict(os.environ, env, clear=True):
+            assert _check_env_var_approval() is True
+            assert _validate_legacy_token(
+                {"approved_by": "alice", "expires_at": expires}
+            )
+            assert _validate_hmac_token(_hmac_token_dict(secret))

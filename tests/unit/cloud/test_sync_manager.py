@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 import requests
@@ -39,6 +39,16 @@ def backend_response(status_code=201, payload=None, text="Created"):
     return response
 
 
+def typed_finalize_reply(session_id: str) -> dict[str, Any]:
+    """A finalize reply in the typed-session contract shape (it has no status)."""
+    return {
+        "session_id": session_id,
+        "best_config": {"model": "m"},
+        "total_trials": 1,
+        "selection_basis": "objective_best",
+    }
+
+
 def results_flow_router(next_trial_ids, *, result_payload=None, results_response=None):
     """POST side_effect routing backend_guided /next-trial then /results.
 
@@ -52,6 +62,8 @@ def results_flow_router(next_trial_ids, *, result_payload=None, results_response
     def _router(url, *args, **kwargs):
         if url.endswith("/next-trial"):
             return backend_response(payload={"suggestion": {"trial_id": next(ids)}})
+        if url.endswith("/finalize"):
+            return backend_response(payload=typed_finalize_reply(url.split("/")[-2]))
         if results_response is not None:
             return results_response
         return backend_response(payload=result_payload or {"id": "result-id"})
@@ -170,7 +182,9 @@ def _session_router(create_payload: dict[str, Any]):
         if url.endswith("/next-trial"):
             return backend_response(payload={"suggestion": {"trial_id": "bt"}})
         if url.endswith("/finalize"):
-            return backend_response(status_code=200, payload={"status": "finalized"})
+            return backend_response(
+                status_code=200, payload=typed_finalize_reply(url.split("/")[-2])
+            )
         return backend_response(payload={"id": "result"})
 
     return _router
@@ -965,7 +979,9 @@ class TestSyncManager:
             backend_response(payload={"id": "result-2"}),
             backend_response(payload={"suggestion": {"trial_id": "bt-3"}}),
             backend_response(payload={"id": "result-3"}),
-            backend_response(status_code=200, payload={"status": "finalized"}),
+            backend_response(
+                status_code=200, payload=typed_finalize_reply("session-id")
+            ),
         ]
 
         result = sync_manager.sync_session_to_cloud("test_session_123")
@@ -1000,7 +1016,9 @@ class TestSyncManager:
             backend_response(payload={"id": "result-2"}),
             backend_response(payload={"suggestion": {"trial_id": "bt-3"}}),
             backend_response(payload={"id": "result-3"}),
-            backend_response(status_code=200, payload={"status": "finalized"}),
+            backend_response(
+                status_code=200, payload=typed_finalize_reply("session-id")
+            ),
         ]
 
         with patch(
@@ -1063,6 +1081,7 @@ class TestSyncManager:
         finalize_body = post_calls[7].kwargs["json"]
         assert finalize_body == {
             "reason": "offline_sync_finalization",
+            "optimization_outcome": "completed",
             "experiment_run_id": "experiment-run-id",
         }
 
@@ -1106,7 +1125,9 @@ class TestSyncManager:
             create_response(),
             backend_response(payload={"suggestion": {"trial_id": "bt-1"}}),
             backend_response(payload={"id": "result-1"}),
-            backend_response(status_code=200, payload={"status": "finalized"}),
+            backend_response(
+                status_code=200, payload=typed_finalize_reply("session-id")
+            ),
         ]
         result = sync_manager.sync_session_to_cloud("test_session_123")
         assert result["status"] == "success"
@@ -1285,6 +1306,9 @@ class TestSyncManager:
             f"{sync_manager.base_url}/sessions",
             json={"function_name": "fn"},
             timeout=sync_manager._request_timeout,
+            allow_redirects=False,
+            stream=True,
+            hooks=ANY,
         )
 
     def test_sync_create_session_threads_stripped_context(
@@ -1450,6 +1474,113 @@ class TestSyncManager:
         assert result["synced"] == 0
         assert result["errors"] == ["trial 1: HTTP 500 | unknown"]
 
+    def test_invalid_project_header_error_does_not_echo_the_value(
+        self, sync_manager: SyncManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """requests quotes the bad header value; the surfaced error must not."""
+        bad = "proj\nSECRET-VALUE"
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", bad)
+        sync_manager._session.post.side_effect = requests.exceptions.InvalidHeader(
+            f"Invalid return character or leading space in header: X-Project-Id={bad!r}"
+        )
+
+        result = sync_manager._sync_next_trial("sess-1")
+
+        assert result["success"] is False
+        found = "SECRET-VALUE" in result["error"] or bad in result["error"]
+        assert not found, "secret value present in error text"
+        has_fixed = "TRAIGENT_PROJECT_ID" in result["error"]
+        assert has_fixed, "fixed message missing"
+
+    def test_invalid_api_key_header_error_does_not_echo_the_value(
+        self, sync_manager: SyncManager
+    ) -> None:
+        sync_manager._session.post.side_effect = requests.exceptions.InvalidHeader(
+            f"Invalid return character or leading space in header: {'sk-test' + chr(10) + 'LEAK'!r}"
+        )
+
+        result = sync_manager._sync_next_trial("sess-1")
+
+        found = "LEAK" in result["error"] or "sk-test" in result["error"]
+        assert not found, "secret value present in error text"
+
+    @staticmethod
+    def _invalid_header_error(canary: str) -> requests.exceptions.InvalidHeader:
+        return requests.exceptions.InvalidHeader(
+            f"Invalid return character or leading space in header: X-Project-Id={canary!r}"
+        )
+
+    def test_create_session_catch_does_not_echo_the_header_value(
+        self, sync_manager: SyncManager
+    ) -> None:
+        canary = "CANARY-create\nINJECT"
+        sync_manager._session.post.side_effect = self._invalid_header_error(canary)
+
+        result = sync_manager._sync_create_session({})
+
+        assert result["success"] is False
+        found = "CANARY-create" in result["error"]
+        assert not found, "secret value present in error text"
+        has_fixed = "TRAIGENT_PROJECT_ID" in result["error"]
+        assert has_fixed, "fixed message missing"
+
+    def test_next_trial_catch_does_not_echo_the_header_value(
+        self, sync_manager: SyncManager
+    ) -> None:
+        canary = "CANARY-next\nINJECT"
+        sync_manager._session.post.side_effect = self._invalid_header_error(canary)
+
+        result = sync_manager._sync_next_trial("sess-1")
+
+        found = "CANARY-next" in result["error"]
+        assert not found, "secret value present in error text"
+        has_fixed = "TRAIGENT_PROJECT_ID" in result["error"]
+        assert has_fixed, "fixed message missing"
+
+    def test_session_results_post_catch_does_not_echo_the_header_value(
+        self, sync_manager: SyncManager
+    ) -> None:
+        canary = "CANARY-results\nINJECT"
+        router = results_flow_router(["backend-trial-1"])
+
+        def _post(url: str, *args: Any, **kwargs: Any) -> Any:
+            if url.endswith("/results"):
+                raise self._invalid_header_error(canary)
+            return router(url, *args, **kwargs)
+
+        sync_manager._session.post.side_effect = _post
+        runs = [
+            {
+                "trial_id": 1,
+                "experiment_parameters": {"a": 1},
+                "measures": {"score": 0.1},
+                "status": "COMPLETED",
+            }
+        ]
+
+        result = sync_manager._sync_session_results("sess-1", runs)
+
+        assert result["success"] is False
+        text = "\n".join(result["errors"])
+        found = "CANARY-results" in text
+        assert not found, "secret value present in error text"
+        has_fixed = "TRAIGENT_PROJECT_ID" in text
+        assert has_fixed, "fixed message missing"
+
+    def test_finalize_catch_does_not_echo_the_header_value(
+        self, sync_manager: SyncManager
+    ) -> None:
+        canary = "CANARY-finalize\nINJECT"
+        sync_manager._session.post.side_effect = self._invalid_header_error(canary)
+
+        result = sync_manager._sync_finalize_session("sess-1", "run-1")
+
+        assert result["success"] is False
+        found = "CANARY-finalize" in result["error"]
+        assert not found, "secret value present in error text"
+        has_fixed = "TRAIGENT_PROJECT_ID" in result["error"]
+        assert has_fixed, "fixed message missing"
+
     def test_sync_session_results_next_trial_failure(
         self, sync_manager: SyncManager
     ) -> None:
@@ -1478,7 +1609,7 @@ class TestSyncManager:
     def test_sync_finalize_session_success(self, sync_manager: SyncManager) -> None:
         """Finalize POSTs the content-free reason and classifies as completed."""
         sync_manager._session.post.return_value = backend_response(
-            status_code=200, payload={"status": "finalized"}
+            status_code=200, payload=typed_finalize_reply("sess-1")
         )
 
         result = sync_manager._sync_finalize_session("sess-1", "run-1")
@@ -1488,10 +1619,164 @@ class TestSyncManager:
             f"{sync_manager.base_url}/sessions/sess-1/finalize",
             json={
                 "reason": "offline_sync_finalization",
+                "optimization_outcome": "completed",
                 "experiment_run_id": "run-1",
             },
             timeout=sync_manager._request_timeout,
+            allow_redirects=False,
+            stream=True,
+            hooks=ANY,
         )
+
+    @pytest.mark.parametrize("status", ["failed", "cancelled", "FAILED"])
+    def test_sync_finalize_session_reports_recorded_terminal_status(
+        self, sync_manager: SyncManager, status: str
+    ) -> None:
+        sync_manager._session.post.return_value = backend_response(
+            status_code=200, payload={"status": status}
+        )
+
+        result = sync_manager._sync_finalize_session("sess-1", "run-1")
+
+        assert result == {
+            "success": True,
+            "classification": "skipped_terminal_not_owned",
+            "current_status": status.upper(),
+        }
+
+    @pytest.mark.parametrize(
+        "payload",
+        [{}, {"status": None}, {"status": "running"}, {"status": 1}, ["completed"]],
+    )
+    def test_sync_finalize_session_without_a_known_status_is_unknown(
+        self, sync_manager: SyncManager, payload: Any
+    ) -> None:
+        sync_manager._session.post.return_value = backend_response(
+            status_code=200, payload=payload
+        )
+
+        result = sync_manager._sync_finalize_session("sess-1", "run-1")
+
+        assert result == {"success": True, "classification": "status_unknown"}
+
+    @pytest.mark.parametrize(
+        ("reply", "expected"),
+        [
+            ({"stop_reason": "search_complete"}, "the search is complete)"),
+            ({"reason": "finalized"}, "the session is finalized)"),
+            ({"stop_reason": "max_trials_reached"}, ": max_trials_reached)"),
+            ({}, "no further trials)"),
+            ({"stop_reason": "CANARY free text"}, "no further trials)"),
+            ({"stop_reason": ["search_complete"]}, "no further trials)"),
+        ],
+    )
+    def test_sync_no_more_trials_states_only_the_closed_reason(
+        self, sync_manager: SyncManager, reply: dict, expected: str
+    ) -> None:
+        sync_manager._session.post.return_value = backend_response(
+            status_code=200, payload={"should_continue": False, **reply}
+        )
+        runs = [{"trial_id": 1, "experiment_parameters": {"a": 1}, "measures": {}}]
+
+        result = sync_manager._sync_session_results("sess-1", runs)
+
+        assert result["errors"][0].endswith(expected)
+        assert "budget" not in result["errors"][0]
+        assert "CANARY" not in result["errors"][0]
+
+    def test_sync_finalize_session_typed_reply_is_completed(
+        self, sync_manager: SyncManager
+    ) -> None:
+        traigent_schema = pytest.importorskip("traigent_schema")
+        jsonschema = pytest.importorskip("jsonschema")
+        schema_path = (
+            Path(traigent_schema.__file__).parent
+            / "schemas"
+            / "optimization"
+            / "session_finalize_response_schema.json"
+        )
+        reply = typed_finalize_reply("sess-1")
+        jsonschema.Draft7Validator(json.loads(schema_path.read_text())).validate(reply)
+        sync_manager._session.post.return_value = backend_response(
+            status_code=200, payload=reply
+        )
+
+        result = sync_manager._sync_finalize_session("sess-1", "run-1")
+
+        assert result == {"success": True, "classification": "completed"}
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"session_id": "other-session"},
+            {"best_config": None},
+            {"total_trials": None},
+            {"total_trials": "1"},
+            {"total_trials": True},
+            {"total_trials": -1},
+            {"status": None},
+        ],
+    )
+    def test_sync_finalize_session_off_contract_reply_is_unknown(
+        self, sync_manager: SyncManager, change: dict
+    ) -> None:
+        sync_manager._session.post.return_value = backend_response(
+            status_code=200, payload={**typed_finalize_reply("sess-1"), **change}
+        )
+
+        result = sync_manager._sync_finalize_session("sess-1", "run-1")
+
+        assert result == {"success": True, "classification": "status_unknown"}
+
+    def test_sync_finalize_session_non_json_reply_is_unknown(
+        self, sync_manager: SyncManager
+    ) -> None:
+        reply = backend_response(status_code=200)
+        reply.json.side_effect = ValueError("not json")
+        sync_manager._session.post.return_value = reply
+
+        result = sync_manager._sync_finalize_session("sess-1", "run-1")
+
+        assert result == {"success": True, "classification": "status_unknown"}
+
+    @pytest.mark.parametrize("private", [False, True])
+    def test_sync_finalize_session_states_completed_outcome(
+        self, sync_manager: SyncManager, private: bool
+    ) -> None:
+        sync_manager._session.post.return_value = backend_response(
+            status_code=200, payload=typed_finalize_reply("sess-1")
+        )
+
+        with patch.object(
+            sync_manager, "_optimization_only_policy", return_value=private
+        ):
+            sync_manager._sync_finalize_session("sess-1", "run-1")
+
+        body = sync_manager._session.post.call_args.kwargs["json"]
+        assert body["optimization_outcome"] == "completed"
+
+    @pytest.mark.parametrize(
+        ("status_code", "code", "conflict"),
+        [
+            (409, "INVALID_EXPERIMENT_RUN_STATUS_TRANSITION", True),
+            (409, "SOMETHING_ELSE", False),
+            (400, "VALIDATION_ERROR", False),
+        ],
+    )
+    def test_sync_finalize_session_outcome_conflict_message(
+        self, sync_manager: SyncManager, status_code: int, code: str, conflict: bool
+    ) -> None:
+        sync_manager._session.post.return_value = backend_response(
+            status_code=status_code,
+            text=json.dumps({"error_code": code, "message": "CANARY"}),
+        )
+
+        result = sync_manager._sync_finalize_session("sess-1", "run-1")
+
+        assert result["success"] is False
+        assert f"HTTP {status_code}" in result["error"]
+        assert ("recorded with another outcome" in result["error"]) is conflict
+        assert "CANARY" not in result["error"]
 
     def test_sync_finalize_session_http_failure(
         self, sync_manager: SyncManager
@@ -1563,10 +1848,12 @@ class TestSyncManager:
             "trials": {
                 "cfg_0": {
                     "status": "synced",
+                    "cloud_session_id": "session-id",
                     "cloud_configuration_run_id": "result-0",
                 },
                 "cfg_1": {
                     "status": "synced",
+                    "cloud_session_id": "session-id",
                     "cloud_configuration_run_id": "result-1",
                 },
             },
@@ -1578,7 +1865,9 @@ class TestSyncManager:
         sync_manager._session.post.side_effect = [
             backend_response(payload={"suggestion": {"trial_id": "bt-2"}}),
             backend_response(payload={"id": "result-2"}),
-            backend_response(status_code=200, payload={"status": "finalized"}),
+            backend_response(
+                status_code=200, payload=typed_finalize_reply("session-id")
+            ),
         ]
 
         with patch(
@@ -1612,6 +1901,7 @@ class TestSyncManager:
         # cfg_2 now recorded as synced so a further resume is a clean no-op.
         assert sample_session.sync_state["trials"]["cfg_2"] == {
             "status": "synced",
+            "cloud_session_id": "session-id",
             "cloud_configuration_run_id": "result-2",
         }
 
@@ -1691,7 +1981,9 @@ class TestSyncManager:
         sync_manager._session.post.side_effect = [
             backend_response(payload={"suggestion": {"trial_id": "bt-1r"}}),
             backend_response(payload={"id": "result-1"}),  # cfg_1 retry
-            backend_response(status_code=200, payload={"status": "finalized"}),
+            backend_response(
+                status_code=200, payload=typed_finalize_reply("session-id")
+            ),
         ]
 
         with patch(
@@ -1754,14 +2046,14 @@ class TestSyncManager:
             "cloud_session_id": "session-id",
             "cloud_experiment_run_id": "experiment-run-id",
             "trials": {
-                "cfg_0": {"status": "synced"},
-                "cfg_1": {"status": "synced"},
-                "cfg_2": {"status": "synced"},
+                "cfg_0": {"status": "synced", "cloud_session_id": "session-id"},
+                "cfg_1": {"status": "synced", "cloud_session_id": "session-id"},
+                "cfg_2": {"status": "synced", "cloud_session_id": "session-id"},
             },
         }
         sync_manager.storage.load_session.return_value = sample_session
         sync_manager._session.post.return_value = backend_response(
-            status_code=200, payload={"status": "finalized"}
+            status_code=200, payload=typed_finalize_reply("session-id")
         )
 
         with patch(

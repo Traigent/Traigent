@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import hmac
 import logging
 import os
@@ -22,8 +23,12 @@ from traigent.security.redaction import redact_sensitive_text
 
 try:
     import jwt
-    from jwt import PyJWKClient
 
+    from traigent.security.jwks_client import CappedPyJWKClient
+
+    # Same module-level name as before; the subclass caps and depth-guards the
+    # JWKS fetch.
+    PyJWKClient: Any = CappedPyJWKClient
     JWT_AVAILABLE = True
 except ImportError:
     JWT_AVAILABLE = False
@@ -133,6 +138,19 @@ def _validate_signing_key_strength(
             )
 
 
+def _elapsed_seconds() -> float:
+    """Elapsed-time clock that keeps counting across suspend where possible.
+
+    ``CLOCK_BOOTTIME`` (Linux) includes suspend; elsewhere fall back to
+    ``time.monotonic()``, which on some platforms pauses during suspend (that
+    only lengthens record retention: the safe direction).
+    """
+    boottime = getattr(time, "CLOCK_BOOTTIME", None)
+    if boottime is not None:
+        return time.clock_gettime(boottime)
+    return time.monotonic()
+
+
 class SecureJWTValidator:
     """Production-hardened JWT token validator with enhanced security.
 
@@ -200,6 +218,17 @@ class SecureJWTValidator:
         self._jwks_client = None
         self._seen_jti: set[Any] = set()  # Track JWT IDs for replay protection
         self._jti_lock = threading.Lock()  # Protect _seen_jti from race conditions
+        self._jti_heap: list[tuple[float, str]] = []  # (eviction time, jti)
+        # High-water mark of eviction deadlines already popped. A token whose
+        # retention ends at or before it may have had its record evicted, so
+        # it is refused. Monotonic by construction (``max``), hence immune to
+        # wall-clock steps backwards; clear_jti_cache() keeps it (fail-safe).
+        self._jti_evicted_through = float("-inf")
+        # (wall, elapsed) pair the eviction clock is derived from, taken once
+        # at construction (never re-anchored). Only wall-clock steps after
+        # this point are bounded; a wall clock already wrong now is the anchor.
+        self._clock_anchor: tuple[float, float] = (time.time(), _elapsed_seconds())
+        self._clock_step_warned = False
         self._validation_metrics: dict[str, Any] = {
             "total_validations": 0,
             "successful_validations": 0,
@@ -259,7 +288,7 @@ class SecureJWTValidator:
                 "JWT bypass environment variable detected - this is not allowed"
             )
 
-    def _get_jwks_client(self) -> PyJWKClient:
+    def _get_jwks_client(self) -> Any:
         """Get JWKS client for signature verification."""
         if not self.jwks_url:
             if self.validation_mode != ValidationMode.PRODUCTION:
@@ -323,6 +352,80 @@ class SecureJWTValidator:
                 valid=False, error=f"Token validation failed: {e}"
             )
 
+    def _required_claims(self) -> list[str]:
+        """Claims that must be present, in PyJWT 2.x ``options["require"]`` form."""
+        required = ["exp", "iat"]
+        if self.require_nbf:
+            required.append("nbf")
+        if self.require_jti:
+            required.append("jti")
+        return required
+
+    def _eviction_now(self) -> float:
+        """Clock for jti eviction: ``min(wall, wall_anchor + elapsed delta)``.
+
+        The anchor is fixed at construction. A forward wall-clock step cannot
+        evict records early nor inflate the eviction watermark (the derived
+        clock keeps real elapsed time), and ``min`` keeps the result from ever
+        running ahead of the wall clock, so after a backward step the
+        watermark, which only grows, still refuses replays. Caller holds
+        ``_jti_lock``.
+        """
+        wall = time.time()
+        wall_anchor, elapsed_anchor = self._clock_anchor
+        derived = wall_anchor + (_elapsed_seconds() - elapsed_anchor)
+        ahead = wall - derived > self.max_clock_skew
+        if ahead and not self._clock_step_warned:
+            logger.warning(  # no-echo-ok: clock difference in seconds only
+                "System wall clock is %.0f s ahead of elapsed time (clock step "
+                "or suspend); JWT replay records are evicted on elapsed time, "
+                "not the wall clock",
+                wall - derived,
+            )
+        self._clock_step_warned = ahead
+        return min(wall, derived)
+
+    def _register_jti(self, payload: dict[str, Any], iat: float) -> None:
+        """Record a token's jti, rejecting a missing, malformed or replayed one.
+
+        Entries are evicted once the token that carried them has expired, so
+        the set stays bounded by the number of live tokens.
+        """
+        jti = payload.get("jti")
+        if not isinstance(jti, str) or not jti:
+            raise JWTInvalidError("Token jti claim must be a non-empty string")
+        exp = payload.get("exp")
+        # A token is usable only until exp (PyJWT, plus leeway) and until
+        # iat + MAX_TOKEN_AGE_SECONDS (age check). Keep the jti until the
+        # earlier of the two, plus skew, so a far-future exp cannot pin it.
+        retain_until = iat + self.MAX_TOKEN_AGE_SECONDS
+        if isinstance(exp, (int, float)) and not isinstance(exp, bool):
+            retain_until = min(retain_until, float(exp))
+        expires_at = retain_until + self.max_clock_skew
+        with self._jti_lock:
+            now = self._eviction_now()
+            # Evict only what is due: O(k log n) for k stale entries.
+            # A jti is pushed only when absent from _seen_jti and leaves it
+            # only when its single heap entry is popped (clear_jti_cache
+            # resets both structures together), so each jti has at most
+            # one heap entry and no staleness check is needed.
+            while self._jti_heap and self._jti_heap[0][0] <= now:
+                stale_at, stale = heapq.heappop(self._jti_heap)
+                self._jti_evicted_through = max(self._jti_evicted_through, stale_at)
+                self._seen_jti.discard(stale)
+            # A concurrent validation (or an earlier one before a backward
+            # wall-clock step) may have evicted this very jti once its
+            # retention ended. If the eviction watermark has reached this
+            # token's retention the entry could be gone, so a replay would
+            # look new: reject instead. Compares against the watermark, not
+            # time.time(), so a clock step back cannot reopen the window.
+            if expires_at <= self._jti_evicted_through:
+                raise JWTExpiredError("Token jti retention window has ended")
+            if jti in self._seen_jti:
+                raise JWTSecurityError("Token replay detected")
+            self._seen_jti.add(jti)
+            heapq.heappush(self._jti_heap, (expires_at, jti))
+
     def _validate_production(self, token: str) -> JWTValidationResult:
         """Production validation with maximum security."""
         try:
@@ -338,6 +441,10 @@ class SecureJWTValidator:
             # Verify key strength (algorithm-aware)
             _validate_signing_key_strength(self.MIN_KEY_SIZES, signing_key)
 
+            # One instant for the age check and replay eviction, taken before
+            # decode so it is not later than the time PyJWT validated against.
+            current_time = time.time()
+
             # Comprehensive token validation
             payload = jwt.decode(
                 token,
@@ -350,30 +457,29 @@ class SecureJWTValidator:
                     "verify_signature": True,
                     "verify_exp": True,
                     "verify_iat": True,
-                    "verify_nbf": self.require_nbf,
-                    "require_exp": True,
-                    "require_iat": True,
-                    "require_nbf": self.require_nbf,
-                    "require_jti": self.require_jti,
+                    # Validate nbf whenever present; presence is enforced below
+                    # via "require" when configured.
+                    "verify_nbf": True,
+                    # PyJWT 2.x only honours the "require" list; ``require_*``
+                    # keys are silently ignored.
+                    "require": self._required_claims(),
                 },
             )
 
             # Additional security checks
             self._perform_security_checks(payload)
 
-            # Check for replay attacks (thread-safe)
-            if self.require_jti:
-                jti = payload.get("jti")
-                with self._jti_lock:
-                    if jti in self._seen_jti:
-                        raise JWTSecurityError("Token replay detected")
-                    self._seen_jti.add(jti)
-
             # Check token age
-            iat = payload.get("iat", 0)
-            current_time = time.time()
+            iat = payload.get("iat")
+            if isinstance(iat, bool) or not isinstance(iat, (int, float)):
+                raise JWTInvalidError("Token iat claim must be numeric")
             if current_time - iat > self.MAX_TOKEN_AGE_SECONDS:
                 raise JWTExpiredError("Token exceeds maximum age")
+
+            # Replay protection runs last so a rejected token never records
+            # its jti (thread-safe).
+            if self.require_jti:
+                self._register_jti(payload, float(iat))
 
             return JWTValidationResult(
                 valid=True,
@@ -393,6 +499,13 @@ class SecureJWTValidator:
             return JWTValidationResult(valid=False, error="Invalid token signature")
         except JWTSecurityError as e:
             return JWTValidationResult(valid=False, error=str(e))
+        except (JWTInvalidError, JWTExpiredError) as e:
+            # Our own claim checks (iat type, age, jti shape): an invalid
+            # token, not an unexpected failure.
+            logger.warning(
+                "JWT validation rejected token: %s", e
+            )  # no-echo-ok: fixed claim-check texts raised in this module
+            return JWTValidationResult(valid=False, error=f"Invalid token: {e}")
         except jwt.InvalidTokenError as e:
             return JWTValidationResult(
                 valid=False,
@@ -553,11 +666,8 @@ class SecureJWTValidator:
                     # their integrity is still protected by the verified signature.
                     "verify_iss": False,
                     "verify_aud": False,
-                    # Development may omit optional claims, but never bypasses
-                    # integrity or validation of any supplied time claim.
-                    "require_exp": False,
-                    "require_iat": False,
-                    "require_nbf": False,
+                    # Development may omit optional claims (no "require" list),
+                    # but never bypasses validation of any supplied time claim.
                 },
             )
 
@@ -664,9 +774,14 @@ class SecureJWTValidator:
         return self._validation_metrics.copy()
 
     def clear_jti_cache(self) -> None:
-        """Clear JWT ID cache (for testing or scheduled cleanup)."""
+        """Clear JWT ID cache (for testing or scheduled cleanup).
+
+        The eviction watermark is deliberately kept: tokens whose retention
+        had already ended stay refused (fail-safe), never re-admitted.
+        """
         with self._jti_lock:
             self._seen_jti.clear()
+            self._jti_heap.clear()
         logger.info("JWT ID cache cleared")
 
 

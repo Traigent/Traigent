@@ -13,7 +13,9 @@ import copy
 import json
 import logging
 import os
+import stat
 import threading
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from enum import Enum, auto
@@ -46,12 +48,14 @@ from traigent.core.best_config_runtime import (
     write_cloud_cache_best_config,
     write_repo_best_config,
 )
+from traigent.utils.error_handler import OfflineModeError
 from traigent.utils.exceptions import (
     ConfigurationError,
     OptimizationStateError,
     TraigentError,
 )
 from traigent.utils.logging import get_logger
+from traigent.utils.optimization_logger import CONFIG_MASKED_FIELD
 from traigent.utils.secure_path import (
     PathTraversalError,
     safe_open,
@@ -79,6 +83,35 @@ _FALLBACK_SOURCE_LABEL = "best config file"
 # A schema_version in this namespace marks a canonical best-config envelope.
 _CANONICAL_SCHEMA_NAMESPACE = "traigent.best_config."
 _CANONICAL_ENVELOPE_KEYS = frozenset({"schema_version", "config_id", "config"})
+
+
+#: (function, reason) pairs already warned about: one line each, not one per load.
+_UNUSED_PUBLISHED_CONFIG_WARNED: set[tuple[str, str]] = set()
+
+
+def _warn_published_config_not_used(func: Any, exc: Exception) -> None:
+    """Say once that the published best config could not be read, and why.
+
+    The reason is a status and closed code, a fixed phrase or an exception type
+    name, never server text.
+    """
+    reason = getattr(exc, "fetch_reason", None)
+    if not isinstance(reason, str):
+        reason = (
+            "unreadable answer"
+            if isinstance(exc, ConfigurationError)
+            else type(exc).__name__
+        )
+    function = function_ref_for(func)
+    if (function, reason) in _UNUSED_PUBLISHED_CONFIG_WARNED:
+        return
+    _UNUSED_PUBLISHED_CONFIG_WARNED.add((function, reason))
+    logger.warning(  # no-echo-ok: function ref, status and closed code
+        "Published best config NOT used for %s: %s. The function runs without it [%s]",
+        function,
+        reason,
+        diag.Category.FETCH_FAILED.value,
+    )
 
 
 def _source_label(source: str) -> str:
@@ -452,6 +485,7 @@ class ConfigStateManager:
         path: str,
         *,
         source: str,
+        explicit: bool = False,
     ) -> BestConfigSnapshot | None:
         label = _source_label(source)
         try:
@@ -482,7 +516,7 @@ class ConfigStateManager:
                 # SDK does not support, or any other canonical refusal, never falls
                 # back to the identity-blind legacy reader.
                 refusal = self._canonical_refusal(envelope, spec_exc)
-                if self.best_config_strict:
+                if self.best_config_strict or explicit:
                     raise self._canonical_failure(refusal, path, label) from None
                 logger.warning(
                     "Ignoring invalid canonical best config (%s): %s",
@@ -494,7 +528,10 @@ class ConfigStateManager:
             is_legacy_config, legacy = self._load_legacy_snapshot(path, source=source)
             if is_legacy_config:
                 return legacy
-            if self.best_config_strict:
+            if self.best_config_strict or explicit:
+                # An explicitly named path (load_from) that is missing or
+                # malformed must fail loudly (#3268): it never degrades to a
+                # lower-precedence source or the default config.
                 raise self._canonical_failure(spec_exc, path, label) from None
             logger.warning(
                 "Failed to load best config (%s): %s. Function will use fallback.",
@@ -563,10 +600,13 @@ class ConfigStateManager:
             )
         )
 
-    def _refuse_legacy_file(self, path: str, label: str, reason: str) -> None:
-        """Refuse a legacy file: strict raises; non-strict warns and the caller skips."""
+    def _refuse_legacy_file(
+        self, path: str, label: str, reason: str, *, explicit: bool = False
+    ) -> None:
+        """Refuse a legacy file: strict or an explicit load_from raises (#3268);
+        otherwise warn and the caller skips."""
         message = f"Refusing legacy best config ({label}): {reason}"
-        if self.best_config_strict:
+        if self.best_config_strict or explicit:
             raise diag._safe_error(message, details={"path": path})
         logger.warning("%s", message)
 
@@ -615,6 +655,7 @@ class ConfigStateManager:
         """
 
         label = _source_label(source)
+        explicit = source == BestConfigSource.LOAD_FROM.value
         payload = self._read_legacy_payload(path, label)
         if payload is None:
             return False, None
@@ -624,7 +665,9 @@ class ConfigStateManager:
 
         mismatch = self._legacy_identity_mismatch(data)
         if mismatch is not None:
-            self._refuse_legacy_file(path, label, f"identity mismatch: {mismatch}")
+            self._refuse_legacy_file(
+                path, label, f"identity mismatch: {mismatch}", explicit=explicit
+            )
             return True, None
 
         function_ref = data.get("function_ref")
@@ -642,6 +685,7 @@ class ConfigStateManager:
                     label,
                     "no function identity (function_ref); best_config_strict only "
                     "loads a best config bound to the requested function",
+                    explicit=explicit,
                 )
                 return True, None
             logger.warning(
@@ -658,6 +702,7 @@ class ConfigStateManager:
                 label,
                 "identity mismatch: environment does not match the requested "
                 "environment",
+                explicit=explicit,
             )
             return True, None
         return True, self._snapshot_from_plain_config(loaded_config, source=source)
@@ -909,7 +954,7 @@ class ConfigStateManager:
             environment=self.best_config_environment,
             function_ref=function_ref_for(self.func),
         )
-        if not data:
+        if data is None:
             if self._is_pure_cloud_source_mode():
                 raise _cloud_unavailable(
                     CloudPublishUnavailableReason.REQUEST_FAILED,
@@ -976,7 +1021,8 @@ class ConfigStateManager:
     def _resolve_agent_head_best_config(self) -> BestConfigSnapshot:
         """The exact version the agent head pins (``agent_head`` source; no fallback).
 
-        The agent comes from ``TRAIGENT_AGENT_REF``.  The read returns the head's
+        The agent digest comes from ``TRAIGENT_AGENT_REF`` (head route); the reactive
+        agent id, if any, from ``TRAIGENT_REACTIVE_AGENT_ID``.  The read returns the head's
         pinned version and generation together; the spec is validated for schema and
         environment but not bound to this function's id (the head is the agent's).
         """
@@ -1045,7 +1091,11 @@ class ConfigStateManager:
                             diag.Category.FETCH_FAILED,
                             exc,
                         ) from None
-                if isinstance(exc, CloudBestConfigIntegrityError):
+                if source is BestConfigSource.CLOUD_FETCH and not isinstance(
+                    exc, (CloudBestConfigIntegrityError, OfflineModeError)
+                ):
+                    _warn_published_config_not_used(self.func, exc)
+                elif isinstance(exc, CloudBestConfigIntegrityError):
                     diag.log(
                         logger,
                         logging.ERROR,
@@ -1108,6 +1158,11 @@ class ConfigStateManager:
     def _snapshot_failure_kind(self, source: BestConfigSource, exc: Exception) -> str:
         if isinstance(exc, SafetySensitiveBestConfigError):
             return "safety"
+        if (
+            isinstance(exc, CloudPublishUnavailable)
+            and exc.reason is CloudPublishUnavailableReason.KEY_LACKS_ACCESS
+        ):
+            return "unavailable"
         mode_value = (
             self.best_config_source.value
             if isinstance(self.best_config_source, BestConfigSourceMode)
@@ -1323,8 +1378,35 @@ class ConfigStateManager:
                     else Path.cwd().resolve()
                 )
                 output_path = validate_path(output_path, base_dir, must_exist=False)
-                with safe_open(output_path, base_dir, mode="w", encoding="utf-8") as f:
-                    json.dump(result_dict, f, indent=2, default=str)
+                # #3256: stage in the same directory, fsync, then replace, so a
+                # crash or a full disk cannot truncate the previous good file.
+                temp_path = validate_path(
+                    output_path.with_name(
+                        f"{output_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+                    ),
+                    base_dir,
+                    must_exist=False,
+                )
+                # Created with the previous file's exact mode (0o600 when there
+                # is none) before any byte is written, so the staged copy is
+                # never more permissive than the original, even if killed.
+                mode = (
+                    stat.S_IMODE(output_path.stat().st_mode)
+                    if output_path.exists()
+                    else 0o600
+                )
+                try:
+                    fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        if hasattr(os, "fchmod"):
+                            os.fchmod(f.fileno(), mode)
+                        json.dump(result_dict, f, indent=2, default=str)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(temp_path, output_path)
+                finally:
+                    if temp_path.exists():
+                        temp_path.unlink()
         except ConfigurationError as exc:
             if diag.is_safe(exc):
                 raise
@@ -1459,7 +1541,9 @@ class ConfigStateManager:
         if self._load_from:
             logger.debug("Using explicit load_from path")
             resolved = self._load_snapshot_from_file(
-                self._load_from, source=BestConfigSource.LOAD_FROM.value
+                self._load_from,
+                source=BestConfigSource.LOAD_FROM.value,
+                explicit=True,
             )
 
         if resolved is None:
@@ -1536,7 +1620,7 @@ class ConfigStateManager:
                 self, run_dirs, fallback
             )
             if match is not None:
-                return match
+                return match or fallback
 
         return fallback
 
@@ -1553,12 +1637,17 @@ class ConfigStateManager:
                 verdict = self._dev_log_candidate(config_file)
                 if verdict == "match":
                     return str(config_file), fallback
+                if verdict == "masked":
+                    return "", fallback  # stop: no older run stands in for it
                 if verdict == "function" and fallback is None:
                     fallback = str(config_file)
         return None, fallback
 
     def _dev_log_candidate(self, config_file: Path) -> str | None:
-        """Classify a dev-log artifact: ``match``, ``function`` (only) or ``None``."""
+        """Classify a dev-log artifact: ``match``, ``function`` (only) or ``None``.
+
+        ``masked`` is a match that must not be served and ends the search.
+        """
         try:
             with open(config_file, encoding="utf-8") as f:
                 data = json.load(f)
@@ -1571,6 +1660,18 @@ class ConfigStateManager:
             return None
         if function_ref.strip() != function_ref_for(self.func):
             return None
+        if data.get(CONFIG_MASKED_FIELD):
+            if self._legacy_identity_mismatch(data) is not None:
+                return None
+            diag.log(  # no-echo-ok: fixed text; the first argument is the logger
+                logger,
+                logging.WARNING,
+                "The newest run's artifacts/best_config.json (under optimization_logs) "
+                "was changed by credential masking when it was saved. Using the "
+                "defaults; no older run is loaded instead.",
+                category=diag.Category.LOAD_FAILED,
+            )
+            return "masked"
         if self._legacy_identity_mismatch(data) is None and (
             data.get("environment") is not None
             or self.best_config_environment == "default"
@@ -1625,6 +1726,15 @@ class ConfigStateManager:
 
             if not isinstance(data, dict):
                 logger.warning("Unrecognized config format (%s).", label)
+                return None
+            if data.get(CONFIG_MASKED_FIELD):
+                diag.log(  # no-echo-ok: fixed text; the first argument is the logger
+                    logger,
+                    logging.WARNING,
+                    "Not loading a stored best config: credential masking changed it when "
+                    "it was saved, so it is not the configuration that was run.",
+                    category=diag.Category.LOAD_FAILED,
+                )
                 return None
             if "config" in data:
                 config = data["config"]

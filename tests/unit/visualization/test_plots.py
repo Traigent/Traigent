@@ -872,6 +872,29 @@ class TestPlotParameterImportance:
             mock_ascii.assert_called_once()
 
 
+class TestPlotParameterImportanceNotMeasurable:
+    """Unmeasurable (None) importance scores must not crash or plot as zero."""
+
+    @staticmethod
+    def _result(score: float | None) -> MagicMock:
+        result = MagicMock()
+        result.importance_score = score
+        return result
+
+    def test_mixed_results_omit_unmeasurable(self) -> None:
+        plotter = PlotGenerator(use_matplotlib=False)
+        output = plotter.plot_parameter_importance(
+            {"model": self._result(0.8), "temperature": self._result(None)}
+        )
+        assert "model" in output
+        assert "temperature" not in output
+
+    def test_all_unmeasurable(self) -> None:
+        plotter = PlotGenerator(use_matplotlib=False)
+        output = plotter.plot_parameter_importance({"temperature": self._result(None)})
+        assert output == "No measurable importance data to plot"
+
+
 class TestPlotImportanceMatplotlib:
     """Tests for _plot_importance_matplotlib method."""
 
@@ -1208,3 +1231,41 @@ class TestReportPlotOutputLocation:
         assert [p.name for p in tmp_path.glob("*.png")] == [
             "optimization_progress_acc_top.png"
         ]
+
+
+@pytest.fixture(autouse=True)
+def _run_in_tmp_cwd(tmp_path, monkeypatch) -> None:
+    """Plots are saved under the cwd; keep them out of the repo root."""
+    monkeypatch.chdir(tmp_path)
+
+
+class TestSaveFigureNoFollow:
+    """Fixed-name plots in the cwd must not be written through a planted link."""
+
+    def test_writes_png_in_cwd(self, tmp_path, monkeypatch) -> None:
+        plt = pytest.importorskip("matplotlib.pyplot")
+        monkeypatch.chdir(tmp_path)
+        fig, _ax = plt.subplots()
+        try:
+            PlotGenerator(use_matplotlib=False)._save_figure(fig, "p.png")
+        finally:
+            plt.close(fig)
+        assert (tmp_path / "p.png").read_bytes()[:4] == b"\x89PNG"
+
+    def test_symlink_at_fixed_name_not_followed(self, tmp_path, monkeypatch) -> None:
+        plt = pytest.importorskip("matplotlib.pyplot")
+        victim = tmp_path / "victim.txt"
+        victim.write_text("keep", encoding="utf-8")
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        (cwd / "parameter_importance.png").symlink_to(victim)
+        monkeypatch.chdir(cwd)
+        fig, _ax = plt.subplots()
+        try:
+            with pytest.raises(OSError):
+                PlotGenerator(use_matplotlib=False)._save_figure(
+                    fig, "parameter_importance.png"
+                )
+        finally:
+            plt.close(fig)
+        assert victim.read_text(encoding="utf-8") == "keep"

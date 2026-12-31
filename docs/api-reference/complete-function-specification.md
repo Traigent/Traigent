@@ -26,7 +26,6 @@ def optimize(
     safety_constraints: list[SafetyConstraint | CompoundSafetyConstraint] | None = None,
     # TVL integration
     tvl_spec: str | Path | None = None,
-    tvl_environment: str | None = None,
     tvl: TVLOptions | dict[str, Any] | None = None,
     # Grouped options (preferred)
     evaluation: EvaluationOptions | dict[str, Any] | None = None,
@@ -89,10 +88,10 @@ object with structured constraints.
 from traigent import Choices, ConfigSpace, Range, implies
 
 temp = Range(0.0, 2.0, name="temperature")
-model = Choices(["gpt-4.1", "gpt-4.1-mini"], name="model")
+model = Choices(["gpt-5.2", "gpt-5.4-mini"], name="model")
 space = ConfigSpace(
     tvars={"temperature": temp, "model": model},
-    constraints=[implies(model.equals("gpt-4.1"), temp.lte(0.7))],
+    constraints=[implies(model.equals("gpt-5.2"), temp.lte(0.7))],
 )
 
 @traigent.optimize(configuration_space=space)
@@ -105,7 +104,6 @@ def my_agent(question: str) -> str:
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `tvl_spec` | `str \| Path \| None` | `None` | Path to a TVL specification file. When provided, becomes the authoritative source for configuration space, objectives, and constraints. |
-| `tvl_environment` | `str \| None` | `None` | Named environment overlay from the TVL spec (e.g., "development", "production"). |
 | `tvl` | `TVLOptions \| dict \| None` | `None` | Structured TVL options controlling how the spec is applied (`apply_evaluation_set`, `apply_configuration_space`, `apply_objectives`, `apply_constraints`, `apply_budget`, `registry_resolver`). |
 
 **Grouped Option Bundles** (Preferred for new code)
@@ -122,7 +120,7 @@ def my_agent(question: str) -> str:
 | --- | --- | --- | --- |
 | `algorithm` | `str` | `"auto"` | Optimizer selector. `"auto"` uses Traigent's smart optimizer when authenticated; `"grid"` and `"random"` run local search; smart algorithms require cloud. |
 | `offline` | `bool` | `False` | Force local-only operation with zero Traigent backend egress and no portal sync. |
-| `local_storage_path` | `str \| None` | `None` | Custom directory for persisted results, including the hint state (`incentive_state.json`) and anonymous id (`.analytics_id`). Falls back to `TRAIGENT_RESULTS_FOLDER` or `~/.traigent/`. |
+| `local_storage_path` | `str \| None` | `None` | Custom directory for persisted results, including the hint state (`incentive_state.json`). Falls back to `TRAIGENT_RESULTS_FOLDER` or `~/.traigent/`. |
 | `minimal_logging` | `bool` | `True` | Suppresses verbose logs. |
 | `parallel_config` | `ParallelConfig \| dict \| None` | `None` | Unified concurrency configuration. |
 | `max_total_examples` | `int \| None` | `None` | Global sample budget across all trials (budget guardrail). |
@@ -173,7 +171,7 @@ Later scopes override earlier ones field-by-field. The runtime resolution logs t
 @traigent.optimize(
     objectives=["accuracy", "cost"],
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4.1"],
+        "model": ["gpt-5.4-mini", "gpt-5.2"],
         "temperature": (0.0, 1.0)
     },
     evaluation={"eval_dataset": "evals.jsonl"},  # Grouped option bundle
@@ -202,7 +200,6 @@ async def optimize(
     configuration_space: dict[str, Any] | None = None,
     objectives: ObjectiveSchema | Sequence[str] | None = None,
     tvl_spec: str | Path | None = None,
-    tvl_environment: str | None = None,
     tvl: TVLOptions | dict[str, Any] | None = None,
     strategy_params: Mapping[str, Any] | None = None,
     progress_bar: bool | None = None,
@@ -223,7 +220,6 @@ async def optimize(
 | `configuration_space` | `dict[str, Any] \| None` | Decorator default | Overrides the decorator-defined search space. |
 | `objectives` | `ObjectiveSchema \| Sequence[str] \| None` | Decorator default | Override objectives for this run. |
 | `tvl_spec` | `str \| Path \| None` | `None` | Load TVL spec at runtime. |
-| `tvl_environment` | `str \| None` | `None` | Environment overlay from the TVL spec. |
 | `tvl` | `TVLOptions \| dict \| None` | `None` | Structured TVL options for runtime overrides. |
 | `strategy` | — | — | Removed (#1370 item 9). Passing it raises `TypeError` naming `algorithm=<optimizer>`. |
 | `strategy_params` | `Mapping[str, Any] \| None` | `None` | Retained only for signature compatibility; a non-`None` value now raises `TypeError`. |
@@ -394,7 +390,7 @@ This unified accessor works both during optimization trials and after applying t
 **Example:**
 ```python
 @traigent.optimize(
-    configuration_space={"model": ["gpt-4o-mini", "gpt-4.1"], "temperature": (0.0, 1.0)}
+    configuration_space={"model": ["gpt-5.4-mini", "gpt-5.2"], "temperature": (0.0, 1.0)}
 )
 def my_agent(query: str) -> str:
     config = traigent.get_config()  # Works during optimization AND after apply_best_config()
@@ -418,6 +414,7 @@ def configure(
 ) -> bool
 ```
 
+- `default_storage_backend` and `cache_policy` are deprecated and have no effect: nothing in the SDK reads them, so passing either emits a `DeprecationWarning` and the value is ignored (an invalid legacy `cache_policy` value still raises `ValueError` first). Set the run cache policy per run with `.optimize(cache_policy=...)`.
 - `objectives`: Optional global default applied when decorators omit the parameter. Accepts a list of objective names or an `ObjectiveSchema`.
 
 ### `traigent.get_version_info()`
@@ -729,7 +726,7 @@ import traigent
     evaluation={"eval_dataset": "qa_dataset.jsonl"},
     objectives=["accuracy"],
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4.1"],
+        "model": ["gpt-5.4-mini", "gpt-5.2"],
         "temperature": [0.1, 0.3, 0.7]
     }
 )
@@ -751,7 +748,7 @@ best_config = answer_question.get_best_config()
     evaluation={"eval_dataset": "support_tickets.jsonl"},
     objectives=["accuracy", "cost", "latency"],
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4.1", "claude-3-haiku"],
+        "model": ["gpt-5.4-mini", "gpt-5.2", "claude-3-haiku"],
         "temperature": (0.0, 1.0),
         "max_tokens": [100, 500, 1000]
     }
@@ -771,7 +768,7 @@ temp_guard = temperature_constraint(0.1, 0.7)
     evaluation={"eval_dataset": "support_tickets.jsonl"},
     objectives=["accuracy", "cost"],
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4.1"],
+        "model": ["gpt-5.4-mini", "gpt-5.2"],
         "temperature": (0.0, 1.0),
         "max_tokens": [100, 500, 1000],
     },

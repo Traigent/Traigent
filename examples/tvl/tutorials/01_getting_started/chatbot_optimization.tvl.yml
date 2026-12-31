@@ -26,8 +26,8 @@ tvars:
   # Enum type: choose from a fixed set of values
   - name: model
     type: enum[str]
-    domain: ["gpt-4.1-mini", "gpt-4.1"]
-    default: "gpt-4.1-mini"
+    domain: ["gpt-5.4-mini", "gpt-5.2"]
+    default: "gpt-5.4-mini"
 
   # Float type with a continuous range
   - name: temperature
@@ -48,12 +48,10 @@ tvars:
 objectives:
   - name: response_quality
     direction: maximize
-    weight: 1.0
 
   - name: latency_ms
     direction: minimize
     unit: ms
-    weight: 0.5
 
 # Simple constraints on the search space
 constraints:

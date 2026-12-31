@@ -123,7 +123,7 @@ def _fallback_usage(text: str, prompt: str) -> str | dict:
         return text
     from traigent.utils.cost_calculator import cost_from_tokens
 
-    model = str((traigent.get_config() or {}).get("model", "gpt-4.1-mini"))
+    model = str((traigent.get_config() or {}).get("model", "gpt-5.4-mini"))
     input_tokens = max(1, len(prompt) // 4)
     output_tokens = max(1, len(text) // 4)
     input_cost, output_cost = cost_from_tokens(input_tokens, output_tokens, model)
@@ -155,15 +155,9 @@ def _ensure_dataset():
 _ensure_dataset()
 
 
-def _output_text(output):
-    """Unwrap the usage envelope that ``traigent.with_usage`` adds in a trial."""
-    return output.get("text") if isinstance(output, dict) else output
-
-
 def _sentiment_accuracy(
     output: str | None, expected: str | None, llm_metrics=None
 ) -> float:
-    output = _output_text(output)
     if not output or not expected:
         return 0.0
     return 1.0 if output.strip().lower() == expected.strip().lower() else 0.0
@@ -171,7 +165,7 @@ def _sentiment_accuracy(
 
 @traigent.optimize(
     configuration_space={
-        "model": ["gpt-4.1-mini", "gpt-4.1"],
+        "model": ["gpt-5.4-mini", "gpt-5.2"],
         "temperature": [0.0, 0.3, 0.7],
     },
     eval_dataset=DATASET_FILE,
@@ -181,7 +175,7 @@ def _sentiment_accuracy(
     max_trials=10,
 )
 def sentiment_classifier(text: str) -> str | dict:
-    llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0.0)
+    llm = ChatOpenAI(model="gpt-5.4-mini", temperature=0.0)
     prompt = f"Classify sentiment as positive, negative, or neutral: {text}"
     resp = llm.invoke([HumanMessage(content=prompt)])
     return _fallback_usage(getattr(resp, "content", str(resp)), prompt)

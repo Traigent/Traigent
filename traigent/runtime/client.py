@@ -21,8 +21,15 @@ from traigent.runtime.model import (
     RuntimeRequirementError,
 )
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    buffer_requests_response,
+    loads_json_depth_safe,
+)
 
 API_PREFIX = "/api/v1beta/projects"
+#: Project-level agent satellites (production breaches, next step) live on the stable mount.
+AGENT_API_PREFIX = "/api/v1/projects"
 _TIMEOUT = (5.0, 30.0)
 _CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 #: Codes the backend is known to emit on these routes; anything else is ``backend_error``.
@@ -108,6 +115,11 @@ class RuntimeClient:
     def _url(self, suffix: str) -> str:
         return f"{self._origin}{API_PREFIX}/{quote(self.project_id, safe='')}{suffix}"
 
+    def _agent_url(self, agent_ref: str, suffix: str) -> str:
+        project = quote(self.project_id, safe="")
+        agent = quote(agent_ref, safe="/")
+        return f"{self._origin}{AGENT_API_PREFIX}/{project}/agents/{agent}{suffix}"
+
     def request(
         self, method: str, suffix: str, body: dict[str, Any] | None = None
     ) -> tuple[int, Any]:
@@ -122,6 +134,7 @@ class RuntimeClient:
         body: dict[str, Any] | None = None,
         *,
         params: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> tuple[int, Any, dict[str, str]]:
         """One request to an absolute ``url``: ``(status, parsed JSON or None, headers)``.
 
@@ -159,6 +172,8 @@ class RuntimeClient:
             "Accept": "application/json",
             "User-Agent": get_sdk_user_agent(),
         }
+        if extra_headers:
+            headers.update(extra_headers)
         kwargs: dict[str, Any] = {}
         if body is not None:
             kwargs["json"] = freeze_json_body(body)
@@ -172,16 +187,19 @@ class RuntimeClient:
                 headers=headers,
                 timeout=_TIMEOUT,
                 allow_redirects=False,
+                stream=True,
                 **kwargs,
             )
+            # Bounded read; the latch below reads ``.content`` on a 403.
+            raw = buffer_requests_response(response)
             observe_requests_response(response)
         except RuntimeRequirementError:
             raise
         except Exception:  # noqa: BLE001 - never surface transport text
             raise RuntimeRequirementError(E_BACKEND, "transport") from None
         try:
-            parsed = response.json()
-        except ValueError:
+            parsed = loads_json_depth_safe(raw)
+        except (ValueError, ResponseDepthError):
             parsed = None
         kept = {
             k.lower(): str(v)
@@ -230,8 +248,8 @@ class RuntimeClient:
 
     def list_breaches(self, agent_id: str) -> tuple[list[dict[str, Any]], bool | None]:
         """Breach rows plus ``has_more`` (``None`` when the backend does not report it)."""
-        status, parsed = self.request(
-            "GET", f"/agents/{quote(agent_id, safe='/')}/production-breaches"
+        status, parsed, _headers = self.send(
+            "GET", self._agent_url(agent_id, "/production-breaches")
         )
         body = self._expect(status, parsed, (200,))
         items = body.get("items")
@@ -241,8 +259,8 @@ class RuntimeClient:
         return _rows_only(items), (has_more if isinstance(has_more, bool) else None)
 
     def get_next_step(self, agent_id: str) -> dict[str, Any]:
-        status, parsed = self.request(
-            "GET", f"/agent-readiness/{quote(agent_id, safe='/')}/next-step"
+        status, parsed, _headers = self.send(
+            "GET", self._agent_url(agent_id, "/next-step")
         )
         step: dict[str, Any] = self._expect(status, parsed, (200,))
         return step

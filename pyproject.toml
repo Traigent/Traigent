@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "traigent"
-version = "0.33.0.dev0"
+version = "0.37.3.dev0"
 authors = [
     {name = "Traigent Team", email = "opensource@traigent.ai"},
 ]
-description = "Enterprise-grade LLM optimization platform with advanced analytics and AI-powered insights"
+description = "Tune your AI agent for accuracy and cost, with proof before you ship."
 readme = "README.md"
 license = "AGPL-3.0-only OR LicenseRef-Traigent-Commercial"
 license-files = ["LICENSE", "NOTICE", "COMMERCIAL-LICENSE.md", "CONTRIBUTOR-LICENSING.md"]
@@ -27,9 +27,10 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 keywords = [
-    "llm", "optimization", "machine-learning", "ai", "hyperparameter-tuning",
-    "analytics", "meta-learning", "cost-optimization", "anomaly-detection",
-    "predictive-analytics", "enterprise", "bayesian-optimization"
+    "llm", "ai-agents", "agent-optimization", "llm-evaluation", "evals",
+    "model-selection", "prompt-optimization", "hyperparameter-tuning",
+    "cost-optimization", "llmops", "openai", "anthropic", "langchain",
+    "llamaindex", "litellm"
 ]
 
 # Core dependencies - minimal for basic functionality
@@ -45,11 +46,14 @@ dependencies = [
     "cryptography>=50.0.0",  # CVE-2026-26007 + 3 more fixed in 46.0.7 (see #709); CVE-2026-69249/GHSA-jwv3-5hgf-82ww (High, cert-chain DoS) + CVE-2026-69248/GHSA-m2h6-j472-rp4c (Moderate, wildcard-DNS name-constraint escape) fixed in 49.0.0; CVE-2026-69247/GHSA-g6cj-pr64-35w5 (High, PKCS#7 Bleichenbacher oracle) fixed in 50.0.0. Reaching 50 required dropping full mlflow, which pins cryptography<50 -- see #2183.
     "PyJWT[crypto]>=2.15.1,<3.0.0",  # >=2.15.1: Dependabot alerts — DoS, SSRF via JWKClient, HS256 forgery, alg bypass, kid DoS
     "backoff>=2.2.0",
-    "litellm>=1.100.5,<2",  # Floor: 1.84+ escaped the 1.83.x python-dotenv==1.0.1 and openai==2.24.0 exact sub-pins; 1.87.1 is the first stable release verified against this SDK. Upper bound <2 guards against a future breaking major. Only the public API surface (completion, acompletion, cost_per_token, token_counter, model_cost, ModelResponse) is used — stable across the 1.x line.
-    "filelock>=4.2.1,<5",  # CVE-2026-112940/112913/112907 fixed in 4.2.1; retains AIKIDO-2026-181731 and -444439 fixes; transitive via litellm -> tokenizers -> huggingface-hub, undeclared upstream
+    "litellm>=1.114.1,<2",  # Floor: 1.114.1 (GHSA-6g5v-v6mm-qqfv fixed in 1.114.1); 1.112.2 (a published advisory fixed in 1.111.0; 1.108.25 patched GHSA-mr5r-2ffj-28wp; 1.108.6 patched AIKIDO-2026-31520 and AIKIDO-2026-652241 and accepts filelock<5); 1.84+ escaped the 1.83.x python-dotenv==1.0.1 and openai==2.24.0 exact sub-pins; 1.87.1 is the first stable release verified against this SDK. Upper bound <2 guards against a future breaking major. Only the public API surface (completion, acompletion, cost_per_token, token_counter, model_cost, ModelResponse) is used — stable across the 1.x line.
+    "filelock>=4.2.1,<5",  # CVE-2026-112940/112913/112907 fixed in 4.2.1; retains AIKIDO-2026-181731 and -444439 fixes; declared directly by litellm 1.108.6 (also reaches us via tokenizers -> huggingface-hub)
     "tenacity>=8.1.0",  # tenacity completes litellm's retry surface: litellm imports it lazily in its public *_with_retries helpers (and the retry path exercised on litellm 1.91.0, #1824) but doesn't declare it — declare it so litellm's retry path works on a clean install
     "rank-bm25",
     "psutil>=5.8.0",
+    "pyyaml>=6.0",  # imported at module level in 14 places (#3169); was only transitive via traigent-schema
+    "packaging>=23.0",  # imported at module level (version/specifier parsing, #3169); was only transitive via litellm -> tokenizers -> huggingface-hub
+    "urllib3>=2.8.1",  # imported at module level by snapshot/backends/github.py (#3169); was only transitive via requests
     # Required by API decorators and config validation
     "pydantic>=2.0.0",
     # Published contract package: the certification verifier (`traigent certify
@@ -70,9 +74,9 @@ analytics = [
 
 # Runtime requirements TVL compiler (PY-1): development-only, Python 3.12+.
 # Needed only for TVL-fragment requirements (`@traigent.requirement(tvl=...)`);
-# the kwargs path and `import traigent` work without it. Pinned to the tvl-spec 1.4.0 release on PyPI.
+# the kwargs path and `import traigent` work without it. Pinned to the tvl-spec 2.0.0 release on PyPI.
 runtime-tvl = [
-    "tvl-spec==1.4.0",
+    "tvl-spec==2.0.0",
 ]
 
 # Bayesian optimization (Sprint 4)
@@ -90,7 +94,8 @@ integrations = [
     "langchain-openai>=1.1.14",  # GHSA-r7w7-9xr2-qq2r (SSRF) fix
     "langchain-text-splitters>=1.1.2",  # Document chunking for RAG; CVE-2025-6985 (XXE) + CVE-2026-41481 (SSRF) fix
     "langchain-google-genai>=2.1.4",  # Google Gemini support via LangChain
-    "langgraph-sdk>=0.4.4,<0.5",  # langchain -> langgraph admits 0.4.2/0.4.3 (vulnerable); the [tool.uv] constraint only binds uv, not pip consumers
+    "langgraph-sdk>=0.4.16,<0.5",  # langchain -> langgraph admits 0.4.2/0.4.3 (vulnerable); 0.4.16 drops orjson for meteorjson (PYSEC-2026-4403/4405/4406, no fixed orjson); the [tool.uv] constraint only binds uv, not pip consumers
+    "langsmith>=0.16.12",  # PYSEC-2026-4403/4405/4406: older langsmith needs orjson (no fixed release); 0.16.12 uses meteorjson; pip ignores the [tool.uv] constraint
     "openai>=2.0.0",
     "anthropic>=0.18.0",
     "groq>=0.9.0",  # Groq cloud inference
@@ -125,7 +130,7 @@ security = [
     "passlib>=1.7.4",
     "python-multipart>=0.0.26",  # CVE-2026-24486, CVE-2026-40347 fix
     "fastapi>=0.95.0",
-    "starlette>=0.49.1",  # CVE-2025-62727 fix (FastAPI dependency)
+    "starlette>=1.11.0",  # CVE-2026-155725 fix (FastAPI dependency)
     "uvicorn>=0.18.0",
     "redis>=4.0.0",
     "defusedxml>=0.7.1",  # Prevent XXE attacks in XML parsing
@@ -174,19 +179,19 @@ test = [
 # Pin all otel packages to the same minor so UV/pip can't mix incompatible
 # API ↔ SDK ↔ exporter versions (see #558 ReadableLogRecord crash).
 tracing = [
-    "opentelemetry-api>=1.45.1,<2.0.0",  # GHSA/Dependabot 2026-10-23 security floor
+    "opentelemetry-api>=1.45.2,<2.0.0",  # GHSA-mf5v-w3w3-f6cg (Dependabot alert 314) security floor
     "opentelemetry-sdk>=1.20.0,<2.0.0",
     "opentelemetry-exporter-otlp>=1.20.0,<2.0.0",
 ]
 
 # OpenTelemetry-based observability (traigent.observability.otel).  Tested
-# against opentelemetry 1.45.1 (GHSA/Dependabot 2026-10-23 security floor); licences verified from package metadata on
+# against opentelemetry 1.45.2 (GHSA-mf5v-w3w3-f6cg, Dependabot alert 314, security floor); licences verified from package metadata on
 # 2026-09-30 (see docs/observability/otel-provenance.md and NOTICE).
 observability = [
-    "opentelemetry-api>=1.45.1,<2.0.0",
-    "opentelemetry-sdk>=1.45.1,<2.0.0",
-    "opentelemetry-exporter-otlp-proto-common>=1.45.1,<2.0.0",
-    "opentelemetry-proto>=1.45.1,<2.0.0",
+    "opentelemetry-api>=1.45.2,<2.0.0",
+    "opentelemetry-sdk>=1.45.2,<2.0.0",
+    "opentelemetry-exporter-otlp-proto-common>=1.45.2,<2.0.0",
+    "opentelemetry-proto>=1.45.2,<2.0.0",
 ]
 # Optional third-party instrumentors (Apache-2.0).  Exact pins: metadata was
 # verified for these versions only.  tests/unit/observability/otel/
@@ -194,31 +199,31 @@ observability = [
 # real packages when an extra is installed (it skips cleanly otherwise), so a
 # default install does not exercise them.
 observability-openai = [
-    "opentelemetry-api>=1.45.1,<2.0.0",
-    "opentelemetry-sdk>=1.45.1,<2.0.0",
-    "opentelemetry-exporter-otlp-proto-common>=1.45.1,<2.0.0",
-    "opentelemetry-proto>=1.45.1,<2.0.0",
+    "opentelemetry-api>=1.45.2,<2.0.0",
+    "opentelemetry-sdk>=1.45.2,<2.0.0",
+    "opentelemetry-exporter-otlp-proto-common>=1.45.2,<2.0.0",
+    "opentelemetry-proto>=1.45.2,<2.0.0",
     "openinference-instrumentation-openai==0.1.61",
 ]
 observability-anthropic = [
-    "opentelemetry-api>=1.45.1,<2.0.0",
-    "opentelemetry-sdk>=1.45.1,<2.0.0",
-    "opentelemetry-exporter-otlp-proto-common>=1.45.1,<2.0.0",
-    "opentelemetry-proto>=1.45.1,<2.0.0",
+    "opentelemetry-api>=1.45.2,<2.0.0",
+    "opentelemetry-sdk>=1.45.2,<2.0.0",
+    "opentelemetry-exporter-otlp-proto-common>=1.45.2,<2.0.0",
+    "opentelemetry-proto>=1.45.2,<2.0.0",
     "openinference-instrumentation-anthropic==2.1.7",
 ]
 observability-langchain = [
-    "opentelemetry-api>=1.45.1,<2.0.0",
-    "opentelemetry-sdk>=1.45.1,<2.0.0",
-    "opentelemetry-exporter-otlp-proto-common>=1.45.1,<2.0.0",
-    "opentelemetry-proto>=1.45.1,<2.0.0",
+    "opentelemetry-api>=1.45.2,<2.0.0",
+    "opentelemetry-sdk>=1.45.2,<2.0.0",
+    "opentelemetry-exporter-otlp-proto-common>=1.45.2,<2.0.0",
+    "opentelemetry-proto>=1.45.2,<2.0.0",
     "openinference-instrumentation-langchain==0.1.76",
 ]
 observability-bedrock = [
-    "opentelemetry-api>=1.45.1,<2.0.0",
-    "opentelemetry-sdk>=1.45.1,<2.0.0",
-    "opentelemetry-exporter-otlp-proto-common>=1.45.1,<2.0.0",
-    "opentelemetry-proto>=1.45.1,<2.0.0",
+    "opentelemetry-api>=1.45.2,<2.0.0",
+    "opentelemetry-sdk>=1.45.2,<2.0.0",
+    "opentelemetry-exporter-otlp-proto-common>=1.45.2,<2.0.0",
+    "opentelemetry-proto>=1.45.2,<2.0.0",
     "openinference-instrumentation-bedrock==0.1.54",
 ]
 
@@ -229,7 +234,6 @@ dev = [
     "pytest-cov>=4.0.0",
     "pytest-mock>=3.10.0",
     "pytest-xdist>=3.0.0",  # Required by addopts: -n auto --dist loadgroup
-    "black>=26.10.1",  # CVE-2026-32274 fix; GHSA/Dependabot 2026-10-23 security floor
     "isort==9.0.1",  # Exact pin (#2469): matches .pre-commit-config.yaml + uv.lock
     "flake8>=5.0.0",
     "mypy==2.3.1",  # Exact pin (#2469): matches .pre-commit-config.yaml + uv.lock
@@ -287,7 +291,7 @@ snapshot-gcs = [
 
 # Execution-snapshot store on Azure Blob Storage (traigent.snapshot.backends.AzureBlobStore).
 snapshot-azure = [
-    "azure-storage-blob>=12.20.0",
+    "azure-storage-blob>=12.23.0",
     "azure-identity>=1.16.0",  # DefaultAzureCredential: azblob:// locators authenticate through it
 ]
 
@@ -308,7 +312,7 @@ enterprise = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Traigent/Traigent"
+Homepage = "https://traigent.ai"
 Documentation = "https://traigent.github.io/Traigent/"
 Repository = "https://github.com/Traigent/Traigent"
 "Bug Tracker" = "https://github.com/Traigent/Traigent/issues"
@@ -339,6 +343,7 @@ traigent = [
     "connectors/schemas/*.json",
     "labels/content_class_table.json",
     "utils/openrouter_prices_litellm_1_103_4.json",
+    "utils/litellm_retired_prices_1_103_4.json",
 ]
 traigent_validation = ["py.typed"]
 
@@ -348,43 +353,16 @@ constraint-dependencies = [
     "gitpython>=3.2.1",  # security floor; transitive, a relock once dropped it to 3.1.59; GHSA/Dependabot 2026-10-23 security floor
     "idna>=3.15",  # CVE-2024-3651 bypass in idna.encode()
     "langgraph>=1.2.14",
-    "langgraph-sdk>=0.4.4",
-    "langsmith>=0.7.31",
+    "langgraph-sdk>=0.4.16",
+    "langsmith>=0.16.12",
     "mako>=1.3.11",
     "nltk>=3.10.4",  # GHSA-j456-xh4h-cpf2
-    "orjson>=3.11.6",
     "pyasn1>=0.6.5",
     "python-dotenv>=1.2.2",
-    "urllib3>=2.8.0",
+    "urllib3>=2.8.1",
     "virtualenv>=21.14.9",  # GHSA/Dependabot 2026-10-23 security floor
     "werkzeug>=3.1.6",
 ]
-
-[tool.black]
-line-length = 88
-target-version = ["py312"]
-include = '\.pyi?$'
-extend-exclude = '''
-/(
-  \.eggs
-  | \.git
-  | \.hg
-  | \.mypy_cache
-  | \.tox
-  | \.venv
-  | _build
-  | buck-out
-  | build
-  | dist
-  | demos
-  | docs/page-inline
-  | examples/templates
-  | examples/advanced/execution-modes
-  | examples/advanced/results-analysis
-  | examples/tvl/reusable_safety/run_demo\.py
-  | traigent/generated
-)/
-'''
 
 [tool.isort]
 profile = "black"
@@ -565,7 +543,7 @@ select = [
     "UP", # pyupgrade
 ]
 ignore = [
-    "E501",  # line too long, handled by black
+    "E501",  # line too long, handled by ruff format
     "B008",  # do not perform function calls in argument defaults
     "C901",  # too complex
 ]

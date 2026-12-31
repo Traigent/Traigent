@@ -13,7 +13,10 @@ import json
 from unittest.mock import Mock, patch
 
 import pytest
+from click.testing import CliRunner
 
+from tests.unit.cloud.test_sync_manager import backend_response, typed_finalize_reply
+from traigent.cli.main import cli
 from traigent.cloud.sync_manager import SyncManager
 from traigent.config.types import TraigentConfig
 from traigent.storage.local_storage import LocalStorageManager
@@ -390,7 +393,9 @@ def test_empty_dataset_session_syncs_via_content_free_session_endpoints(sync_man
                 payload={"suggestion": {"trial_id": f"bt-{next(slot_counter)}"}},
             )
         if url.endswith("/finalize"):
-            return _backend_response(200, payload={"status": "finalized"})
+            return _backend_response(
+                200, payload=typed_finalize_reply(url.split("/")[-2])
+            )
         # per-trial results
         return _backend_response(201, payload={"id": "result-1"})
 
@@ -553,6 +558,10 @@ def test_failed_trial_submits_real_failed_status(sync_manager):
             return _backend_response(
                 200,
                 payload={"suggestion": {"trial_id": f"bt-{next(slot_counter)}"}},
+            )
+        if url.endswith("/finalize"):
+            return _backend_response(
+                200, payload=typed_finalize_reply(url.split("/")[-2])
             )
         return _backend_response(201, payload={"id": "ok"})
 
@@ -1181,3 +1190,104 @@ def test_all_parseable_trial_uses_parsed_indices():
 def test_trailing_newline_id_does_not_parse():
     out = _measures([_ex("example_2\n", a=1.0)])
     assert [m["example_id"] for m in out] == ["example_0"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [{"status": "failed"}, {"status": "cancelled"}, {}],
+    ids=["failed", "cancelled", "unstated"],
+)
+def test_unconfirmed_finalize_stays_partial_and_clean_keeps_the_run(
+    sync_manager, reply
+):
+    """Only a confirmed completed run is stored as synced or may be cleaned."""
+    sid = _make_completed_session(sync_manager.storage)
+    mocks = _stub_backend_success(sync_manager)
+    del sync_manager._sync_finalize_session  # the real one reads the reply
+    sync_manager._session = Mock()
+    sync_manager._session.post.return_value = backend_response(
+        status_code=200, payload=reply
+    )
+
+    with patch("traigent.cli.sync_commands.SyncManager", return_value=sync_manager):
+        first = CliRunner().invoke(cli, ["sync", sid, "--api-key", "k", "--clean"])
+        second = CliRunner().invoke(cli, ["sync", sid, "--api-key", "k", "--clean"])
+
+    for outcome in (first, second):
+        assert outcome.exit_code == 1
+        assert "partial" in outcome.output
+        assert "COMPLETED" in outcome.output  # the warning
+        assert "Cleaned" not in outcome.output
+    assert sync_manager._session.post.call_count == 2  # tried again
+    mocks["_sync_create_session"].assert_called_once()  # same cloud session
+    session = sync_manager.storage.load_session(sid)
+    assert session is not None
+    assert session.sync_state["status"] == "partial"
+
+
+def test_confirmed_finalize_is_synced_and_clean_removes_the_run(sync_manager):
+    """An accepted typed reply, which carries no status, confirms the run."""
+    sid = _make_completed_session(sync_manager.storage)
+    _stub_backend_success(sync_manager)
+    del sync_manager._sync_finalize_session  # the real one reads the reply
+    sync_manager._session = Mock()
+    sync_manager._session.post.return_value = backend_response(
+        status_code=200, payload=typed_finalize_reply("sess1")
+    )
+
+    with patch("traigent.cli.sync_commands.SyncManager", return_value=sync_manager):
+        outcome = CliRunner().invoke(cli, ["sync", sid, "--api-key", "k", "--clean"])
+
+    assert outcome.exit_code == 0
+    assert "/experiments/view/exp1" in outcome.output
+    assert sync_manager.storage.load_session(sid) is None
+
+
+def test_forced_partial_upload_retry_ignores_markers_of_the_earlier_cloud_run(
+    sync_manager,
+):
+    """A trial counts as uploaded only for the cloud session that received it."""
+    sid = _make_completed_session(sync_manager.storage)
+    cloud_sessions = iter(["sess-a", "sess-b"])
+    slots = itertools.count(1)
+    sent: list[tuple[str, str]] = []  # (cloud session, model) of accepted results
+    failing: set[tuple[str, str]] = set()
+
+    def _route(url, *args, **kwargs):
+        if url.endswith("/sessions"):
+            return _backend_response(
+                201,
+                payload={
+                    "session_id": next(cloud_sessions),
+                    "metadata": {"experiment_id": "exp", "experiment_run_id": "run"},
+                },
+            )
+        session_id = url.split("/")[-2]
+        if url.endswith("/next-trial"):
+            return _backend_response(
+                200, payload={"suggestion": {"trial_id": f"bt-{next(slots)}"}}
+            )
+        if url.endswith("/finalize"):
+            return _backend_response(200, payload=typed_finalize_reply(session_id))
+        key = (session_id, kwargs["json"]["config"]["model"])
+        if key in failing:
+            return _backend_response(400, text="Bad Request")
+        sent.append(key)
+        return _backend_response(201, payload={"id": "result"})
+
+    sync_manager._session = Mock()
+    sync_manager._session.post = Mock(side_effect=_route)
+
+    assert sync_manager.sync_session_to_cloud(sid)["status"] == "success"
+
+    failing.add(("sess-b", "b"))
+    forced = sync_manager.sync_session_to_cloud(sid, force=True)
+    assert forced["status"] == "partial"
+
+    failing.clear()
+    sent.clear()
+    retry = sync_manager.sync_session_to_cloud(sid)
+
+    assert sent == [("sess-b", "b")]
+    assert retry["status"] == "success"
+    assert sync_manager.storage.load_session(sid).sync_state["status"] == "synced"

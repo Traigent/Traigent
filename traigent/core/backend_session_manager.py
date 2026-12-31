@@ -24,7 +24,9 @@ from traigent.api.types import (
     TrialResult,
     TrialStatus,
 )
+from traigent.cloud import example_upload
 from traigent.config.types import ExecutionIntent, TraigentConfig, _read_bool_env
+from traigent.utils.crew_declaration import CONFLICT_WARNING, NOT_SENT_MESSAGE
 from traigent.utils.wire_text import filter_agent_configuration
 
 if TYPE_CHECKING:
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
     from traigent.storage.local_storage import LocalStorageManager
 
 from traigent.config.backend_config import PRICING_URL, get_no_credentials_hint
+from traigent.config.project import read_optional_project_env
 from traigent.core.execution_policy_runtime import (
     RESULT_SOURCES,
     SOURCE_CLOUD_BRAIN,
@@ -43,6 +46,7 @@ from traigent.core.execution_policy_runtime import (
     exception_status,
     failure_reason_from_code,
     fallback_reason_from_session_result,
+    is_offline_requested,
     local_fallback_notice,
     mark_local_fallback,
     policy_allows_cloud_fallback,
@@ -52,11 +56,16 @@ from traigent.core.execution_policy_runtime import (
     session_failure_is_connectivity,
     session_failure_is_session_create_400,
 )
-from traigent.core.metadata_helpers import build_backend_metadata
+from traigent.core.metadata_helpers import (
+    build_backend_metadata,
+    build_example_manifest,
+)
 from traigent.core.objectives import ObjectiveSchema
 from traigent.core.selection_receipt import sanitize_selection_receipt
 from traigent.core.session_context import SessionContext
 from traigent.core.session_types import (
+    API_KEY_PROJECT_MISMATCH_CODE,
+    API_KEY_PROJECT_MISMATCH_MESSAGE,
     SessionCreationFailureClassification,
     SessionCreationFailureDetail,
     SessionCreationFailureReason,
@@ -65,11 +74,17 @@ from traigent.core.session_types import (
 from traigent.evaluators.base import Dataset
 from traigent.metrics.content_features import SimhashFeatureExtractor
 from traigent.optimizers.base import BaseOptimizer
-from traigent.utils.env_config import is_untracked_fallback_allowed
+from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.env_config import is_backend_offline, is_untracked_fallback_allowed
 from traigent.utils.example_id import (
     LOCAL_MARKER_KEY,
     TRIAL_ROW_INDICES_ATTR,
     rows_from_indices,
+)
+from traigent.utils.example_manifest import (
+    EXAMPLE_MANIFEST_KEY,
+    held_out_wire_copy,
+    is_held_out,
 )
 from traigent.utils.exceptions import ConfigurationError
 from traigent.utils.function_identity import FunctionDescriptor
@@ -152,6 +167,13 @@ def environment_default_store_root() -> Path | None:
         return (Path.home() / ".traigent").expanduser().resolve()
     except Exception:
         return None
+
+
+# The run reference forms the snapshot-link route accepts.
+_SNAPSHOT_LINK_RUN_REF = re.compile(
+    r"experiment_run_[0-9a-f]{32}"
+    r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
 
 
 class _BackendFinalizeNotAcknowledgedError(RuntimeError):
@@ -251,6 +273,22 @@ def _finalize_acknowledged(result: Any) -> bool:
         return False
 
     return True
+
+
+def _rebind_content_identity(metadata: Any, trial_id: str) -> None:
+    """Name ``trial_id`` in the trial's content-identity block, when it has one.
+
+    The block was built with the local trial id; the backend accepts only the id
+    it issued. New objects are stored, so copies taken earlier are not edited.
+    """
+    block = metadata.get("content_identity") if isinstance(metadata, dict) else None
+    if not isinstance(block, dict):
+        return
+    block = {**block, "trial_id": trial_id}
+    evaluated = block.get("evaluated")
+    if isinstance(evaluated, dict) and "trial_id" in evaluated:
+        block["evaluated"] = {**evaluated, "trial_id": trial_id}
+    metadata["content_identity"] = block
 
 
 def _field(container: Any, key: str) -> Any:
@@ -702,6 +740,9 @@ def _untracked_remedy_line(
     result: SessionCreationResult,
     classification: SessionCreationFailureClassification,
 ) -> str:
+    detail = result.failure_response
+    if detail and detail.safe_error_code == API_KEY_PROJECT_MISMATCH_CODE:
+        return f"Remedy: {API_KEY_PROJECT_MISMATCH_MESSAGE}"
     if classification == SessionCreationFailureClassification.INVALID_OR_REVOKED_KEY:
         raw = (result.failure_detail or "").lower()
         if "invalid api key format" in raw or "invalid_api_key_format" in raw:
@@ -830,6 +871,9 @@ class BackendSessionManager:
     _snapshot_g1_pending: bool = False
     _snapshot_g1_deadline_days: int | None = None
 
+    # Set by ``create_session``: one session has one dataset.
+    _run_held_out: bool = False
+
     def __init__(
         self,
         backend_client: BackendIntegratedClient | None,
@@ -883,7 +927,7 @@ class BackendSessionManager:
         self._session_owning_context: dict[str, dict[str, str]] = {}
         self._session_cost_budget_armed: set[str] = set()
         self._cost_budget_zero_backfill_logged = False
-        # G1 intent for this run's registration (ExecutionOptions.snapshot_store,
+        # G1 intent for this run's registration (ExecutionOptions.snapshot_certificate,
         # online, readiness available). A closed boolean; see create_session.
         self._snapshot_g1_required = False
         self._snapshot_g1_pending = False
@@ -924,6 +968,9 @@ class BackendSessionManager:
         # that here so the run's result can be marked source="local_fallback" and a
         # single prominent warning is emitted (instead of one per trial).
         self._runtime_degraded: bool = False
+        # Whether an egress ban already existed when the runtime fallback first
+        # fired; such a ban (a user privacy setting) must keep finalize blocked.
+        self._egress_banned_before_fallback: bool = False
         self._degraded_warning_emitted: bool = False
         self._backend_rejection_reason: str | None = None
 
@@ -1062,10 +1109,48 @@ class BackendSessionManager:
     def _egress_disabled(self) -> bool:
         """Return true when this manager must not touch backend egress paths."""
 
-        if bool(getattr(self, "_no_egress", False)):
+        if bool(getattr(self, "_no_egress", False)) or is_backend_offline():
             return True
         config = getattr(self, "_traigent_config", None)
         return bool(config is not None and backend_egress_disabled(config))
+
+    def tracks_runs(self) -> bool:
+        """Whether the backend records this run's trials.
+
+        False when egress is disabled, there is no backend client, or backend
+        tracking was disabled (no key, or no session could be created). The
+        search algorithm does not enter into it.
+        """
+        return bool(
+            not self._egress_disabled()
+            and self._backend_client
+            and self._backend_tracking_enabled
+        )
+
+    def finalize_egress_allowed(self) -> bool:
+        """Whether the one terminal finalize of a created session may be sent.
+
+        ``mark_local_fallback`` sets ``config.no_egress`` when a run degrades to
+        LOCAL-ONLY mid-run, so ``_egress_disabled()`` is True from then on and
+        correctly blocks every further trial/result/trace call. That same flag
+        used to also swallow the terminal finalize, leaving the backend session
+        RUNNING forever (#2961). A session that was created is closed exactly
+        once, so a *runtime* degradation alone does not forbid the finalize. An
+        egress ban that existed before the run (manager ``no_egress``, offline
+        policy or env, or ``config.no_egress`` set before the fallback fired) still
+        does: an explicit egress ban fails closed.
+        """
+        if bool(getattr(self, "_no_egress", False)) or is_backend_offline():
+            return False
+        if not self._egress_disabled():
+            return True
+        config = getattr(self, "_traigent_config", None)
+        return bool(
+            getattr(self, "_runtime_degraded", False)
+            and not getattr(self, "_egress_banned_before_fallback", False)
+            and config is not None
+            and not is_offline_requested(policy_from_config(config))
+        )
 
     def _effective_require_run_id(self) -> bool:
         """Resolve the tri-state require_run_id option against the env flag.
@@ -1101,6 +1186,93 @@ class BackendSessionManager:
         if mapping is None:
             return None
         return getattr(mapping, "experiment_run_id", None)
+
+    def snapshot_links_apply(self, session_id: str | None) -> bool:
+        """True for a connected, tracked run with a server-issued run ID."""
+        if (
+            session_id is None
+            or not self._backend_client
+            or not self._backend_tracking_enabled
+            or not self.finalize_egress_allowed()
+        ):
+            return False
+        run_ref = self.get_recorded_experiment_run_id(session_id)
+        return isinstance(run_ref, str) and bool(run_ref)
+
+    def send_snapshot_link(
+        self,
+        session_id: str | None,
+        body: dict[str, Any],
+        note_answer: Callable[[int], None] | None = None,
+    ) -> str | None:
+        """Send one snapshot link of a connected run.
+
+        ``None``: nothing was sent (offline, untracked, no run id). Otherwise
+        ``"recorded"``, ``"conflict"``, ``"unknown"`` or ``"not_recorded"``.
+        ``note_answer`` is given the HTTP status of every answer. Never raises.
+        """
+        client = self._backend_client
+        if (
+            session_id is None
+            or client is None
+            or not self.snapshot_links_apply(session_id)
+        ):
+            return None
+        run_ref = self.get_recorded_experiment_run_id(session_id)
+        try:
+            # Membership tests: the send-point inventory reads ``.get`` here as HTTP.
+            contexts = self._session_owning_context
+            context = contexts[session_id] if session_id in contexts else {}
+            project = (
+                (context["project_id"] if "project_id" in context else None)
+                or getattr(client, "project_id", None)
+                or read_optional_project_env()
+            )
+            if (
+                not isinstance(project, str)
+                or not isinstance(run_ref, str)
+                or not _SNAPSHOT_LINK_RUN_REF.fullmatch(run_ref)
+            ):
+                return "not_recorded"
+            return str(
+                client.record_run_snapshot_link(
+                    project.strip(), run_ref, body, note_answer
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - a link never fails a run
+            logger.debug(  # no-echo-ok: the exception class name only
+                "Snapshot link request failed (%s)", type(exc).__name__
+            )
+            return "not_recorded"
+
+    def send_identity_completion(
+        self, session_id: str | None, timeout: float
+    ) -> tuple[bool, int | None, str | None] | None:
+        """Ask once for the identity record of a connected, tracked run.
+
+        ``None``: this run sends nothing (offline, untracked, closed by the
+        backend). Otherwise ``(a request left, HTTP status, record state)``.
+        Never raises.
+        """
+        client = self._backend_client
+        if (
+            session_id is None
+            or client is None
+            or not self._backend_tracking_enabled
+            or not self.finalize_egress_allowed()
+            or self._remote_session_completed(session_id)
+        ):
+            return None
+        try:
+            answer: tuple[bool, int | None, str | None] = (
+                client.request_identity_completion(session_id, timeout)
+            )
+            return answer
+        except Exception as exc:  # noqa: BLE001 - the record never fails a run
+            logger.debug(  # no-echo-ok: the exception class name only
+                "Identity record request failed (%s)", type(exc).__name__
+            )
+            return False, None, None
 
     def ensure_run_id_recorded(self, session_id: str | None) -> None:
         """Fail closed if require_run_id is set but no run id was recorded.
@@ -1277,6 +1449,8 @@ class BackendSessionManager:
             else:
                 detail = "required cloud tracking did not acknowledge the operation"
             raise CloudBrainUnavailableError(context, detail)
+        if not self._runtime_degraded:
+            self._egress_banned_before_fallback = self._egress_disabled()
         self._runtime_degraded = True
         self._fallback_reason = context
         # A runtime degradation carries no typed SessionCreationFailureReason.
@@ -1306,8 +1480,9 @@ class BackendSessionManager:
             "⚠️  Traigent backend tracking became unavailable during %s — "
             "continuing in LOCAL-ONLY mode. Trials are still optimized and "
             "saved to local storage, but this run is NOT tracked on the cloud "
-            "backend; its result is marked source='local_fallback'. Locally-stored "
-            "results sync to the cloud on the next successful run.",
+            "backend; its result is marked source='local_fallback'. The backend "
+            "session is closed once at the end of the run with the trials it "
+            "already received; later trials stay in local storage only.",
             context,
         )
 
@@ -1680,6 +1855,8 @@ class BackendSessionManager:
         experiment_run_id: str | None,
     ) -> None:
         """Upload deterministic example features for backend-side content analytics."""
+        if is_held_out(dataset):
+            return
         if not bool(self._traigent_config.get("enable_dataset_feature_upload", False)):
             return
 
@@ -1749,9 +1926,11 @@ class BackendSessionManager:
         dataset_id: str | None = None,
         content_identity: dict[str, Any] | None = None,
         evaluator_code_digest: str | None = None,
+        crew_declaration: Any = None,
         head_environment: str | None = None,
         head_environment_explicit: bool | None = None,
         content_less: Any = None,
+        evaluation_examples: Any = None,
     ) -> SessionContext:
         """Create backend session and return context.
 
@@ -1780,6 +1959,7 @@ class BackendSessionManager:
             SessionContext with session_id (or None if backend disabled)
         """
         session_id = None
+        self._run_held_out = is_held_out(dataset)
         function_identifier = function_descriptor.identifier
         # experiment_display_name (from @traigent.optimize(experiment_name=...)) overrides
         # the descriptor's __qualname__-derived display_name in portal/storage.
@@ -1787,6 +1967,17 @@ class BackendSessionManager:
             experiment_display_name or function_descriptor.display_name
         )
         function_slug = function_descriptor.slug
+
+        if evaluation_examples is not None and (
+            self._egress_disabled() or not self._backend_client
+        ):
+            example_upload.log_nothing_uploaded()
+            evaluation_examples = None
+        upload_kwargs: dict[str, Any] = (
+            {}
+            if evaluation_examples is None
+            else {"evaluation_examples": evaluation_examples}
+        )
 
         if self._egress_disabled():
             return self._create_offline_session_context(
@@ -1803,6 +1994,7 @@ class BackendSessionManager:
             )
 
         head = _SessionHeadBinding()
+        crew_binding: Any = None
         if self._backend_client:
             evaluation_set_name = getattr(dataset, "name", None) or "default_evaluation"
             self._warn_if_dataset_unlinked(dataset, dataset_id)
@@ -1876,6 +2068,7 @@ class BackendSessionManager:
                 content_identity, content_less, evaluator_code_digest
             )
             g1_kwargs = self._build_g1_create_kwargs()
+            crew_declaration, crew_kwargs = self._resolve_crew_kwargs(crew_declaration)
             raw_result = self._backend_client.create_session(
                 function_name=portal_name,
                 agent_key=declared_agent_key,
@@ -1900,21 +2093,19 @@ class BackendSessionManager:
                 dataset_id=dataset_id,
                 **identity_kwargs,
                 **g1_kwargs,
+                **crew_kwargs,
+                **upload_kwargs,
             )
             result = self.normalize_session_creation_result(raw_result)
             self._refuse_disconnected_create(result)
+            crew_binding = self._crew_binding_after_create(crew_declaration, result)
             session_id = self.handle_session_creation_result(
                 result,
                 governed_session=bool(promotion_policy or tvl_governance),
             )
-            if session_id is not None:
-                self._sync_session_cost_budget_arming(session_id, cost_limit)
-            if result.backend_connected:
-                head = self._bind_connected_session(
-                    result, session_id, head_environment
-                )
-                # On success, upload dataset features via the session mapping
-                self._upload_session_dataset_features(session_id, dataset)
+            head = self._bind_created_session(
+                result, session_id, cost_limit, head_environment, dataset, head
+            )
 
         dataset_name = getattr(dataset, "name", None) or "default_evaluation"
 
@@ -1935,7 +2126,56 @@ class BackendSessionManager:
             agent_ref=head.agent_ref,
             content_less=head.content_less,
             head_capture_refusal=head.head_capture_refusal,
+            crew_binding=crew_binding,
         )
+
+    def _resolve_crew_kwargs(self, crew_declaration: Any) -> tuple[Any, dict[str, Any]]:
+        """Drop the crew declaration under privacy mode and build its kwargs."""
+        if crew_declaration is not None and bool(
+            getattr(self._traigent_config, "privacy_enabled", False)
+        ):
+            # Privacy mode withholds the declaration like content-less and
+            # optimization_only: dropped before any body is built, one keyless line.
+            logger.info(NOT_SENT_MESSAGE)  # no-echo-ok: module constant fixed text
+            crew_declaration = None
+        # Only when declared: a client without the kwarg is never handed it.
+        crew_kwargs = (
+            {"crew_declaration": crew_declaration}
+            if crew_declaration is not None
+            else {}
+        )
+        return crew_declaration, crew_kwargs
+
+    @staticmethod
+    def _crew_binding_after_create(crew_declaration: Any, result: Any) -> Any:
+        """Return the crew binding of a connected create, warning on conflict."""
+        crew_binding: Any = None
+        if crew_declaration is not None and result.backend_connected:
+            crew_binding = result.crew_binding
+            if crew_binding is not None and crew_binding.status == "conflict":
+                # Once per session; a fixed text that never repeats the keys.
+                logger.warning(
+                    CONFLICT_WARNING
+                )  # no-echo-ok: module constant fixed text
+        return crew_binding
+
+    def _bind_created_session(
+        self,
+        result: Any,
+        session_id: Any,
+        cost_limit: float | None,
+        head_environment: str | None,
+        dataset: Dataset,
+        head: _SessionHeadBinding,
+    ) -> _SessionHeadBinding:
+        """Arm the cost budget and bind a connected session; return its head."""
+        if session_id is not None:
+            self._sync_session_cost_budget_arming(session_id, cost_limit)
+        if result.backend_connected:
+            head = self._bind_connected_session(result, session_id, head_environment)
+            # On success, upload dataset features via the session mapping
+            self._upload_session_dataset_features(session_id, dataset)
+        return head
 
     @staticmethod
     def _log_session_create_start(
@@ -2838,6 +3078,22 @@ class BackendSessionManager:
             return False
 
         _ = content_scores
+        # Decided by the run's dataset, so it also covers results built away
+        # from the trial itself (failed, cancelled, abandoned).
+        if not self._run_held_out:
+            return await self._submit_wire_trial(trial_result, session_id, dataset_name)
+
+        wire = held_out_wire_copy(trial_result)
+        try:
+            return await self._submit_wire_trial(wire, session_id, dataset_name)
+        finally:
+            # The backend mints the id this trial is known by from here on.
+            trial_result.trial_id = wire.trial_id
+
+    async def _submit_wire_trial(
+        self, trial_result: TrialResult, session_id: str, dataset_name: str
+    ) -> bool | BackendTrialSubmissionOutcome:
+        """Persist and send one trial exactly as ``trial_result`` shows it."""
 
         primary_objective = (
             self._optimizer.objectives[0] if self._optimizer.objectives else "score"
@@ -2851,6 +3107,13 @@ class BackendSessionManager:
             dataset_name,
             session_id=session_id,
         )
+        # Kept out of ``trial_metadata``: it travels beside the results.
+        manifest = build_example_manifest(
+            trial_result, primary_objective, self._traigent_config, dataset_name
+        )
+        manifest_kwargs: dict[str, Any] = (
+            {EXAMPLE_MANIFEST_KEY: manifest} if manifest is not None else {}
+        )
 
         # #1939: the LOCAL write is unconditional — offline runs must produce a
         # syncable session. Only the REMOTE submission below is egress-gated.
@@ -2859,6 +3122,7 @@ class BackendSessionManager:
             trial_result=trial_result,
             score=score,
             metadata=trial_metadata,
+            **manifest_kwargs,
         )
 
         if self._egress_disabled() or not self._backend_client:
@@ -2879,6 +3143,7 @@ class BackendSessionManager:
             trial_result=trial_result,
             score=score,
             metadata=trial_metadata,
+            **manifest_kwargs,
         )
         if submission_outcome is not None and submission_outcome.optimization_complete:
             return submission_outcome
@@ -2941,6 +3206,7 @@ class BackendSessionManager:
         trial_result: TrialResult,
         score: float | None,
         metadata: dict[str, Any],
+        example_manifest: dict[str, Any] | None = None,
     ) -> None:
         """Record the trial locally before any remote breaker can short-circuit.
 
@@ -2973,6 +3239,9 @@ class BackendSessionManager:
         # A custom metric literally named like the reserved key keeps its value.
         if LOCAL_MARKER_KEY not in metadata_payload:
             metadata_payload[LOCAL_MARKER_KEY] = local_marker
+        # Stored for a later sync of this run; a metric of the same name wins.
+        if example_manifest is not None:
+            metadata_payload.setdefault(EXAMPLE_MANIFEST_KEY, example_manifest)
 
         if self._backend_client is not None and not self._egress_disabled():
             self._persist_trial_via_backend_client(
@@ -3273,6 +3542,7 @@ class BackendSessionManager:
         trial_result: TrialResult,
         score: float | None,
         metadata: dict[str, Any],
+        example_manifest: dict[str, Any] | None = None,
     ) -> BackendTrialSubmissionOutcome | None:
         """Submit trial metrics to backend when possible."""
 
@@ -3350,6 +3620,8 @@ class BackendSessionManager:
             # Rebind in place: _best_trial_cached holds this same object, so the
             # incumbent's trial_id becomes the backend id the report needs.
             trial_result.trial_id = backend_trial_id
+            _rebind_content_identity(trial_result.metadata, backend_trial_id)
+            _rebind_content_identity(metadata_payload, backend_trial_id)
 
             # Record the attempt BEFORE the outcome is known (#2020). Every way
             # this submission can fail — the transient `submitted is None` skip
@@ -3374,6 +3646,11 @@ class BackendSessionManager:
                 status=status,
                 error_message=trial_result.error_message,
                 metadata=metadata_payload,
+                **(
+                    {EXAMPLE_MANIFEST_KEY: example_manifest}
+                    if example_manifest is not None
+                    else {}
+                ),
             )
             submitted = (
                 await submitted_result
@@ -3720,18 +3997,17 @@ class BackendSessionManager:
                 omitted when it is ``None`` or does not survive.
 
         Returns:
-            The allowlisted rollup dict, or ``None`` under the same skip
-            conditions the old submit path used: egress disabled, no backend
-            client, no session id, local/offline mode, backend tracking
-            disabled, or no ``session_summary`` to build from.
+            The allowlisted rollup dict, or ``None`` when the run is not
+            tracked by the backend (egress disabled, no backend client, no
+            session id, session already completed remotely, backend tracking
+            disabled) or there is no ``session_summary`` to build from. The
+            search algorithm does not matter: a connected ``grid`` or
+            ``random`` run has a local execution mode and is still tracked.
         """
         if (
-            self._egress_disabled()
-            or not self._backend_client
+            not self.tracks_runs()
             or session_id is None
             or self._remote_session_completed(session_id)
-            or self._traigent_config.is_local_mode()
-            or not self._backend_tracking_enabled
         ):
             return None
 
@@ -3814,7 +4090,16 @@ class BackendSessionManager:
         report: dict[str, Any] | None,
         session_aggregation: dict[str, Any] | None,
         optimization_outcome: str,
+        stop_reason: str | None = None,
     ) -> dict[str, Any] | None:
+        # Only sent when it is a wire-vocabulary value, so clients that predate
+        # the key keep working and an internal-only reason (e.g. a producer
+        # value outside StopReason) can never make the finalize itself fail.
+        if stop_reason not in oo_egress.FINALIZE_STOP_REASONS:
+            stop_reason = None
+        extra: dict[str, Any] = (
+            {} if stop_reason is None else {"stop_reason": stop_reason}
+        )
         if hasattr(backend_client, "finalize_session_sync"):
             result: dict[str, Any] | None = backend_client.finalize_session_sync(
                 session_id,
@@ -3822,6 +4107,7 @@ class BackendSessionManager:
                 certified_selection=report,
                 session_aggregation=session_aggregation,
                 optimization_outcome=optimization_outcome,
+                **extra,
             )
         else:
             result = backend_client.finalize_session(
@@ -3830,6 +4116,7 @@ class BackendSessionManager:
                 certified_selection=report,
                 session_aggregation=session_aggregation,
                 optimization_outcome=optimization_outcome,
+                **extra,
             )
         return result
 
@@ -3874,6 +4161,7 @@ class BackendSessionManager:
         optimization_status: OptimizationStatus,
         certified_selection: dict[str, Any] | None = None,
         session_aggregation: dict[str, Any] | None = None,
+        stop_reason: str | None = None,
     ) -> dict[str, Any] | None:
         """Finalize backend session and return summary.
 
@@ -3885,12 +4173,15 @@ class BackendSessionManager:
                 (Traigent#1720/#1724, g2:agg-summary) built by
                 ``build_session_aggregation_payload``. Threaded into the
                 finalize request body exactly like ``certified_selection``.
+            stop_reason: Why the run stopped (a ``StopReason`` value), sent
+                so a run refused before any trial still explains itself
+                (#2508). ``None`` sends no key.
 
         Returns:
             Session summary metadata (or None if backend disabled)
         """
         if (
-            self._egress_disabled()
+            not self.finalize_egress_allowed()
             or not self._backend_client
             or session_id is None
             or not self._backend_tracking_enabled
@@ -3925,6 +4216,7 @@ class BackendSessionManager:
                     report,
                     session_aggregation,
                     self.finalize_outcome_for_status(optimization_status),
+                    stop_reason,
                 )
 
                 if _finalize_acknowledged(result):

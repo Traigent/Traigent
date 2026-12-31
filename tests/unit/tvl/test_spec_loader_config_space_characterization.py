@@ -46,9 +46,8 @@ def test_parse_first_error_wins_in_order():
     assert _msg({"a": [], 2: {}}) == "Parameter 'a' must be defined as a mapping"
 
 
-def test_parse_non_string_type_raises_attribute_error():
-    with pytest.raises(AttributeError):
-        _parse_configuration_space({"configuration_space": {"a": {"type": 5}}})
+def test_parse_non_string_type_raises_validation_error():
+    assert _msg({"a": {"type": 5}}) == "Parameter 'a' type must be a string"
 
 
 def test_parse_inferred_types_and_normalisation():
@@ -88,12 +87,10 @@ def test_parse_bad_normalisation_errors():
     assert _msg({"a": {"type": "integer"}}) == (
         "Parameter 'a' requires a numeric range with min/max values"
     )
-    assert _msg({"a": {"type": "weird"}}) == (
-        "Unsupported parameter type 'weird' for 'a'"
-    )
+    assert _msg({"a": {"type": "weird"}}) == ("Unsupported parameter type for 'a'")
     # error from an earlier parameter wins over a later one
     assert _msg({"x": {"type": "weird"}, "y": {}}) == (
-        "Unsupported parameter type 'weird' for 'x'"
+        "Unsupported parameter type for 'x'"
     )
 
 

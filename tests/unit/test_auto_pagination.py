@@ -243,7 +243,7 @@ class TestEvaluationClientIter:
 
     def test_iter_evaluators_three_pages(self):
         """iter_evaluators yields all items across 3 pages."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         pages_requested: list[int] = []
 
@@ -252,7 +252,9 @@ class TestEvaluationClientIter:
             pages_requested.append(p)
             return _eval_page_response(p, 3)
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="proj_1"), request_sender=sender
+        )
         result = list(client.iter_evaluators(per_page=2))
         assert len(result) == 6
         assert result[0].id == "ev_1"
@@ -261,12 +263,14 @@ class TestEvaluationClientIter:
 
     def test_list_evaluators_still_returns_single_page(self):
         """Existing list_evaluators is unchanged — returns a single page."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         def sender(method: str, path: str, payload: Any):
             return _eval_page_response(1, 3)
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="proj_1"), request_sender=sender
+        )
         resp = client.list_evaluators()
         # Returns a single page object, not an iterator
         assert hasattr(resp, "pagination")
@@ -275,7 +279,7 @@ class TestEvaluationClientIter:
 
     def test_iter_evaluators_empty_result(self):
         """iter_evaluators on an empty collection yields nothing."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         def sender(method: str, path: str, payload: Any):
             return {
@@ -292,13 +296,15 @@ class TestEvaluationClientIter:
                 }
             }
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="proj_1"), request_sender=sender
+        )
         result = list(client.iter_evaluators())
         assert result == []
 
     def test_iter_evaluator_runs_two_pages(self):
         """iter_evaluator_runs yields all items across 2 pages."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         def _run_item(idx: int) -> dict[str, Any]:
             return {
@@ -336,14 +342,16 @@ class TestEvaluationClientIter:
                 }
             }
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="proj_1"), request_sender=sender
+        )
         result = list(client.iter_evaluator_runs(per_page=2))
         assert len(result) == 4
         assert pages_seen == [1, 2]
 
     def test_iter_annotation_queue_items_positional_queue_id(self):
         """iter_annotation_queue_items forwards queue_id on every request."""
-        from traigent.evaluation import EvaluationClient
+        from traigent.evaluation import EvaluationClient, EvaluationConfig
 
         seen_paths: list[str] = []
 
@@ -379,12 +387,15 @@ class TestEvaluationClientIter:
                 }
             }
 
-        client = EvaluationClient(request_sender=sender)
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id="project_alpha"),
+            request_sender=sender,
+        )
         result = list(client.iter_annotation_queue_items("q1", per_page=2))
         assert len(result) == 4
         # Both paths should reference the queue ID
         for p in seen_paths:
-            assert "annotation-queues/q1/items" in p
+            assert "/projects/project_alpha/annotation-queues/q1/items" in p
 
 
 # ---------------------------------------------------------------------------
@@ -543,16 +554,14 @@ def _prompt_item(idx: int) -> dict[str, Any]:
 
 def _prompt_page_response(page: int, total_pages: int) -> dict[str, Any]:
     idx = (page - 1) * 2 + 1
+    more = page < total_pages
     return {
         "data": {
             "items": [_prompt_item(idx), _prompt_item(idx + 1)],
             "pagination": {
-                "page": page,
-                "per_page": 2,
-                "total": total_pages * 2,
-                "total_pages": total_pages,
-                "has_next": page < total_pages,
-                "has_prev": page > 1,
+                "limit": 2,
+                "next_cursor": f"cursor_{page + 1}" if more else None,
+                "has_more": more,
             },
         }
     }
@@ -560,21 +569,20 @@ def _prompt_page_response(page: int, total_pages: int) -> dict[str, Any]:
 
 class TestPromptClientIter:
     def test_iter_prompts_two_pages(self, monkeypatch):
-        """iter_prompts yields all items across 2 pages."""
+        """iter_prompts yields all items across 2 pages by following cursors."""
         monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
         from traigent.prompts.client import PromptManagementClient
 
-        pages_seen: list[int] = []
+        paths: list[str] = []
 
         def sender(method: str, path: str, payload=None):
-            p = _page_from_path(path)
-            pages_seen.append(p)
-            return _prompt_page_response(p, 2)
+            paths.append(path)
+            return _prompt_page_response(1 if "cursor=" not in path else 2, 2)
 
         client = PromptManagementClient(request_sender=sender)
-        result = list(client.iter_prompts(per_page=2))
+        result = list(client.iter_prompts(limit=2))
         assert len(result) == 4
-        assert pages_seen == [1, 2]
+        assert paths == ["?limit=2", "?limit=2&cursor=cursor_2"]
 
     def test_list_prompts_unchanged(self, monkeypatch):
         """list_prompts still returns a single-page response object."""
@@ -587,7 +595,8 @@ class TestPromptClientIter:
         client = PromptManagementClient(request_sender=sender)
         resp = client.list_prompts()
         assert hasattr(resp, "pagination")
-        assert resp.pagination.has_next is True
+        assert resp.pagination.has_more is True
+        assert resp.pagination.next_cursor == "cursor_2"
 
 
 # ---------------------------------------------------------------------------

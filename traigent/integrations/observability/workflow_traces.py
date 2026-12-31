@@ -34,6 +34,7 @@ For OpenTelemetry integration, use TraigentSpanExporter:
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import hashlib
 import json
@@ -57,6 +58,13 @@ from traigent.labels.transport_gate import (
     gate_session,
     observe_requests_response,
     preflight_requests,
+)
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    ResponseTooLargeError,
+    async_json_from_response,
+    closing_response,
+    json_from_response,
 )
 from traigent.utils.logging import get_logger
 
@@ -852,6 +860,48 @@ class WorkflowTracesClient:
             headers["X-API-Key"] = self.auth_token
         return headers
 
+    @staticmethod
+    def _build_ingest_payload(
+        graph: WorkflowGraphPayload | None,
+        spans: list[SpanPayload] | None,
+        trace_id: str | None,
+        configuration_run_id: str | None,
+    ) -> dict[str, Any]:
+        """Build the ingestion request body from the graph and/or spans."""
+        request_payload: dict[str, Any] = {}
+
+        if graph:
+            request_payload["graph"] = graph.to_dict()
+
+        if spans and trace_id and configuration_run_id:
+            request_payload["spans"] = {
+                "trace_id": trace_id,
+                "configuration_run_id": configuration_run_id,
+                "spans": [s.to_dict() for s in spans],
+            }
+        return request_payload
+
+    def _rejected_ingest_status(self, status: int) -> TraceIngestionResponse | None:
+        """Return a failure response for a redirect or auth status, else None."""
+        if 300 <= status < 400:
+            return TraceIngestionResponse(
+                success=False,
+                error=f"Redirect refused ({status})",
+            )
+        # Auth failures: instance-scoped dedup at DEBUG
+        if status in (401, 403):
+            if not self._auth_ingestion_error_logged:
+                logger.debug(  # no-echo-ok: unchanged statement moved by the Sonar S3776/S1192 refactor; same message and arguments as develop
+                    "Trace ingestion auth rejected (%s)",
+                    status,
+                )
+                self._auth_ingestion_error_logged = True
+            return TraceIngestionResponse(
+                success=False,
+                error=f"Auth failed ({status})",
+            )
+        return None
+
     def ingest_traces(
         self,
         graph: WorkflowGraphPayload | None = None,
@@ -871,14 +921,30 @@ class WorkflowTracesClient:
             TraceIngestionResponse with ingestion results
         """
         from traigent.utils import optimization_only_egress as oo_egress
-        from traigent.utils.env_config import is_backend_offline
+        from traigent.utils.send_policy import may_send_telemetry
 
-        if oo_egress.is_active(
-            oo_egress.policy_from_headers(self.backend_url, self._get_headers())
-        ):
-            return TraceIngestionResponse(success=False, error="optimization_only")
-        if is_backend_offline():
+        if not may_send_telemetry():
             return TraceIngestionResponse(success=False, error="offline")
+
+        restricted = oo_egress.is_active(
+            oo_egress.policy_from_headers(self.backend_url, self._get_headers())
+        )
+        if not may_send_telemetry():
+            return TraceIngestionResponse(success=False, error="offline")
+        if restricted:
+            return TraceIngestionResponse(success=False, error="optimization_only")
+        # ONE snapshot of destination + credential, validated and sent as-is.
+        snap_url = self.backend_url
+        snap_headers = self._get_headers()
+        if not may_send_telemetry():
+            return TraceIngestionResponse(success=False, error="offline")
+        allowed = oo_egress.ensure_trace_egress_allowed(
+            snap_headers.get("X-API-Key"), snap_url, headers=snap_headers
+        )
+        if not may_send_telemetry():
+            return TraceIngestionResponse(success=False, error="offline")
+        if not allowed:
+            return TraceIngestionResponse(success=False, error="optimization_only")
 
         if not REQUESTS_AVAILABLE:
             raise ImportError(
@@ -886,17 +952,9 @@ class WorkflowTracesClient:
                 "Install with: pip install requests"
             )
 
-        request_payload: dict[str, Any] = {}
-
-        if graph:
-            request_payload["graph"] = graph.to_dict()
-
-        if spans and trace_id and configuration_run_id:
-            request_payload["spans"] = {
-                "trace_id": trace_id,
-                "configuration_run_id": configuration_run_id,
-                "spans": [s.to_dict() for s in spans],
-            }
+        request_payload = self._build_ingest_payload(
+            graph, spans, trace_id, configuration_run_id
+        )
 
         if not request_payload:
             return TraceIngestionResponse(
@@ -904,40 +962,43 @@ class WorkflowTracesClient:
             )
 
         try:
-            ingest_url = f"{self.backend_url}/api/v1/traces/ingest"
+            ingest_url = f"{snap_url}/api/v1/traces/ingest"
             # Under the self-hosted opt-in the credential-bearing origin never
             # follows a redirect; a 3xx is reported as a refusal below.
             request_payload = freeze_json_body(request_payload)
-            preflight_requests("POST", ingest_url, json=request_payload)
-            response = requests.post(
-                ingest_url,
-                json=request_payload,
-                headers=self._get_headers(),
-                timeout=self.timeout,
-                allow_redirects=False,
+            if not may_send_telemetry():
+                return TraceIngestionResponse(success=False, error="offline")
+            preflight_requests(
+                "POST", ingest_url, json=request_payload, headers=snap_headers
             )
+            response = (
+                requests.post(
+                    ingest_url,
+                    json=request_payload,
+                    headers=snap_headers,
+                    timeout=self.timeout,
+                    allow_redirects=False,
+                    stream=True,  # body is read through the response cap
+                )
+                if may_send_telemetry()
+                else None
+            )
+            if response is None:
+                return TraceIngestionResponse(success=False, error="offline")
             observe_requests_response(response)
-            if 300 <= response.status_code < 400:
-                return TraceIngestionResponse(
-                    success=False,
-                    error=f"Redirect refused ({response.status_code})",
-                )
-            # Auth failures: instance-scoped dedup at DEBUG
-            if response.status_code in (401, 403):
-                if not self._auth_ingestion_error_logged:
-                    logger.debug(
-                        "Trace ingestion auth rejected (%s)",
-                        response.status_code,
-                    )
-                    self._auth_ingestion_error_logged = True
-                return TraceIngestionResponse(
-                    success=False,
-                    error=f"Auth failed ({response.status_code})",
-                )
-            response.raise_for_status()
-            return TraceIngestionResponse.from_dict(response.json())
+            with closing_response(response):
+                rejected = self._rejected_ingest_status(response.status_code)
+                if rejected is not None:
+                    return rejected
+                response.raise_for_status()
+                return TraceIngestionResponse.from_dict(json_from_response(response))
         except requests.exceptions.RequestException as e:
             logger.exception(f"Failed to ingest traces: {e}")
+            return TraceIngestionResponse(success=False, error=str(e))
+        except (ResponseTooLargeError, ResponseDepthError) as e:
+            logger.warning(
+                "Trace ingestion response refused: %s", e
+            )  # no-echo-ok: own size or depth limit error text only
             return TraceIngestionResponse(success=False, error=str(e))
 
     async def ingest_traces_async(
@@ -959,14 +1020,33 @@ class WorkflowTracesClient:
             TraceIngestionResponse with ingestion results
         """
         from traigent.utils import optimization_only_egress as oo_egress
-        from traigent.utils.env_config import is_backend_offline
+        from traigent.utils.send_policy import may_send_telemetry
 
-        if oo_egress.is_active(
-            oo_egress.policy_from_headers(self.backend_url, self._get_headers())
-        ):
-            return TraceIngestionResponse(success=False, error="optimization_only")
-        if is_backend_offline():
+        if not may_send_telemetry():
             return TraceIngestionResponse(success=False, error="offline")
+
+        restricted = oo_egress.is_active(
+            oo_egress.policy_from_headers(self.backend_url, self._get_headers())
+        )
+        if not may_send_telemetry():
+            return TraceIngestionResponse(success=False, error="offline")
+        if restricted:
+            return TraceIngestionResponse(success=False, error="optimization_only")
+        # the gate may wait on a bounded key validation: keep it off the event loop
+        snap_url = self.backend_url
+        snap_headers = self._get_headers()
+        allowed = await asyncio.to_thread(
+            lambda: (
+                may_send_telemetry()
+                and oo_egress.ensure_trace_egress_allowed(
+                    snap_headers.get("X-API-Key"), snap_url, headers=snap_headers
+                )
+            )
+        )
+        if not may_send_telemetry():
+            return TraceIngestionResponse(success=False, error="offline")
+        if not allowed:
+            return TraceIngestionResponse(success=False, error="optimization_only")
 
         if not AIOHTTP_AVAILABLE:
             raise ImportError(
@@ -974,17 +1054,9 @@ class WorkflowTracesClient:
                 "Install with: pip install aiohttp"
             )
 
-        request_payload: dict[str, Any] = {}
-
-        if graph:
-            request_payload["graph"] = graph.to_dict()
-
-        if spans and trace_id and configuration_run_id:
-            request_payload["spans"] = {
-                "trace_id": trace_id,
-                "configuration_run_id": configuration_run_id,
-                "spans": [s.to_dict() for s in spans],
-            }
+        request_payload = self._build_ingest_payload(
+            graph, spans, trace_id, configuration_run_id
+        )
 
         if not request_payload:
             return TraceIngestionResponse(
@@ -992,33 +1064,33 @@ class WorkflowTracesClient:
             )
 
         try:
-            url = f"{self.backend_url}/api/v1/traces/ingest"
-            headers = self._get_headers()
+            url = f"{snap_url}/api/v1/traces/ingest"
+            headers = snap_headers
 
             async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
+                if not may_send_telemetry():
+                    return TraceIngestionResponse(success=False, error="offline")
                 async with session.post(
                     url,
                     json=request_payload,
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=self.timeout),
+                    allow_redirects=False,
                 ) as response:
-                    # Auth failures: instance-scoped dedup at DEBUG
-                    if response.status in (401, 403):
-                        if not self._auth_ingestion_error_logged:
-                            logger.debug(
-                                "Trace ingestion auth rejected (%s)",
-                                response.status,
-                            )
-                            self._auth_ingestion_error_logged = True
-                        return TraceIngestionResponse(
-                            success=False,
-                            error=f"Auth failed ({response.status})",
-                        )
+                    # never follow a redirect: the Location is not a validated origin
+                    rejected = self._rejected_ingest_status(response.status)
+                    if rejected is not None:
+                        return rejected
                     response.raise_for_status()
-                    data = await response.json()
+                    data = await async_json_from_response(response)
                     return TraceIngestionResponse.from_dict(data)
         except aiohttp.ClientError as e:
             logger.exception(f"Failed to ingest traces: {e}")
+            return TraceIngestionResponse(success=False, error=str(e))
+        except (ResponseTooLargeError, ResponseDepthError) as e:
+            logger.warning(
+                "Trace ingestion response refused: %s", e
+            )  # no-echo-ok: own size or depth limit error text only
             return TraceIngestionResponse(success=False, error=str(e))
 
 
@@ -1761,6 +1833,19 @@ def setup_workflow_tracing(
         or os.environ.get("TRAIGENT_BACKEND_URL")
         or BackendConfig.get_cloud_backend_url()
     )
+    from traigent.utils import optimization_only_egress as oo_egress
+    from traigent.utils.send_policy import may_send_telemetry
+
+    if not may_send_telemetry():
+        return None
+    if not oo_egress.ensure_trace_egress_allowed(
+        auth_token
+        or os.environ.get("TRAIGENT_API_KEY")
+        or os.environ.get("TRAIGENT_API_TOKEN"),
+        resolved_url,
+    ):
+        logger.info("Workflow tracing not configured: Traigent trace export is off")
+        return None
     exporter = TraigentSpanExporter(
         backend_url=resolved_url,  # type: ignore[arg-type]
         auth_token=auth_token,

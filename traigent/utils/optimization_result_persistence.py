@@ -79,7 +79,7 @@ logger = logging.getLogger(__name__)
 #: missing key is corruption — but says nothing about fields introduced later.
 #: Bump this whenever a field is added to :data:`RESULT_RESTORE`, and record the
 #: new version in :data:`FIELD_INTRODUCED_IN`. See :func:`decode_result`.
-RESULT_SCHEMA_VERSION = 2
+RESULT_SCHEMA_VERSION = 3
 
 #: Key under which :data:`RESULT_SCHEMA_VERSION` is stored.
 SCHEMA_VERSION_KEY = "_schema_version"
@@ -143,6 +143,9 @@ RESULT_RESTORE: frozenset[str] = frozenset(
         "source",  # local vs backend provenance (#1265)
         "best_config_margin",  # winner-vs-runner-up significance (#1866)
         "ranking_eligible_trial_ids",  # terminal selector's eligible set (#1704)
+        # Per-example repeat outcomes of the winner. Saved to the local result
+        # store only; a dedicated field so metadata serializers never carry it.
+        "example_consistency_report",
     }
 )
 
@@ -166,11 +169,20 @@ RESULT_RESET: frozenset[str] = frozenset(
         # of THIS run (config hash -> decision). Live evidence for the hosted deploy
         # path, recomputable only by re-running; not a fact to restore.
         "promotion_decisions",
-        # Local-only G1 snapshot evidence: the terminal SnapshotRef (digest + store
-        # locator) and the local client-evidence file path. Machine-local handles
-        # that must never reach Traigent or be reloaded onto another machine.
+        # Local-only snapshot handles: the SnapshotRefs (digest + store locator),
+        # their status and reason codes, and the local client-evidence file path.
+        # Machine-local handles that must never reach Traigent or be reloaded onto
+        # another machine.
         "snapshot_ref",
+        "snapshot_start_ref",
+        "snapshot_start_status",
+        "snapshot_start_reasons",
+        "snapshot_status",
+        "snapshot_reasons",
         "client_evidence_path",
+        # Whether this run's snapshot links were recorded: local outcome only.
+        "snapshot_start_link_status",
+        "snapshot_end_link_status",
     }
 )
 
@@ -356,6 +368,7 @@ FIELD_INTRODUCED_IN: dict[str, int] = {
     "warning_codes": 1,
     "warnings": 1,
     "ranking_eligible_trial_ids": 2,  # issue #1704
+    "example_consistency_report": 3,  # per-example repeat outcomes (local only)
     # The next field added to RESULT_RESTORE goes here at the *bumped*
     # RESULT_SCHEMA_VERSION, e.g. "billing_currency": 3 — never at 1 or 2,
     # which would claim every artifact ever written already carried it.
@@ -421,6 +434,12 @@ _SENTINELS: dict[str, Any] = {
     "source": "local",
     "best_config_margin": {"verdict": "statistical_tie", "delta": 0.01},
     "ranking_eligible_trial_ids": ["trial-sentinel-0"],
+    "example_consistency_report": {
+        "counts": {"all_pass": 1, "all_fail": 0, "mixed": 0, "errored": 0},
+        "examples": {"ex-sentinel": {"label": "all_pass", "attempted": 3}},
+        "reps": 3,
+        "config_hash": "abc123",
+    },
 }
 
 

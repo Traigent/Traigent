@@ -7,8 +7,8 @@ Traigent is in a pre-1.0 line (0.x). Security fixes are released for the latest
 
 | Version          | Supported |
 |------------------|-----------|
-| 0.30.x (latest)  | ✅ Yes    |
-| < 0.30           | ❌ No     |
+| 0.34.x (latest)  | ✅ Yes    |
+| < 0.34           | ❌ No     |
 
 ## Reporting a Vulnerability
 
@@ -70,5 +70,5 @@ When using Traigent:
 
 - Never commit API keys or credentials
 - Use environment variables for sensitive configuration
-- Use `offline=True` to stop submission to the Traigent backend (the legacy `privacy_enabled` setting is deprecated and does not protect data). While an `offline=True` run is in flight, OpenTelemetry trace export, the langfuse client, workflow-trace ingestion and the standalone API clients are also disabled (fail closed; process-wide, `traigent/utils/env_config.py` `offline_run_scope`). `offline=True` is not a guarantee that nothing leaves the machine: model-provider calls use your own provider credentials and are not gated by it. Traigent observability is not privacy-preserving (issue #2240).
+- Use `offline=True` to stop submission to the Traigent backend for that run, or `TRAIGENT_OFFLINE_MODE=true` for a process-wide guarantee (the legacy `privacy_enabled` setting is deprecated and does not protect data). While an `offline=True` run is in flight, OpenTelemetry trace export, the langfuse client, workflow-trace ingestion and the standalone API clients are also disabled (fail closed; process-wide only while the run is in flight, `traigent/utils/env_config.py` `offline_run_scope`). `offline=True` is not a guarantee that nothing leaves the machine: model-provider calls use your own provider credentials and are not gated by it. Traigent observability is not privacy-preserving (issue #2240).
 - Keep dependencies updated

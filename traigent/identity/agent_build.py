@@ -40,44 +40,68 @@ values.
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
+import importlib.machinery
+import importlib.util
 import inspect
+import os
 import platform
 import re
+import site
 import subprocess  # nosec B404 - fixed argv, no shell, see _git
 import sys
+import sysconfig
 import textwrap
 import threading
+import types
+import zipfile
+import zipimport
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from traigent._import_time import IMPORTED_AT
 from traigent.identity.content_identity import (
     ContentIdentityError,
     compute_agent_build_digest,
 )
 from traigent.utils import fp2
+from traigent.utils.bounded_read import ReadBudget
 from traigent.utils.logging import get_logger
+from traigent.utils.static_read import is_class, is_routine, static_attr, static_target
 
 _SHA256_PREFIX = "sha256:"
 
 logger = get_logger(__name__)
 
 __all__ = [
+    "callable_layers",
     "AgentBuildBase",
     "AgentSourceSurvey",
     "GitOutputTooLarge",
+    "ProjectScans",
     "agent_bound_state",
     "git_output",
     "git_output_bounded",
     "survey_agent_sources",
     "afp2_source_digest",
     "candidate_agent_version",
+    "changed_since_import",
     "collect_agent_build_base",
     "declare_agent_assets",
+    "declared_asset_content",
+    "declared_helper_digests",
+    "dependency_lock_file",
+    "installed_package_modules",
+    "is_bytecode_cache",
     "innermost_callable",
+    "loaded_module_digest",
+    "read_budget",
+    "file_digest",
+    "loaded_outside_files",
 ]
 
 _AGENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -85,7 +109,16 @@ _ASSET_NAME_RE = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
 _SHA256_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _MAX_ASSETS_PER_CATEGORY = 256
+#: The most read from one file, to digest it. It is the snapshot's part limit: a
+#: larger file could not be stored either.
+MAX_FILE_READ_BYTES = 256 * 1024 * 1024
+#: The most read from the files of one digest. Every digest has a budget of its
+#: own, and source read through ``inspect`` is not counted. It is the default
+#: total limit of a checkout.
+MAX_BUILD_READ_BYTES = 512 * 1024 * 1024
 _DECLARED_ASSETS_ATTR = "__traigent_agent_assets__"
+_DECLARED_CONTENT_ATTR = "__traigent_agent_asset_content__"
+_CONTENT_CATEGORIES = ("prompts", "tool_definitions")
 _LOCK_FILES = ("uv.lock", "poetry.lock", "Pipfile.lock", "pdm.lock")
 _EXCLUDED_PATH_PARTS = frozenset(
     {"site-packages", "dist-packages", ".venv", "venv", ".tox", "node_modules"}
@@ -99,8 +132,23 @@ _SDK_ROOT = Path(__file__).resolve().parents[1]  # the installed ``traigent`` pa
 # --------------------------------------------------------------------------
 
 
+class _DeclaredContent:
+    """Declared asset content, held in memory for local snapshot capture only.
+
+    ``repr`` shows nothing, and no wire payload or log reads this holder.
+    """
+
+    __slots__ = ("categories",)
+
+    def __init__(self, categories: dict[str, dict[str, Any]]) -> None:
+        self.categories = categories
+
+    def __repr__(self) -> str:
+        return "<declared agent asset content>"
+
+
 def _asset_digest(value: Any) -> str:
-    """Digest one declared asset. Content is hashed locally and never kept."""
+    """Digest one declared asset, locally."""
     if isinstance(value, str) and _SHA256_DIGEST_RE.fullmatch(value):
         return value
     if isinstance(value, str):
@@ -151,7 +199,11 @@ def declare_agent_assets(
     call (``declare_agent_assets(fn, prompts=...)``). Each value is the asset's
     text or bytes, a JSON-serializable specification (tool / function-calling /
     retriever schemas), or an already computed ``sha256:<hex>`` digest. Only
-    digests are kept; content never leaves this call.
+    digests are ever sent. The declared ``prompts`` and ``tool_definitions``
+    content is also referenced in memory on the function, so that an execution
+    snapshot (``ExecutionOptions.snapshot_store``) can store it in your own
+    storage; it never reaches Traigent, a log or a ``repr``. A value declared as
+    a digest only cannot be stored in a snapshot.
 
     Pass ``{}`` to declare that a category is empty. A category left
     undeclared keeps the agent's manifest at ``coverage: "partial"`` -- the SDK
@@ -176,11 +228,24 @@ def declare_agent_assets(
         "coverage": coverage,
     }
 
+    content = {
+        category: dict(assets)
+        for category, assets in zip(
+            _CONTENT_CATEGORIES, (prompts, tool_definitions), strict=True
+        )
+        if assets is not None
+    }
+
     def apply(target: Callable[..., Any]) -> Callable[..., Any]:
         existing = getattr(target, _DECLARED_ASSETS_ATTR, None) or {}
         merged = dict(existing)
         merged.update({k: v for k, v in declared.items() if v is not None})
         setattr(target, _DECLARED_ASSETS_ATTR, merged)
+        held = getattr(target, _DECLARED_CONTENT_ATTR, None)
+        previous = held.categories if isinstance(held, _DeclaredContent) else {}
+        setattr(
+            target, _DECLARED_CONTENT_ATTR, _DeclaredContent({**previous, **content})
+        )
         return target
 
     if func is None:
@@ -203,9 +268,37 @@ def _declared_assets_of(func: Any) -> dict[str, dict[str, str]]:
     """Merge declarations found on ``func`` and every layer it wraps."""
     found: dict[str, dict[str, str]] = {}
     for layer in _unwrap_chain(func):
-        declared = getattr(layer, _DECLARED_ASSETS_ATTR, None)
+        declared = static_attr(layer, _DECLARED_ASSETS_ATTR)
         if isinstance(declared, dict):
             _merge_layer(found, declared)
+    return found
+
+
+def declared_helper_digests(func: Any) -> dict[str, str]:
+    """Declared ``helper_modules``, name -> digest (only digests are held)."""
+    return dict(_declared_assets_of(func).get("helper_modules", {}))
+
+
+def _as_text(value: Any) -> Any:
+    """UTF-8 bytes as text (same digest); anything else unchanged."""
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            return bytes(value).decode("utf-8")
+        except UnicodeDecodeError:
+            return value
+    return value
+
+
+def declared_asset_content(func: Any) -> dict[str, dict[str, Any]]:
+    """Declared ``prompts`` / ``tool_definitions`` content, for local capture only."""
+    found: dict[str, dict[str, Any]] = {}
+    for layer in _unwrap_chain(func):
+        held = static_attr(layer, _DECLARED_CONTENT_ATTR)
+        if type(held) is _DeclaredContent:
+            for category, assets in held.categories.items():
+                found.setdefault(
+                    category, {name: _as_text(v) for name, v in assets.items()}
+                )
     return found
 
 
@@ -221,14 +314,19 @@ def _unwrap_chain(func: Any) -> list[Any]:
     while current is not None and id(current) not in seen and len(chain) < 32:
         seen.add(id(current))
         chain.append(current)
-        nxt = getattr(current, "__wrapped__", None)
+        nxt = static_attr(current, "__wrapped__")
         if nxt is None:
             # OptimizedFunction keeps the user callable on ``.func``.
-            candidate = getattr(current, "func", None)
-            if callable(candidate) and not isinstance(current, functools.partial):
+            candidate = static_attr(current, "func")
+            if callable(candidate) and not issubclass(type(current), functools.partial):
                 nxt = candidate
         current = nxt
     return chain
+
+
+def callable_layers(func: Any) -> list[Any]:
+    """``func`` and what it wraps, outermost first; no user code is run."""
+    return _unwrap_chain(func)
 
 
 def _innermost(func: Any) -> Any:
@@ -253,15 +351,31 @@ def normalize_source(
 
 def _source_without_decorators(target: Any) -> str | None:
     try:
-        source = inspect.getsource(target)
+        source = inspect.getsource(static_target(target))
     except (OSError, TypeError):
         return None
     return normalize_source(source)
 
 
+def _plain_function(target: Any) -> Any:
+    """A bound method's function (its ``__func__``); anything else unchanged."""
+    return static_attr(target, "__func__", target)
+
+
+def _source_file(target: Any) -> str | None:
+    """The file of a function or class; ``inspect`` would run another object's code."""
+    function = _plain_function(target)
+    if not (is_routine(function) or is_class(function)):
+        return None
+    try:
+        return inspect.getsourcefile(function)
+    except TypeError:
+        return None
+
+
 def _closure_cells(function: Any, closure: Any) -> dict[str, Any] | None:
     """``name -> value`` for ``function``'s closure; ``None`` if unobservable."""
-    code = getattr(function, "__code__", None)
+    code = static_attr(function, "__code__")
     if code is None:
         return None
     cells: dict[str, Any] = {}
@@ -275,10 +389,20 @@ def _closure_cells(function: Any, closure: Any) -> dict[str, Any] | None:
 
 def _instance_attributes(target: Any) -> Any:
     """A bound method's raw instance ``__dict__`` (``{}`` if none); ``None`` if unobservable."""
-    instance = getattr(target, "__self__", None)
-    if instance is None or inspect.ismodule(instance):
+    instance = static_attr(target, "__self__")
+    if instance is None or issubclass(type(instance), types.ModuleType):
         return {}
-    return getattr(instance, "__dict__", None)
+    attributes = static_attr(instance, "__dict__")
+    # A ``__dict__`` written in Python would have to be run to be read.
+    if attributes is not None and type(attributes) not in (
+        dict,
+        types.MappingProxyType,
+    ):
+        return None
+    if attributes is not None and _DECLARED_CONTENT_ATTR in attributes:
+        attributes = dict(attributes)
+        del attributes[_DECLARED_CONTENT_ATTR]
+    return attributes
 
 
 def _bound_state(
@@ -291,12 +415,14 @@ def _bound_state(
     """
     bound: dict[str, Any] = {}
     if partial is not None:
-        if partial.args:
-            bound["partial_args"] = list(partial.args)
-        if partial.keywords:
-            bound["partial_kwargs"] = dict(partial.keywords)
-    function = getattr(target, "__func__", target)
-    closure = getattr(function, "__closure__", None)
+        args = static_attr(partial, "args")
+        keywords = static_attr(partial, "keywords")
+        if args:
+            bound["partial_args"] = list(args)
+        if keywords:
+            bound["partial_kwargs"] = dict(keywords)
+    function = _plain_function(target)
+    closure = static_attr(function, "__closure__")
     if closure:
         cells = _closure_cells(function, closure)
         if cells is None:
@@ -317,9 +443,9 @@ def afp2_source_digest(func: Callable[..., Any]) -> str | None:
     that cannot be observed or canonically serialized) -- never a digest that
     silently skipped something.
     """
-    partial = func if isinstance(func, functools.partial) else None
-    target = _innermost(partial.func if partial is not None else func)
-    source = _source_without_decorators(getattr(target, "__func__", target))
+    partial: Any = func if issubclass(type(func), functools.partial) else None
+    target = _innermost(static_attr(partial, "func") if partial is not None else func)
+    source = _source_without_decorators(_plain_function(target))
     if source is None:
         return None
     bound = _bound_state(partial, target)
@@ -438,11 +564,11 @@ def _git_state(start: Path) -> tuple[Path, str, set[str]] | None:
             if index < len(entries) and entries[index]:
                 paths.append(entries[index])
             index += 1
-        dirty.update(p for p in paths if not _is_bytecode_cache(p))
+        dirty.update(p for p in paths if not is_bytecode_cache(p))
     return Path(toplevel.strip()).resolve(), commit, dirty
 
 
-def _is_bytecode_cache(relative_path: str) -> bool:
+def is_bytecode_cache(relative_path: str) -> bool:
     """Interpreter bytecode caches are derived from sources, never behaviour inputs.
 
     Importing the agent writes ``__pycache__/`` next to its modules; in a
@@ -453,39 +579,423 @@ def _is_bytecode_cache(relative_path: str) -> bool:
     return "__pycache__" in path.split("/") or path.endswith((".pyc", ".pyo"))
 
 
+def _relative_text(path: str, root: str) -> str | None:
+    """``path`` below ``root`` (both resolved), else ``None``; raises nothing."""
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    # normcase: Windows compares paths without regard to case, as pathlib does.
+    if not os.path.normcase(path).startswith(os.path.normcase(prefix)):
+        return None
+    return path[len(prefix) :]
+
+
+def _with_real_paths(paths: set[str]) -> tuple[str, ...]:
+    return tuple(paths | {os.path.realpath(path) for path in paths})
+
+
+def _install_locations() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(installed-package folders, interpreter prefixes)`` of this process."""
+    paths = sysconfig.get_paths()
+    folders = [paths.get("purelib"), paths.get("platlib")]
+    folders += getattr(site, "getsitepackages", list)()
+    folders.append(getattr(site, "getusersitepackages", str)())
+    # On Windows ``getsitepackages`` also names the prefix itself.
+    sites = {
+        folder
+        for folder in folders
+        if folder and os.path.basename(folder) in ("site-packages", "dist-packages")
+    }
+    prefixes = {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}
+    return _with_real_paths(sites), _with_real_paths(prefixes)
+
+
+def _has_excluded_part(relative: str) -> bool:
+    return not _EXCLUDED_PATH_PARTS.isdisjoint(relative.split(os.sep))
+
+
+def _is_below(path: str, folders: tuple[str, ...]) -> bool:
+    return any(_relative_text(path, folder) is not None for folder in folders)
+
+
+def _is_installed(path: str, locations: tuple[tuple[str, ...], ...]) -> bool:
+    """Whether ``path`` lies in a real installed-package location.
+
+    A folder that merely has such a name somewhere else does not count.
+    """
+    sites, prefixes = locations
+    if _is_below(path, sites):
+        return True
+    return any(
+        relative is not None and _has_excluded_part(relative)
+        for relative in (_relative_text(path, prefix) for prefix in prefixes)
+    )
+
+
+def _is_sdk(path: str) -> bool:
+    sdk = str(_SDK_ROOT)
+    return path == sdk or _relative_text(path, sdk) is not None
+
+
+def _is_excluded_text(path: str) -> bool:
+    """:func:`_is_excluded` of a resolved path's text."""
+    return _has_excluded_part(path) or _is_sdk(path)
+
+
 def _is_excluded(path: Path) -> bool:
-    if any(part in _EXCLUDED_PATH_PARTS for part in path.parts):
-        return True
-    try:
-        path.relative_to(_SDK_ROOT)
-        return True
-    except ValueError:
-        return False
+    return _is_excluded_text(str(path))
+
+
+def _resolved_file(filename: str, directories: dict[str, str]) -> str:
+    """``str(Path(filename).resolve())``, resolving each directory only once.
+
+    ``directories`` lives for one scan: files and links change during a run.
+    """
+    directory, name = os.path.split(filename)
+    # Windows also corrects the case of the file name, so resolve all of it; and a
+    # name with a NUL byte must be refused, as ``resolve`` does.
+    if os.name != "nt" and "\0" not in name:
+        resolved = directories.get(directory)
+        if resolved is None:
+            resolved = directories[directory] = os.path.realpath(directory)
+        path = os.path.join(resolved, name)
+        if not os.path.islink(path):
+            return path
+    return str(Path(filename).resolve())
 
 
 def _loaded_project_files(project_root: Path) -> dict[str, Path]:
     """``project-relative name -> path`` of every loaded project ``.py`` module."""
     files: dict[str, Path] = {}
+    directories: dict[str, str] = {}
+    root = str(project_root)
+    sites = _install_locations()[0]
     for module in list(sys.modules.values()):
         filename = getattr(module, "__file__", None)
         if not isinstance(filename, str) or not filename.endswith(".py"):
             continue
         try:
-            path = Path(filename).resolve()
-            relative = path.relative_to(project_root)
-        except (OSError, ValueError):
+            resolved = _resolved_file(filename, directories)
+        # RuntimeError: Python before 3.13 raises it for a link that loops.
+        except (OSError, RuntimeError, ValueError):
             continue
-        if _is_excluded(path):
+        relative = _relative_text(resolved, root)
+        # Folder names count below the project root only: a project may live
+        # inside a folder that happens to be called ``venv``.
+        if (
+            relative is None
+            or _has_excluded_part(relative)
+            or _is_sdk(resolved)
+            or _is_below(resolved, sites)
+        ):
             continue
-        files[relative.as_posix()] = path
+        files[relative.replace(os.sep, "/")] = Path(resolved)
     return files
+
+
+def loaded_outside_files(project_root: Path) -> dict[str, Path]:
+    """``module name -> path`` of loaded code that the project scan cannot see.
+
+    Every loaded module with a file (source, bytecode or compiled extension)
+    that is not the standard library, in a real installed-package location (the
+    interpreter's prefixes and site folders) or the SDK, and is not a source
+    file below ``project_root``: editable installs, extra ``sys.path`` entries
+    and modules imported from an archive, also one inside the project. The path
+    of the latter is inside the archive, so it is not a file. A file in the
+    standard-library folder counts as standard library only if the module or the
+    file has a standard name.
+    Modules with no file (namespace, notebook cells) are not listed.
+    """
+    paths = sysconfig.get_paths()
+    stdlib = {paths[key] for key in ("stdlib", "platstdlib")}
+    if os.name == "nt":  # the standard library's extension modules
+        stdlib.add(os.path.join(sys.base_exec_prefix, "DLLs"))
+    stdlib_folders = _with_real_paths(stdlib)
+    # The SDK distribution's other top-level package.
+    sdk_other = str(_SDK_ROOT.parent / "traigent_validation")
+    suffixes = tuple(importlib.machinery.all_suffixes())
+    sources = tuple(importlib.machinery.SOURCE_SUFFIXES)
+    directories: dict[str, str] = {}
+    root = str(project_root)
+    locations = _install_locations()
+    found: dict[str, Path] = {}
+    for name, module in sys.modules.copy().items():
+        filename = getattr(module, "__file__", None)
+        if not isinstance(filename, str) or not filename.endswith(suffixes):
+            continue
+        try:
+            resolved = _resolved_file(filename, directories)
+            # Both names: a distribution may link a stdlib file elsewhere.
+            names = (os.path.abspath(filename), resolved)
+            archive = None
+            if not os.path.isfile(resolved):
+                archive = _containing_file(resolved)
+                if archive is None:  # a made-up file name, or a file since removed
+                    continue
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if any(
+            _is_sdk(path)
+            or _is_installed(path, locations)
+            or _relative_text(path, sdk_other) is not None
+            for path in names
+        ):
+            continue
+        folders = stdlib_folders
+        if archive is not None and _is_standard_zip(archive):
+            folders = (archive,)
+        if any(
+            _is_standard_file(path, folders)
+            or (_is_below(path, folders) and _is_standard_name(name, module))
+            for path in names
+        ):
+            continue
+        # The project scan stores the source files below the root.
+        if (
+            archive is None
+            and resolved.endswith(sources)
+            and _relative_text(resolved, root) is not None
+        ):
+            continue
+        found[name] = Path(resolved)
+    return dict(sorted(found.items()))
+
+
+def _containing_file(path: str) -> str | None:
+    """The file that ``path`` lies inside, as for a module imported from a zip."""
+    parent = os.path.dirname(path)
+    while parent != os.path.dirname(parent):
+        if os.path.isfile(parent):
+            return parent
+        if os.path.isdir(parent):
+            return None
+        parent = os.path.dirname(parent)
+    return None
+
+
+def _is_standard_name(name: str, module: Any) -> bool:
+    """Whether a module is the standard library's, or the interpreter's own."""
+    if name == "__main__":  # ``python -m``: the module's real name
+        name = getattr(getattr(module, "__spec__", None), "name", None) or name
+    top = name.partition(".")[0]
+    return (
+        top in sys.stdlib_module_names
+        or top.startswith("_sysconfigdata")  # generated when Python was built
+        or top == "sitecustomize"  # run at start-up by the distribution
+    )
+
+
+def _is_standard_file(path: str, folders: tuple[str, ...]) -> bool:
+    """Whether ``path`` is a standard-library module's file, by its place.
+
+    A package may load one under a name of its own (``zipp`` does).
+    """
+    for folder in folders:
+        relative = _relative_text(path, folder)
+        if relative is None:
+            continue
+        parts = relative.split(os.sep)
+        if parts[0] == "lib-dynload":  # the compiled modules
+            parts = parts[1:]
+        if parts and parts[0].partition(".")[0] in sys.stdlib_module_names:
+            return True
+    return False
+
+
+def _is_standard_zip(archive: str) -> bool:
+    """Whether ``archive`` is the interpreter's zipped standard library."""
+    version = f"python{sys.version_info.major}{sys.version_info.minor}.zip"
+    prefixes = _with_real_paths({sys.base_prefix, sys.base_exec_prefix})
+    return os.path.basename(archive) == version and _is_below(archive, prefixes)
+
+
+def read_budget() -> ReadBudget:
+    """The read limits for the files of one digest."""
+    return ReadBudget(MAX_FILE_READ_BYTES, MAX_BUILD_READ_BYTES)
+
+
+def loaded_module_digest(
+    name: str, path: Path, budget: ReadBudget | None = None
+) -> str | None:
+    """The digest of a module :func:`loaded_outside_files` listed.
+
+    A module inside a zip file is read with the interpreter's own zip importer.
+    No other loader is called, as it is the user's code: ``None`` then. Also
+    ``None`` for a module larger than ``budget`` allows.
+    """
+    budget = budget or read_budget()
+    try:
+        return file_digest(path, budget)
+    except OSError:
+        pass
+    module = sys.modules.get(name)
+    # Stored attributes only: no module ``__getattr__`` or property runs.
+    loader = static_attr(module, "__loader__")
+    filename = static_attr(module, "__file__")
+    if (
+        type(loader) is not zipimport.zipimporter
+        or type(filename) is not str
+        or not filename.endswith(tuple(importlib.machinery.SOURCE_SUFFIXES))
+    ):
+        return None
+    try:
+        archive = loader.archive
+        member = filename.removeprefix(archive + os.sep).replace(os.sep, "/")
+        return _zip_member_digest(archive, member, budget)
+    except Exception:  # a damaged archive fails in several ways
+        return None
+
+
+def _zip_member_digest(archive: str, member: str, budget: ReadBudget) -> str | None:
+    """The digest of a zip member's decompressed bytes, read in pieces."""
+    with zipfile.ZipFile(archive) as opened:
+        info = copy.copy(opened.getinfo(member))
+        # The only two kinds the interpreter imports from.
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            return None
+        # The size the archive declares may be false, and the interpreter does
+        # not go by it: read what is really there, up to the limit.
+        info.file_size = budget.per_file + 1
+        digest = hashlib.sha256()
+        with opened.open(info) as handle:
+            for chunk in budget.chunks(handle):
+                digest.update(chunk)
+    return _SHA256_PREFIX + digest.hexdigest()
+
+
+def installed_package_modules(function: Any) -> dict[str, Path]:
+    """``module name -> path`` of the loaded modules of an installed function.
+
+    When ``function`` (a function or class) comes from an installed package,
+    that package is the user's code, which neither the project scan nor
+    :func:`loaded_outside_files` sees. Empty for any other function. Other
+    installed packages are dependencies and are not listed.
+    """
+    filename = _source_file(function)
+    if not filename:
+        return {}
+    try:
+        entry = str(Path(filename).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    parts = entry.split(os.sep)
+    installed = "site-packages" in parts or "dist-packages" in parts
+    if _is_sdk(entry) or not (installed or _is_below(entry, _install_locations()[0])):
+        return {}
+    folder = Path(entry).parent
+    # A module installed on its own is its own package.
+    single = folder.name in ("site-packages", "dist-packages")
+    nested = (folder / "__init__.py").is_file()
+    while nested and (folder.parent / "__init__.py").is_file():
+        folder = folder.parent
+    directories: dict[str, str] = {}
+    found: dict[str, Path] = {}
+    for name, module in sys.modules.copy().items():
+        loaded = getattr(module, "__file__", None)
+        if not isinstance(loaded, str) or not loaded.endswith(".py"):
+            continue
+        try:
+            path = _resolved_file(loaded, directories)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if single:
+            belongs = path == entry
+        elif nested:
+            belongs = _relative_text(path, str(folder)) is not None
+        else:  # a namespace folder: several packages may share what is below it
+            belongs = os.path.dirname(path) == str(folder)
+        if belongs:
+            found[name] = Path(path)
+    return dict(sorted(found.items()))
+
+
+def _bytecode_matches(
+    cached: Any, source: str, info: os.stat_result, budget: ReadBudget
+) -> bool:
+    """Whether the module's bytecode file was made from the source as it is now."""
+    if not isinstance(cached, str):
+        return False
+    try:
+        with open(cached, "rb") as handle:
+            header = handle.read(16)
+        if len(header) != 16 or header[:4] != importlib.util.MAGIC_NUMBER:
+            return False
+        if int.from_bytes(header[4:8], "little") & 1:  # made from a source hash
+            with open(source, "rb") as handle:
+                data = b"".join(budget.chunks(handle, info.st_size))
+            return header[8:] == importlib.util.source_hash(data)
+    except (OSError, ValueError):
+        return False
+    mtime = int.from_bytes(header[8:12], "little")
+    size = int.from_bytes(header[12:], "little")
+    return (mtime, size) == (
+        int(info.st_mtime) & 0xFFFFFFFF,
+        info.st_size & 0xFFFFFFFF,
+    )
+
+
+def changed_since_import(files: set[Path]) -> set[Path]:
+    """Those of the loaded ``files`` that may no longer be the code that runs.
+
+    A file counts when it was modified after ``traigent`` was imported and the
+    module's bytecode file does not match it. ``files`` are resolved paths.
+    """
+    directories: dict[str, str] = {}
+    changed: set[Path] = set()
+    budget = read_budget()
+    for module in sys.modules.copy().values():
+        filename = getattr(module, "__file__", None)
+        if not isinstance(filename, str) or not filename.endswith(".py"):
+            continue
+        try:
+            resolved = _resolved_file(filename, directories)
+            path = Path(resolved)
+            if path not in files:
+                continue
+            info = os.stat(resolved)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if info.st_mtime > IMPORTED_AT and not _bytecode_matches(
+            getattr(module, "__cached__", None), resolved, info, budget
+        ):
+            changed.add(path)
+    return changed
+
+
+#: The scans of one capture, by project root, so that it scans each root once.
+#: Never kept beyond that capture: modules, files and links change during a run.
+ProjectScans = dict[Path, dict[str, Path]]
+
+
+def _scanned_project_files(
+    project_root: Path, scans: ProjectScans | None
+) -> dict[str, Path]:
+    if scans is None:
+        return _loaded_project_files(project_root)
+    files = scans.get(project_root)
+    if files is None:
+        files = scans[project_root] = _loaded_project_files(project_root)
+    return files
+
+
+def file_digest(path: Path, budget: ReadBudget) -> str:
+    """The digest of a whole file, read in blocks.
+
+    Raises ``OSError`` for a file that cannot be read or is over ``budget``.
+    """
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in budget.chunks(handle, os.fstat(handle.fileno()).st_size):
+            digest.update(chunk)
+    return _SHA256_PREFIX + digest.hexdigest()
 
 
 def _enumerate_helper_modules(
     project_root: Path,
+    scans: ProjectScans | None = None,
+    budget: ReadBudget | None = None,
 ) -> tuple[dict[str, str], set[str], list[str]]:
     """``(name -> digest, enumerated relative paths, gaps)`` for project modules."""
-    files = _loaded_project_files(project_root)
+    budget = budget or read_budget()
+    files = _scanned_project_files(project_root, scans)
     gaps: list[str] = []
     digests: dict[str, str] = {}
     for name in sorted(files):
@@ -496,24 +1006,51 @@ def _enumerate_helper_modules(
             gaps.append("helper_module_name_not_representable")
             continue
         try:
-            data = files[name].read_bytes()
+            digests[name] = file_digest(files[name], budget)
         except OSError:
             gaps.append("helper_module_unreadable")
-            continue
-        digests[name] = _SHA256_PREFIX + hashlib.sha256(data).hexdigest()
     return digests, set(files), gaps
 
 
-def _dependency_lock_digest(project_root: Path) -> str | None:
+def dependency_lock_file(project_root: Path) -> Path | None:
+    """The project's lockfile, the one the build manifest digests."""
     for name in _LOCK_FILES:
         candidate = project_root / name
         try:
             if candidate.is_file():
-                return (
-                    _SHA256_PREFIX + hashlib.sha256(candidate.read_bytes()).hexdigest()
-                )
+                return candidate
         except OSError:
             return None
+    return None
+
+
+def _has_lockfile(project_root: Path) -> bool:
+    """Whether anything is under a lockfile's name, readable or not."""
+    for name in _LOCK_FILES:
+        try:
+            os.lstat(project_root / name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:  # silent-ok: there may be one; the digest says it is not
+            return True
+        return True
+    return False
+
+
+def _dependency_lock_digest(
+    project_root: Path,
+    budget: ReadBudget | None = None,
+    gaps: list[str] | None = None,
+) -> str | None:
+    """The digest of the lockfile; a gap when there is one and it has none."""
+    candidate = dependency_lock_file(project_root)
+    if candidate is not None:
+        try:
+            return file_digest(candidate, budget or read_budget())
+        except OSError:  # silent-ok: said as a gap below
+            pass
+    if gaps is not None and _has_lockfile(project_root):
+        gaps.append("dependency_lock_unreadable")
     return None
 
 
@@ -601,7 +1138,11 @@ def _code_revision_of(
 
 
 def _helper_modules_of(
-    declared: Mapping[str, Any], project_root: Path | None, gaps: list[str]
+    declared: Mapping[str, Any],
+    project_root: Path | None,
+    gaps: list[str],
+    scans: ProjectScans | None,
+    budget: ReadBudget,
 ) -> tuple[dict[str, str], set[str]]:
     """``(helper modules, names they cover)``, declared or SDK-enumerated."""
     if "helper_modules" in declared:
@@ -613,14 +1154,19 @@ def _helper_modules_of(
     # The SDK's own enumeration sees only modules already loaded from
     # inside the project, as .py files; it cannot prove it saw every
     # helper, so it never supports a complete claim (M2 review).
-    helper_modules, covered, helper_gaps = _enumerate_helper_modules(project_root)
+    helper_modules, covered, helper_gaps = _enumerate_helper_modules(
+        project_root, scans, budget
+    )
     gaps.extend(helper_gaps)
     gaps.append("helper_modules_not_declared")
     return helper_modules, covered
 
 
 def collect_agent_build_base(
-    func: Callable[..., Any], *, agent_id: str | None
+    func: Callable[..., Any],
+    *,
+    agent_id: str | None,
+    scans: ProjectScans | None = None,
 ) -> AgentBuildBase | None:
     """Collect the run-constant part of ``func``'s build manifest.
 
@@ -640,11 +1186,7 @@ def collect_agent_build_base(
         "sdk_version": _sdk_version(),
     }
     target = _innermost(func)
-    source_file = None
-    try:
-        source_file = inspect.getsourcefile(getattr(target, "__func__", target))
-    except TypeError:
-        source_file = None
+    source_file = _source_file(target)
     source_digest = afp2_source_digest(func)
     if source_digest is None:
         gaps.append("source_digest_unknown")
@@ -665,7 +1207,10 @@ def collect_agent_build_base(
         return None
 
     declared = _declared_assets_of(func)
-    helper_modules, covered = _helper_modules_of(declared, project_root, gaps)
+    budget = read_budget()
+    helper_modules, covered = _helper_modules_of(
+        declared, project_root, gaps, scans, budget
+    )
     if dirty_paths - covered:
         gaps.append("dirty_files_outside_manifest")
 
@@ -676,7 +1221,9 @@ def collect_agent_build_base(
         gaps.append("coverage_not_declared_complete")
 
     dependency_lock = (
-        _dependency_lock_digest(project_root) if project_root is not None else None
+        _dependency_lock_digest(project_root, budget, gaps)
+        if project_root is not None
+        else None
     )
     return AgentBuildBase(
         agent_id=agent_id,
@@ -726,18 +1273,20 @@ def _select_helper_files(loaded: dict[str, Path], gaps: list[str]) -> dict[str, 
     return helper_files
 
 
-def survey_agent_sources(func: Callable[..., Any]) -> AgentSourceSurvey:
+def survey_agent_sources(
+    func: Callable[..., Any], *, scans: ProjectScans | None = None
+) -> AgentSourceSurvey:
     """Enumerate the agent's project files the way the build manifest does."""
     gaps: list[str] = []
-    target = _innermost(func.func if isinstance(func, functools.partial) else func)
-    try:
-        source_file = inspect.getsourcefile(getattr(target, "__func__", target))
-    except TypeError:
-        source_file = None
+    partial = issubclass(type(func), functools.partial)
+    target = _innermost(static_attr(func, "func") if partial else func)
+    source_file = _source_file(target)
     code_revision, dirty_paths, project_root = _code_revision_of(source_file, gaps)
     helper_files: dict[str, Path] = {}
     if project_root is not None:
-        helper_files = _select_helper_files(_loaded_project_files(project_root), gaps)
+        helper_files = _select_helper_files(
+            _scanned_project_files(project_root, scans), gaps
+        )
         covered = set(helper_files)
         if dirty_paths - covered:
             gaps.append("dirty_files_outside_manifest")
@@ -758,8 +1307,8 @@ def agent_bound_state(func: Callable[..., Any]) -> dict[str, Any] | None:
     ``None`` when bound state exists but cannot be observed (same rule as the
     ``afp2`` source digest).
     """
-    partial = func if isinstance(func, functools.partial) else None
-    target = _innermost(partial.func if partial is not None else func)
+    partial: Any = func if issubclass(type(func), functools.partial) else None
+    target = _innermost(static_attr(partial, "func") if partial is not None else func)
     return _bound_state(partial, target)
 
 

@@ -127,7 +127,7 @@ def _fallback_usage(text: str, prompt: str) -> str | dict:
         return text
     from traigent.utils.cost_calculator import cost_from_tokens
 
-    model = str((traigent.get_config() or {}).get("model", "gpt-4.1-mini"))
+    model = str((traigent.get_config() or {}).get("model", "gpt-5.4-mini"))
     input_tokens = max(1, len(prompt) // 4)
     output_tokens = max(1, len(text) // 4)
     input_cost, output_cost = cost_from_tokens(input_tokens, output_tokens, model)
@@ -168,15 +168,9 @@ def _ensure_dataset():
 _ensure_dataset()
 
 
-def _output_text(output):
-    """Unwrap the usage envelope that ``traigent.with_usage`` adds in a trial."""
-    return output.get("text") if isinstance(output, dict) else output
-
-
 def _contains_accuracy(
     output: str | None, expected: str | None, llm_metrics=None
 ) -> float:
-    output = _output_text(output)
     if not output or not expected:
         return 0.0
     return 1.0 if expected.lower() in output.lower() else 0.0
@@ -184,7 +178,7 @@ def _contains_accuracy(
 
 @traigent.optimize(
     configuration_space={
-        "model": ["gpt-4.1-mini", "gpt-4.1"],
+        "model": ["gpt-5.4-mini", "gpt-5.2"],
         "temperature": [0.0, 0.3, 0.7],
         "max_tokens": [100, 200],
     },
@@ -198,7 +192,7 @@ def _contains_accuracy(
     max_trials=10,
 )
 def faq_answer(question: str) -> str | dict:
-    llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0.0, max_tokens=150)
+    llm = ChatOpenAI(model="gpt-5.4-mini", temperature=0.0, max_tokens=150)
     prompt = f"Answer this customer FAQ briefly and precisely: {question}"
     resp = llm.invoke([HumanMessage(content=prompt)])
     return _fallback_usage(getattr(resp, "content", str(resp)), prompt)

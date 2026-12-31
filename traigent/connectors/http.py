@@ -20,6 +20,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from traigent.labels.transport_gate import gate_session
+from traigent.utils.bounded_read import ACCEPT_ENCODING, read_httpx_body_capped
 
 _REQUEST_DEADLINE_MSG = "connector request deadline exceeded"
 
@@ -322,6 +323,7 @@ class HttpKernel:
             if name.lower() not in {"authorization", "cookie"}
         }
         request_headers["Authorization"] = self._credentials.authorization
+        request_headers["Accept-Encoding"] = ACCEPT_ENCODING
         return request_headers
 
     def _refuse_redirect(self, response: HttpResponse, url: str) -> None:
@@ -356,11 +358,11 @@ class HttpKernel:
         async with client.stream(
             method, url, headers=headers, timeout=attempt_timeout
         ) as raw_response:
-            chunks = [chunk async for chunk in raw_response.aiter_bytes()]
+            body = await read_httpx_body_capped(raw_response)
             return HttpResponse(
                 raw_response.status_code,
                 dict(raw_response.headers),
-                b"".join(chunks),
+                body,
             )
 
     @staticmethod

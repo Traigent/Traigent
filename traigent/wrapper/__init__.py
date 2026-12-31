@@ -45,10 +45,15 @@ The service automatically exposes endpoints at:
 from traigent.wrapper.errors import (
     BadRequestError,
     HybridAPIError,
+    IdempotencyConflictError,
+    InvalidInputsError,
+    InvalidRequestError,
     RateLimitError,
     RequestTimeoutError,
+    ServerMisconfigurationError,
     ServiceUnavailableError,
     UnauthorizedError,
+    UnknownTunableIdError,
 )
 from traigent.wrapper.service import (
     EvaluationContext,
@@ -68,4 +73,9 @@ __all__ = [
     "RequestTimeoutError",
     "RateLimitError",
     "ServiceUnavailableError",
+    "InvalidInputsError",
+    "InvalidRequestError",
+    "ServerMisconfigurationError",
+    "IdempotencyConflictError",
+    "UnknownTunableIdError",
 ]

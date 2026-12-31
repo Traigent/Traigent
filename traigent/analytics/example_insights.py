@@ -14,7 +14,11 @@ Usage:
     >>> from traigent.analytics import ExampleInsightsClient
     >>>
     >>> # Initialize client (requires backend authentication)
-    >>> client = ExampleInsightsClient(backend_url="https://portal.traigent.ai")
+    >>> # backend_url is the backend origin (no path). The project comes from
+    >>> # project_id, the TRAIGENT_PROJECT_ID environment variable or the API key.
+    >>> client = ExampleInsightsClient(
+    ...     backend_url="https://portal.traigent.ai", project_id="my-project"
+    ... )
     >>>
     >>> # Trigger scoring computation (async job)
     >>> job_result = await client.compute_scores(experiment_run_id="run_123")
@@ -30,12 +34,27 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Any, cast
+from urllib import request
+from urllib.parse import urlsplit
 
 from traigent.cloud.auth import _build_api_key_auth_headers
-from traigent.cloud.url_security import validate_cloud_base_url
+from traigent.cloud.key_project import (
+    PROJECT_REQUIRED_MESSAGE,
+    require_key_project,
+)
+from traigent.cloud.url_security import open_no_redirect, validate_cloud_base_url
 from traigent.config.backend_config import DEFAULT_LOCAL_URL
+from traigent.config.project import read_optional_project_env
 from traigent.labels.transport_gate import gate_session
+from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    capped_httpx_event_hooks,
+    json_from_response,
+)
+from traigent.utils.env_config import is_mock_llm, raise_if_backend_offline
+from traigent.utils.exceptions import ProjectRequiredError
 from traigent.utils.logging import get_logger
+from traigent.utils.url_segments import quote_path_segment, quote_scope_segment
 
 logger = get_logger(__name__)
 
@@ -46,6 +65,44 @@ try:
 except ImportError:
     HTTPX_AVAILABLE = False
     httpx = None  # type: ignore
+
+_SCORES_PAGE_SIZE = 1000
+
+# The ``error`` values of a 404 that means "ask again later".
+_NOT_COMPUTED_ERRORS = frozenset(
+    {"Scores not yet computed", "Quality scores not yet computed"}
+)
+
+
+def _is_not_computed_yet(response: httpx.Response) -> bool:
+    """True for the 404 that says the result has not been computed yet."""
+    if response.status_code != 404:
+        return False
+    try:
+        body = json_from_response(response)
+    except ValueError:  # silent-ok: not the "not computed" body; the caller raises
+        return False
+    error = body.get("error") if isinstance(body, dict) else None
+    return isinstance(error, str) and error in _NOT_COMPUTED_ERRORS
+
+
+def _score_page(data: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], int]:
+    """Return one page of scores and the total the backend reports."""
+    scores = data.get("scores")
+    if not isinstance(scores, dict):
+        raise ValueError("Unexpected response from the backend: no scores object")
+    count = data.get("count")
+    if not isinstance(count, int) or isinstance(count, bool):
+        raise ValueError("Unexpected response from the backend: no score count")
+    return scores, count
+
+
+def _unwrap_data(payload: Any) -> dict[str, Any]:
+    """Return the ``data`` object of the backend's ``{success, data}`` response."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        raise ValueError("Unexpected response from the backend: no data object")
+    return data
 
 
 class ExampleInsightsClient:
@@ -59,16 +116,22 @@ class ExampleInsightsClient:
         backend_url: str = DEFAULT_LOCAL_URL,
         api_key: str | None = None,
         timeout: float = 30.0,
+        project_id: str | None = None,
     ):
         """Initialize ExampleInsightsClient.
 
         Args:
-            backend_url: Backend API base URL
+            backend_url: Backend origin, e.g. ``https://portal.traigent.ai``
+                (no path; the client adds ``/api/v1/...`` itself)
             api_key: API key for authentication (None uses env var TRAIGENT_API_KEY)
             timeout: Default timeout for HTTP requests in seconds
+            project_id: Project that owns the runs (None uses env var
+                TRAIGENT_PROJECT_ID, else the project of the API key). Every
+                request needs one.
 
         Raises:
             ImportError: If httpx is not installed
+            ValueError: If backend_url carries a path
         """
         if not HTTPX_AVAILABLE:
             raise ImportError(
@@ -80,7 +143,12 @@ class ExampleInsightsClient:
         self.backend_url = validate_cloud_base_url(
             backend_url, purpose="analytics request"
         )
+        if urlsplit(self.backend_url).path.strip("/"):
+            raise ValueError("backend_url must be the backend origin, without a path")
         self.timeout = timeout
+        self.project_id = (
+            project_id if project_id is not None else read_optional_project_env()
+        )
 
         # Import here to avoid circular dependency
         from traigent.config.backend_config import get_no_credentials_hint
@@ -103,8 +171,6 @@ class ExampleInsightsClient:
         """
         # Every request method funnels through here, so this is the single
         # chokepoint that fails closed when offline mode is enabled (#1068).
-        from traigent.utils.env_config import raise_if_backend_offline
-
         raise_if_backend_offline("ExampleInsightsClient request")
         if self._client is None:
             headers: dict[str, str] = {}
@@ -117,10 +183,57 @@ class ExampleInsightsClient:
                     headers=headers,
                     timeout=self.timeout,
                     follow_redirects=False,
+                    event_hooks=capped_httpx_event_hooks(),
                 )
             )
 
         return self._client
+
+    async def _scoring_path(self, tail: str) -> str:
+        """Project-scoped example-scoring path.
+
+        Before any scoring request, raises ``ProjectRequiredError`` when there is
+        no project and ``ValueError`` when the id is not one path segment.
+        """
+        if self.project_id is None:
+            project = await asyncio.to_thread(self._key_project_id)
+        else:
+            project = self.project_id.strip()
+        if not project:
+            raise ProjectRequiredError(  # no-echo-ok: fixed constant
+                PROJECT_REQUIRED_MESSAGE
+            )
+        return (
+            f"/api/v1/projects/{quote_scope_segment(project, field='project_id')}"
+            f"/example-scoring/{tail}"
+        )
+
+    def _key_project_id(self) -> str:
+        """The project of the API key, when none is configured.
+
+        Nothing is asked without a key, or in offline, mock or optimization-only
+        mode.
+        """
+        raise_if_backend_offline("ExampleInsightsClient request")
+        headers = _build_api_key_auth_headers(self.api_key)
+        if (
+            not headers
+            or is_mock_llm()
+            or oo_egress.is_active(
+                oo_egress.Policy(
+                    None, oo_egress.credential_scope(self.backend_url, headers)
+                )
+            )
+        ):
+            raise ProjectRequiredError(  # no-echo-ok: fixed constant
+                PROJECT_REQUIRED_MESSAGE
+            )
+        return require_key_project(self.backend_url, headers, self._open_request)
+
+    def _open_request(self, http_request: request.Request) -> Any:
+        return open_no_redirect(  # nosec B310 - no-redirect opener, configured origin
+            http_request, timeout=self.timeout
+        )
 
     async def close(self) -> None:
         """Close HTTP client and release resources."""
@@ -143,7 +256,10 @@ class ExampleInsightsClient:
         poll_interval: float,
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Poll a GET endpoint until it returns 200 or timeout is reached.
+        """Poll a GET endpoint until the result is ready or timeout is reached.
+
+        A 202 (still being computed) and a 404 that says the result is not yet
+        computed mean "not ready". Any other 404 is raised at once.
 
         Args:
             path: API path to poll
@@ -152,11 +268,12 @@ class ExampleInsightsClient:
             params: Optional query parameters
 
         Returns:
-            Parsed JSON response
+            The response's ``data`` object
 
         Raises:
-            httpx.HTTPStatusError: For non-404 HTTP errors
-            TimeoutError: If endpoint still returns 404 after ``self.timeout``
+            httpx.HTTPStatusError: For any other HTTP error
+            TimeoutError: If still not ready after ``self.timeout``
+            ValueError: If a ready response has no ``data`` object
         """
         client = self._get_client()
         timeout = self.timeout
@@ -166,24 +283,25 @@ class ExampleInsightsClient:
             try:
                 response = await client.get(path, params=params or {})
                 response.raise_for_status()
-                return cast(dict[str, Any], response.json())
+                if response.status_code != 202:
+                    return _unwrap_data(json_from_response(response))
             except httpx.HTTPStatusError as e:
-                if e.response.status_code != 404:
+                if not _is_not_computed_yet(e.response):
                     raise
-                elapsed = time.monotonic() - start_time
-                if elapsed >= timeout:
-                    raise TimeoutError(
-                        f"{error_label} not ready after {timeout}s. "
-                        f"Check job status or increase timeout."
-                    ) from e
-                logger.debug(
-                    "%s not ready, polling again in %.1fs (elapsed: %.1fs/%ds)",
-                    error_label,
-                    poll_interval,
-                    elapsed,
-                    timeout,
+            elapsed = time.monotonic() - start_time
+            if elapsed >= timeout:
+                raise TimeoutError(  # no-echo-ok: fixed label and own timeout
+                    f"{error_label} not ready after {timeout}s. "
+                    f"Check job status or increase timeout."
                 )
-                await asyncio.sleep(poll_interval)
+            logger.debug(  # no-echo-ok: fixed label and own timings
+                "%s not ready, polling again in %.1fs (elapsed: %.1fs/%ds)",
+                error_label,
+                poll_interval,
+                elapsed,
+                timeout,
+            )
+            await asyncio.sleep(poll_interval)
 
     async def compute_scores(
         self,
@@ -191,7 +309,7 @@ class ExampleInsightsClient:
     ) -> dict[str, Any]:
         """Trigger async scoring computation for an experiment run.
 
-        Returns immediately with job information. Poll /jobs/{job_id} or use
+        Returns immediately with job information. Use get_job_status() or
         get_example_scores() with timeout to wait for completion.
 
         Args:
@@ -209,12 +327,14 @@ class ExampleInsightsClient:
         client = self._get_client()
 
         response = await client.post(
-            f"/analytics/example-scoring/{experiment_run_id}/compute",
+            await self._scoring_path(
+                f"{quote_path_segment(experiment_run_id, field='experiment_run_id')}/compute"
+            ),
             json={},
         )
         response.raise_for_status()
 
-        return cast(dict[str, Any], response.json())
+        return cast(dict[str, Any], json_from_response(response))
 
     async def get_example_scores(
         self,
@@ -222,7 +342,7 @@ class ExampleInsightsClient:
         example_ids: list[str] | None = None,
         poll_interval: float = 2.0,
     ) -> dict[str, dict[str, Any]]:
-        """Retrieve computed example scores.
+        """Retrieve all computed example scores, reading them page by page.
 
         If scores are not yet computed, this will wait (polling) until they are
         ready or ``self.timeout`` is reached.  Callers needing a custom timeout
@@ -246,21 +366,35 @@ class ExampleInsightsClient:
         Raises:
             httpx.HTTPError: If request fails
             TimeoutError: If scores not ready within timeout
+            ValueError: If a response lacks the scores or their count
+
+        Waiting applies to the first page only; an error on a later page is
+        raised at once.
         """
         params: dict[str, Any] = {}
         if example_ids:
-            params["example_ids"] = example_ids
+            # The backend reads one comma-separated value.
+            params["example_ids"] = ",".join(example_ids)
 
-        payload = await self._poll_endpoint(
-            f"/analytics/example-scoring/{experiment_run_id}/scores",
-            "Scores",
-            poll_interval,
-            params=params,
+        path = await self._scoring_path(
+            f"{quote_path_segment(experiment_run_id, field='experiment_run_id')}/scores"
         )
-        data = payload.get("data")
-        if isinstance(data, dict) and isinstance(data.get("scores"), dict):
-            return cast(dict[str, dict[str, Any]], data["scores"])
-        return cast(dict[str, dict[str, Any]], payload)
+        params["limit"] = _SCORES_PAGE_SIZE
+        data = await self._poll_endpoint(
+            path, "Scores", poll_interval, params={**params, "offset": 0}
+        )
+        page, count = _score_page(data)
+        scores = dict(page)
+        received = len(page)
+        while page and received < count:
+            response = await self._get_client().get(
+                path, params={**params, "offset": received}
+            )
+            response.raise_for_status()
+            page, count = _score_page(_unwrap_data(json_from_response(response)))
+            scores.update(page)
+            received += len(page)
+        return scores
 
     async def get_dataset_quality(
         self,
@@ -292,7 +426,9 @@ class ExampleInsightsClient:
             TimeoutError: If metrics not ready within timeout
         """
         return await self._poll_endpoint(
-            f"/analytics/example-scoring/{experiment_run_id}/dataset-quality",
+            await self._scoring_path(
+                f"{quote_path_segment(experiment_run_id, field='experiment_run_id')}/dataset-quality"
+            ),
             "Quality metrics",
             poll_interval,
         )
@@ -311,10 +447,15 @@ class ExampleInsightsClient:
 
         Raises:
             httpx.HTTPError: If request fails
+            ValueError: If the response has no ``data`` object
         """
         client = self._get_client()
 
-        response = await client.get(f"/jobs/{job_id}")
+        response = await client.get(
+            await self._scoring_path(
+                f"jobs/{quote_path_segment(job_id, field='job_id')}"
+            )
+        )
         response.raise_for_status()
 
-        return cast(dict[str, Any], response.json())
+        return _unwrap_data(json_from_response(response))

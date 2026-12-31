@@ -740,16 +740,23 @@ class SessionCreationRequest:
     # ``optimize(content_less=..., agent_ref=..., environment=...)``. ``None`` = the
     # legacy request, byte for byte, unless TRAIGENT_CONTENT_LESS opts the process in.
     content_less: Any = None
+    # Crew declaration (``CrewDeclaration`` from ``optimize(crew=..., role=...)``).
+    # Content: serialized ONLY as ``metadata.crew_declaration`` on the wire, never into
+    # ``metadata`` here, so no local record, active-session mirror or log carries it.
+    crew_declaration: Any = None
     # ecd1 digest of the user-code scorer that actually runs (wire form
     # ``sha256:<64 hex>``); see ``effective_evaluator_code_identity``. Identifies,
     # never validates. Typed/v2 shape only; content-less drops it.
     evaluator_code_digest: str | None = None
-    #: G1 intent (``ExecutionOptions.snapshot_store``, online run, readiness
+    #: G1 intent (``ExecutionOptions.snapshot_certificate``, online run, readiness
     #: available). Serialized by ``session_g1_required_to_wire`` as the closed
     #: boolean ``snapshot_g1_required``; never anything else about the snapshot.
     snapshot_g1_required: bool = False
     #: Optional co-sign deadline (days, 1-30) sent only with the flag above.
     snapshot_g1_deadline_days: int | None = None
+    #: ``ExampleUpload`` of a run with ``upload_examples`` on. Content: serialized
+    #: only as the typed create's ``evaluation_examples``, never into ``metadata``.
+    evaluation_examples: Any = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         """Handle default values and alternative parameter names."""
@@ -834,6 +841,8 @@ class SessionCreationResponse:
     estimated_duration: float | None = None
     billing_estimate: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Closed crew binding (status + ids only); ``unknown`` when absent or malformed.
+    crew_binding: Any = None
 
 
 @dataclass

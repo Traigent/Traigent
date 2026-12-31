@@ -24,6 +24,10 @@ wandb = pytest.importorskip("wandb")
 from traigent.api.types import TrialStatus  # noqa: E402
 from traigent.integrations.observability import wandb as wandb_module  # noqa: E402
 
+# Real tracker, mocked or offline wandb: the tracker is gated while offline
+# (#3186), so run these in the connected lane.
+pytestmark = pytest.mark.backend_online
+
 
 @pytest.fixture
 def offline_wandb(monkeypatch, tmp_path):

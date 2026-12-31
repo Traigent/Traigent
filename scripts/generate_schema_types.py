@@ -499,6 +499,47 @@ def _dedup_union(variants: list[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+# Fields that carry credential material are rendered with ``repr=False`` so a
+# printed/logged record never discloses them. The roots mirror
+# ``traigent.security.redaction.CREDENTIAL_KEY_FRAGMENTS`` (a test pins the
+# generated module against ``is_secret_key_name``); the script stays
+# standalone so it runs without the SDK installed.
+_SECRET_FIELD_PATTERN = re.compile(
+    r"api_?key|secret|password|passwd|passphrase|token|jwt|credential|cookie|"
+    r"bearer|private_?key|^auth(?!or(?!iz))|authorization",
+    re.IGNORECASE,
+)
+# A benign name must be the whole field name (separators ignored), not a
+# substring: ``token_secret`` or ``api_tokens`` still carry the credential word.
+_BENIGN_TOKEN_FIELD_PATTERN = re.compile(
+    r"(?:max|min|total|prompt|completion|input|output|cached|cache|reasoning|"
+    r"num|number|estimated|avg|remaining|used|response|exclusive|creation|read|"
+    r"write|thinking|audio|image|billable|peragent)+tokens"
+    r"(?:by(?:ttl|model|type|tier|provider|day|hour)|used|processed|inrange"
+    r"|per(?:second|example|request|minute|trial|call))?"
+    r"|tokens(?:used|processed|per(?:second|example|request|minute|trial|call))"
+    r"|token(?:count|limit|usage|budget|izer|ize|ization)"
+    r"|firsttoken(?:ms)?"
+    r"|(?:stop|eos|bos|pad|sep|unk|mask|cls|special|start|end)tokens?(?:ids?)?"
+    r"|tokenhealing"
+    r"|tokenization\w*",
+    re.IGNORECASE,
+)
+
+
+# (schema class, field) pairs whose NAME is generic but whose value is a secret.
+# ApiKeyResourceSchema.key is the plaintext minted API key.
+_SECRET_FIELD_OVERRIDES = frozenset({("ApiKeyResourceSchema", "key")})
+
+
+def _is_secret_field(py_name: str, class_name: str = "") -> bool:
+    if (class_name, py_name) in _SECRET_FIELD_OVERRIDES:
+        return True
+    if _BENIGN_TOKEN_FIELD_PATTERN.fullmatch(re.sub(r"[^A-Za-z0-9]", "", py_name)):
+        return False
+    return bool(_SECRET_FIELD_PATTERN.search(py_name))
+
+
 def render_record(
     name: str, acc: dict[str, Any], resolver: Resolver, source: str
 ) -> str:
@@ -513,9 +554,17 @@ def render_record(
     if not required and not optional:
         lines.append("")
     for py_name, type_expr in required:
-        lines.append(f"    {py_name}: {type_expr}")
+        if _is_secret_field(py_name, name):
+            lines.append(f"    {py_name}: {type_expr} = field(repr=False)")
+        else:
+            lines.append(f"    {py_name}: {type_expr}")
     for py_name, type_expr in optional:
-        lines.append(f"    {py_name}: {type_expr} = None")
+        if _is_secret_field(py_name, name):
+            lines.append(
+                f"    {py_name}: {type_expr} = field(default=None, repr=False)"
+            )
+        else:
+            lines.append(f"    {py_name}: {type_expr} = None")
     return "\n".join(lines)
 
 
@@ -568,7 +617,7 @@ def generate() -> str:
         "# fmt: off",
         "from __future__ import annotations",
         "",
-        "from dataclasses import dataclass",
+        "from dataclasses import dataclass, field",
         "from typing import Any, Literal",
         "",
         *source_lines,

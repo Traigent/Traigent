@@ -12,6 +12,7 @@ import requests
 import traigent
 from tests.unit.certification.fakes import FakeG1Backend
 from tests.unit.certification.test_bind import _FIXTURE, _evidence, _private_from_seed
+from tests.unit.snapshot.helpers import WRITE
 from traigent.api.functions import with_usage
 from traigent.certification import bind as bind_module
 from traigent.certification import client_evidence as ce
@@ -261,7 +262,7 @@ def test_bind_flow_never_sends_evidence_or_content(
 def test_bind_of_content_bearing_evidence_never_sends_content(tmp_path: Path) -> None:
     store = LocalDirStore(tmp_path / "store")
     snapshot = _canary_snapshot()
-    ref = publish_snapshot(store, snapshot)
+    ref = publish_snapshot(store, snapshot, **WRITE)
     # The sentinels really are in the retained snapshot, so the canary has teeth.
     stored = b"".join(
         p.read_bytes() for p in (tmp_path / "store").rglob("*") if p.is_file()
@@ -346,7 +347,11 @@ def test_snapshot_capture_path_sends_nothing_but_the_readiness_probe(
         objectives=["accuracy"],
         configuration_space={"prompt": [_CANARY_CONFIG, _CANARY_CONFIG + "-2"]},
         scoring_function=_canary_evaluator_function,
-        execution={"offline": False, "snapshot_store": store},
+        execution={
+            "offline": False,
+            "snapshot_store": store,
+            "snapshot_certificate": True,
+        },
     )
     def agent(text: str) -> str:
         return with_usage("YES", total_cost=0.0)

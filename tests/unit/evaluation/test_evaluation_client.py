@@ -20,7 +20,11 @@ from traigent.evaluation import (
     ScoreRecordDTO,
     TypedMeasureDTO,
 )
-from traigent.utils.exceptions import AuthenticationError, TraigentConnectionError
+from traigent.utils.exceptions import (
+    AuthenticationError,
+    ProjectRequiredError,
+    TraigentConnectionError,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +41,9 @@ def test_evaluation_client_lists_and_mutates_evaluators():
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if method == "GET" and path.startswith("/api/v1beta/evaluators?"):
+        if method == "GET" and path.startswith(
+            "/api/v1beta/projects/project_alpha/evaluators?"
+        ):
             return {
                 "data": {
                     "items": [
@@ -138,7 +144,10 @@ def test_evaluation_client_lists_and_mutates_evaluators():
             }
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     judge_config = JudgeConfigDTO(
         instructions="Judge quality",
         model_id="gpt-4.1-mini",
@@ -167,16 +176,20 @@ def test_evaluation_client_lists_and_mutates_evaluators():
 
     assert calls[0] == (
         "GET",
-        "/api/v1beta/evaluators?page=1&per_page=20&search=Trace&target_type=observability_trace",
+        "/api/v1beta/projects/project_alpha/evaluators?page=1&per_page=20&search=Trace&target_type=observability_trace",
         None,
     )
     assert calls[1][0] == "POST"
-    assert calls[1][1] == "/api/v1beta/evaluators"
+    assert calls[1][1] == "/api/v1/projects/project_alpha/evaluators"
     assert calls[1][2]["judge_config"]["parameters"]["model_id"] == "gpt-4.1-mini"
-    assert calls[2] == ("GET", "/api/v1beta/evaluators/evaluator_1", None)
+    assert calls[2] == (
+        "GET",
+        "/api/v1/projects/project_alpha/evaluators/evaluator_1",
+        None,
+    )
     assert calls[3] == (
         "PATCH",
-        "/api/v1beta/evaluators/evaluator_1",
+        "/api/v1/projects/project_alpha/evaluators/evaluator_1",
         {"description": "Updated judge", "sampling_rate": 0.5, "is_active": False},
     )
     assert listed.items[0].target_type == EvaluationTargetType.OBSERVABILITY_TRACE
@@ -191,7 +204,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if path == "/api/v1beta/evaluators/evaluator_1/execute":
+        if path == "/api/v1/projects/project_alpha/evaluators/evaluator_1/execute":
             return {
                 "data": {
                     "id": "evalrun_1",
@@ -213,7 +226,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
                     "updated_at": "2026-03-10T12:00:00+00:00",
                 }
             }
-        if path == "/api/v1beta/evaluator-runs/evalrun_1":
+        if path == "/api/v1beta/projects/project_alpha/evaluator-runs/evalrun_1":
             status = next(run_statuses)
             return {
                 "data": {
@@ -241,7 +254,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
                     "updated_at": "2026-03-10T12:01:00+00:00",
                 }
             }
-        if path.startswith("/api/v1beta/scores?"):
+        if path.startswith("/api/v1beta/projects/project_alpha/scores?"):
             return {
                 "data": {
                     "items": [
@@ -297,7 +310,10 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
 
     monkeypatch.setattr("traigent.evaluation.client.time.sleep", lambda _: None)
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     target = EvaluationTargetRefDTO(
         target_type=EvaluationTargetType.OBSERVABILITY_TRACE,
         target_id="trace_1",
@@ -350,7 +366,7 @@ def test_evaluation_client_scores_polling_and_benchmark_helpers(monkeypatch):
     assert listed_scores.items[0].categories == ["pass", "needs_review", "fail"]
     assert calls[0] == (
         "POST",
-        "/api/v1beta/evaluators/evaluator_1/execute",
+        "/api/v1/projects/project_alpha/evaluators/evaluator_1/execute",
         {"target_type": "observability_trace", "target_id": "trace_1"},
     )
 
@@ -368,7 +384,10 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
             "target_types": payload.get("target_types", ["observability_trace"]),
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     created_measure = client.create_typed_measure(
         {
             "label": "Quality Score",
@@ -390,12 +409,14 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
         },
     )
 
-    assert measure_calls[0][1] == "/api/v1beta/measures"
-    assert measure_calls[1][1] == "/api/v1beta/measures/measure_quality"
+    assert measure_calls[0][1] == "/api/v1/projects/project_alpha/measures"
+    assert (
+        measure_calls[1][1] == "/api/v1/projects/project_alpha/measures/measure_quality"
+    )
     assert created_measure.value_type == "categorical"
     assert updated_measure.value_type == "boolean"
 
-    auth_client = EvaluationClient()
+    auth_client = EvaluationClient(config=EvaluationConfig(project_id="project_alpha"))
     monkeypatch.setattr(
         "traigent.evaluation.client.open_no_redirect",
         lambda *args, **kwargs: (_ for _ in ()).throw(
@@ -411,7 +432,9 @@ def test_evaluation_client_updates_typed_measures_and_maps_errors(monkeypatch):
     with pytest.raises(AuthenticationError):
         auth_client.get_evaluator("blocked")
 
-    network_client = EvaluationClient()
+    network_client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha")
+    )
     monkeypatch.setattr(
         "traigent.evaluation.client.open_no_redirect",
         lambda *args, **kwargs: (_ for _ in ()).throw(error.URLError("offline")),
@@ -425,7 +448,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
 
     def request_sender(method: str, path: str, payload: dict | None):
         calls.append((method, path, payload))
-        if path == "/api/v1beta/evaluators/evaluator_1/backfill":
+        if path == "/api/v1/projects/project_alpha/evaluators/evaluator_1/backfill":
             return {
                 "data": {
                     "evaluator_id": "evaluator_1",
@@ -456,7 +479,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     ],
                 }
             }
-        if path == "/api/v1beta/evaluator-runs/evalrun_1/retry":
+        if path == "/api/v1beta/projects/project_alpha/evaluator-runs/evalrun_1/retry":
             return {
                 "data": {
                     "id": "evalrun_retry_1",
@@ -478,7 +501,9 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     "updated_at": "2026-03-10T12:05:00+00:00",
                 }
             }
-        if method == "GET" and path.startswith("/api/v1beta/annotation-queues?"):
+        if method == "GET" and path.startswith(
+            "/api/v1beta/projects/project_alpha/annotation-queues?"
+        ):
             return {
                 "data": {
                     "items": [
@@ -512,7 +537,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     },
                 }
             }
-        if path == "/api/v1beta/annotation-queues":
+        if path == "/api/v1beta/projects/project_alpha/annotation-queues":
             return {
                 "data": {
                     "id": "queue_1",
@@ -535,7 +560,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                 }
             }
         if method == "GET" and path.startswith(
-            "/api/v1beta/annotation-queues/queue_1/items?"
+            "/api/v1beta/projects/project_alpha/annotation-queues/queue_1/items?"
         ):
             return {
                 "data": {
@@ -563,7 +588,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     },
                 }
             }
-        if path == "/api/v1beta/annotation-queues/queue_1/items":
+        if path == "/api/v1beta/projects/project_alpha/annotation-queues/queue_1/items":
             return {
                 "data": {
                     "queue_id": "queue_1",
@@ -584,7 +609,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     ],
                 }
             }
-        if path == "/api/v1beta/annotation-queues/queue_1/next":
+        if path == "/api/v1beta/projects/project_alpha/annotation-queues/queue_1/next":
             return {
                 "data": {
                     "id": "queueitem_1",
@@ -599,7 +624,10 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     "updated_at": "2026-03-10T12:02:00+00:00",
                 }
             }
-        if path == "/api/v1beta/annotation-queues/items/queueitem_1":
+        if (
+            path
+            == "/api/v1beta/projects/project_alpha/annotation-queues/queue_1/items/queueitem_1"
+        ):
             return {
                 "data": {
                     "id": "queueitem_1",
@@ -614,7 +642,10 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
                     "updated_at": "2026-03-10T12:03:00+00:00",
                 }
             }
-        if path == "/api/v1beta/annotation-queues/items/queueitem_1/complete":
+        if (
+            path
+            == "/api/v1beta/projects/project_alpha/annotation-queues/queue_1/items/queueitem_1/complete"
+        ):
             return {
                 "data": {
                     "queue_id": "queue_1",
@@ -641,7 +672,10 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
             }
         return {"data": {"items": []}}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     backfill = client.backfill_evaluator(
         "evaluator_1",
         target_type=EvaluationTargetType.OBSERVABILITY_TRACE,
@@ -675,11 +709,13 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
     )
     next_item = client.get_next_annotation_queue_item("queue_1")
     updated_item = client.update_annotation_queue_item(
+        "queue_1",
         "queueitem_1",
         status=AnnotationQueueItemStatus.IN_PROGRESS,
         note="Investigating",
     )
     completed = client.complete_annotation_queue_item(
+        "queue_1",
         "queueitem_1",
         scores=[{"measure_id": "quality_score", "categorical_value": "pass"}],
         note="Complete + next",
@@ -702,7 +738,7 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
 
     assert calls[0] == (
         "POST",
-        "/api/v1beta/evaluators/evaluator_1/backfill",
+        "/api/v1/projects/project_alpha/evaluators/evaluator_1/backfill",
         {
             "filters": {"search": "trace"},
             "limit": 25,
@@ -710,7 +746,11 @@ def test_evaluation_client_handles_backfill_retry_and_annotation_queues():
             "target_type": "observability_trace",
         },
     )
-    assert calls[1] == ("POST", "/api/v1beta/evaluator-runs/evalrun_1/retry", {})
+    assert calls[1] == (
+        "POST",
+        "/api/v1beta/projects/project_alpha/evaluator-runs/evalrun_1/retry",
+        {},
+    )
 
 
 def test_evaluation_client_trace_to_dataset_example_helpers():
@@ -755,11 +795,14 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
             "lineage": {"source_trace_id": "trace_001"},
             "recommended_evaluator_plan": recommended_plan,
         }
-        if path.endswith("/examples/from-trace"):
+        if path.endswith("/examples"):
             data["example_id"] = "example_001"
         return {"data": data}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
 
     candidate = client.preview_evaluation_dataset_example_from_trace(
         "trace_001",
@@ -776,7 +819,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
 
     assert calls[0] == (
         "POST",
-        "/api/v1beta/observability/traces/trace_001/evaluation-dataset-example-candidate",
+        "/api/v1beta/projects/project_alpha/observability/traces/trace_001/evaluation-dataset-example-candidate",
         {
             "evaluation_dataset_id": "eval_dataset_001",
             "input_text": "What is the release gate?",
@@ -785,7 +828,7 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
     )
     assert calls[1] == (
         "POST",
-        "/api/v1beta/evaluation-datasets/eval_dataset_001/examples/from-trace",
+        "/api/v1beta/projects/project_alpha/evaluation-datasets/eval_dataset_001/examples",
         {
             "source_trace_id": "trace_001",
             "input_text": "What is the release gate?",
@@ -817,7 +860,8 @@ def test_evaluation_client_trace_to_dataset_example_helpers():
 
 def test_get_next_annotation_queue_item_returns_none_for_empty_queue():
     client = EvaluationClient(
-        request_sender=lambda method, path, payload: {"data": None}
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=lambda method, path, payload: {"data": None},
     )
 
     assert client.get_next_annotation_queue_item("queue_1") is None
@@ -872,7 +916,10 @@ def test_add_annotation_queue_items_returns_typed_dto():
             }
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     result = client.add_annotation_queue_items(
         "q_abc",
         targets=[
@@ -936,8 +983,12 @@ def test_complete_annotation_queue_item_returns_typed_dto():
             }
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     result = client.complete_annotation_queue_item(
+        "q_abc",
         "item_1",
         scores=[{"measure_id": "quality_score", "numeric_value": 0.9}],
     )
@@ -984,7 +1035,10 @@ def test_create_typed_measure_returns_typed_dto():
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     result = client.create_typed_measure(
         {"label": "Accuracy", "measure_type": "accuracy"}
     )
@@ -1023,7 +1077,10 @@ def test_update_typed_measure_returns_typed_dto():
             "updated_at": "2026-01-02T00:00:00+00:00",
         }
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     result = client.update_typed_measure(
         "measure_abc",
         {"label": "Accuracy v2", "measure_type": "accuracy"},
@@ -1192,7 +1249,7 @@ def _header_ci(req, name):
 class _FakeResponse:
     status = 200
 
-    def read(self):
+    def read(self, amount=-1):
         return b'{"data": {"ok": true}}'
 
     def __enter__(self):
@@ -1287,7 +1344,10 @@ def _create_with_filters(target_filters, calls=None):
             calls.append((method, path, payload))
         return {"data": {"id": "e1", "target_type": "observability_trace"}}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     return client.create_evaluator(
         name="Trace Judge",
         measure_id="quality_score",
@@ -1357,7 +1417,10 @@ def test_update_evaluator_validates_target_filters():
         calls.append((method, path, payload))
         return {"data": {"id": "e1", "target_type": "observability_trace"}}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     client.update_evaluator("e1", target_filters={"tags": ["a"]})
     assert calls[0][2] == {"target_filters": {"tags": ["a"]}}
     with pytest.raises(ValueError, match="target_filters"):
@@ -1372,7 +1435,10 @@ def _update_with_filters(**fields):
         calls.append((method, path, payload))
         return {"data": {"id": "e1", "target_type": "observability_trace"}}
 
-    client = EvaluationClient(request_sender=request_sender)
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=request_sender,
+    )
     client.update_evaluator("e1", **fields)
     return calls
 
@@ -1416,3 +1482,165 @@ def test_target_filters_accept_exact_boundaries_on_create():
     calls: list = []
     _create_with_filters(at_limits, calls)
     assert calls[0][2]["target_filters"] == at_limits
+
+
+def test_from_trace_example_requires_project_id() -> None:
+    from traigent.utils.exceptions import ClientError
+
+    calls: list[str] = []
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id=None),
+        request_sender=lambda method, path, payload: calls.append(path) or {},
+    )
+    with pytest.raises(ClientError, match="project id is required"):
+        client.create_evaluation_dataset_example_from_trace(
+            "eval_dataset_001", source_trace_id="trace_001"
+        )
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "project_id",
+    [
+        None,
+        "",
+        "  ",
+        "a/b",
+        "a?b",
+        "a#b",
+        "a%b",
+        "a b",
+        ".",
+        "..",
+        "a\0b",
+        "a\tb",
+        "-a",
+        "a" * 129,
+    ],
+)
+def test_annotation_queue_calls_need_a_valid_project_id_before_any_request(project_id):
+    calls: list[str] = []
+
+    def request_sender(method: str, path: str, payload: dict | None):
+        calls.append(path)
+        return {"data": None}
+
+    config = EvaluationConfig(project_id=None)
+    config.project_id = project_id
+    client = EvaluationClient(config=config, request_sender=request_sender)
+    cases = [
+        lambda: client.list_annotation_queues(),
+        lambda: client.get_annotation_queue("q"),
+        lambda: client.create_annotation_queue(
+            name="n", target_type="observability_trace", measure_ids=[]
+        ),
+        lambda: client.update_annotation_queue("q", name="n"),
+        lambda: client.add_annotation_queue_items("q", targets=[]),
+        lambda: client.list_annotation_queue_items("q"),
+        lambda: client.get_next_annotation_queue_item("q"),
+        lambda: client.update_annotation_queue_item("q", "i", status="skipped"),
+        lambda: client.complete_annotation_queue_item("q", "i", scores=[]),
+    ]
+    missing = not (project_id or "").strip()
+    expected = ProjectRequiredError if missing else ValueError
+    for call in cases:
+        with pytest.raises(
+            expected, match="needs a project" if missing else "project id"
+        ):
+            call()
+    assert calls == []
+
+
+def test_queue_item_calls_require_the_queue_id_before_any_request():
+    """A call that names only an item is refused by the signature: nothing is sent."""
+    calls: list[str] = []
+    client = EvaluationClient(
+        config=EvaluationConfig(project_id="project_alpha"),
+        request_sender=lambda method, path, payload: calls.append(path),
+    )
+    with pytest.raises(TypeError, match="item_id"):
+        client.update_annotation_queue_item("queueitem_1", status="skipped")
+    with pytest.raises(TypeError, match="item_id"):
+        client.complete_annotation_queue_item("queueitem_1", scores=[])
+    assert calls == []
+
+
+def _queue_call_paths(config):
+    calls: list[str] = []
+
+    def request_sender(method, path, payload):
+        calls.append(path)
+        return {"data": {"items": [], "pagination": {}}}
+
+    client = EvaluationClient(config=config, request_sender=request_sender)
+    try:
+        client.list_annotation_queues()
+    except Exception as exc:  # noqa: BLE001 - only the recorded path matters here
+        if isinstance(exc, ValueError) and "project id" in str(exc):
+            raise
+    return calls
+
+
+def test_annotation_queue_address_uses_the_configured_project_not_the_env(
+    monkeypatch,
+):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "beta")
+    config = EvaluationConfig(project_id="alpha")
+    calls = _queue_call_paths(config)
+    assert calls and calls[0].startswith("/api/v1beta/projects/alpha/annotation-queues")
+
+
+def test_annotation_queue_address_follows_a_project_id_changed_after_construction():
+    config = EvaluationConfig(project_id="alpha")
+    config.project_id = "gamma"
+    calls = _queue_call_paths(config)
+    assert calls and calls[0].startswith("/api/v1beta/projects/gamma/annotation-queues")
+
+
+@pytest.mark.parametrize("project_id", ["a\0b", " alpha ", "a\tb", "a\nb", "\x7f"])
+def test_annotation_queue_refuses_bad_constructor_project_ids_before_any_request(
+    project_id,
+):
+    calls: list[str] = []
+
+    def request_sender(method, path, payload):
+        calls.append(path)
+        return {"data": None}
+
+    with pytest.raises(ValueError):
+        client = EvaluationClient(
+            config=EvaluationConfig(project_id=project_id),
+            request_sender=request_sender,
+        )
+        client.list_annotation_queues()
+    assert calls == []
+
+
+@pytest.mark.parametrize("env_value", [" alpha ", "alpha\t", "a b", ".."])
+def test_annotation_queue_refuses_bad_project_env_before_any_request(
+    monkeypatch, env_value
+):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", env_value)
+    calls: list[str] = []
+
+    def request_sender(method, path, payload):
+        calls.append(path)
+        return {"data": None}
+
+    with pytest.raises(ValueError):
+        client = EvaluationClient(
+            config=EvaluationConfig(), request_sender=request_sender
+        )
+        client.list_annotation_queues()
+    assert calls == []
+
+
+def test_annotation_queue_uses_a_plain_project_env(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "alpha")
+    calls = _queue_call_paths(EvaluationConfig())
+    assert calls[0].startswith("/api/v1beta/projects/alpha/annotation-queues")
+
+
+def test_blank_project_env_is_treated_as_unset(monkeypatch):
+    monkeypatch.setenv("TRAIGENT_PROJECT_ID", "   ")
+    assert EvaluationConfig().project_id is None

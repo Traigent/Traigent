@@ -122,7 +122,12 @@ class ModelDiscovery(ABC):
                 self._cache.set(cache_key, models, self._get_cache_ttl())
                 return models
         except Exception as e:
-            logger.debug(f"SDK model discovery failed for {self.PROVIDER}: {e}")
+            # The message can hold the provider's response body: type only.
+            logger.debug(  # no-echo-ok: provider name and exception class name only
+                "SDK model discovery failed for %s (%s)",
+                self.PROVIDER,
+                type(e).__name__,
+            )
 
         # Fall back to config file
         models = self._get_models_from_config()

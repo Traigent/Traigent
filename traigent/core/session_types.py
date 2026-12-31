@@ -6,12 +6,14 @@ depend on it even when the optional cloud package is unavailable.
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
+
+from traigent.utils.bounded_read import ResponseDepthError, loads_json_depth_safe
+from traigent.utils.exception_pickling import PicklableExceptionMixin
 
 # Closed vocabulary of quota/limit error codes safe to render. Anything else
 # (including backend-invented strings) is shown as "unknown" so a quota
@@ -174,6 +176,24 @@ CLOSED_REFUSAL_CODES = frozenset(
 )
 
 
+PROJECT_CONTEXT_REQUIRED_CODES = frozenset(
+    {"project_context_required", "project_context_required_for_write"}
+)
+
+PROJECT_CONTEXT_REQUIRED_MESSAGE = (
+    "The backend requires an explicit project for this write (HTTP 422 "
+    "PROJECT_CONTEXT_REQUIRED). Set TRAIGENT_PROJECT_ID to your project id, or "
+    "use a project-bound API key."
+)
+
+
+API_KEY_PROJECT_MISMATCH_CODE = "api_key_project_mismatch"  # pragma: allowlist secret
+API_KEY_PROJECT_MISMATCH_MESSAGE = (
+    "This API key belongs to another project. Set TRAIGENT_PROJECT_ID to the "
+    "key's project (or unset it), or use a key of the project you named."
+)
+
+
 # Closed vocabulary of generic backend error codes that may appear in an SDK
 # error message. Anything else is rendered as "unknown" so backend-invented
 # text (which can echo customer content) never reaches an exception or a log
@@ -183,6 +203,8 @@ SAFE_HTTP_ERROR_CODES = (
     | CLOSED_REFUSAL_CODES
     | frozenset(
         {
+            "api_key_project_mismatch",
+            "api_key_project_required",
             "bad_request",
             "conflict",
             "forbidden",
@@ -191,7 +213,13 @@ SAFE_HTTP_ERROR_CODES = (
             "invalid_request",
             "not_found",
             "payload_too_large",
+            "project_access_denied",
+            "project_context_required",
+            "project_context_required_for_write",
+            "project_forbidden",
+            "project_not_found",
             "rate_limited",
+            "resource_access_denied",
             "service_unavailable",
             "session_not_found",
             "unauthorized",
@@ -199,6 +227,18 @@ SAFE_HTTP_ERROR_CODES = (
         }
     )
 )
+
+
+def is_project_context_required_response(
+    status_code: int | None, raw_body: str | None
+) -> bool:
+    """True for a 422 carrying the closed PROJECT_CONTEXT_REQUIRED(_FOR_WRITE) code."""
+
+    if status_code != 422:
+        return False
+    return SessionCreationFailureDetail.from_http_response(
+        status_code, raw_body
+    ).is_project_context_required
 
 
 def safe_http_error_summary(status_code: int | None, raw_body: str | None) -> str:
@@ -211,8 +251,8 @@ def safe_http_error_summary(status_code: int | None, raw_body: str | None) -> st
     code = "unknown"
     if raw_body:
         try:
-            parsed = json.loads(raw_body)
-        except (TypeError, ValueError):
+            parsed = loads_json_depth_safe(raw_body)
+        except (TypeError, ValueError, ResponseDepthError):
             parsed = None
         if isinstance(parsed, dict):
             raw = parsed.get("error_code") or parsed.get("code")
@@ -284,8 +324,8 @@ class SessionCreationFailureDetail:
         payload: dict[str, Any] = {}
         if raw_body:
             try:
-                parsed = json.loads(raw_body)
-            except (TypeError, ValueError):
+                parsed = loads_json_depth_safe(raw_body)
+            except (TypeError, ValueError, ResponseDepthError):
                 parsed = None
             if isinstance(parsed, dict):
                 payload = parsed
@@ -356,6 +396,13 @@ class SessionCreationFailureDetail:
         return code in CLOSED_REFUSAL_CODES
 
     @property
+    def is_project_context_required(self) -> bool:
+        """True for the backend's closed "write needs an explicit project" refusal."""
+
+        code = (self.error_code or "").strip().lower()
+        return self.status_code == 422 and code in PROJECT_CONTEXT_REQUIRED_CODES
+
+    @property
     def safe_quota_error_code(self) -> str:
         """The error code if it is in the closed quota vocabulary, else 'unknown'."""
 
@@ -393,7 +440,7 @@ class SessionCreationFailureDetail:
         return " | ".join(parts)
 
 
-class SessionCreationHTTPError(Exception):
+class SessionCreationHTTPError(PicklableExceptionMixin, Exception):
     """HTTP error raised while creating a backend tracking session."""
 
     def __init__(self, detail: SessionCreationFailureDetail) -> None:
@@ -483,6 +530,9 @@ class SessionCreationResult:
     # promotions are protected by the ref-addressed head precondition.
     agent_ref: str | None = None
     content_less: bool = False
+    # Closed crew binding the backend answered with (``CrewBinding``); None when no
+    # crew was declared or the backend sent none.
+    crew_binding: Any = None
     # Execution-path transparency (so a caller never mistakes a local run for a
     # managed/cloud one). ``execution_path`` is "connected" for a real backend
     # session and "local_fallback" for any local result. ``backend_fallback`` is
@@ -519,6 +569,7 @@ class SessionCreationResult:
         agent_id: str | None = None,
         agent_ref: str | None = None,
         content_less: bool = False,
+        crew_binding: Any = None,
     ) -> SessionCreationResult:
         """Factory for a successful backend session."""
         return cls(
@@ -529,6 +580,7 @@ class SessionCreationResult:
             agent_id=agent_id,
             agent_ref=agent_ref,
             content_less=content_less,
+            crew_binding=crew_binding,
             execution_path="connected",
             backend_fallback=False,
             degraded=False,

@@ -18,6 +18,7 @@ import inspect
 import json
 import math
 import numbers
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,7 +36,7 @@ logger = get_logger(__name__)
 # Measure/metric key contract (TraigentSchema MeasuresDict). ``re.ASCII`` pins
 # ``\w`` to ASCII so Unicode word characters are rejected. Lives in this
 # cloud-free module so core can import it without loading traigent.cloud.
-MEASURE_KEY_PATTERN = re.compile(r"^[a-zA-Z_]\w*$", re.ASCII)
+MEASURE_KEY_PATTERN = re.compile(r"^[a-zA-Z_]\w*\Z", re.ASCII)
 
 # Dataset content validation inspects EVERY row (issue #2022): a sample must
 # never be mistakable for a guarantee. Only the number of individually
@@ -990,19 +991,10 @@ class Validators:
             )
             return result
 
-        # Validate each objective
-        valid_objectives = {
-            "accuracy",
-            "cost",
-            "latency",
-            "throughput",
-            "quality",
-            "relevance",
-            "coherence",
-            "safety",
-            "helpfulness",
-        }
-
+        # Validate each objective. Custom metric names are allowed: like
+        # ObjectiveSchema, no restriction is placed on the name's characters
+        # or length, only that it is a string.
+        seen: set[str] = set()
         for i, obj in enumerate(objectives):
             if not isinstance(obj, str):
                 result.add_error(
@@ -1010,14 +1002,13 @@ class Validators:
                     f"Objective must be string, got {type(obj).__name__}",
                     error_code="TYPE_ERROR",
                 )
-            elif obj not in valid_objectives:
+            elif obj in seen:
                 result.add_warning(
                     f"objectives[{i}]",
-                    f"Unknown objective '{obj}'",
-                    suggestions=[
-                        f"Common objectives: {', '.join(sorted(valid_objectives))}"
-                    ],
+                    f"Duplicate objective '{obj}'",
                 )
+            else:
+                seen.add(obj)
 
         # Check for conflicting objectives
         if "cost" in objectives and "quality" in objectives:
@@ -1070,6 +1061,42 @@ class Validators:
 
 # ===== Dataset validation helpers =====
 
+_DATASET_PATH_NUL_MSG = "Dataset path contains a null byte"
+_DATASET_BASE_NUL_MSG = "Dataset base directory contains a null byte"
+_DATASET_PATH_UNRESOLVED_MSG = "Dataset path cannot be resolved"
+_DATASET_BASE_UNRESOLVED_MSG = "Dataset base directory cannot be resolved"
+
+
+def _contains_nul(value: Any) -> bool:
+    """Return True when a path-like value has a NUL byte (checked pre-resolution)."""
+    try:
+        text = os.fspath(value)
+    except TypeError:
+        return False
+    if isinstance(text, bytes):
+        return b"\x00" in text
+    return "\x00" in text
+
+
+def _reject_nul_inputs(
+    result: ValidationResult,
+    paths: list[Any],
+    base_dir: str | Path | None,
+) -> bool:
+    """Record fixed-text errors for NUL bytes; True when any was found.
+
+    Runs before any Path resolution so platform-specific normalization
+    (e.g. Windows ``..`` collapsing) cannot hide the NUL byte.
+    """
+    found = False
+    if any(_contains_nul(p) for p in paths):
+        result.add_error("dataset", _DATASET_PATH_NUL_MSG, error_code="SECURITY_ERROR")
+        found = True
+    if base_dir is not None and _contains_nul(base_dir):
+        result.add_error("dataset", _DATASET_BASE_NUL_MSG, error_code="SECURITY_ERROR")
+        found = True
+    return found
+
 
 def _resolve_dataset_base(
     result: ValidationResult, base_dir: str | Path | None
@@ -1078,16 +1105,22 @@ def _resolve_dataset_base(
 
     Records a ``SECURITY_ERROR`` and returns ``None`` when it cannot be used.
     """
+    if base_dir is not None and _contains_nul(base_dir):
+        result.add_error("dataset", _DATASET_BASE_NUL_MSG, error_code="SECURITY_ERROR")
+        return None
+    dataset_base: Path | None = None
     try:
         dataset_base = (
             Path(Path.cwd() if base_dir is None else base_dir)
             .expanduser()
             .resolve(strict=True)
         )
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError):
+        dataset_base = None
+    if dataset_base is None:
         result.add_error(
             "dataset",
-            f"Dataset base directory cannot be resolved: {exc}",
+            _DATASET_BASE_UNRESOLVED_MSG,
             error_code="SECURITY_ERROR",
         )
         return None
@@ -1105,6 +1138,9 @@ def _resolve_dataset_base(
 def _resolve_dataset_path(
     result: ValidationResult, raw_path: Path, dataset_base: Path | None
 ) -> Path | None:
+    if _contains_nul(raw_path):
+        result.add_error("dataset", _DATASET_PATH_NUL_MSG, error_code="SECURITY_ERROR")
+        return None
     if raw_path.is_absolute():
         candidate = raw_path
     else:
@@ -1117,21 +1153,26 @@ def _resolve_dataset_path(
             return None
         candidate = dataset_base / raw_path
 
+    resolved: Path | None = None
     try:
         try:
-            return candidate.resolve(strict=True)
+            resolved = candidate.resolve(strict=True)
         except FileNotFoundError:
             # Keep the public validator's established NOT_FOUND result for a
             # missing in-base target while strictly resolving existing paths.
-            return candidate.resolve()
-    except (OSError, RuntimeError, ValueError) as exc:
-        # ValueError covers an embedded NUL byte in the path.
+            resolved = candidate.resolve()
+    except (OSError, RuntimeError, ValueError):
+        resolved = None
+    if resolved is None:
+        # Fixed text, raised outside the except block: the interpreter's
+        # message and exception context can carry the supplied path.
         result.add_error(
             "dataset",
-            f"Dataset path cannot be resolved: {exc}",
+            _DATASET_PATH_UNRESOLVED_MSG,
             error_code="SECURITY_ERROR",
         )
         return None
+    return resolved
 
 
 def _validate_dataset_file(
@@ -1208,6 +1249,9 @@ def _validate_dataset_list(
         )
         return
 
+    if _reject_nul_inputs(result, dataset_path, base_dir):
+        return
+
     dataset_base: Path | None = None
     relative_paths = [path for path in dataset_path if not Path(path).is_absolute()]
     if relative_paths:
@@ -1229,6 +1273,9 @@ def _validate_single_dataset(
     dataset_path: str | Path,
     base_dir: str | Path | None,
 ) -> None:
+    if _reject_nul_inputs(result, [dataset_path], base_dir):
+        return
+
     raw_dataset_path = Path(dataset_path)
     dataset_base: Path | None = None
     if not raw_dataset_path.is_absolute():
@@ -1258,9 +1305,12 @@ def _validate_dataset_content(result: ValidationResult, dataset_file: Path) -> N
             dataset_file,
             dataset_file.parent,
             mode="r",
-            encoding="utf-8",
+            encoding="utf-8-sig",
         ) as f:
-            row_count, invalid_rows = _scan_dataset_rows(result, f)
+            if dataset_file.suffix.lower() == ".json":
+                row_count, invalid_rows = _scan_json_dataset(result, f)
+            else:
+                row_count, invalid_rows = _scan_dataset_rows(result, f)
 
             result.metadata["dataset_rows_inspected"] = row_count
             result.metadata["dataset_invalid_rows"] = invalid_rows
@@ -1289,12 +1339,92 @@ def _validate_dataset_content(result: ValidationResult, dataset_file: Path) -> N
         )
 
 
+def _row_object_problem(data: Any) -> tuple[str, str] | None:
+    if not isinstance(data, dict):
+        return f"Expected a JSON object, got {type(data).__name__}", "INVALID_FORMAT"
+    if "input" not in data and "input_data" not in data:
+        return "Missing 'input' or 'input_data' field", "INVALID_FORMAT"
+    return None
+
+
+def _json_row_example_problem(
+    item: Any, index: Any, seen_ids: dict[Any, int]
+) -> tuple[str, str] | None:
+    """Same coercion and id-uniqueness rules as Dataset construction."""
+    from traigent.evaluators.base import (
+        EvaluationExample,
+        _coerce_dataset_example_mapping,
+        _example_correlation_key,
+    )
+
+    try:
+        input_data, expected, meta = _coerce_dataset_example_mapping(
+            item, source="dataset", location=f"example {index}"
+        )
+        key = _example_correlation_key(
+            EvaluationExample(input_data, expected, meta), index
+        )
+        previous = seen_ids.get(key)
+        if previous is not None:
+            return (
+                f"Duplicate example_id (also at example {previous})",
+                "INVALID_FORMAT",
+            )
+        seen_ids[key] = index
+    except TypeError:
+        return ("example_id must be hashable", "INVALID_FORMAT")
+    except Exception as exc:
+        return (str(exc), "INVALID_FORMAT")
+    return None
+
+
+def _scan_json_dataset(result: ValidationResult, handle: Any) -> tuple[int, int]:
+    """Validate a ``.json`` dataset with the loader's layout rules (#3232).
+
+    ``Dataset.from_jsonl`` parses ``.json`` as one document (array, ``{"examples":
+    [...]}`` envelope or a single example object), so the validator must too
+    rather than treat each physical line as a JSONL row. One ``json.load`` pass,
+    no per-line re-parse.
+    """
+    # Imported lazily: evaluators.base imports from this package.
+    from traigent.evaluators.base import _json_dataset_layout
+
+    try:
+        data = json.load(handle)
+    except json.JSONDecodeError as exc:
+        result.add_error("dataset", f"Invalid JSON: {exc}", error_code="JSON_ERROR")
+        return 1, 1
+    try:
+        iterable, _, _, _ = _json_dataset_layout(data, "dataset")
+    except Exception as exc:
+        result.add_error("dataset", str(exc), error_code="INVALID_FORMAT")
+        return 1, 1
+
+    row_count = 0
+    invalid_rows = 0
+    seen_ids: dict[Any, int] = {}
+    for index, item in iterable:
+        row_count += 1
+        problem = _row_object_problem(item)
+        if problem is None:
+            problem = _json_row_example_problem(item, index, seen_ids)
+        if problem is None:
+            continue
+        invalid_rows += 1
+        if invalid_rows <= MAX_REPORTED_DATASET_ROW_ERRORS:
+            message, error_code = problem
+            result.add_error(f"dataset:example{index}", message, error_code=error_code)
+    return row_count, invalid_rows
+
+
 def _dataset_row_problem(text: str) -> tuple[str, str] | None:
     """Return ``(message, error_code)`` for an invalid row, else ``None``."""
     try:
         data = json.loads(text)
-    except json.JSONDecodeError:
-        return "Invalid JSON", "JSON_ERROR"
+    except json.JSONDecodeError as exc:
+        # ``exc.msg`` is the parser's fixed reason text; the row's content is
+        # customer data and is never echoed.
+        return f"Invalid JSON: {exc.msg} (column {exc.colno})", "JSON_ERROR"
 
     if not isinstance(data, dict):
         return f"Expected a JSON object, got {type(data).__name__}", "INVALID_FORMAT"
@@ -1546,7 +1676,12 @@ def _validate_default_config_value(
         return
 
     if isinstance(param_values, tuple) and len(param_values) == 2:
-        _numeric_bounds_domain(param_name, value, *param_values)
+        _numeric_bounds_domain(
+            param_name,
+            value,
+            *param_values,
+            integer=all(isinstance(bound, int) for bound in param_values),
+        )
         return
 
     if isinstance(param_values, dict):

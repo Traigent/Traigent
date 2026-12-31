@@ -107,16 +107,24 @@ def test_pinned_run_reaches_only_the_loopback_stub(workload: str) -> None:
 
 
 @pytest.mark.parametrize("workload", STUB_WORKLOADS)
-def test_pinned_run_spawns_no_process_and_loads_no_foreign_library(
+def test_pinned_run_spawns_only_git_and_loads_no_foreign_library(
     workload: str,
 ) -> None:
+    # ``git`` records the code revision in the execution snapshot, which is on
+    # by default (manifest, "Child processes").
     report = _run(workload, pins=True)
-    assert report["summary"]["processes"] == []
+    assert set(report["summary"]["processes"]) <= {"subprocess.Popen: git"}
     # ``ctypes.dlopen: None`` is ``import ctypes`` opening the running process
     # itself (ctypes/__init__.py: pythonapi = PyDLL(None)); any other library
     # load is new behaviour for the manifest.
     assert set(report["summary"]["native"]) <= {"ctypes.dlopen: None"}
     assert not any("chmod +x" in w for w in report["summary"]["file_writes"])
+
+
+@pytest.mark.parametrize("workload", STUB_WORKLOADS)
+def test_pinned_run_without_snapshots_spawns_no_process(workload: str) -> None:
+    report = _run(workload, pins=True, extra_env={"TRAIGENT_SNAPSHOTS": "off"})
+    assert report["summary"]["processes"] == []
 
 
 def test_keyless_quickstart_reaches_no_external_host() -> None:

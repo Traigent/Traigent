@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import linecache
 import operator
+import platform
+import subprocess
 import sys
+import types
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,7 +21,9 @@ from traigent.snapshot import (
     EvaluatorInputs,
     ExecutionSnapshot,
     build_execution_snapshot,
+    capture,
 )
+from traigent.snapshot.completeness import snapshot_reasons
 from traigent.snapshot.manifest import canonical_manifest_bytes, parse_manifest
 from traigent.utils.artifact_fingerprints import (
     compute_dataset_fingerprint,
@@ -493,8 +499,13 @@ def test_manifest_canonical_bytes_deterministic() -> None:
         build_execution_snapshot(**kwargs),
         build_execution_snapshot(**kwargs),
     )
-    assert first.manifest_bytes == second.manifest_bytes
-    assert first.manifest_digest == second.manifest_digest
+    # Only the per-manifest nonce differs between identical captures.
+    assert first.manifest_digest != second.manifest_digest
+    one, two = dict(first.manifest), dict(second.manifest)
+    nonces = (one.pop("nonce"), two.pop("nonce"))
+    assert nonces[0] != nonces[1] and all(len(n) == 64 for n in nonces)
+    assert one == two
+    assert dict(first.parts) == dict(second.parts)
     assert first.manifest["created_at"] == "2026-10-27T12:30:45Z"
     parsed = parse_manifest(first.manifest_bytes)
     assert canonical_manifest_bytes(parsed) == first.manifest_bytes
@@ -523,3 +534,158 @@ def test_part_paths_validated() -> None:
         with pytest.raises(ValueError):
             validate_part_path(bad)
     assert validate_part_path("agent/source/pkg/mod.py") == "agent/source/pkg/mod.py"
+
+
+def test_the_environment_part_starts_no_program(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a program was started")
+
+    monkeypatch.setattr(platform, "_uname_cache", None, raising=False)
+    monkeypatch.setattr(platform, "_platform_cache", {}, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+
+    snapshot = build_execution_snapshot(config={"a": 1})
+
+    runtime = json.loads(snapshot.parts["environment/runtime.json"])
+    assert platform.system() in runtime["platform"]
+    assert platform.machine() in runtime["platform"]
+
+
+@pytest.fixture
+def encoded(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    """A part limit of 2000 bytes, and every encoded copy built."""
+    copies: list[bytes] = []
+    real = capture._json_bytes
+
+    def recording(value: Any) -> bytes:
+        data = real(value)
+        copies.append(data)
+        return data
+
+    monkeypatch.setattr(capture, "MAX_PART_BYTES", 2000)
+    monkeypatch.setattr(capture, "_json_bytes", recording)
+    return copies
+
+
+@pytest.mark.parametrize(
+    ("inputs", "path"),
+    [
+        (
+            {"dataset": [{"input": {"q": "x" * 1200}, "expected": "x" * 1200}]},
+            "dataset/examples.jsonl",
+        ),
+        ({"config": {"p": ["x" * 900, ("x" * 1200,)]}}, "config/config.json"),
+        ({"settings": {"p": "x" * 2100}}, "run/settings.json"),
+    ],
+)
+def test_an_oversized_value_is_refused_before_it_is_encoded(
+    encoded: list[bytes], inputs: dict[str, Any], path: str
+) -> None:
+    snapshot = build_execution_snapshot(capture_git_metadata=False, **inputs)
+    assert snapshot.manifest["parts"][path]["reason"] == "TOO_LARGE"
+    assert not [copy for copy in encoded if b"x" * 900 in copy]
+
+
+def test_a_value_that_fits_is_never_refused_by_the_size_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = {"p": ["x" * 500, ("y" * 500, None, 1.5)], "q": "z" * 500}
+    size = len(
+        build_execution_snapshot(config=value, capture_git_metadata=False).parts[
+            "config/config.json"
+        ]
+    )
+    monkeypatch.setattr(capture, "MAX_PART_BYTES", size)
+    snapshot = build_execution_snapshot(config=value, capture_git_metadata=False)
+    assert len(snapshot.parts["config/config.json"]) == size
+
+
+def test_a_value_that_holds_itself_is_still_not_serializable(
+    encoded: list[bytes],
+) -> None:
+    value: list[Any] = []
+    value.append(value)
+    snapshot = build_execution_snapshot(config={"p": value}, capture_git_metadata=False)
+    assert snapshot.manifest["parts"]["config/config.json"]["reason"] == (
+        "NOT_SERIALIZABLE"
+    )
+
+
+_AGENT_CELL = """
+def scorer(output, expected):
+    return 1.0
+
+
+def agent(question):
+    return question
+"""
+_HELPER_CELL = """
+def secret_helper(question):
+    return question
+
+
+def agent(question):
+    return secret_helper(question)
+"""
+
+
+def _main_with(
+    monkeypatch: pytest.MonkeyPatch, source: str, *, file: str | None = None
+) -> dict[str, Any]:
+    """A ``__main__`` that holds ``source``, as after a notebook cell ran."""
+    main = types.ModuleType("__main__")
+    if file is not None:
+        main.__file__ = file
+    monkeypatch.setitem(sys.modules, "__main__", main)
+    name = "<cell>"
+    lines = source.splitlines(True)
+    monkeypatch.setitem(linecache.cache, name, (len(source), None, lines, name))
+    exec(compile(source, name, "exec"), main.__dict__)  # noqa: S102 - our source
+    return main.__dict__
+
+
+def _interactive(namespace: dict[str, Any]) -> ExecutionSnapshot:
+    return build_execution_snapshot(
+        agent=namespace["agent"],
+        evaluator=EvaluatorInputs(scoring_function=namespace.get("scorer")),
+        capture_git_metadata=False,
+    )
+
+
+def _unstored(snapshot: ExecutionSnapshot) -> dict[str, Any]:
+    data = snapshot.parts.get("agent/unstored_code.json", b'{"modules": {}}')
+    return json.loads(data)["modules"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        "import functools\nsecret_helper = functools.lru_cache(secret_helper)\n",
+        "class SecretHelper:\n    pass\n",
+    ],
+)
+def test_a_helper_in_another_cell_makes_the_snapshot_partial(
+    monkeypatch: pytest.MonkeyPatch, extra: str
+) -> None:
+    snapshot = _interactive(_main_with(monkeypatch, _HELPER_CELL + extra))
+
+    assert _unstored(snapshot) == {"__main__": None}
+    assert "AGENT_SOURCE_UNAVAILABLE" in snapshot_reasons(
+        snapshot.manifest, snapshot.parts
+    )
+    assert b"ecret" not in snapshot.parts["agent/unstored_code.json"]
+
+
+@pytest.mark.parametrize(
+    ("source", "file"),
+    [(_AGENT_CELL, None), (_HELPER_CELL, "/somewhere/script.py")],
+)
+def test_only_the_agent_and_scorer_or_a_script_list_nothing(
+    monkeypatch: pytest.MonkeyPatch, source: str, file: str | None
+) -> None:
+    snapshot = _interactive(_main_with(monkeypatch, source, file=file))
+
+    assert _unstored(snapshot) == {}

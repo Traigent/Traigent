@@ -1,0 +1,9 @@
+# Pinned TVL toolchain for the `unit` lane of .github/workflows/pr-gate.yml.
+#
+# tests/unit/tuning (Continuous Tuning) needs TVL 1.7 or newer. The `runtime-tvl`
+# extra pins tvl-spec==2.0.0, which supports it. The `unit` job installs no tvl-spec
+# otherwise, so it installs this file after its full run and re-runs tests/unit/tuning
+# with TRAIGENT_TVL_REQUIRED=1.
+#
+#   pip install -r scripts/ci/tvl-pin.txt
+tvl-spec==2.0.0

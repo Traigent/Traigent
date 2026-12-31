@@ -15,6 +15,7 @@ import secrets
 import stat
 import threading
 import time
+import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from collections.abc import Mapping
@@ -27,7 +28,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from traigent.api.types import ExampleResult
-from traigent.core.exception_handler import is_provider_api_key_failure
+from traigent.core.exception_handler import (
+    function_call_failure_text,
+    is_provider_api_key_failure,
+    preserve_error_text,
+)
 from traigent.evaluators.dataset_registry import (
     DatasetRegistryEntry,
     resolve_dataset_reference,
@@ -40,6 +45,10 @@ from traigent.evaluators.metrics_tracker import (
     is_reserved_metric_key,
 )
 from traigent.identity.examples import result_identity_fields
+from traigent.security.redaction import (
+    redact_mapping_for_log,
+    redact_sensitive_text,
+)
 from traigent.utils.env_config import is_truthy
 from traigent.utils.error_handler import APIKeyError
 from traigent.utils.error_handler import TraigentError as FriendlyTraigentError
@@ -54,8 +63,10 @@ from traigent.utils.langchain_interceptor import (
     mark_capture_incomplete,
 )
 from traigent.utils.logging import get_logger
+from traigent.utils.metric_name_tokens import metric_name_tokens
 from traigent.utils.removed_params import reject_removed_mock_parameters
 from traigent.utils.response_model import resolve_pricing_model
+from traigent.utils.response_timing import row_response_time_ms
 from traigent.utils.trial_costs import (
     is_cost_unmeasured,
     known_spend_lower_bound,
@@ -114,16 +125,78 @@ logger = get_logger(__name__)
 #: (quality 0.0, cost unknown), not as a ``None`` score.
 EXAMPLE_TIMEOUT_ERROR_PREFIX = "Function call timed out after"
 
+#: Error-message prefix for an example that was never run because every
+#: evaluator worker lane is still held by timed-out (stuck) sync workers.  The
+#: example did not fail on its own merits; a known stuck worker caused it, so it
+#: is counted with the timeouts rather than as a generic failure (#2951).
+EXAMPLE_LANE_UNAVAILABLE_ERROR_PREFIX = "Sync evaluator worker lane unavailable"
+
+_TIMEOUT_CAUSED_ERROR_PREFIXES = (
+    EXAMPLE_TIMEOUT_ERROR_PREFIX,
+    EXAMPLE_LANE_UNAVAILABLE_ERROR_PREFIX,
+)
+
+
+class _SyncLane:
+    """One admitted sync worker lane; released at most once (#2951)."""
+
+    __slots__ = ("released", "retired", "timed_out")
+
+    def __init__(self) -> None:
+        self.released = False
+        self.retired = False
+        self.timed_out = False
+
+
+# Row-metadata key listing custom metrics left unmeasured for that example
+# (Traigent#2950). Optional: rows from older checkpoints do not carry it.
+UNMEASURED_CUSTOM_KEYS_METADATA = "unmeasured_custom_keys"
+
+
+def _stored_unmeasured_keys_metadata(stored: Mapping[str, Any]) -> dict[str, Any]:
+    marker = (stored.get("metadata") or {}).get(UNMEASURED_CUSTOM_KEYS_METADATA)
+    if isinstance(marker, (list, tuple)):
+        return {
+            UNMEASURED_CUSTOM_KEYS_METADATA: [k for k in marker if isinstance(k, str)]
+        }
+    return {}
+
+
+_QUANTILE_NAME_TOKENS = {
+    "p50": 0.50,
+    "p90": 0.90,
+    "p95": 0.95,
+    "p99": 0.99,
+    "max": 1.0,
+}
+
+
+def quantile_for_metric_name(metric_name: str) -> float | None:
+    """Return the quantile a metric name asks for, or ``None`` for the mean.
+
+    Only whole name tokens count (``p95_latency``, ``latency-p99``,
+    ``max_latency``); a substring such as the ``95`` in ``step95_score`` does
+    not select a percentile. ``max`` maps to the 1.0 quantile.
+    """
+    for token in metric_name_tokens(metric_name):
+        if token in _QUANTILE_NAME_TOKENS:
+            return _QUANTILE_NAME_TOKENS[token]
+    return None
+
 
 def count_timed_out_examples(example_results: Any) -> int:
-    """Count example results whose error records a per-example timeout."""
+    """Count example results whose error records a timeout-caused failure.
+
+    That includes examples skipped because timed-out workers still hold every
+    lane (:data:`EXAMPLE_LANE_UNAVAILABLE_ERROR_PREFIX`).
+    """
     if not isinstance(example_results, list):
         return 0
     return sum(
         1
         for result in example_results
         if isinstance(getattr(result, "error_message", None), str)
-        and result.error_message.startswith(EXAMPLE_TIMEOUT_ERROR_PREFIX)
+        and result.error_message.startswith(_TIMEOUT_CAUSED_ERROR_PREFIXES)
     )
 
 
@@ -131,6 +204,15 @@ def count_timed_out_examples(example_results: Any) -> int:
 # one has an UNKNOWN cost. Imputing 0.0 for it makes a trial look cheaper than
 # it was and can let it win a cost objective (issue #2404).
 MEASURED_ONLY_METRICS = frozenset({"cost", "input_cost", "output_cost", "total_cost"})
+
+# Per-example metric that backs an SDK-measured objective whose trial-level name
+# differs (trial ``cost`` <- per-example ``total_cost``). Single source for the
+# aggregator and for primary-objective coverage (Traigent#3217). ``latency`` is
+# deliberately absent: the trial score is the mean wall-clock ``execution_time``
+# of the example results, not a per-example metric (see _compute_latency).
+OBJECTIVE_SOURCE_METRICS: dict[str, tuple[str, ...]] = {
+    "cost": ("total_cost",),
+}
 
 
 def failed_row_metrics(metric_names: Iterable[str]) -> dict[str, float]:
@@ -340,6 +422,34 @@ _RESUME_PREFILL: ContextVar[Any | None] = ContextVar(
 )
 
 
+# Per-row wall seconds of the non-detailed lane, which keeps no example rows.
+# A context variable because evaluators are shared across concurrent trials.
+_ROW_WALL_SECONDS: ContextVar[dict[int, float] | None] = ContextVar(
+    "traigent_row_wall_seconds", default=None
+)
+
+
+@contextmanager
+def row_wall_time_scope() -> Iterator[None]:
+    """Collect each row's wall time for one evaluation."""
+    token = _ROW_WALL_SECONDS.set({})
+    try:
+        yield
+    finally:
+        _ROW_WALL_SECONDS.reset(token)
+
+
+def row_wall_seconds(index: int) -> float | None:
+    """Wall seconds recorded for one row of the current evaluation."""
+    return (_ROW_WALL_SECONDS.get() or {}).get(index)
+
+
+def _record_row_wall_time(index: int, seconds: float) -> None:
+    recorded = _ROW_WALL_SECONDS.get()
+    if recorded is not None:
+        recorded[index] = seconds
+
+
 def bind_resume_prefill(prefill: Any) -> Any:
     """Bind a resume prefill for this context; returns the reset token."""
     return _RESUME_PREFILL.set(prefill)
@@ -491,6 +601,23 @@ def _accuracy_values_match(actual: Any, expected: Any) -> bool:
 _TRAIGENT_META_KEY = "__traigent_meta__"
 
 
+def _unwrap_usage_envelope(output: Any) -> Any:
+    """Return the value the agent passed to ``with_usage()``.
+
+    Only a mapping carrying both the reserved ``__traigent_meta__`` key and a
+    ``text`` entry is a wrapper. Everything else, including a plain
+    ``{"text": ...}`` answer, is returned as-is. Call it once per value: the
+    agent's own value may itself look like a wrapper (Traigent#2870).
+    """
+    if (
+        isinstance(output, CollectionsMapping)
+        and _TRAIGENT_META_KEY in output
+        and "text" in output
+    ):
+        return output["text"]
+    return output
+
+
 def _normalize_output_for_accuracy_comparison(
     raw_output: Any, expected: Any = None
 ) -> Any:
@@ -556,27 +683,8 @@ def _normalize_output_for_accuracy_comparison(
     # shape, so a structured answer wrapped by ``with_usage()`` is compared as
     # itself against a structured gold value (Traigent#2523).
     if _TRAIGENT_META_KEY in output:
-        return output["text"]
+        return _unwrap_usage_envelope(output)
     if not isinstance(expected, CollectionsMapping):
-        return output["text"]
-    return output
-
-
-def unwrap_with_usage_output(output: Any) -> Any:
-    """Return the function's own output when it is a ``with_usage()`` wrapper.
-
-    ``with_usage()`` wraps the output as ``{"text": <output>, "__traigent_meta__":
-    {...}}`` during optimization. Only that reserved-marker shape is unwrapped;
-    any other mapping (including one with a plain ``text`` key) is returned
-    unchanged. Custom metric functions get this value so adopting cost
-    reporting does not change what they see (Traigent#2870); the usage stays
-    available through their ``llm_metrics`` parameter.
-    """
-    if (
-        isinstance(output, CollectionsMapping)
-        and _TRAIGENT_META_KEY in output
-        and "text" in output
-    ):
         return output["text"]
     return output
 
@@ -998,7 +1106,7 @@ def _parse_jsonl_examples(resolved_path: Path, source: str) -> list[EvaluationEx
     examples: list[EvaluationExample] = []
 
     try:
-        with resolved_path.open(encoding="utf-8") as handle:
+        with resolved_path.open(encoding="utf-8-sig") as handle:
             for line_num, line in enumerate(handle, 1):
                 text = line.strip()
                 if not text:
@@ -1069,7 +1177,7 @@ def _parse_json_dataset(
     resolved_path: Path, source: str
 ) -> tuple[list[EvaluationExample], str | None, str | None, dict[str, Any] | None]:
     try:
-        with resolved_path.open(encoding="utf-8") as handle:
+        with resolved_path.open(encoding="utf-8-sig") as handle:
             data = json.load(handle)
     except json.JSONDecodeError as exc:
         raise ValidationError(f"Invalid JSON in {source}: {exc}") from exc
@@ -1206,9 +1314,20 @@ def _coerce_dataset_example_mapping(
 
 
 def _example_correlation_key(example: EvaluationExample, index: int) -> Any:
-    """Return the key used to correlate captured LLM responses for an example."""
+    """Return the key used to correlate captured LLM responses for an example.
+
+    ``None``, ``""`` and booleans are not real ids (same absent-id rule as the
+    hybrid lane, which also never accepts a bool as an id) and fall back to the
+    positional key.
+    """
     if example.metadata:
-        return example.metadata.get("example_id", f"example_{index}")
+        explicit = example.metadata.get("example_id")
+        if (
+            explicit is not None
+            and not isinstance(explicit, bool)
+            and not (isinstance(explicit, str) and explicit == "")
+        ):
+            return explicit
     return f"example_{index}"
 
 
@@ -1253,7 +1372,7 @@ class Dataset:
             seen_example_ids[example_id] = i
 
     @classmethod
-    def from_jsonl(cls, file_path: str) -> Dataset:
+    def from_jsonl(cls, file_path: str | os.PathLike[str]) -> Dataset:
         """Load dataset from JSONL file.
 
         Args:
@@ -1265,6 +1384,12 @@ class Dataset:
         Raises:
             ValidationError: If file format is invalid
         """
+        if not isinstance(file_path, (str, os.PathLike)):
+            raise ValidationError(
+                "file_path must be a str or os.PathLike, "
+                f"got {type(file_path).__name__}"
+            )
+        file_path = os.fspath(file_path)
         resolved_path, registry_entry = _resolve_dataset_source(file_path)
 
         # Additional security: Check file extension
@@ -1688,6 +1813,22 @@ class BaseEvaluator(ABC):
         # timed-out/cancelled call still occupies one evaluator worker until
         # its underlying thread future settles.
         self._sync_worker_slots = threading.BoundedSemaphore(max_workers)
+        # A timed-out sync call cannot be interrupted.  Its lane is retired
+        # (freed for a fresh worker thread) so later examples are not poisoned,
+        # but only up to ``max_stuck_workers`` threads may be left running at
+        # once.  At that bound a stuck worker keeps its lane, and later
+        # examples are reported as skipped (#2951).
+        configured_stuck = kwargs.get("max_stuck_workers")
+        self._max_stuck_workers = (
+            max(0, int(configured_stuck))
+            if configured_stuck is not None
+            else max(2, max_workers)
+        )
+        self._stuck_workers = 0
+        # Timed-out workers that could not be retired (bound hit) and so still
+        # hold their lane; promoted to retired as retired workers settle.
+        self._held_timed_out: list[_SyncLane] = []
+        self._stuck_lock = threading.Lock()
 
         # Initialize metric registry with defaults
         self._metric_registry: dict[str, Any] = {
@@ -1698,6 +1839,9 @@ class BaseEvaluator(ABC):
             "cost": self._compute_cost,
             "latency": self._compute_latency,
         }
+        # The built-ins handle the ``with_usage()`` wrapper themselves; any
+        # function registered later is a user scorer and gets unwrapped values.
+        self._builtin_metric_funcs = dict(self._metric_registry)
 
         self._ragas_metric_names: set[str] = set(POPULAR_RAGAS_METRICS)
 
@@ -2170,6 +2314,8 @@ class BaseEvaluator(ABC):
         metric_errors: list[dict[str, Any]] | None,
     ) -> None:
         metric_func = self._metric_registry[metric_name]
+        if metric_func != self._builtin_metric_funcs.get(metric_name):
+            outputs = [_unwrap_usage_envelope(output) for output in outputs]
         try:
             # Call metric function with all available data
             metric_value = metric_func(outputs, expected_outputs, errors, **context)
@@ -2528,7 +2674,9 @@ class BaseEvaluator(ABC):
     ) -> float:
         """Compute average latency (response time) in MILLISECONDS.
 
-        Returns the average execution time across every example with a
+        A row whose agent reported its own ``response_time_ms`` contributes that
+        value, including ``0``. Otherwise returns the average execution time
+        across every example with a
         recorded, positive ``execution_time`` -- converted to ms, the
         canonical unit for the bare ``latency`` metric on EVERY lane (#1855):
         the hybrid lane already aggregates per-result ``latency_ms`` into
@@ -2583,12 +2731,22 @@ class BaseEvaluator(ABC):
             example_results = context["example_results"]
             if example_results:
                 response_times = [
-                    r.execution_time
+                    value
                     for r in example_results
-                    if hasattr(r, "execution_time") and r.execution_time > 0
+                    if (value := row_response_time_ms(r)) is not None
                 ]
                 if response_times:
-                    return float(sum(response_times) / len(response_times)) * 1000.0
+                    return float(sum(response_times) / len(response_times))
+
+        # The non-detailed lane keeps no example rows; its per-row metrics hold
+        # the reported value or, without one, the SDK's wall time.
+        measured = [
+            m.response.response_time_ms
+            for m in context.get("example_metrics") or []
+            if m.response.response_time_reported or m.response.response_time_ms > 0
+        ]
+        if measured and not context.get("example_results"):
+            return float(sum(measured) / len(measured))
 
         # Fallback: look for latency in context directly (seconds; see above)
         if "latency" in context:
@@ -2876,10 +3034,74 @@ class BaseEvaluator(ABC):
             if trial_token is not None:
                 trial_context_var.reset(trial_token)
 
+    def _retire_stuck_lane(self, lane: _SyncLane) -> bool:
+        """Free a timed-out worker's lane while its thread keeps running.
+
+        Returns False (lane stays held, remembered for later promotion) once
+        ``max_stuck_workers`` abandoned threads are already running, which
+        bounds thread accumulation.
+        """
+        with self._stuck_lock:
+            if lane.released:
+                return False
+            lane.timed_out = True
+            if self._stuck_workers >= self._max_stuck_workers:
+                self._held_timed_out.append(lane)
+                return False
+            self._mark_retired_locked(lane)
+            stuck = self._stuck_workers
+        self._release_semaphore()
+        logger.warning(
+            "Retired lane of a timed-out sync worker (%d/%d stuck workers)",
+            stuck,
+            self._max_stuck_workers,
+        )
+        return True
+
+    def _mark_retired_locked(self, lane: _SyncLane) -> None:
+        lane.retired = True
+        lane.released = True
+        self._stuck_workers += 1
+
+    def _release_semaphore(self) -> None:
+        try:
+            self._sync_worker_slots.release()
+        except ValueError:  # pragma: no cover - defensive guard
+            logger.error("Sync evaluator worker lane released twice")
+
+    def _release_sync_lane(self, lane: _SyncLane) -> None:
+        """Release a lane once; settle stuck accounting for retired lanes."""
+        release_slot = False
+        with self._stuck_lock:
+            if lane.retired:
+                self._stuck_workers -= 1
+                lane.retired = False
+                # Capacity returned: a timed-out worker still holding its lane
+                # can now be retired so later examples are not blocked.
+                while self._held_timed_out:
+                    held = self._held_timed_out.pop(0)
+                    if not held.released:
+                        self._mark_retired_locked(held)
+                        release_slot = True
+                        break
+            elif not lane.released:
+                lane.released = True
+                if lane.timed_out and lane in self._held_timed_out:
+                    self._held_timed_out.remove(lane)
+                release_slot = True
+        if release_slot:
+            self._release_semaphore()
+
+    def _lane_holding_timed_out_count(self) -> int:
+        """Timed-out sync workers that still hold a lane (not retired)."""
+        with self._stuck_lock:
+            return len(self._held_timed_out)
+
     def _on_sync_worker_done(
         self,
         done_future: Any,
         worker_done_callback: Callable[[], None] | None,
+        lane: _SyncLane,
     ) -> None:
         """Observe worker failures and release its evaluator lane."""
         try:
@@ -2888,10 +3110,7 @@ class BaseEvaluator(ABC):
             # The result is observed here; callers that were still
             # awaiting the wrapped Future receive the same failure.
             pass
-        try:
-            self._sync_worker_slots.release()
-        except ValueError:  # pragma: no cover - defensive guard
-            logger.error("Sync evaluator worker lane released twice")
+        self._release_sync_lane(lane)
         if worker_done_callback is not None:
             try:
                 worker_done_callback()
@@ -2996,17 +3215,27 @@ class BaseEvaluator(ABC):
             )
             slot_acquired = await self._acquire_sync_worker_slot(lane_timeout)
             if not slot_acquired:
-                error_msg = (
-                    f"Sync evaluator worker lane unavailable after {self.timeout}s"
-                )
+                stuck = self._lane_holding_timed_out_count()
+                if stuck:
+                    error_msg = (
+                        f"{EXAMPLE_LANE_UNAVAILABLE_ERROR_PREFIX} after "
+                        f"{self.timeout}s: {stuck} timed-out "
+                        "worker(s) still running"
+                    )
+                else:
+                    # Plain contention (no timed-out worker involved) is not
+                    # timeout-caused and must not be counted as one.
+                    error_msg = f"Sync evaluator worker lane busy after {self.timeout}s"
                 logger.warning(error_msg)
                 return None, error_msg
             future = submit_executor.submit(call_with_config)
             if worker_started_callback is not None:
                 worker_started_callback()
 
+            lane = _SyncLane()
+
             def on_worker_done(done_future: Any) -> None:
-                self._on_sync_worker_done(done_future, worker_done_callback)
+                self._on_sync_worker_done(done_future, worker_done_callback, lane)
 
             future.add_done_callback(on_worker_done)
             slot_acquired = False
@@ -3025,6 +3254,8 @@ class BaseEvaluator(ABC):
                 future, async_future, apply_timeout
             )
             if timeout_error is not None:
+                if not future.done():
+                    self._retire_stuck_lane(lane)
                 return None, timeout_error
 
             if type(output) is _TaskBoundaryInterrupt:
@@ -3082,6 +3313,44 @@ class BaseEvaluator(ABC):
                 unwrapped, _ = self._unpack_user_metrics(output, warn=False)
                 mark_if_agent_reported_cost(slot, unwrapped)
             return output, error
+
+    def _log_function_failure(
+        self, exc: BaseException, error_msg: str, config: dict[str, Any]
+    ) -> None:
+        """Log a user-function failure with its class and call stack (#3274).
+
+        The stack is logged once per (trial, exception class) at WARNING;
+        repeats for later examples of the same trial log one line at DEBUG so N
+        failing examples do not produce N tracebacks. The stack lists file,
+        line and function only -- never source lines, which can hold literals
+        the pattern-based redactor cannot recognise -- and every text goes
+        through the SDK redaction helper because exception messages come from
+        user code and may carry customer data.
+        """
+        from traigent.config.context import get_trial_context
+
+        trial_ctx = get_trial_context() or {}
+        trial_id = trial_ctx.get("trial_id")
+        if trial_id is None:
+            # No trial scope: the config object handed to every example of one
+            # evaluate() call identifies that call. The dict value keeps the
+            # config alive so its id cannot be reused by a later call.
+            trial_id = id(config)
+        key = (trial_id, type(exc))
+        seen = self.__dict__.setdefault("_logged_function_failures", {})
+        if key in seen:
+            logger.debug(redact_sensitive_text(error_msg))
+            return
+        seen[key] = config
+        frames = "\n".join(
+            f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+            for frame in traceback.extract_tb(exc.__traceback__)
+        )
+        logger.warning(
+            "%s\nTraceback (most recent call last):\n%s",
+            redact_sensitive_text(error_msg),
+            redact_sensitive_text(frames),
+        )
 
     async def _execute_function_unattributed(
         self,
@@ -3152,8 +3421,10 @@ class BaseEvaluator(ABC):
             raise
         except Exception as e:
             self._check_api_key_error(e)
-            error_msg = f"Function call failed: {e}"
-            logger.warning(error_msg)
+            error_msg = function_call_failure_text(
+                e, f"Function call failed: {type(e).__name__}: {e}"
+            )
+            self._log_function_failure(e, error_msg, config)
             return None, error_msg
 
     async def _evaluate_single_non_detailed(
@@ -3189,11 +3460,7 @@ class BaseEvaluator(ABC):
         execution_budget_lease: SampleBudgetLease | None = None,
     ) -> tuple[Any, str | None]:
         """Evaluate a single example in non-detailed mode with tracing."""
-        example_id = (
-            example.metadata.get("example_id", f"example_{index}")
-            if example.metadata
-            else f"example_{index}"
-        )
+        example_id = _example_correlation_key(example, index)
         start_time = time.time()
         cleanup_boundary = self._new_sample_lease_cleanup_boundary(
             sample_lease, execution_budget_lease
@@ -3211,6 +3478,7 @@ class BaseEvaluator(ABC):
                     bound_lane_wait=True,
                 )
                 execution_time = time.time() - start_time
+                _record_row_wall_time(index, execution_time)
 
                 if span is not None:
                     _, record_fn, available = _get_tracing_functions()
@@ -3273,6 +3541,7 @@ class BaseEvaluator(ABC):
                 metadata={
                     **(example.metadata.copy() if example.metadata else {}),
                     "resumed_example_from_prior_run": True,
+                    **_stored_unmeasured_keys_metadata(stored),
                 },
             ),
             index,
@@ -3394,7 +3663,7 @@ class BaseEvaluator(ABC):
                 metrics={},
                 execution_time=0.0,
                 success=False,
-                error_message=str(error),
+                error_message=preserve_error_text(error),
                 metadata=example.metadata.copy() if example.metadata else {},
             ),
             index,
@@ -3430,7 +3699,7 @@ class BaseEvaluator(ABC):
             failed_result = self._create_failed_example_result(example, index, result)
             example_results.append(failed_result)
         outputs.append(None)
-        errors.append(str(result))
+        errors.append(preserve_error_text(result))
         if progress_callback:
             progress_callback(index, {"success": False, "error": str(result)})
         return False
@@ -3554,7 +3823,7 @@ class BaseEvaluator(ABC):
                 example, index, exc
             )
         outputs_by_index[index] = None
-        errors_by_index[index] = str(exc)
+        errors_by_index[index] = preserve_error_text(exc)
 
     def _store_success_result(
         self,
@@ -3841,7 +4110,8 @@ class BaseEvaluator(ABC):
         )
         try:
             with capture_owner(idx):
-                return await self._execute_function(
+                start_time = time.time()
+                result = await self._execute_function(
                     func,
                     config,
                     example.input_data,
@@ -3850,6 +4120,8 @@ class BaseEvaluator(ABC):
                     worker_done_callback=cleanup_boundary.worker_done,
                     bound_lane_wait=True,
                 )
+                _record_row_wall_time(idx, time.time() - start_time)
+                return result
         except asyncio.CancelledError:
             cleanup_boundary.cancel()
             raise
@@ -4204,7 +4476,7 @@ class BaseEvaluator(ABC):
         if metric_functions:
             metrics = self._call_progress_metric_functions(
                 metric_functions=metric_functions,
-                output=unwrap_with_usage_output(result.actual_output),
+                output=result.actual_output,
                 example=example,
                 config=config,
                 dataset=dataset,
@@ -4217,7 +4489,7 @@ class BaseEvaluator(ABC):
         scoring_function = getattr(self, "scoring_function", None)
         if scoring_function is not None:
             metrics = self._call_progress_scoring_function(
-                output=unwrap_with_usage_output(result.actual_output),
+                output=result.actual_output,
                 example=example,
                 config=config,
                 dataset=dataset,
@@ -4481,7 +4753,7 @@ class BaseEvaluator(ABC):
             metrics=failed_row_metrics(self.metrics),
             execution_time=execution_time,
             success=False,
-            error_message=str(error),
+            error_message=preserve_error_text(error),
             metadata=example.metadata.copy() if example.metadata else {},
         )
 
@@ -5002,22 +5274,14 @@ class SimpleScoringEvaluator(BaseEvaluator):
         """
         import inspect
 
+        output = _unwrap_usage_envelope(output)
         example_metrics = {}
-        # Metric functions see the function's own output, not the
-        # ``with_usage()`` wrapper (Traigent#2870).
-        metric_output = unwrap_with_usage_output(output)
         for metric_name, metric_func in self.metric_functions.items():
             try:
                 sig = inspect.signature(metric_func)
                 params = list(sig.parameters.keys())
                 kwargs = self._build_metric_kwargs(
-                    params,
-                    metric_output,
-                    example,
-                    config,
-                    dataset,
-                    example_index,
-                    llm_metrics,
+                    params, output, example, config, dataset, example_index, llm_metrics
                 )
                 score = metric_func(**kwargs)
                 example_metrics[metric_name] = score
@@ -5057,9 +5321,7 @@ class SimpleScoringEvaluator(BaseEvaluator):
             params = list(sig.parameters.keys())
             kwargs = {}
             if "output" in params or "actual" in params:
-                # The function's own output, not the with_usage() wrapper,
-                # as the metric_functions path gets (Traigent#2870).
-                kwargs["output"] = unwrap_with_usage_output(output)
+                kwargs["output"] = _unwrap_usage_envelope(output)
             if "expected" in params:
                 kwargs["expected"] = example.expected_output
             if "llm_metrics" in params and llm_metrics:
@@ -5096,11 +5358,7 @@ class SimpleScoringEvaluator(BaseEvaluator):
         example_metrics["completion_tokens"] = llm_metrics.get("completion_tokens", 0)
         example_metrics["total_tokens"] = llm_metrics.get("total_tokens", 0)
 
-        strict_nulls = os.environ.get("TRAIGENT_STRICT_METRICS_NULLS", "").lower() in (
-            "true",
-            "1",
-            "yes",
-        )
+        strict_nulls = is_truthy(os.environ.get("TRAIGENT_STRICT_METRICS_NULLS"))
         missing_default = None if strict_nulls else 0.0
 
         if llm_metrics.get("cost_unmeasured") or llm_metrics.get("cost_unpriced"):
@@ -5184,11 +5442,7 @@ class SimpleScoringEvaluator(BaseEvaluator):
         ):
             # Nothing measured this cost: it is unknown, never a
             # fabricated 0.0 (#2517). None under strict nulls.
-            if os.environ.get("TRAIGENT_STRICT_METRICS_NULLS", "").lower() in (
-                "true",
-                "1",
-                "yes",
-            ):
+            if is_truthy(os.environ.get("TRAIGENT_STRICT_METRICS_NULLS")):
                 aggregated[metric] = None
             return
         aggregated[metric] = aggregate_measured_metric(metric, all_metrics)
@@ -5204,8 +5458,9 @@ class SimpleScoringEvaluator(BaseEvaluator):
         if not metric_values:
             aggregated[metric] = 0.0
             return
-        if "p95" in metric.lower():
-            aggregated[metric] = self._compute_percentile(metric_values, 0.95)
+        quantile = quantile_for_metric_name(metric)
+        if quantile is not None:
+            aggregated[metric] = self._compute_percentile(metric_values, quantile)
         else:
             aggregated[metric] = sum(metric_values) / len(metric_values)
 
@@ -5216,9 +5471,7 @@ class SimpleScoringEvaluator(BaseEvaluator):
         example_results: list[Any],
     ) -> None:
         # Aggregate cost metrics (total, not average)
-        strict_nulls_cost = os.environ.get(
-            "TRAIGENT_STRICT_METRICS_NULLS", ""
-        ).lower() in ("true", "1", "yes")
+        strict_nulls_cost = is_truthy(os.environ.get("TRAIGENT_STRICT_METRICS_NULLS"))
         cost_metrics = ["input_cost", "output_cost", "total_cost"]
         # One shared classifier decides (traigent.utils.trial_costs): a flagged
         # row, a successful row with no cost, or a trial where no row measured
@@ -5630,7 +5883,7 @@ class SimpleScoringEvaluator(BaseEvaluator):
             )
             all_metrics.append(failed_result.metrics)
             outputs.append(None)
-            errors.append(str(e))
+            errors.append(failed_result.error_message)
 
     async def evaluate(
         self,
@@ -5665,8 +5918,8 @@ class SimpleScoringEvaluator(BaseEvaluator):
         if sample_lease is None:
             sample_lease = execution_budget_lease
 
-        logger.info(
-            f"Starting simple scoring evaluation with {len(dataset.examples)} examples, config: {config}"
+        logger.info(  # no-echo-ok: local log; credentials masked
+            f"Starting simple scoring evaluation with {len(dataset.examples)} examples, config: {redact_mapping_for_log(config)}"
         )
 
         self._warn_context_mode_metadata_defaulted_params(
@@ -5903,6 +6156,9 @@ class SimpleScoringEvaluator(BaseEvaluator):
         metrics_obj.cost.unpriced = (
             metrics_obj.cost.unpriced or call_metrics.cost.unpriced
         )
+        metrics_obj.cost.cache_rate_unknown = (
+            metrics_obj.cost.cache_rate_unknown or call_metrics.cost.cache_rate_unknown
+        )
         metrics_obj.response.response_time_ms += call_metrics.response.response_time_ms
 
     def _compute_example_metrics(
@@ -5957,7 +6213,7 @@ class SimpleScoringEvaluator(BaseEvaluator):
                 metrics=failed_row_metrics(self.metrics),
                 execution_time=0.0,
                 success=False,
-                error_message=str(error),
+                error_message=preserve_error_text(error),
                 metadata=example.metadata.copy() if example.metadata else {},
             ),
             index,

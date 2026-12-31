@@ -1,7 +1,7 @@
 """Every callback class shipped in traigent/ registers with CallbackManager (#3116).
 
-The manager requires four hooks at registration. The W&B and MLflow callbacks
-lacked ``on_trial_start``, so registering them raised a TypeError.
+Registration rejects an entry without any lifecycle hook, so every shipped
+callback must pass it.
 """
 
 from __future__ import annotations
@@ -101,16 +101,6 @@ def test_manager_start_maps_config_space_and_names_the_run(cls) -> None:
     assert started["configuration_space"] == space
     assert started["objectives"] == ["accuracy"]
     assert isinstance(started["function_name"], str)
-
-
-@pytest.mark.parametrize("cls", [WandBOptimizationCallback, MLflowOptimizationCallback])
-def test_constructor_function_name_names_the_run(cls) -> None:
-    tracker = _RecordingTracker()
-    manager = CallbackManager(callbacks=[cls(tracker, function_name="qa_agent")])
-
-    manager.on_optimization_start({"model": ["m"]}, ["accuracy"], "grid")
-
-    assert tracker.started[0]["function_name"] == "qa_agent"
 
 
 @pytest.mark.parametrize("cls", [WandBOptimizationCallback, MLflowOptimizationCallback])

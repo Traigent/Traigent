@@ -277,7 +277,6 @@ class ConfigSpaceDiscovery:
 
         artifact = TVLSpecArtifact(
             path=pseudo_path,
-            environment=None,
             configuration_space=response.to_traigent_config_space(),
             objective_schema=objective_schema,
             constraints=constraint_wrappers,

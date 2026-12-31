@@ -9,13 +9,8 @@ from urllib import error, request
 from urllib.parse import quote, urlencode
 
 from traigent.projects.config import ProjectManagementConfig
-from traigent.projects.dtos import (
-    ProjectDTO,
-    ProjectExportPolicyDTO,
-    ProjectListResponse,
-    ProjectRateLimitPolicyDTO,
-    ProjectRetentionPolicyDTO,
-)
+from traigent.projects.dtos import ProjectDTO, ProjectListResponse
+from traigent.utils.bounded_read import loads_json_depth_safe, read_response_text
 from traigent.utils.env_config import raise_if_backend_offline
 from traigent.utils.exceptions import (
     AuthenticationError,
@@ -122,93 +117,6 @@ class ProjectManagementClient:
         payload = self._request_json("GET", f"/{quote(project_id, safe='')}")
         return ProjectDTO.from_dict(self._unwrap_data(payload, "project detail"))
 
-    def create_project(
-        self,
-        *,
-        name: str,
-        slug: str | None = None,
-        description: str | None = None,
-    ) -> ProjectDTO:
-        payload = self._request_json(
-            "POST",
-            "",
-            {"name": name, "slug": slug, "description": description},
-        )
-        return ProjectDTO.from_dict(self._unwrap_data(payload, "project create"))
-
-    def update_project(self, project_id: str, **fields: Any) -> ProjectDTO:
-        payload = self._request_json("PATCH", f"/{quote(project_id, safe='')}", fields)
-        return ProjectDTO.from_dict(self._unwrap_data(payload, "project update"))
-
-    def get_rate_limit_policy(self, project_id: str) -> ProjectRateLimitPolicyDTO:
-        payload = self._request_json(
-            "GET",
-            f"/{quote(project_id, safe='')}/policies/rate-limits",
-        )
-        return ProjectRateLimitPolicyDTO.from_dict(
-            self._unwrap_data(payload, "project rate limit policy")
-        )
-
-    def update_rate_limit_policy(
-        self,
-        project_id: str,
-        **fields: Any,
-    ) -> ProjectRateLimitPolicyDTO:
-        payload = self._request_json(
-            "PATCH",
-            f"/{quote(project_id, safe='')}/policies/rate-limits",
-            fields,
-        )
-        return ProjectRateLimitPolicyDTO.from_dict(
-            self._unwrap_data(payload, "project rate limit policy update")
-        )
-
-    def get_retention_policy(self, project_id: str) -> ProjectRetentionPolicyDTO:
-        payload = self._request_json(
-            "GET",
-            f"/{quote(project_id, safe='')}/policies/retention",
-        )
-        return ProjectRetentionPolicyDTO.from_dict(
-            self._unwrap_data(payload, "project retention policy")
-        )
-
-    def update_retention_policy(
-        self,
-        project_id: str,
-        **fields: Any,
-    ) -> ProjectRetentionPolicyDTO:
-        payload = self._request_json(
-            "PATCH",
-            f"/{quote(project_id, safe='')}/policies/retention",
-            fields,
-        )
-        return ProjectRetentionPolicyDTO.from_dict(
-            self._unwrap_data(payload, "project retention policy update")
-        )
-
-    def get_export_policy(self, project_id: str) -> ProjectExportPolicyDTO:
-        payload = self._request_json(
-            "GET",
-            f"/{quote(project_id, safe='')}/policies/export",
-        )
-        return ProjectExportPolicyDTO.from_dict(
-            self._unwrap_data(payload, "project export policy")
-        )
-
-    def update_export_policy(
-        self,
-        project_id: str,
-        **fields: Any,
-    ) -> ProjectExportPolicyDTO:
-        payload = self._request_json(
-            "PATCH",
-            f"/{quote(project_id, safe='')}/policies/export",
-            fields,
-        )
-        return ProjectExportPolicyDTO.from_dict(
-            self._unwrap_data(payload, "project export policy update")
-        )
-
     def _request_json(
         self, method: str, path: str, payload: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -239,8 +147,8 @@ class ProjectManagementClient:
                 http_request, timeout=self.config.request_timeout
             ) as response:  # nosec B310 - backend_origin is caller-configured API endpoint; redirects refused
                 status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
-                parsed = json.loads(body) if body else {}
+                body = read_response_text(response) if response else ""
+                parsed = loads_json_depth_safe(body) if body else {}
                 if status_code >= 400:
                     raise ClientError(
                         f"Project request failed with status {status_code}",
@@ -250,7 +158,11 @@ class ProjectManagementClient:
                 return parsed
         except error.HTTPError as exc:
             try:
-                body = exc.read().decode("utf-8") if exc.fp else ""
+                body = (
+                    read_response_text(exc, truncate=True, errors="replace")
+                    if exc.fp
+                    else ""
+                )
             finally:
                 exc.close()
             if exc.code in {401, 403}:

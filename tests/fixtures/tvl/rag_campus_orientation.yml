@@ -73,28 +73,6 @@ constraints:
       id: premium-model-budget
       error_message: "Premium models need budget guardrails"
 
-environments:
-  base:
-    objectives:
-      - name: response_latency
-        direction: minimize
-        threshold:
-          value: 900
-          unit: milliseconds
-
-  finals_week:
-    extends: base
-    overrides:
-      tvars:
-        - name: retrieval_depth
-          type: int
-          domain:
-            range: [3, 8]
-          unit: count
-      exploration:
-        budgets:
-          max_trials: 90
-
 evaluation:
   workloads:
     - name: onboarding_faq

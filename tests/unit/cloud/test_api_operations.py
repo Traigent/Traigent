@@ -1057,28 +1057,71 @@ class TestUpdateConfigRunMeasures:
         assert result is False
 
 
-class TestUpdateExperimentRunStatusOnCompletion:
-    """Test update_experiment_run_status_on_completion method."""
+class TestConfigRunWriteUrls:
+    """Configuration-run writes go to the project-scoped path, or fail closed."""
 
-    def setup_method(self):
-        """Set up test fixtures."""
+    @staticmethod
+    def _ops(project_id: str | None) -> tuple[ApiOperations, Mock]:
         mock_client = Mock()
+        mock_client.project_id = project_id
         mock_client.auth_manager = Mock()
         mock_client.auth_manager.augment_headers = AsyncMock(
             return_value={"Content-Type": _JSON_CONTENT_TYPE}
         )
         mock_client.backend_config = Mock()
         mock_client.backend_config.api_base_url = "https://api.example.com"
-        self.ops = ApiOperations(mock_client)
+        response = AsyncMock()
+        response.status = 200
+        session = AsyncMock()
+        session.put = Mock(
+            return_value=AsyncMock(
+                __aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock()
+            )
+        )
+        return ApiOperations(mock_client), session
 
     @pytest.mark.asyncio
-    async def test_aiohttp_not_available_returns_early(self):
-        """Test returns early when aiohttp not available."""
-        with patch("traigent.cloud.api_operations.AIOHTTP_AVAILABLE", False):
-            # Should not raise
-            await self.ops.update_experiment_run_status_on_completion(
-                "run_123", "completed"
+    @pytest.mark.parametrize(
+        ("project_id", "project_segment"),
+        [("proj_1", "proj_1"), ("my proj/x", "my%20proj%2Fx")],
+    )
+    async def test_status_and_measures_urls(self, project_id, project_segment):
+        ops, session = self._ops(project_id)
+        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
+            mock_aiohttp.ClientSession = Mock(
+                return_value=AsyncMock(
+                    __aenter__=AsyncMock(return_value=session),
+                    __aexit__=AsyncMock(),
+                )
             )
+            mock_aiohttp.ClientTimeout = Mock()
+            assert await ops.update_config_run_status("run_1", "COMPLETED") is True
+            assert await ops.update_config_run_measures("run_1", {"accuracy": 0.9})
+        base = f"https://api.example.com/projects/{project_segment}"
+        urls = [c.args[0] for c in session.put.call_args_list]
+        assert urls == [
+            f"{base}/configuration-runs/run_1/status",
+            f"{base}/configuration-runs/run_1/measurement",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_no_project_fails_closed(self, monkeypatch):
+        monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+        ops, session = self._ops(None)
+        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
+            mock_aiohttp.ClientSession = Mock(
+                return_value=AsyncMock(
+                    __aenter__=AsyncMock(return_value=session),
+                    __aexit__=AsyncMock(),
+                )
+            )
+            mock_aiohttp.ClientTimeout = Mock()
+            assert await ops.update_config_run_status("run_1", "COMPLETED") is False
+            assert (
+                await ops.update_config_run_measures("run_1", {"accuracy": 0.9})
+                is False
+            )
+        session.put.assert_not_called()
 
 
 class TestCreateCloudSession:
@@ -1555,6 +1598,7 @@ class TestUpdateConfigRunStatusSuccess:
         )
         mock_client.backend_config = Mock()
         mock_client.backend_config.api_base_url = "https://api.example.com"
+        mock_client.project_id = "proj_1"
         self.ops = ApiOperations(mock_client)
 
     @pytest.mark.asyncio
@@ -1760,6 +1804,7 @@ class TestUpdateConfigRunMeasuresSuccess:
         )
         mock_client.backend_config = Mock()
         mock_client.backend_config.api_base_url = "https://api.example.com"
+        mock_client.project_id = "proj_1"
         self.ops = ApiOperations(mock_client)
 
     @pytest.mark.asyncio
@@ -1965,233 +2010,6 @@ class TestUpdateConfigRunMeasuresSuccess:
             assert result is False
 
 
-class TestUpdateExperimentRunStatusSuccess:
-    """Test update_experiment_run_status_on_completion with various scenarios."""
-
-    def setup_method(self):
-        """Set up test fixtures."""
-        mock_client = Mock()
-        mock_client.auth_manager = Mock()
-        mock_client.auth_manager.augment_headers = AsyncMock(
-            return_value={"Content-Type": _JSON_CONTENT_TYPE}
-        )
-        mock_client.backend_config = Mock()
-        mock_client.backend_config.api_base_url = "https://api.example.com"
-        self.ops = ApiOperations(mock_client)
-
-    @pytest.mark.asyncio
-    async def test_successful_status_update(self):
-        """Test successful experiment run status update."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-
-        mock_session = AsyncMock()
-        mock_session.put = Mock(
-            return_value=AsyncMock(
-                __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
-            )
-        )
-
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(
-                return_value=AsyncMock(
-                    __aenter__=AsyncMock(return_value=mock_session),
-                    __aexit__=AsyncMock(),
-                )
-            )
-            mock_aiohttp.ClientTimeout = Mock()
-
-            # Should not raise
-            await self.ops.update_experiment_run_status_on_completion(
-                "run_123", "completed"
-            )
-
-    @pytest.mark.asyncio
-    async def test_status_update_with_204(self):
-        """Test status update with 204 response."""
-        mock_response = AsyncMock()
-        mock_response.status = 204
-
-        mock_session = AsyncMock()
-        mock_session.put = Mock(
-            return_value=AsyncMock(
-                __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
-            )
-        )
-
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(
-                return_value=AsyncMock(
-                    __aenter__=AsyncMock(return_value=mock_session),
-                    __aexit__=AsyncMock(),
-                )
-            )
-            mock_aiohttp.ClientTimeout = Mock()
-
-            await self.ops.update_experiment_run_status_on_completion(
-                "run_123", "failed"
-            )
-
-    @pytest.mark.asyncio
-    async def test_invalid_status_uses_unknown_default(self):
-        """Invalid status -> neutral UNKNOWN, NOT FAILED (issue #1302, AC3).
-
-        Pre-#1302 the gate defaulted unexpected statuses to FAILED — asserting
-        failure on a status we did not understand. The corrected behavior sends
-        the neutral UNKNOWN member (valid on both backend run enums).
-        """
-        mock_response = AsyncMock()
-        mock_response.status = 200
-
-        mock_session = AsyncMock()
-        mock_session.put = Mock(
-            return_value=AsyncMock(
-                __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
-            )
-        )
-
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(
-                return_value=AsyncMock(
-                    __aenter__=AsyncMock(return_value=mock_session),
-                    __aexit__=AsyncMock(),
-                )
-            )
-            mock_aiohttp.ClientTimeout = Mock()
-
-            await self.ops.update_experiment_run_status_on_completion(
-                "run_123", "unknown_status"
-            )
-            sent_status = mock_session.put.call_args.kwargs["json"]["status"]
-            assert sent_status == "UNKNOWN"
-            assert sent_status != "FAILED"
-
-    @pytest.mark.asyncio
-    async def test_running_status_persists_as_running_not_active(self):
-        """In-flight 'running' must persist as RUNNING, not session ACTIVE.
-
-        Core #1302 regression witness on the experiment-run PUT body: before the
-        fix this sent ACTIVE which the backend 400-rejects, so an SDK run could
-        never persist its in-flight state.
-        """
-        mock_response = AsyncMock()
-        mock_response.status = 200
-
-        mock_session = AsyncMock()
-        mock_session.put = Mock(
-            return_value=AsyncMock(
-                __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
-            )
-        )
-
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(
-                return_value=AsyncMock(
-                    __aenter__=AsyncMock(return_value=mock_session),
-                    __aexit__=AsyncMock(),
-                )
-            )
-            mock_aiohttp.ClientTimeout = Mock()
-
-            await self.ops.update_experiment_run_status_on_completion(
-                "run_123", "running"
-            )
-            sent_status = mock_session.put.call_args.kwargs["json"]["status"]
-            assert sent_status == "RUNNING"
-            assert sent_status not in {"ACTIVE", "CREATED"}
-
-    @pytest.mark.asyncio
-    async def test_failed_update_logs_warning(self):
-        """Test failed update logs warning."""
-        mock_response = AsyncMock()
-        mock_response.status = 500
-        mock_response.text = AsyncMock(return_value="Internal Server Error")
-
-        mock_session = AsyncMock()
-        mock_session.put = Mock(
-            return_value=AsyncMock(
-                __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
-            )
-        )
-
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(
-                return_value=AsyncMock(
-                    __aenter__=AsyncMock(return_value=mock_session),
-                    __aexit__=AsyncMock(),
-                )
-            )
-            mock_aiohttp.ClientTimeout = Mock()
-
-            # Should not raise, just log warning
-            await self.ops.update_experiment_run_status_on_completion(
-                "run_123", "completed"
-            )
-
-    @pytest.mark.asyncio
-    async def test_exception_logs_warning(self):
-        """Test exception logs warning."""
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(side_effect=Exception("Network error"))
-
-            # Should not raise, just log warning
-            await self.ops.update_experiment_run_status_on_completion(
-                "run_123", "completed"
-            )
-
-    @pytest.mark.asyncio
-    async def test_pruned_status_accepted(self):
-        """Test pruned status is accepted."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-
-        mock_session = AsyncMock()
-        mock_session.put = Mock(
-            return_value=AsyncMock(
-                __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
-            )
-        )
-
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(
-                return_value=AsyncMock(
-                    __aenter__=AsyncMock(return_value=mock_session),
-                    __aexit__=AsyncMock(),
-                )
-            )
-            mock_aiohttp.ClientTimeout = Mock()
-
-            await self.ops.update_experiment_run_status_on_completion(
-                "run_123", "pruned"
-            )
-
-    @pytest.mark.asyncio
-    async def test_cancelled_status_accepted(self):
-        """Test cancelled status is accepted."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-
-        mock_session = AsyncMock()
-        mock_session.put = Mock(
-            return_value=AsyncMock(
-                __aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()
-            )
-        )
-
-        with patch("traigent.cloud.api_operations.aiohttp") as mock_aiohttp:
-            mock_aiohttp.ClientSession = Mock(
-                return_value=AsyncMock(
-                    __aenter__=AsyncMock(return_value=mock_session),
-                    __aexit__=AsyncMock(),
-                )
-            )
-            mock_aiohttp.ClientTimeout = Mock()
-
-            await self.ops.update_experiment_run_status_on_completion(
-                "run_123", "cancelled"
-            )
-
-
 class TestTypedConfigurationSpace:
     """Tests for _typed_configuration_space normalization."""
 
@@ -2201,9 +2019,9 @@ class TestTypedConfigurationSpace:
             "model": {"type": "categorical", "choices": ["gpt-4o-mini", "gpt-4o"]}
         }
 
-    def test_tuple_becomes_categorical(self):
-        result = _typed_configuration_space({"model": ("a", "b")})
-        assert result == {"model": {"type": "categorical", "choices": ["a", "b"]}}
+    def test_numeric_tuple_becomes_a_range(self):
+        result = _typed_configuration_space({"depth": (1, 8)})
+        assert result == {"depth": {"type": "int", "low": 1, "high": 8}}
 
     def test_scalar_float_becomes_single_choice_categorical(self):
         # temperature=0.0 (fixed value) must be wrapped, not passed raw to BE
@@ -2222,9 +2040,10 @@ class TestTypedConfigurationSpace:
         result = _typed_configuration_space({"temperature": {"low": 0.0, "high": 1.0}})
         assert result == {"temperature": {"type": "float", "low": 0.0, "high": 1.0}}
 
-    def test_dict_with_low_high_ints_infers_int_type(self):
+    def test_dict_with_low_high_ints_and_no_type_is_a_float_range(self):
+        # The samplers draw floats from a range dict unless its type says int.
         result = _typed_configuration_space({"top_k": {"low": 1, "high": 10}})
-        assert result == {"top_k": {"type": "int", "low": 1, "high": 10}}
+        assert result == {"top_k": {"type": "float", "low": 1, "high": 10}}
 
     def test_dict_with_type_already_set_passes_through(self):
         entry = {"type": "float", "low": 0.0, "high": 1.0}
@@ -2312,6 +2131,7 @@ class TestOrchestratorDefaultConfigPayload:
 
         orch = OptimizationOrchestrator.__new__(OptimizationOrchestrator)
         orch._default_config = default_config
+        orch._seed_configs = []
         return orch
 
     def test_declared_default_config_is_projected(self):

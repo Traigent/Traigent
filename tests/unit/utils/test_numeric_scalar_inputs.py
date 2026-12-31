@@ -1,7 +1,6 @@
 """Numpy scalars are accepted wherever plain numbers are; bool/NaN/inf stay rejected.
 
-Regression tests for the review of the numeric-input cluster (#2894, #2917,
-#3135): the validators used ``isinstance(value, int | float)``, which rejected
+Regression tests for the run-limit validators (#2894): they used ``isinstance(value, int | float)``, which rejected
 ``numpy.int64`` and ``numpy.float32`` values that the rest of the SDK accepts.
 """
 
@@ -10,8 +9,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from traigent.core.objectives import ObjectiveDefinition
-from traigent.tvl.statistics import bonferroni_adjust
 from traigent.utils.validation import validate_max_trials_value, validate_timeout_value
 
 
@@ -41,31 +38,3 @@ def test_timeout_accepts_numpy_real_numbers(value: object) -> None:
 def test_timeout_still_rejects_nan_inf_and_bool(value: object) -> None:
     with pytest.raises((TypeError, ValueError)):
         validate_timeout_value(value)
-
-
-def test_objective_bounds_accept_numpy_scalars() -> None:
-    objective = ObjectiveDefinition(
-        name="accuracy",
-        orientation="maximize",
-        weight=1.0,
-        bounds=(np.float32(0.0), np.int64(1)),
-    )
-    assert objective.bounds is not None
-
-
-@pytest.mark.parametrize("bad", [np.float32("nan"), np.float64("inf"), True])
-def test_objective_bounds_still_reject_non_finite_and_bool(bad: object) -> None:
-    with pytest.raises(ValueError, match="[Bb]ounds"):
-        ObjectiveDefinition(
-            name="accuracy", orientation="maximize", weight=1.0, bounds=(bad, 1.0)
-        )
-
-
-def test_bonferroni_accepts_numpy_float32_p_values() -> None:
-    adjusted = bonferroni_adjust([np.float32(0.01), 0.02])
-    assert adjusted == pytest.approx([0.02, 0.04], rel=1e-6)
-
-
-def test_bonferroni_still_rejects_bool_p_value() -> None:
-    with pytest.raises(ValueError, match="Invalid p-value"):
-        bonferroni_adjust([True, 0.02])

@@ -4,18 +4,20 @@
 
 from __future__ import annotations
 
-import math
 import random
 from itertools import product
 from typing import Any
 
 from traigent.api.types import TrialResult
 from traigent.optimizers.base import BaseOptimizer
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.discrete_domains import (
     discrete_values_for_config_param,
-    stepped_float_values,
-    stepped_int_at,
-    stepped_int_cardinality,
+    log_uniform_int,
+    log_uniform_within,
+    sample_stepped_float,
+    sample_stepped_int,
+    uniform_within,
 )
 from traigent.utils.exceptions import OptimizationError
 from traigent.utils.logging import get_logger
@@ -52,6 +54,8 @@ class RandomSearchOptimizer(BaseOptimizer):
         ... )
     """
 
+    _honours_seed = True
+
     def __init__(
         self,
         config_space: dict[str, Any],
@@ -59,6 +63,7 @@ class RandomSearchOptimizer(BaseOptimizer):
         max_trials: int = 100,
         random_seed: int | None = None,
         context=None,
+        seed: int | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize random search optimizer.
@@ -71,9 +76,22 @@ class RandomSearchOptimizer(BaseOptimizer):
             random_seed: Random seed for reproducibility. If provided, the same
                 sequence of configurations will be generated across runs.
             context: Optional TraigentConfig for accessing global configuration.
+            seed: Alias for ``random_seed`` (the name ``.optimize(seed=...)``
+                users reach for). Supplying both with different values raises
+                ``ValueError``.
             **kwargs: Additional arguments passed to BaseOptimizer
                 (e.g., ``objective_weights``).
         """
+        if seed is not None and random_seed is not None and seed != random_seed:
+            raise ValueError(
+                "seed and random_seed are aliases but were given different "
+                f"values ({seed!r} vs {random_seed!r}); pass only one."
+            )
+        if random_seed is None:
+            random_seed = seed
+        # Keep ``seed`` in algorithm_config so run metadata records it.
+        if seed is not None:
+            kwargs["seed"] = seed
         super().__init__(config_space, objectives, context, **kwargs)
 
         self.max_trials = max_trials
@@ -118,7 +136,9 @@ class RandomSearchOptimizer(BaseOptimizer):
         )
         self._trial_count += 1
 
-        logger.debug(f"Suggesting random trial {self._trial_count}: {config}")
+        logger.debug(  # no-echo-ok: local log; credentials masked
+            f"Suggesting random trial {self._trial_count}: {redact_mapping_for_log(config)}"
+        )
 
         return config
 
@@ -210,6 +230,14 @@ class RandomSearchOptimizer(BaseOptimizer):
             raise OptimizationError(
                 f"Integer parameter '{param_name}' requires integral low/high bounds"
             )
+        # Keep exact integers as-is: a float round trip loses precision above 2**53.
+        raw_low, raw_high = param_def["low"], param_def["high"]
+        exact_ints = (
+            isinstance(raw_low, int)
+            and isinstance(raw_high, int)
+            and not isinstance(raw_low, bool)
+            and not isinstance(raw_high, bool)
+        )
 
         step_raw = param_def.get("step", 1)
         if step_raw is None:
@@ -225,7 +253,13 @@ class RandomSearchOptimizer(BaseOptimizer):
                 f"Invalid step for integer parameter '{param_name}': {step_raw}"
             )
 
-        low_i, high_i, int_step = int(low_f), int(high_f), max(int(step_f), 1)
+        low_i: int
+        high_i: int
+        if exact_ints:
+            low_i, high_i = int(raw_low), int(raw_high)
+        else:
+            low_i, high_i = int(low_f), int(high_f)
+        int_step = max(int(step_f), 1)
         if low_i > high_i:
             raise OptimizationError(
                 f"Invalid integer range for parameter '{param_name}': "
@@ -233,26 +267,19 @@ class RandomSearchOptimizer(BaseOptimizer):
             )
 
         if param_def.get("log") and param_def.get("step") is None:
-            # Log-uniform over [low, high], rounded and clamped (#3214),
-            # as the JS SDK samples log-scaled integers.
-            sampled = self._sample_log_uniform(param_name, float(low_i), float(high_i))
-            return min(max(math.floor(sampled + 0.5), low_i), high_i)
+            # Log-uniform, rounded and clamped, as the JS SDK samples
+            # log-scaled integers (#3214).
+            try:
+                return log_uniform_int(self._random, low_i, high_i)
+            except ValueError as exc:
+                raise OptimizationError(
+                    "Log-scale parameters require positive bounds"
+                ) from exc
 
-        # Draw a grid index rather than building the grid: a span of 1e12 at
-        # step 2 must not allocate per trial (#3241). randrange(n) consumes the
-        # same random draw as choice() over an n-element grid.
-        count = stepped_int_cardinality(low_i, high_i, int_step)
-        return stepped_int_at(low_i, high_i, int_step, self._random.randrange(count))
-
-    def _sample_log_uniform(self, param_name: str, low: float, high: float) -> float:
-        """Draw ``10 ** uniform(log10(low), log10(high))`` clamped into the range."""
-        if low <= 0 or high <= 0:
-            raise OptimizationError(
-                f"Log-scale parameter '{param_name}' requires positive bounds, "
-                f"got low={low}, high={high}"
-            )
-        exponent = self._random.uniform(math.log10(low), math.log10(high))
-        return min(max(float(10.0**exponent), low), high)
+        # Pick a grid index arithmetically instead of materializing the grid, so
+        # a wide step-less IntRange costs O(1) per sample. The grid is low,
+        # low+step, ... plus the inclusive high endpoint when it is off-grid.
+        return sample_stepped_int(self._random, low_i, high_i, int_step)
 
     def _sample_range_float(self, param_name: str, param_def: dict) -> float:
         """Sample a float value from a range-dict definition."""
@@ -280,22 +307,22 @@ class RandomSearchOptimizer(BaseOptimizer):
                 raise OptimizationError(
                     f"Invalid step for float parameter '{param_name}': {step}"
                 )
-            values = stepped_float_values(low_f, high_f, step)
-            if not values:
+            try:
+                return sample_stepped_float(self._random, low_f, high_f, step)
+            except ValueError as exc:
                 raise OptimizationError(
-                    f"Invalid float range for parameter '{param_name}': no values"
-                )
-            return self._random.choice(values)
+                    f"Invalid float range for parameter '{param_name}': {exc}"
+                ) from exc
         if param_def.get("log"):
-            # Log-scale ranges (LogRange / Range(log=True)) are sampled
-            # log-uniformly, not uniformly in linear space (#3214).
-            val = self._sample_log_uniform(param_name, low_f, high_f)
-        else:
-            val = self._random.uniform(low_f, high_f)
-        # 12 significant digits (the JS SDK's roundToPrecision), clamped into
-        # the declared range: fixed 6-decimal rounding collapsed sub-1e-6
-        # bounds onto a coarse lattice and even returned 0.0 (#3216).
-        return min(max(float(f"{val:.12g}"), low_f), high_f)
+            # LogRange / Range(log=True): log-uniform, not uniform in linear
+            # space (#3214).
+            try:
+                return log_uniform_within(self._random, low_f, high_f)
+            except ValueError as exc:
+                raise OptimizationError(
+                    "Log-scale parameters require positive bounds"
+                ) from exc
+        return uniform_within(self._random, low_f, high_f)
 
     def _sample_parameter(self, param_name: str, param_def: Any) -> Any:
         """Sample a single parameter value.
@@ -324,6 +351,11 @@ class RandomSearchOptimizer(BaseOptimizer):
             if param_type in {"int", "integer"}:
                 return self._sample_range_int(param_name, param_def)
             return self._sample_range_float(param_name, param_def)
+
+        if isinstance(param_def, dict):
+            values = discrete_values_for_config_param(param_def)
+            if values is not None and values != (param_def,):
+                return self._random.choice(values)
 
         # Fixed parameter
         return param_def
@@ -368,6 +400,9 @@ class RandomSearchOptimizer(BaseOptimizer):
     @property
     def progress(self) -> float:
         """Get optimization progress as a fraction (0.0 to 1.0)."""
+        if self.max_trials <= 0:
+            # A zero-trial run is a no-op that is immediately complete.
+            return 1.0
         return float(min(self._trial_count / self.max_trials, 1.0))
 
     def set_max_trials(self, max_trials: int) -> None:

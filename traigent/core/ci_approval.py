@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from traigent.config.types import TraigentConfig
+from traigent.security.fingerprint import keyed_fingerprint
 from traigent.utils.exceptions import ConfigurationError, OptimizationError
 from traigent.utils.logging import get_logger
 from traigent.utils.secure_path import safe_open, validate_path
@@ -28,17 +29,27 @@ _UTC_TIMEZONE_SUFFIX = "+00:00"
 _LEGACY_TOKEN_MAX_TTL = timedelta(hours=24)
 
 
-def _parse_expiry_utc(expires_str: str) -> datetime:
-    """Parse an ISO 8601 expiry timestamp as an aware UTC datetime.
+def _parse_expiry_utc(expires_str: Any) -> datetime:
+    """Parse an ISO 8601 expiry timestamp that carries an explicit offset.
 
-    A naive timestamp (no offset) is interpreted as UTC rather than the
-    host's local wall-clock time, so token expiry is not skewed by the
-    host's timezone.
+    Fails closed: only a string with an explicit UTC offset (or ``Z``) is
+    accepted. A number, ``None``, a naive timestamp, a bare date or garbage
+    raises ``ValueError`` so the caller denies approval (Traigent#3164). A
+    naive timestamp is not guessed to be UTC: that would grant approval on an
+    ambiguous instant.
     """
-    expires_at = datetime.fromisoformat(expires_str.replace("Z", _UTC_TIMEZONE_SUFFIX))
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=UTC)
-    return expires_at.astimezone(UTC)
+    if not isinstance(expires_str, str):
+        raise ValueError("expiry must be an ISO-8601 string with an offset")
+    text = expires_str
+    if text.endswith("Z"):
+        text = text[:-1] + _UTC_TIMEZONE_SUFFIX
+    expires_at = datetime.fromisoformat(text)
+    if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+        raise ValueError("expiry must carry an explicit UTC offset")
+    try:
+        return expires_at.astimezone(UTC)
+    except OverflowError as exc:
+        raise ValueError("expiry is out of range") from exc
 
 
 def _is_ci_environment() -> bool:
@@ -81,9 +92,26 @@ def _sanitize_for_log(value: str, max_len: int = 50) -> str:
 
 
 def _identifier_for_log(value: Any, *, prefix: str) -> str:
-    """Return a stable non-reversible identifier for user-controlled log fields."""
-    value_bytes = str(value).encode("utf-8", errors="replace")
-    digest = hashlib.sha256(value_bytes).hexdigest()[:12]
+    """Return a keyed non-reversible identifier for user-controlled log fields.
+
+    Log-only; stable within a process (and across runs when
+    ``TRAIGENT_PSEUDONYM_KEY`` is set).
+    """
+    try:
+        digest = keyed_fingerprint(
+            str(value)
+            .encode("utf-8", errors="replace")
+            .decode("utf-8", errors="replace"),
+            "ci-approval-log",
+            hex_chars=12,
+        )
+    except ValueError as exc:
+        # A malformed key is a deployment error, not a bad token: raise a
+        # ConfigurationError (not a ValueError) so the token-validation
+        # ``except ValueError`` blocks cannot swallow or misattribute it.
+        raise ConfigurationError(  # no-echo-ok: key env var name and length rule, never the key
+            f"Invalid TRAIGENT_PSEUDONYM_KEY (needed to log approver ids): {exc}"
+        ) from exc
     return f"{prefix}:{digest}"
 
 
@@ -117,8 +145,9 @@ def _validate_legacy_token(token_data: dict[str, Any]) -> bool:
         )
     except (ValueError, KeyError):
         logger.warning(
-            "Legacy CI approval token rejected: expires_at is missing or not a "
-            "valid ISO-8601 timestamp."
+            "Legacy CI approval token rejected: expires_at is missing or not an "
+            "ISO-8601 timestamp with an explicit offset (for example "
+            "2030-01-01T00:00:00Z)."
         )
     return False
 
@@ -144,7 +173,12 @@ def _validate_hmac_token(token_data: dict[str, Any]) -> bool:
     ).decode()
 
     # Constant-time comparison
-    if not hmac.compare_digest(token_data.get("signature", ""), expected_sig):
+    signature = token_data.get("signature", "")
+    if not (
+        isinstance(signature, str)
+        and signature.isascii()
+        and hmac.compare_digest(signature, expected_sig)
+    ):
         logger.warning("Token signature validation failed")
         return False
 
@@ -181,11 +215,19 @@ def _check_token_file_approval(token_file: Path, base_dir: Path) -> bool:
         with safe_open(token_file, base_dir, mode="r", encoding="utf-8") as f:
             token_data = json.load(f)
 
+        # A token that carries a signature is validated by its signature only.
+        if isinstance(token_data, dict) and "signature" in token_data:
+            return _validate_hmac_token(token_data)
         if _validate_hmac_token(token_data):
             return True
         if _validate_legacy_token(token_data):
             return True
-    except (ValueError, KeyError) as e:  # JSONDecodeError is subclass of ValueError
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as e:  # JSONDecodeError is a ValueError; malformed shapes deny, never raise
         logger.debug(f"Invalid approval token: {e}")
 
     return False
@@ -214,8 +256,8 @@ To approve, use one of these methods:
    export TRAIGENT_RUN_APPROVED=1
    export TRAIGENT_APPROVED_BY="your_name"
 
-2. Approval token file (timestamps are interpreted as UTC; expires_at must be
-   in the future and at most {max_hours} hours ahead):
+2. Approval token file (expires_at must be an ISO-8601 string with an explicit
+   offset such as Z, in the future and at most {max_hours} hours ahead):
    mkdir -p {shlex.quote(str(token_file.parent))} && echo '{{"approved_by": "your_name", "expires_at": "{example_expiry}"}}' > {shlex.quote(str(token_file))}
 
 3. GitHub Actions with environment protection: protection only holds the job
@@ -226,6 +268,9 @@ To approve, use one of these methods:
 
 def check_ci_approval(traigent_config: TraigentConfig) -> None:
     """Check if approval is required and granted for CI runs.
+
+    This SDK-side gate applies to ``local`` execution mode only; in any other
+    mode it returns immediately and approval is not checked here.
 
     Args:
         traigent_config: Traigent configuration

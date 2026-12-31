@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import socket
 import threading
@@ -111,6 +112,7 @@ def normalize_path(path: str) -> str:
         "intermediate-report",
         "status",
         "measures",
+        "measurement",
         "batch",
         "next",
         "turn",
@@ -129,7 +131,13 @@ def normalize_path(path: str) -> str:
     }
     out: list[str] = []
     prev = ""
-    for seg in path.split("/"):
+    for index, seg in enumerate(path.split("/")):
+        if prev == "projects" and path.split("/")[index + 1 : index + 2] == [
+            "configuration-runs"
+        ]:
+            out.append("{project}")
+            prev = seg
+            continue
         if seg and prev in _ID_PARENTS and seg not in fixed_verbs and prev != "":
             out.append("{id}")
         else:
@@ -284,7 +292,10 @@ class FakeBackend:
         #: A Backend that predates content_less_v1 advertises nothing.
         self.advertise_content_less = True
         #: Body answered to POST /keys/validate (tests set optimization_only here).
-        self.validate_response: dict[str, Any] = {"valid": True}
+        self.validate_response: dict[str, Any] = {
+            "valid": True,
+            "optimization_only": False,
+        }
         #: Opaque references issued to content-less creates (stable per fake backend).
         self.issued_refs = {
             "agent_ref": "agentref_" + "a1" * 16,
@@ -387,13 +398,7 @@ class FakeBackend:
         with self._lock:
             if p.endswith("/keys/validate"):
                 return 200, dict(self.validate_response)
-            if method == "POST" and p.endswith("/hybrid/sessions"):
-                return 201, {
-                    "session_id": "hybrid-canary",
-                    "token": "optimizer-token",
-                    "optimizer_endpoint": "https://backend.example.test/api/v1/hybrid/optimizer",
-                }
-            if method == "POST" and re.search(r"/sessions$", p) and "/hybrid/" not in p:
+            if method == "POST" and re.search(r"/sessions$", p):
                 content_less = "content_less_v1" in (payload.get("capabilities") or [])
                 if content_less and not self._content_less_shape_ok(payload):
                     return 400, {
@@ -502,7 +507,7 @@ class FakeBackend:
                         },
                     }
             if method == "PUT" and re.search(
-                r"/(status|measures)$|/experiment-runs/runs/", p
+                r"/(status|measurement)$|/experiment-runs/runs/", p
             ):
                 return 200, {"success": True}
             if method == "POST" and p.endswith("/best-configs"):
@@ -543,10 +548,6 @@ class FakeBackend:
                 return 200, {"status": "ok"}
             if p.endswith("/features"):
                 return 200, {"ok": True}
-            if "/hybrid/optimizer/" in p:
-                if p.endswith("/next"):
-                    return 200, {"configuration": {}, "done": True}
-                return 200, {"status": "ok", "accepted": True}
             if p.endswith("/optimization/plan") or "/optimization/recommendations" in p:
                 return 200, {"recommendations": []}
             self.unhandled.append(f"{method} {path}")
@@ -603,6 +604,8 @@ class EgressCapture:
     # -- install -----------------------------------------------------------
     def install(self) -> EgressCapture:
         from contextlib import ExitStack
+
+        require_litellm_local_cost_map()
 
         stack = ExitStack()
         self._stack = stack
@@ -802,6 +805,15 @@ class EgressCapture:
         )
 
     # -- sockets -----------------------------------------------------------
+    # litellm 1.111 fetches its price table through a native client that none of
+    # the patches below can see. That is acceptable here: under this harness
+    # LITELLM_LOCAL_MODEL_COST_MAP is already set (tests/conftest.py, and
+    # traigent/__init__.py unless TRAIGENT_LITELLM_LIVE_PRICES is set), so litellm
+    # never fetches. The pin is guarded by
+    # tests/unit/test_import_side_effects.py::test_import_traigent_pins_litellm_to_local_cost_map
+    # and the precondition is asserted by
+    # tests/egress_canary/test_litellm_native_fetch_precondition.py. The detector
+    # that does watch the native fetch is scripts/security/behaviour_audit.py.
     def _patch_socket(self, stack: Any) -> None:
         capture = self
 
@@ -827,6 +839,21 @@ class EgressCapture:
         stack.enter_context(mock.patch.object(socket.socket, "connect", connect))
         stack.enter_context(mock.patch.object(socket.socket, "connect_ex", connect_ex))
         stack.enter_context(mock.patch.object(socket, "getaddrinfo", getaddrinfo))
+
+
+def require_litellm_local_cost_map() -> None:
+    """Fail loudly if litellm could fetch its price table under a capture.
+
+    The capture cannot see litellm's native fetch, so it is only sound while
+    the local-cost-map pin is on (litellm reads the value case-insensitively
+    and only "true" counts).
+    """
+    value = os.environ.get("LITELLM_LOCAL_MODEL_COST_MAP", "")
+    if value.lower() != "true":
+        raise AssertionError(
+            "egress capture does not watch litellm's native price fetch; "
+            f"LITELLM_LOCAL_MODEL_COST_MAP must be 'true' (got {value!r})"
+        )
 
 
 @contextmanager

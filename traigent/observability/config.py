@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import os
 from collections.abc import Callable
@@ -11,10 +12,15 @@ from typing import Any
 
 from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.config.backend_config import BackendConfig, EndpointNotConfiguredError
-from traigent.config.project import read_optional_project_env, scope_api_path
+from traigent.config.project import (
+    read_optional_project_env,
+    require_project_id,
+    scope_api_path,
+)
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 from traigent.identity.workload import resolve_environment
 from traigent.utils.env_config import is_backend_offline, is_truthy
+from traigent.utils.numeric_checks import require_finite_number
 
 MAX_BATCH_SIZE = 10_000
 MAX_QUEUE_SIZE = 1_000_000
@@ -100,9 +106,9 @@ def describe_offline_mode_cause() -> str:
     is set, offline mode came from ``ObservabilityConfig(offline_mode=True)``.
     """
     causes = [
-        f"{name}={os.environ[name].strip()}"
+        f"{name}={value.strip()}"
         for name in _OFFLINE_MODE_ENV_VARS
-        if is_truthy(os.environ.get(name))
+        if (value := os.environ.get(name)) and is_truthy(value)
     ]
     if causes:
         return " and ".join(causes)
@@ -191,25 +197,75 @@ def _parse_legacy_boolean_env(raw: str, *, source: str) -> bool:
     return _LEGACY_BOOLEAN_SPELLINGS[normalized]
 
 
-def _legacy_capture_content_mode() -> str | None:
-    """Legacy `TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT` boolean env var.
+_LEGACY_CAPTURE_ENV = "TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT"
+# JS SDK spelling of the same deprecated setting, with the opposite sense
+# (true = restrict). Honoured here so one setting means the same in both SDKs.
+_LEGACY_PRIVACY_MODE_ENV = "TRAIGENT_OBSERVABILITY_PRIVACY_MODE"
 
-    `true` -> `record`, `false` -> `metadata`. Returns `None` when the env
-    var is not set at all (as opposed to set-but-falsy), so an unset legacy
-    var never counts as an explicitly-set source. An explicitly-set but
-    unrecognised value (including `""`) raises -- see
-    `_parse_legacy_boolean_env` (B6).
-    """
-    raw = os.getenv("TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT")
-    if raw is None:
-        return None
-    return (
-        "record"
-        if _parse_legacy_boolean_env(
-            raw, source="TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT"
+_logger = logging.getLogger(__name__)
+_legacy_warned: set[tuple[str, ...]] = set()
+
+
+def _warn_legacy_once(names: tuple[str, ...], disagree: bool) -> None:
+    """One deprecation WARNING per distinct set of variable names (never values)."""
+    key = (*names, "disagree" if disagree else "")
+    if key in _legacy_warned:
+        return
+    _legacy_warned.add(key)
+    joined = ", ".join(names)
+    if disagree:
+        _logger.warning(
+            "Deprecated environment variables %s disagree about content "
+            "capture; content capture is OFF (metadata). Use "
+            "TRAIGENT_OBSERVABILITY_CONTENT instead.",
+            joined,
         )
-        else "metadata"
-    )
+    else:
+        _logger.warning(
+            "Deprecated environment variable(s) %s in use; use "
+            "TRAIGENT_OBSERVABILITY_CONTENT instead.",
+            joined,
+        )
+
+
+def _legacy_capture_content_mode() -> str | None:
+    """Legacy content-capture boolean env vars, both spellings.
+
+    `TRAIGENT_OBSERVABILITY_CAPTURE_CONTENT`: `true` -> `record`, `false` ->
+    `metadata`. `TRAIGENT_OBSERVABILITY_PRIVACY_MODE` (the JS SDK's name,
+    inverse sense): `true` -> `metadata`, `false` -> no opinion. When both are
+    set and disagree about capturing content, the result is `metadata`
+    (capture off). Returns `None` when neither is set. An explicitly-set but
+    unrecognised value (including `""`) raises -- see
+    `_parse_legacy_boolean_env` (B6). Values are never logged.
+    """
+    names: list[str] = []
+    capture_mode: str | None = None
+    privacy_mode: str | None = None
+    raw = os.getenv(_LEGACY_CAPTURE_ENV)
+    if raw is not None:
+        names.append(_LEGACY_CAPTURE_ENV)
+        capture_mode = (
+            "record"
+            if _parse_legacy_boolean_env(raw, source=_LEGACY_CAPTURE_ENV)
+            else "metadata"
+        )
+    raw_privacy = os.getenv(_LEGACY_PRIVACY_MODE_ENV)
+    if raw_privacy is not None:
+        names.append(_LEGACY_PRIVACY_MODE_ENV)
+        if _parse_legacy_boolean_env(raw_privacy, source=_LEGACY_PRIVACY_MODE_ENV):
+            privacy_mode = "metadata"
+    if raw_privacy is not None:
+        # privacy_mode "false" means "capture allowed" in the JS sense, which
+        # contradicts a capture-off CAPTURE_CONTENT=false; "true" contradicts
+        # CAPTURE_CONTENT=true. Either way the safer result wins below.
+        disagree = capture_mode is not None and (
+            (capture_mode == "record") == (privacy_mode == "metadata")
+        )
+        _warn_legacy_once(tuple(names), disagree)
+        if disagree or privacy_mode == "metadata":
+            return "metadata"
+    return capture_mode
 
 
 def resolve_client_content_mode(constructor_value: str | None) -> tuple[str, bool]:
@@ -418,7 +474,9 @@ def _read_default_execution_context() -> dict[str, str | None]:
     return context
 
 
-def _require_positive_up_to(name: str, value: float, maximum: float) -> None:
+def _require_positive_up_to(
+    name: str, value: float, maximum: float, *, integer: bool = False
+) -> None:
     """Reject ``value`` unless it is greater than 0 and at most ``maximum``."""
     if value <= 0:
         raise ValueError(f"{name} must be greater than 0")
@@ -426,11 +484,18 @@ def _require_positive_up_to(name: str, value: float, maximum: float) -> None:
         raise ValueError(f"{name} must be a finite number")
     if value > maximum:
         raise ValueError(f"{name} must be less than or equal to {maximum}")
+    # After the bounds, so the characterised messages for NaN/inf/<=0 hold.
+    # bool is an int subclass, so True would otherwise pass as 1 (float fields too).
+    require_finite_number(name, value, integer=integer)
 
 
 @dataclass
 class ObservabilityConfig:
     """Configuration for SDK-side observability delivery.
+
+    ``project_id`` defaults to ``TRAIGENT_PROJECT_ID``. With neither, the client
+    asks the backend which project the API key belongs to; a key that is not
+    tied to one project needs ``project_id``.
 
     ``batch_size`` is how many buffered traces trigger a background flush.
     Each ingest request still carries at most
@@ -462,9 +527,9 @@ class ObservabilityConfig:
     """
 
     backend_origin: str = field(default_factory=_default_backend_origin)
-    api_key: str | None = field(default_factory=BackendConfig.get_api_key)
+    api_key: str | None = field(default_factory=BackendConfig.get_api_key, repr=False)
     jwt_token: str | None = field(
-        default_factory=lambda: os.getenv("TRAIGENT_JWT_TOKEN")
+        default_factory=lambda: os.getenv("TRAIGENT_JWT_TOKEN"), repr=False
     )
     tenant_id: str | None = field(
         default_factory=lambda: read_optional_env(TENANT_ENV_VAR)
@@ -496,7 +561,7 @@ class ObservabilityConfig:
     default_execution_context: dict[str, str | None] = field(
         default_factory=_read_default_execution_context
     )
-    extra_headers: dict[str, str] = field(default_factory=dict)
+    extra_headers: dict[str, str] = field(default_factory=dict, repr=False)
     # Appended last so existing positional construction keeps its meaning.
     per_trace_timeout: float = 0.2
     warn_on_undelivered_at_exit: bool = True
@@ -524,14 +589,17 @@ class ObservabilityConfig:
         self.project_id = (
             self.project_id.strip() or None if self.project_id is not None else None
         )
-        self.api_path = scope_api_path(self.api_path, self.project_id)
-        _require_positive_up_to("batch_size", self.batch_size, MAX_BATCH_SIZE)
+        _require_positive_up_to(
+            "batch_size", self.batch_size, MAX_BATCH_SIZE, integer=True
+        )
         _require_positive_up_to(
             "max_buffer_age", self.max_buffer_age, MAX_BUFFER_AGE_SECONDS
         )
-        _require_positive_up_to("max_queue_size", self.max_queue_size, MAX_QUEUE_SIZE)
         _require_positive_up_to(
-            "max_batch_bytes", self.max_batch_bytes, MAX_BATCH_BYTES
+            "max_queue_size", self.max_queue_size, MAX_QUEUE_SIZE, integer=True
+        )
+        _require_positive_up_to(
+            "max_batch_bytes", self.max_batch_bytes, MAX_BATCH_BYTES, integer=True
         )
         _require_positive_up_to(
             "flush_timeout", self.flush_timeout, MAX_TIMEOUT_SECONDS
@@ -539,6 +607,8 @@ class ObservabilityConfig:
         _require_positive_up_to(
             "request_timeout", self.request_timeout, MAX_TIMEOUT_SECONDS
         )
+        if isinstance(self.per_trace_timeout, bool):
+            raise TypeError("per_trace_timeout must be a number")
         if not math.isfinite(self.per_trace_timeout):
             raise ValueError("per_trace_timeout must be a finite number")
         if self.per_trace_timeout < 0:
@@ -556,8 +626,16 @@ class ObservabilityConfig:
         return min(max(self.request_timeout, scaled), MAX_TIMEOUT_SECONDS)
 
     @property
+    def project_api_path(self) -> str:
+        """Project-scoped observability root; raises ``ProjectRequiredError`` with none."""
+        project_id = require_project_id(
+            self.project_id, purpose="Observability request"
+        )
+        return scope_api_path(self.api_path, project_id)
+
+    @property
     def ingest_url(self) -> str:
-        return f"{self.backend_origin}{self.api_path}/ingest"
+        return f"{self.backend_origin}{self.project_api_path}/ingest"
 
     def build_headers(self) -> dict[str, str]:
         headers = {

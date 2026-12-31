@@ -14,15 +14,17 @@ silently hit ``api.openai.com``. NousDiscovery MUST pass
 
 from __future__ import annotations
 
-import logging
 import json
+import logging
 import types
+from unittest.mock import MagicMock
 
 import pytest
 
 from traigent.config.provider_support import load_models_yaml
 from traigent.integrations.llms import nous_auth
 from traigent.integrations.llms.nous_auth import NOUS_BASE_URL
+from traigent.integrations.model_discovery import base as discovery_base
 from traigent.integrations.model_discovery import nous_discovery
 from traigent.integrations.model_discovery.cache import ModelCache, reset_global_cache
 from traigent.integrations.model_discovery.nous_discovery import NousDiscovery
@@ -115,7 +117,9 @@ def test_cache_partitions_persistent_models_by_real_nous_identity(
     identity_setup(monkeypatch, tmp_path)
     first = NousDiscovery(cache=ModelCache(cache_dir=cache_dir))
     monkeypatch.setattr(
-        first, "_fetch_models_from_identity", lambda _identity: ["account-one"]
+        first,
+        "_fetch_models_from_identity",
+        lambda _identity, _base_url=None: ["account-one"],
     )
     assert first.list_models() == ["account-one"]
 
@@ -132,7 +136,9 @@ def test_cache_partitions_persistent_models_by_real_nous_identity(
         )
     second = NousDiscovery(cache=ModelCache(cache_dir=cache_dir))
     monkeypatch.setattr(
-        second, "_fetch_models_from_identity", lambda _identity: ["account-two"]
+        second,
+        "_fetch_models_from_identity",
+        lambda _identity, _base_url=None: ["account-two"],
     )
     assert second.list_models() == ["account-two"]
 
@@ -207,7 +213,9 @@ def test_malformed_auth_file_list_models_falls_back_without_reusing_valid_cache(
 
     valid = NousDiscovery(cache=ModelCache(cache_dir=cache_dir))
     monkeypatch.setattr(
-        valid, "_fetch_models_from_identity", lambda _identity: ["valid-account"]
+        valid,
+        "_fetch_models_from_identity",
+        lambda _identity, _base_url=None: ["valid-account"],
     )
     assert valid.list_models() == ["valid-account"]
 
@@ -217,7 +225,7 @@ def test_malformed_auth_file_list_models_falls_back_without_reusing_valid_cache(
     monkeypatch.setattr(
         broken,
         "_fetch_models_from_identity",
-        lambda _identity: (_ for _ in ()).throw(
+        lambda _identity, _base_url=None: (_ for _ in ()).throw(
             nous_auth.NousAuthError("malformed auth")
         ),
     )
@@ -252,9 +260,8 @@ def test_fetch_uses_nous_base_url_and_minted_key(monkeypatch):
 
     # The api.openai.com regression guard: explicit Nous base_url + minted key.
     assert captured["base_url"] == NOUS_BASE_URL
-    assert (
-        captured["api_key"] == "minted-token-xyz"
-    )  # from the helper, not OPENAI_API_KEY
+    # from the helper, not OPENAI_API_KEY
+    assert captured["api_key"] == "minted-token-xyz"  # pragma: allowlist secret
     # All advertised ids returned, sorted, and UNFILTERED (third-party kept).
     assert result == sorted(payload)
     assert "openai/gpt-4o" in result
@@ -493,3 +500,73 @@ def test_get_model_discovery_by_string():
 def test_get_model_discovery_by_framework():
     discovery = get_model_discovery(Framework.NOUS)
     assert isinstance(discovery, NousDiscovery)
+
+
+def test_prepared_fetch_uses_the_endpoint_snapshot_of_its_cache_key(monkeypatch):
+    """An env change between key and fetch must not mix endpoints (#3270)."""
+    from traigent.integrations.model_discovery.nous_discovery import NousDiscovery
+
+    monkeypatch.setenv("NOUS_API_KEY", "static-jwt")  # pragma: allowlist secret
+    monkeypatch.setenv("TRAIGENT_NOUS_BASE_URL", "https://a.test/v1")
+    discovery = NousDiscovery()
+    key_a, fetch = discovery._prepare_model_fetch()
+    monkeypatch.setenv("TRAIGENT_NOUS_BASE_URL", "https://b.test/v1")
+    used = {}
+
+    def _fake(self, bearer, base_url=None):
+        used["base_url"] = base_url
+        return []
+
+    monkeypatch.setattr(NousDiscovery, "_fetch_models_with_bearer", _fake)
+    fetch()
+    assert used["base_url"] == "https://a.test/v1"
+    key_b, _ = discovery._prepare_model_fetch()
+    assert key_a != key_b
+
+
+@pytest.mark.parametrize("path", ["identity", "sdk"])
+def test_discovery_failure_log_names_the_error_type_only(monkeypatch, path):
+    """The provider's error text can carry its response body: never log it."""
+    marker = "harmless-marker-7f3a"
+    logger = MagicMock()
+    monkeypatch.setattr(nous_discovery, "logger", logger)
+    monkeypatch.setattr(nous_discovery, "has_nous_credentials", lambda: True)
+    monkeypatch.setattr(nous_discovery, "get_nous_api_key", lambda: "token")
+    discovery = _fresh_discovery()
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(discovery, "_fetch_models_with_bearer", _boom)
+
+    with pytest.raises(RuntimeError):
+        if path == "identity":
+            discovery._fetch_models_from_identity(("static", "token"))
+        else:
+            discovery._fetch_models_from_sdk()
+
+    assert logger.warning.call_count == 1
+    assert marker not in str(logger.method_calls)
+    assert "RuntimeError" in str(logger.method_calls)
+
+
+def test_list_models_never_logs_the_provider_error_text(monkeypatch):
+    """The re-raised error reaches the shared discovery fallback: type only."""
+    marker = "harmless-marker-7f3a"
+    loggers = [MagicMock(), MagicMock()]
+    monkeypatch.setattr(nous_discovery, "logger", loggers[0])
+    monkeypatch.setattr(discovery_base, "logger", loggers[1])
+    monkeypatch.setenv("NOUS_API_KEY", "static-discovery-token")
+    discovery = _fresh_discovery()
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(discovery, "_fetch_models_with_bearer", _boom)
+
+    assert discovery.list_models(force_refresh=True) == _YAML_NOUS_MODELS
+
+    for logger in loggers:
+        assert logger.method_calls
+        assert marker not in str(logger.method_calls)
+        assert "RuntimeError" in str(logger.method_calls)

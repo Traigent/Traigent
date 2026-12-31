@@ -6,27 +6,66 @@ describe a task, optionally provide seed examples, get a Dataset back.
 
 from __future__ import annotations
 
+import http.client
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NoReturn
 from urllib import error, request
-from urllib.parse import quote
 
+from traigent.cloud._detached_raise import raise_detached
+from traigent.cloud._safe_text import safe_foreign_text
 from traigent.cloud.url_security import (
     open_no_redirect,
     validate_cloud_base_url,
 )
 from traigent.cloud.user_agent import get_sdk_user_agent
 from traigent.config.backend_config import BackendConfig
-from traigent.config.project import read_optional_project_env
+from traigent.config.project import PROJECT_HEADER, read_optional_project_env
 from traigent.config.tenant import TENANT_ENV_VAR, TENANT_HEADER_NAME, read_optional_env
 from traigent.core.session_types import safe_http_error_summary
 from traigent.evaluators.base import Dataset, EvaluationExample
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    ResponseEncodingError,
+    ResponseTooLargeError,
+    loads_json_depth_safe,
+    read_response_text,
+)
 from traigent.utils.exceptions import (
     AuthenticationError,
     ClientError,
     TraigentConnectionError,
 )
+from traigent.utils.optimization_only_egress import OptimizationOnlyRefusal
+
+_INVALID_HEADER_TEXT = (
+    f"A configured request header value (X-API-Key, {TENANT_HEADER_NAME} or "
+    f"{PROJECT_HEADER}) contains characters not allowed in an HTTP header"
+)
+
+_INCOMPLETE_READ_TEXT = "Benchmark response ended before the full body was received"
+
+
+def _is_header_value_rejection(exc: BaseException) -> bool:
+    """True when ``exc`` was raised by ``http.client`` while encoding or validating a header *value*.
+
+    ``HTTPConnection.putheader`` raises ``UnicodeEncodeError`` (value is not
+    Latin-1) and ``ValueError`` (illegal characters) for a bad value, and quotes the
+    value in the latter. The same function also rejects bad header *names*; those are
+    not value rejections. The frame's ``one_value`` loop variable only exists once the
+    name check has passed and the value loop has started, which tells the two apart. Any other exception, including a
+    ``ValueError`` from elsewhere (for example a malformed proxy URL), is not matched.
+    """
+    if not isinstance(exc, (UnicodeEncodeError, ValueError)):
+        return False
+    putheader_code = http.client.HTTPConnection.putheader.__code__
+    tb = exc.__traceback__
+    origin = None
+    while tb is not None:
+        if tb.tb_frame.f_code is putheader_code:
+            origin = tb.tb_frame
+        tb = tb.tb_next
+    return origin is not None and "one_value" in origin.f_locals
 
 
 @dataclass
@@ -34,7 +73,7 @@ class BenchmarkClientConfig:
     """Configuration for the benchmark generation client."""
 
     backend_origin: str = field(default_factory=BackendConfig.get_backend_url)
-    api_key: str | None = field(default_factory=BackendConfig.get_api_key)
+    api_key: str | None = field(default_factory=BackendConfig.get_api_key, repr=False)
     tenant_id: str | None = field(
         default_factory=lambda: read_optional_env(TENANT_ENV_VAR)
     )
@@ -56,16 +95,8 @@ class BenchmarkClientConfig:
     def generate_path(self) -> str:
         """Origin-relative path for benchmark generation.
 
-        When a project is active, generation is attributed to it via the
-        project-scoped route. The ``/datasets/generate`` alias is NOT
-        project-scoped on the backend; the project-scoped generate route lives
-        under ``benchmarks`` (``POST /api/v1beta/projects/{id}/benchmarks/generate``),
-        registered via ``_register_project_scoped(benchmark_bp, "benchmarks")``.
-        With no project set, the unscoped alias is used unchanged.
+        The address carries no project; :meth:`build_headers` names it.
         """
-        if self.project_id:
-            project_segment = quote(self.project_id, safe="")
-            return f"/api/v1beta/projects/{project_segment}/benchmarks/generate"
         return "/api/v1/datasets/generate"
 
     def build_headers(self) -> dict[str, str]:
@@ -77,6 +108,8 @@ class BenchmarkClientConfig:
             headers["X-API-Key"] = self.api_key
         if self.tenant_id:
             headers[TENANT_HEADER_NAME] = self.tenant_id
+        if self.project_id:
+            headers[PROJECT_HEADER] = self.project_id
         return headers
 
 
@@ -178,19 +211,85 @@ class BenchmarkClient:
             with open_no_redirect(  # nosec B310
                 http_req, timeout=self.config.request_timeout
             ) as resp:
-                body = resp.read().decode("utf-8")
-                parsed = json.loads(body) if body else {}
+                body = read_response_text(resp)
+                parsed = loads_json_depth_safe(body) if body else {}
                 return parsed
         except error.HTTPError as e:
-            body = e.read().decode("utf-8", errors="replace") if e.fp else ""
-            summary = safe_http_error_summary(e.code, body)
-            if e.code == 401:
-                raise AuthenticationError(f"Authentication failed ({summary})") from e
-            raise ClientError(f"Benchmark generation failed ({summary})") from e
+            self._raise_for_http_error(e)
         except error.URLError as e:
-            raise TraigentConnectionError(
-                f"Cannot reach backend at {self.config.backend_origin}: {e.reason}"
-            ) from e
+            reason = safe_foreign_text(
+                str(e.reason), (self.config.api_key,), label=type(e).__name__
+            )
+            raise_detached(
+                TraigentConnectionError(
+                    f"Cannot reach backend at {self.config.backend_origin}: {reason}"
+                )
+            )
+        except http.client.IncompleteRead:
+            # The partial body is response content; keep it out of the error.
+            raise_detached(ClientError(_INCOMPLETE_READ_TEXT))
+        except (
+            ResponseTooLargeError,
+            ResponseDepthError,
+            ResponseEncodingError,
+        ) as e:
+            # The read cap's typed refusals carry no response content; keep the type.
+            raise_detached(e)
+        except json.JSONDecodeError as e:
+            self._raise_masked_json_error(e)
+        except ValueError as e:  # includes UnicodeEncodeError
+            self._raise_for_value_error(e)
+        except OptimizationOnlyRefusal as refusal:
+            # The privacy gate's typed refusal carries only an operation name; keep
+            # the type and error code, but never chain the transport frame.
+            raise_detached(refusal)
+        except Exception as e:
+            # Any other failure (BadStatusLine and other HTTPException, OSError from
+            # a read): class name only, never the exception text or a chain.
+            raise_detached(
+                ClientError(f"Benchmark request failed ({type(e).__name__})")
+            )
+
+    @staticmethod
+    def _raise_masked_json_error(e: json.JSONDecodeError) -> NoReturn:
+        # Keep the parser's own coordinates; blank every non-newline character
+        # of the document so the response body is not echoed.
+        masked = "".join(ch if ch == "\n" else " " for ch in e.doc)
+        raise_detached(json.JSONDecodeError(e.msg, masked, e.pos))
+
+    @staticmethod
+    def _http_error_summary(e: error.HTTPError) -> str:
+        # Reading the error body can itself fail (a truncated body, a reset); that
+        # failure is never allowed to chain the transport error.
+        try:
+            err_body = (
+                read_response_text(e, truncate=True, errors="replace") if e.fp else ""
+            )
+        except Exception:  # noqa: BLE001 - body is optional diagnostics
+            err_body = ""
+        try:
+            return safe_http_error_summary(e.code, err_body)
+        except Exception:  # noqa: BLE001 - a summary failure never chains e
+            return f"HTTP {e.code} | unknown"
+
+    def _raise_for_http_error(self, e: error.HTTPError) -> NoReturn:
+        summary = self._http_error_summary(e)
+        if e.code == 401:
+            raise_detached(AuthenticationError(f"Authentication failed ({summary})"))
+        raise_detached(ClientError(f"Benchmark generation failed ({summary})"))
+
+    def _raise_for_value_error(self, e: ValueError) -> NoReturn:
+        if _is_header_value_rejection(e):
+            # http.client rejects a header value (non-Latin-1 or control
+            # characters) and quotes it in its message; name only the headers.
+            raise_detached(ClientError(_INVALID_HEADER_TEXT))
+        raise_detached(
+            ValueError(
+                safe_foreign_text(
+                    str(e), (self.config.api_key,), label=type(e).__name__
+                )
+            )
+        )
 
     @staticmethod
     def _response_to_dataset(response: dict[str, Any], description: str) -> Dataset:

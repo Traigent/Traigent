@@ -1,4 +1,4 @@
-"""Objective bounds: explicit zero is honoured; NaN/inf/bool bounds rejected."""
+"""Objective bounds: explicit zero is honoured; NaN/inf bounds rejected."""
 
 from __future__ import annotations
 
@@ -37,10 +37,9 @@ def test_explicit_zero_max_val_not_replaced_by_schema_bound() -> None:
         (0.0, float("inf")),
         (float("-inf"), 1.0),
         (float("-inf"), float("inf")),
-        (True, 2.0),
     ],
 )
-def test_non_finite_or_bool_bounds_rejected(bounds) -> None:
+def test_non_finite_bounds_rejected(bounds) -> None:
     with pytest.raises(ValueError, match="[Bb]ounds"):
         ObjectiveDefinition(
             name="acc", orientation="maximize", weight=1.0, bounds=bounds

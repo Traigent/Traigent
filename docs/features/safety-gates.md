@@ -48,7 +48,8 @@ export TRAIGENT_CUSTOM_MODEL_PRICING_FILE=.traigent/model-pricing.json
 
 ## CI Run Approval
 
-Optimization in CI requires explicit approval. The recommended
+Optimization in CI requires explicit approval for `local` execution mode (the
+SDK-side CI gate returns immediately in other modes). The recommended
 environment approval is:
 
 ```bash
@@ -135,6 +136,11 @@ content-bearing fields from disk:
 ```bash
 export TRAIGENT_LOG_EXAMPLE_CONTENT=false
 ```
+
+This also turns off the default
+[execution snapshots](../user-guide/execution-snapshot.md), which hold dataset
+rows, prompts and source; `TRAIGENT_SNAPSHOTS=on` does not override it. A
+`snapshot_store` you pass is still used.
 
 ## Copy-Paste Example
 

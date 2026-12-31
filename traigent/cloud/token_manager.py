@@ -16,9 +16,18 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from traigent.cloud._aiohttp_compat import AIOHTTP_AVAILABLE, aiohttp
+from traigent.cloud._credential_post import (
+    REDIRECT_REFUSED_TEXT,
+    CredentialRedirectRefused,
+    post_no_redirect_async,
+)
 from traigent.cloud.url_security import validate_cloud_base_url_async
 from traigent.core.constants import MAX_RETRIES
 from traigent.labels.transport_gate import gate_session
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.exceptions import NonRetryableError, RateLimitError
 
 if TYPE_CHECKING:
@@ -32,6 +41,64 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _GENERIC_REFRESH_ERROR = "Token refresh failed"
+
+
+def _oauth2_credentials_failure(
+    credentials: AuthCredentials | None,
+) -> AuthResult | None:
+    """Failure result when OAuth2 refresh credentials are unusable, else None."""
+    from traigent.cloud.auth import AuthResult, AuthStatus
+
+    if not credentials or not credentials.refresh_token:
+        return AuthResult(
+            success=False,
+            status=AuthStatus.UNAUTHENTICATED,
+            error_message="No refresh token available",
+        )
+
+    if credentials.client_id is None or credentials.client_secret is None:
+        return AuthResult(
+            success=False,
+            status=AuthStatus.INVALID,
+            error_message="OAuth2 client credentials missing",
+        )
+    return None
+
+
+def _redirect_refusal_result() -> AuthResult:
+    """Fixed, terminal failure for a refused 3xx: stored credentials stay as they are."""
+    from traigent.cloud.auth import AuthResult, AuthStatus
+
+    return AuthResult(
+        success=False,
+        status=AuthStatus.INVALID,
+        error_message=REDIRECT_REFUSED_TEXT,
+    )
+
+
+async def _oauth2_non_200_outcome(response: Any) -> tuple[AuthResult, bool]:
+    """Failure result for a non-200 OAuth2 refresh, and whether it is ambiguous."""
+    from traigent.cloud.auth import AuthResult, AuthStatus
+
+    await async_text_from_response(
+        response, truncate=True
+    )  # drain body; do not propagate upstream content
+    logger.warning(
+        "OAuth2 token refresh failed with HTTP %s",
+        response.status,
+    )
+    # 5xx/408 may come from a server or proxy after the
+    # token was already rotated: ambiguous. Other 4xx are
+    # definitive rejections.
+    ambiguous = response.status >= 500 or response.status == 408
+    return (
+        AuthResult(
+            success=False,
+            status=AuthStatus.INVALID,
+            error_message=f"OAuth2 token refresh failed with HTTP {response.status}",
+        ),
+        ambiguous,
+    )
 
 
 class RefreshRejectedError(ValueError):
@@ -375,12 +442,15 @@ class TokenManager:
         from traigent.cloud.auth import AuthResult, AuthStatus
         from traigent.cloud.client import cloud_backend_egress_disabled
 
-        if cloud_backend_egress_disabled(self.no_egress):
+        def egress_refusal() -> AuthResult:
             return AuthResult(
                 success=False,
                 status=AuthStatus.INVALID,
                 error_message=_GENERIC_REFRESH_ERROR,
             )
+
+        if cloud_backend_egress_disabled(self.no_egress):
+            return egress_refusal()
 
         if not AIOHTTP_AVAILABLE:
             raise RuntimeError("aiohttp not available for token refresh")
@@ -416,37 +486,41 @@ class TokenManager:
             jitter_factor=0.1,
         )
 
-        async def perform_refresh():
+        async def perform_refresh() -> dict[str, Any] | AuthResult:
             async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
-                async with session.post(
-                    refresh_url,
-                    json={"refresh_token": refresh_token_value},
-                    headers={"Content-Type": "application/json"},
-                    timeout=aiohttp.ClientTimeout(total=30),
-                    # A 307/308 would make aiohttp replay the POST (and the
-                    # refresh token) elsewhere; a 3xx is a failure (#1975).
-                    allow_redirects=False,
-                ) as response:
-                    return await TokenManager._parse_jwt_refresh_response(
-                        response, refresh_token_value
+                if cloud_backend_egress_disabled(self.no_egress):
+                    return egress_refusal()
+                try:
+                    return await post_no_redirect_async(
+                        session,
+                        refresh_url,
+                        read=lambda response: TokenManager._parse_jwt_refresh_response(
+                            response, refresh_token_value
+                        ),
+                        operation="JWT token refresh",
+                        no_egress=self.no_egress,
+                        json={"refresh_token": refresh_token_value},
+                        headers={"Content-Type": "application/json"},
+                        timeout=aiohttp.ClientTimeout(total=30),
                     )
+                except CredentialRedirectRefused:
+                    return _redirect_refusal_result()
 
         token_data: dict[str, Any] | None = None
         try:
             # Refresh is a non-idempotent POST with no Idempotency-Key (token
             # rotation): never replay it on an ambiguous failure (#1975).
-            try:
-                token_data = await client.execute_with_retry(
-                    single_shot_unkeyed_auth_call(
-                        perform_refresh, passthrough=(RefreshRejectedError,)
-                    ),
-                    operation_name="token_refresh",
-                )
-            except asyncio.CancelledError:
-                # The POST may already have rotated the token server-side.
-                self._invalidate_refresh_state()
-                raise
+            attempt_result = await self._execute_refresh_attempt(
+                client,
+                single_shot_unkeyed_auth_call(
+                    perform_refresh, passthrough=(RefreshRejectedError,)
+                ),
+            )
 
+            if isinstance(attempt_result, AuthResult):
+                return attempt_result
+
+            token_data = attempt_result
             if not token_data:
                 return AuthResult(
                     success=False,
@@ -454,41 +528,7 @@ class TokenManager:
                     error_message="Token refresh returned no data",
                 )
 
-            # Latch BEFORE committing: the callback refuses (raises) on a flagged manager
-            # that cannot latch, and then neither credentials nor the secure store change.
-            updated_credentials = self.build_credentials_from_token_data(token_data)
-
-            if self._set_credentials_fn:
-                self._set_credentials_fn(updated_credentials, AuthStatus.AUTHENTICATED)
-            self.store_tokens(token_data)
-
-            # Committed: the new token is installed and usable. A later
-            # failure (auto-refresh scheduling, the cache callback) must not
-            # invalidate it, so those steps are non-fatal.
-            headers: dict[str, str] = {}
-            if updated_credentials.jwt_token:
-                headers["Authorization"] = f"Bearer {updated_credentials.jwt_token}"
-
-            try:
-                if self.config.auto_refresh and updated_credentials.refresh_token:
-                    self.schedule_refresh(updated_credentials)
-
-                if self.config.cache_credentials and self._cache_credentials_fn:
-                    await self._cache_credentials_fn(updated_credentials)
-            except Exception as post_exc:
-                logger.warning(
-                    "Post-refresh step failed after the new token was installed; "
-                    "keeping it: %s",
-                    type(post_exc).__name__,
-                )
-
-            return AuthResult(
-                success=True,
-                status=AuthStatus.AUTHENTICATED,
-                credentials=updated_credentials,
-                headers=headers,
-                expires_in=token_data.get("expires_in"),
-            )
+            return await self._commit_refreshed_jwt(token_data)
 
         except ValueError as exc:
             self._invalidate_refresh_state()
@@ -513,6 +553,63 @@ class TokenManager:
                 error_message=_GENERIC_REFRESH_ERROR,
             )
 
+    async def _run_post_refresh_steps(
+        self, updated_credentials: AuthCredentials
+    ) -> None:
+        """Non-fatal follow-ups after a committed refresh (schedule, cache)."""
+        try:
+            if self.config.auto_refresh and updated_credentials.refresh_token:
+                self.schedule_refresh(updated_credentials)
+
+            if self.config.cache_credentials and self._cache_credentials_fn:
+                await self._cache_credentials_fn(updated_credentials)
+        except Exception as post_exc:
+            logger.warning(
+                "Post-refresh step failed after the new token was installed; "
+                "keeping it: %s",
+                type(post_exc).__name__,
+            )
+
+    async def _execute_refresh_attempt(self, client: Any, attempt: Any) -> Any:
+        """Run one retried refresh attempt; a cancelled POST may have rotated the token."""
+        try:
+            return await client.execute_with_retry(
+                attempt, operation_name="token_refresh"
+            )
+        except asyncio.CancelledError:
+            # The POST may already have rotated the token server-side.
+            self._invalidate_refresh_state()
+            raise
+
+    async def _commit_refreshed_jwt(self, token_data: dict[str, Any]) -> AuthResult:
+        """Install refreshed JWT credentials and build the success result."""
+        from traigent.cloud.auth import AuthResult, AuthStatus
+
+        # Latch BEFORE committing: the callback refuses (raises) on a flagged manager
+        # that cannot latch, and then neither credentials nor the secure store change.
+        updated_credentials = self.build_credentials_from_token_data(token_data)
+
+        if self._set_credentials_fn:
+            self._set_credentials_fn(updated_credentials, AuthStatus.AUTHENTICATED)
+        self.store_tokens(token_data)
+
+        # Committed: the new token is installed and usable. A later
+        # failure (auto-refresh scheduling, the cache callback) must not
+        # invalidate it, so those steps are non-fatal.
+        headers: dict[str, str] = {}
+        if updated_credentials.jwt_token:
+            headers["Authorization"] = f"Bearer {updated_credentials.jwt_token}"
+
+        await self._run_post_refresh_steps(updated_credentials)
+
+        return AuthResult(
+            success=True,
+            status=AuthStatus.AUTHENTICATED,
+            credentials=updated_credentials,
+            headers=headers,
+            expires_in=token_data.get("expires_in"),
+        )
+
     @staticmethod
     async def _parse_jwt_refresh_response(
         response: Any, refresh_token_value: str
@@ -520,12 +617,16 @@ class TokenManager:
         if response.status == 401:
             raise RefreshRejectedError("Refresh token invalid or expired")
         if response.status == 429:
-            await response.text()  # drain body; do not propagate upstream content
+            await async_text_from_response(
+                response, truncate=True
+            )  # drain body; do not propagate upstream content
             raise RateLimitError("Token refresh failed with HTTP 429")
         if response.status != 200:
-            await response.text()  # drain body; do not propagate upstream content
+            await async_text_from_response(
+                response, truncate=True
+            )  # drain body; do not propagate upstream content
             raise RuntimeError(f"Token refresh failed with HTTP {response.status}")
-        data = await response.json()
+        data = await async_json_from_response(response)
         if not data.get("success"):
             raise RefreshRejectedError(_GENERIC_REFRESH_ERROR)
 
@@ -542,6 +643,21 @@ class TokenManager:
             purpose="OAuth2 cloud_base_url",
         )
         return f"{cloud_base_url}/oauth/token"
+
+    async def _oauth2_token_url_or_failure(
+        self,
+    ) -> tuple[str | None, AuthResult | None]:
+        from traigent.cloud.auth import AuthResult, AuthStatus
+
+        try:
+            return await self._build_oauth2_token_url(), None
+        except ValueError as exc:
+            logger.warning("Rejected unsafe OAuth2 cloud_base_url: %s", exc)
+            return None, AuthResult(
+                success=False,
+                status=AuthStatus.INVALID,
+                error_message=f"OAuth2 cloud_base_url rejected (private or loopback host not allowed): {exc}",
+            )
 
     async def _apply_oauth2_token_response(
         self,
@@ -575,13 +691,7 @@ class TokenManager:
             expires_in=token_data.get("expires_in", 3600),
         )
 
-    async def refresh_oauth2(self) -> AuthResult:
-        """Refresh OAuth2 access token.
-
-        Returns:
-            AuthResult with refresh status
-        """
-        from traigent.cloud.auth import AuthResult, AuthStatus
+    def _oauth2_egress_blocked(self) -> bool:
         from traigent.cloud.client import (
             CloudEgressBlockedError,
             raise_if_cloud_egress_disabled,
@@ -592,6 +702,34 @@ class TokenManager:
                 "OAuth2 token refresh", no_egress=self.no_egress
             )
         except CloudEgressBlockedError:
+            return True
+        return False
+
+    def _oauth2_refresh_failure(
+        self, exc: Exception, token_data: dict[str, Any] | None
+    ) -> AuthResult:
+        from traigent.cloud.auth import AuthResult, AuthStatus
+
+        if token_data is not None or isinstance(exc, NonRetryableError):
+            # Ambiguous outcome, or the server already consumed the old
+            # refresh token: drop it everywhere so it is never resent.
+            self._invalidate_refresh_state()
+        logger.error("OAuth2 token refresh failed: %s", type(exc).__name__)
+        return AuthResult(
+            success=False,
+            status=AuthStatus.INVALID,
+            error_message="OAuth2 token refresh failed",
+        )
+
+    async def refresh_oauth2(self) -> AuthResult:
+        """Refresh OAuth2 access token.
+
+        Returns:
+            AuthResult with refresh status
+        """
+        from traigent.cloud.auth import AuthResult, AuthStatus
+
+        if self._oauth2_egress_blocked():
             return AuthResult(
                 success=False,
                 status=AuthStatus.INVALID,
@@ -602,29 +740,15 @@ class TokenManager:
             raise RuntimeError("aiohttp not available for token refresh") from None
 
         credentials = self._get_credentials_fn() if self._get_credentials_fn else None
-        if not credentials or not credentials.refresh_token:
-            return AuthResult(
-                success=False,
-                status=AuthStatus.UNAUTHENTICATED,
-                error_message="No refresh token available",
-            )
+        unusable = _oauth2_credentials_failure(credentials)
+        if unusable is not None:
+            return unusable
+        credentials = cast("AuthCredentials", credentials)
 
-        if credentials.client_id is None or credentials.client_secret is None:
-            return AuthResult(
-                success=False,
-                status=AuthStatus.INVALID,
-                error_message="OAuth2 client credentials missing",
-            )
-
-        try:
-            token_url = await self._build_oauth2_token_url()
-        except ValueError as exc:
-            logger.warning("Rejected unsafe OAuth2 cloud_base_url: %s", exc)
-            return AuthResult(
-                success=False,
-                status=AuthStatus.INVALID,
-                error_message=f"OAuth2 cloud_base_url rejected (private or loopback host not allowed): {exc}",
-            )
+        token_url, url_failure = await self._oauth2_token_url_or_failure()
+        if url_failure is not None:
+            return url_failure
+        token_url = cast(str, token_url)
 
         data = {
             "grant_type": "refresh_token",
@@ -652,37 +776,30 @@ class TokenManager:
         ambiguous_status = False
 
         async def perform_refresh() -> AuthResult | dict[str, Any]:
-            nonlocal ambiguous_status
             async with gate_session(aiohttp.ClientSession(trust_env=True)) as session:
-                async with session.post(
-                    token_url,
-                    data=data,
-                    # A 307/308 would replay the POST (and the refresh token
-                    # and client secret) elsewhere (#1975).
-                    allow_redirects=False,
-                ) as response:
+
+                async def read(response: Any) -> AuthResult | dict[str, Any]:
+                    nonlocal ambiguous_status
                     if response.status != 200:
-                        await (
-                            response.text()
-                        )  # drain body; do not propagate upstream content
-                        logger.warning(
-                            "OAuth2 token refresh failed with HTTP %s",
-                            response.status,
+                        rejection, ambiguous_status = await _oauth2_non_200_outcome(
+                            response
                         )
-                        # 5xx/408 may come from a server or proxy after the
-                        # token was already rotated: ambiguous. Other 4xx are
-                        # definitive rejections.
-                        ambiguous_status = (
-                            response.status >= 500 or response.status == 408
-                        )
-                        return AuthResult(
-                            success=False,
-                            status=AuthStatus.INVALID,
-                            error_message=(
-                                f"OAuth2 token refresh failed with HTTP {response.status}"
-                            ),
-                        )
-                    return cast(dict[str, Any], await response.json())
+                        return rejection
+                    return cast(
+                        dict[str, Any], await async_json_from_response(response)
+                    )
+
+                try:
+                    return await post_no_redirect_async(
+                        session,
+                        token_url,
+                        read=read,
+                        operation="OAuth2 token refresh",
+                        no_egress=self.no_egress,
+                        data=data,
+                    )
+                except CredentialRedirectRefused:
+                    return _redirect_refusal_result()
 
         client = ResilientClient(
             max_retries=MAX_RETRIES,
@@ -710,16 +827,7 @@ class TokenManager:
             token_data = outcome
             return await self._apply_oauth2_token_response(credentials, token_data)
         except Exception as exc:
-            if token_data is not None or isinstance(exc, NonRetryableError):
-                # Ambiguous outcome, or the server already consumed the old
-                # refresh token: drop it everywhere so it is never resent.
-                self._invalidate_refresh_state()
-            logger.error("OAuth2 token refresh failed: %s", type(exc).__name__)
-            return AuthResult(
-                success=False,
-                status=AuthStatus.INVALID,
-                error_message="OAuth2 token refresh failed",
-            )
+            return self._oauth2_refresh_failure(exc, token_data)
 
     def build_credentials_from_token_data(
         self, token_data: dict[str, Any]

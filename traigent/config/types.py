@@ -11,6 +11,7 @@ from inspect import Parameter, Signature
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from traigent.utils.env_config import is_truthy
 from traigent.utils.validation import Validators, validate_or_raise
 
 _EMITTED_DEPRECATION_WARNINGS: set[str] = set()
@@ -205,9 +206,14 @@ def _read_bool_env(name: str) -> bool:
 
 
 def is_traigent_offline_requested() -> bool:
-    """Return whether ``TRAIGENT_OFFLINE`` requests zero-egress local mode."""
+    """Return whether ``TRAIGENT_OFFLINE`` or ``TRAIGENT_OFFLINE_MODE`` requests
+    zero-egress local mode.
 
-    return _read_bool_env("TRAIGENT_OFFLINE")
+    Both spellings are equivalent, matching ``is_backend_offline()`` (the
+    transport gate), so the execution policy and the egress gate agree (#1773).
+    """
+
+    return _read_bool_env("TRAIGENT_OFFLINE") or _read_bool_env("TRAIGENT_OFFLINE_MODE")
 
 
 def is_content_identity_requested() -> bool:
@@ -615,7 +621,10 @@ def resolve_execution_policy(
     if offline_requested and is_smart_algorithm(normalized_algorithm):
         raise ConfigurationError(
             f"algorithm={normalized_algorithm!r} requires managed optimization and "
-            "cannot be used with offline=True or TRAIGENT_OFFLINE=1."
+            "cannot be used with offline=True, TRAIGENT_OFFLINE=1 or "
+            "TRAIGENT_OFFLINE_MODE=1. Use algorithm='grid' or 'random' for "
+            "local-only runs, or unset the offline setting to use managed "
+            "optimization."
         )
 
     if offline_requested:
@@ -685,8 +694,7 @@ def is_traigent_disabled() -> bool:
         >>> is_traigent_disabled()
         True
     """
-    val = os.getenv("TRAIGENT_DISABLED", "").lower()
-    return val in ("1", "true", "yes")
+    return is_truthy(os.getenv("TRAIGENT_DISABLED"))
 
 
 _SAMPLING_VALIDATED_KEYS = frozenset(
@@ -730,6 +738,16 @@ def _coerce_comparability_mode(value: Any) -> str:
     if mode not in {"legacy", "warn", "strict"}:
         raise ValueError("comparability_mode must be one of: legacy, warn, strict")
     return mode
+
+
+def _refuse_upload_setting(params: Any) -> None:
+    """TraigentConfig has no upload switch; one put here must not be ignored."""
+    if isinstance(params, dict) and "upload_examples" in params:
+        raise ValueError(
+            "TraigentConfig does not accept 'upload_examples'. Set it on the "
+            "decorator (@traigent.optimize(upload_examples=...)) or with "
+            "TRAIGENT_UPLOAD_EXAMPLES."
+        )
 
 
 @dataclass
@@ -810,11 +828,6 @@ class TraigentConfig:
     # explicit bool overrides it. Never serialized by to_dict().
     content_identity: bool | None = None
 
-    # Analytics and telemetry settings
-    enable_usage_analytics: bool = True  # Send privacy-safe usage stats when backend/portal integration is configured
-    analytics_endpoint: str | None = None  # Custom analytics endpoint
-    anonymous_user_id: str | None = None  # Anonymous identifier (auto-generated)
-
     # Execution-policy runtime state. These fields are intentionally omitted
     # from to_dict()/from_dict() so persisted user config does not capture
     # run-specific provenance or no-egress decisions.
@@ -832,6 +845,7 @@ class TraigentConfig:
 
     def __post_init__(self) -> None:
         """Validate configuration parameters using unified validators."""
+        _refuse_upload_setting(self.custom_params)
         # Validate temperature
         if self.temperature is not None:
             result = Validators.validate_number(
@@ -1063,6 +1077,7 @@ class TraigentConfig:
                 value = {}
             if not isinstance(value, dict):
                 raise TypeError("custom_params must be a dictionary")
+            _refuse_upload_setting(value)
             object.__setattr__(self, key, value)
         else:
             object.__setattr__(self, key, value)
@@ -1074,6 +1089,7 @@ class TraigentConfig:
             setattr(self, key, value)
         else:
             # Add to custom parameters
+            _refuse_upload_setting({key: value})
             self.custom_params[key] = value
 
     def __contains__(self, key: str) -> bool:
@@ -1177,8 +1193,6 @@ class TraigentConfig:
             value = self._coerce_flag_assignment(key, value, warn_legacy_assignment)
         elif key == "comparability_mode":
             value = _coerce_comparability_mode(value)
-        elif key == "enable_usage_analytics":
-            value = bool(value)
 
         return value
 
@@ -1290,11 +1304,7 @@ class TraigentConfig:
             object.__setattr__(config, "execution_mode", ExecutionMode.LOCAL.value)
 
         # Deprecated local-only compatibility env var.
-        if os.getenv("TRAIGENT_EDGE_ANALYTICS_MODE", "").lower() in (
-            "true",
-            "1",
-            "yes",
-        ):
+        if is_truthy(os.getenv("TRAIGENT_EDGE_ANALYTICS_MODE")):
             _warn_deprecated_once(
                 "TRAIGENT_EDGE_ANALYTICS_MODE",
                 "TRAIGENT_EDGE_ANALYTICS_MODE is deprecated. Use "
@@ -1318,11 +1328,11 @@ class TraigentConfig:
             config.minimal_logging = False
 
         # Set auto-sync preference
-        if os.getenv("TRAIGENT_AUTO_SYNC", "").lower() in ("true", "1", "yes"):
+        if is_truthy(os.getenv("TRAIGENT_AUTO_SYNC")):
             config.auto_sync = True
 
         # Deprecated content-redaction compatibility toggle.
-        if os.getenv("TRAIGENT_PRIVACY_MODE", "").lower() in ("true", "1", "yes"):
+        if is_truthy(os.getenv("TRAIGENT_PRIVACY_MODE")):
             _warn_deprecated_once(
                 "TRAIGENT_PRIVACY_MODE",
                 "TRAIGENT_PRIVACY_MODE is deprecated. Use offline=True or "
@@ -1334,11 +1344,7 @@ class TraigentConfig:
             object.__setattr__(config, "privacy_enabled", True)
 
         # Strict metrics nulls toggle
-        if os.getenv("TRAIGENT_STRICT_METRICS_NULLS", "").lower() in (
-            "true",
-            "1",
-            "yes",
-        ):
+        if is_truthy(os.getenv("TRAIGENT_STRICT_METRICS_NULLS")):
             config.strict_metrics_nulls = True
 
         mode = os.getenv("TRAIGENT_COMPARABILITY_MODE", "").strip().lower()

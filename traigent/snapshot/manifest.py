@@ -4,6 +4,12 @@ A snapshot is a manifest plus the bytes of every part the manifest declares as
 present. The manifest is canonical JSON (UTF-8, sorted keys, compact
 separators, no NaN, no floats), so its digest is a function of its content.
 
+Every manifest carries a fresh random ``nonce`` (32 bytes, 64 hex characters).
+The manifest digest is meant to be usable as the snapshot's ID outside your
+storage, and the nonce stops anyone who sees that ID from confirming a guess
+about the captured content. Two captures of identical inputs therefore have
+different manifest digests and identical part hashes.
+
 v1 snapshots are *unbound client declarations*: they say "these bytes were
 captured", not "this is what ran".
 """
@@ -20,8 +26,10 @@ from types import MappingProxyType
 from typing import Any
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
+from traigent.utils.bounded_read import loads_json_depth_safe
 
 __all__ = [
+    "unsafe_path_reason",
     "FORMAT",
     "ExecutionSnapshot",
     "LoadedSnapshot",
@@ -41,10 +49,18 @@ _DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 _PART_PATH_RE = re.compile(r"[A-Za-z0-9_.:+=@-]+(/[A-Za-z0-9_.:+=@-]+)*")
 _MAX_PART_PATH = 512
 _MAX_PARTS = 4096
+#: The largest manifest that is stored or restored. Above any real one: at most
+#: 4096 parts, each a short name and a digest.
+MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+_NONCE_RE = re.compile(r"[0-9a-f]{64}")
+_RUN_REF_RE = re.compile(r"experiment_run_[0-9a-f]{32}")
+_LINEAGE_KEYS = frozenset({"parent_snapshot_id", "parent_run_ref"})
 _CREATED_AT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
-# Slots every ``tes1`` manifest declares (present or unavailable). The evaluator
-# group is the other mandatory piece: at least one ``evaluator/...`` part.
+# Slots every ``tes1`` manifest declares (present or unavailable). The two groups
+# are the other mandatory pieces: at least one ``evaluator/...`` part, and the
+# lockfile slot (``environment/lock/<filename>``, or ``environment/lock`` when
+# unavailable).
 MANDATORY_PARTS: tuple[str, ...] = (
     "dataset/examples.jsonl",
     "config/config.json",
@@ -54,6 +70,10 @@ MANDATORY_PARTS: tuple[str, ...] = (
     "agent/git.json",
     "agent/assets/prompts.json",
     "agent/assets/tool_definitions.json",
+    "environment/runtime.json",
+    "environment/packages.json",
+    "run/settings.json",
+    "trials/trials.jsonl",
 )
 _EVALUATOR_PREFIX = "evaluator/"
 _FINGERPRINT_KEYS = (
@@ -82,6 +102,9 @@ class UnavailableReason(StrEnum):
     NOT_SERIALIZABLE = "NOT_SERIALIZABLE"
     TOO_LARGE = "TOO_LARGE"
     BOUND_STATE_UNAVAILABLE = "BOUND_STATE_UNAVAILABLE"
+    DIGEST_ONLY = "DIGEST_ONLY"
+    NO_LOCKFILE = "NO_LOCKFILE"
+    SECRET_DETECTED = "SECRET_DETECTED"  # pragma: allowlist secret
 
 
 class PartMediaType(StrEnum):
@@ -89,6 +112,7 @@ class PartMediaType(StrEnum):
     JSONL = "application/x-ndjson"
     PYTHON = "text/x-python"
     PATCH = "text/x-diff"
+    TEXT = "text/plain"
 
 
 def is_valid_digest(value: object) -> bool:
@@ -97,6 +121,58 @@ def is_valid_digest(value: object) -> bool:
 
 def digest_of(data: bytes) -> str:
     return DIGEST_PREFIX + hashlib.sha256(data).hexdigest()
+
+
+# The one rule for file names, used where a snapshot is captured and where it is
+# restored: what is stored can be written back on every platform.
+_MAX_PATH = 512
+_MAX_SEGMENT_BYTES = 255
+_DRIVE_RE = re.compile(r"[A-Za-z]:")
+_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{device}{n}" for device in ("COM", "LPT") for n in "0123456789¹²³"}
+)
+#: A restored ``.git`` would be read (and its hooks run) by a later git command.
+_GIT_DIRECTORY_NAMES = frozenset({".git", "git~1"})
+
+
+def unsafe_path_reason(path: str) -> str | None:
+    """Why ``path`` must not be written below the target, or ``None``."""
+    if not path:
+        return "empty"
+    if "\0" in path:
+        return "NUL byte"
+    if "\\" in path:
+        return "backslash"
+    if path.startswith("/"):
+        return "absolute path"
+    if _DRIVE_RE.match(path):
+        return "drive letter"
+    if ":" in path:
+        return "colon"
+    if len(path) > _MAX_PATH:
+        return "name too long"
+    for segment in path.split("/"):
+        reason = _unsafe_segment_reason(segment)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _unsafe_segment_reason(segment: str) -> str | None:
+    if segment in ("", ".", ".."):
+        return "relative segment"
+    if len(segment.encode("utf-8", "surrogatepass")) > _MAX_SEGMENT_BYTES:
+        return "name too long"
+    if not segment.isprintable():
+        return "control character"
+    if segment.endswith((".", " ")):
+        return "trailing dot or space"
+    if segment.split(".")[0].rstrip(" ").upper() in _RESERVED_NAMES:
+        return "reserved name"
+    if segment.casefold() in _GIT_DIRECTORY_NAMES:
+        return "git directory"
+    return None
 
 
 def validate_part_path(path: object) -> str:
@@ -160,7 +236,7 @@ def parse_manifest(manifest_bytes: bytes) -> dict[str, Any]:
     echoes manifest content.
     """
     try:
-        parsed = json.loads(
+        parsed = loads_json_depth_safe(
             manifest_bytes.decode("utf-8"),
             object_pairs_hook=_no_duplicate_keys,
             parse_constant=_reject_constant,
@@ -187,6 +263,9 @@ def _validate_metadata(manifest: Mapping[str, Any]) -> None:
     created = manifest.get("created_at")
     if not isinstance(created, str) or _CREATED_AT_RE.fullmatch(created) is None:
         raise ValueError("bad created_at")
+    nonce = manifest.get("nonce")
+    if not isinstance(nonce, str) or _NONCE_RE.fullmatch(nonce) is None:
+        raise ValueError("bad nonce")
     if manifest.get("binding") != {"kind": "unbound"}:
         raise ValueError("bad binding")
     fingerprints = manifest.get("fingerprints")
@@ -213,6 +292,25 @@ def _validate_metadata(manifest: Mapping[str, Any]) -> None:
         raise ValueError("bad snapshot_coverage")
 
 
+def _validate_lineage(lineage: Any) -> None:
+    """The optional ``lineage``: what the run was restored from, or two nulls.
+
+    A run reference without a snapshot ID is not valid.
+    """
+    if not isinstance(lineage, dict) or set(lineage) != _LINEAGE_KEYS:
+        raise ValueError("bad lineage")
+    snapshot_id = lineage["parent_snapshot_id"]
+    run_ref = lineage["parent_run_ref"]
+    if snapshot_id is not None and not is_valid_digest(snapshot_id):
+        raise ValueError("bad lineage")
+    if run_ref is not None and not (
+        snapshot_id is not None
+        and isinstance(run_ref, str)
+        and _RUN_REF_RE.fullmatch(run_ref)
+    ):
+        raise ValueError("bad lineage")
+
+
 def _validate_structure(manifest: Mapping[str, Any]) -> None:
     parts = manifest["parts"]
     required = manifest["required_parts"]
@@ -221,6 +319,8 @@ def _validate_structure(manifest: Mapping[str, Any]) -> None:
     if len(parts) > _MAX_PARTS:
         raise ValueError("bad shape")
     _validate_metadata(manifest)
+    if "lineage" in manifest:
+        _validate_lineage(manifest["lineage"])
     for path, entry in parts.items():
         _validate_part_entry(path, entry)
     if any(not isinstance(path, str) for path in required) or len(set(required)) != len(
@@ -236,6 +336,11 @@ def _validate_structure(manifest: Mapping[str, Any]) -> None:
         raise ValueError("mandatory part missing")
     if not any(path.startswith(_EVALUATOR_PREFIX) for path in required):
         raise ValueError("evaluator group missing")
+    if not any(
+        path == "environment/lock" or path.startswith("environment/lock/")
+        for path in required
+    ):
+        raise ValueError("lockfile slot missing")
 
 
 def _validate_part_entry(path: str, entry: Any) -> None:

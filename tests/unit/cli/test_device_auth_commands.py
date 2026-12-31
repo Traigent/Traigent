@@ -19,6 +19,8 @@ from traigent.cli.auth_commands import (
 )
 from traigent.security.credentials import CredentialType
 
+pytestmark = pytest.mark.backend_online
+
 API_KEY = "sk_" + "a" * 43  # pragma: allowlist secret
 DEVICE_CODE = "A" * 43
 DEVICE_LOGIN_CLIENT_ID = "traigent-sdk-cli"
@@ -719,3 +721,137 @@ def test_device_authorize_error_reports_status_and_backend_message(
 
 async def _noop_sleep() -> None:
     return None
+
+
+def _save_env(cli) -> None:
+    cli._save_api_key_to_env_file(
+        API_KEY,
+        tenant_id="tenant_123",
+        project_id="project_456",
+        backend_url="https://backend.example.test",
+    )
+
+
+def test_env_file_symlink_to_other_file_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    tracked = tmp_path / "README.md"
+    tracked.write_text("# readme\n", encoding="utf-8")
+    (tmp_path / ".env").symlink_to(tracked)
+
+    with pytest.raises(ValueError, match="not a .env file"):
+        _save_env(_make_cli())
+
+    assert tracked.read_text(encoding="utf-8") == "# readme\n"
+
+
+def test_env_file_symlink_to_another_env_inside_cwd_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A ``.env`` link to another file named ``.env`` is not followed either."""
+    monkeypatch.chdir(tmp_path)
+    target_dir = tmp_path / "web" / "public"
+    target_dir.mkdir(parents=True)
+    target = target_dir / ".env"
+    target.write_text("PUBLIC=1\n", encoding="utf-8")
+    (tmp_path / ".env").symlink_to(target)
+
+    with pytest.raises(ValueError, match="symlink"):
+        _save_env(_make_cli())
+
+    assert target.read_text(encoding="utf-8") == "PUBLIC=1\n"
+
+
+def test_env_file_symlink_outside_cwd_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    managed = dotfiles / ".env"
+    managed.write_text("KEEP=1\n", encoding="utf-8")
+    (project / ".env").symlink_to(managed)
+    monkeypatch.chdir(project)
+
+    with pytest.raises(ValueError, match="within the current directory"):
+        _save_env(_make_cli())
+
+    assert managed.read_text(encoding="utf-8") == "KEEP=1\n"
+
+
+def test_env_file_symlink_swapped_after_resolve_not_followed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A link planted between path resolution and the write is refused."""
+    monkeypatch.chdir(tmp_path)
+    tracked = tmp_path / "README.md"
+    tracked.write_text("# readme\n", encoding="utf-8")
+    cli = _make_cli()
+    real_resolve = cli._resolve_env_file_path
+
+    def _resolve_then_plant(path=".env"):
+        resolved = real_resolve(path)
+        resolved.symlink_to(tracked)
+        return resolved
+
+    monkeypatch.setattr(cli, "_resolve_env_file_path", _resolve_then_plant)
+
+    with pytest.raises(ValueError, match="Refusing to write credentials"):
+        _save_env(cli)
+
+    assert tracked.read_text(encoding="utf-8") == "# readme\n"
+
+
+def test_env_file_write_swapped_parent_creates_no_directory_outside(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(project)
+    cli = _make_cli()
+    real_resolve = cli._resolve_env_file_path
+
+    def _resolve_then_swap(path):  # type: ignore[no-untyped-def]
+        resolved = real_resolve(path)
+        (project / "sub").symlink_to(outside)
+        return resolved
+
+    monkeypatch.setattr(cli, "_resolve_env_file_path", _resolve_then_swap)
+
+    with pytest.raises(ValueError):
+        cli._save_api_key_to_env_file(
+            API_KEY,
+            tenant_id="tenant_123",
+            project_id="project_456",
+            backend_url="https://backend.example.test",
+            path="sub/deeper/.env",
+        )
+
+    assert list(outside.iterdir()) == []
+
+
+def test_env_file_write_creates_missing_parent_inside_project(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    written = _make_cli()._save_api_key_to_env_file(
+        API_KEY,
+        tenant_id="tenant_123",
+        project_id="project_456",
+        backend_url="https://backend.example.test",
+        path="conf/.env",
+    )
+
+    assert written == tmp_path / "conf" / ".env"
+    assert "TRAIGENT_API_KEY=" in written.read_text(encoding="utf-8")

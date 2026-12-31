@@ -8,6 +8,7 @@ import os
 import sys
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from traigent.utils.exception_pickling import PicklableExceptionMixin
 from traigent.utils.money import format_usd
 
 if TYPE_CHECKING:
@@ -36,7 +37,7 @@ if sys.excepthook is sys.__excepthook__:
     sys.excepthook = _traigent_excepthook
 
 
-class TraigentError(Exception):
+class TraigentError(PicklableExceptionMixin, Exception):
     """Base exception for all Traigent-related errors."""
 
     def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
@@ -225,7 +226,7 @@ class OptimizationError(TraigentError):
 
 
 class SnapshotBindingError(OptimizationError):
-    """A configured ``snapshot_store`` run could not produce its G1 client evidence.
+    """A ``snapshot_certificate`` run could not produce its G1 client evidence.
 
     Raised before any trial when the snapshot or the readiness check refuses
     (``result`` is ``None``), or after the run when the terminal capture refuses
@@ -385,6 +386,14 @@ class NonRetryableError(TraigentError):
 
     This is the canonical definition - use this instead of local definitions
     in retry.py or resilient_client.py.
+    """
+
+
+class ProjectRequiredError(ClientError, NonRetryableError):
+    """A call that is scoped to a project was made without one.
+
+    Raised before any request is built, so nothing is sent. It is never
+    retried. Set ``project_id`` on the client config or ``TRAIGENT_PROJECT_ID``.
     """
 
 
@@ -751,3 +760,26 @@ class OverlappingOptimizationError(OptimizationStateError):
     this error. Promotion with ``apply_best_config()`` is refused the same way
     while an advancing run is in flight.
     """
+
+
+class HoldoutError(TraigentError):
+    """A locked final test (holdout) could not be reserved, protected or scored.
+
+    Messages carry positions and counts, never row content or user-given ids.
+    """
+
+
+class HoldoutLeakageError(HoldoutError, ConfigurationError):
+    """Held-out rows would be used for something other than the final scoring."""
+
+
+class HoldoutAlreadyOpenedError(HoldoutError):
+    """This holdout was already scored and no reason to reopen it was given."""
+
+
+class HoldoutRecordError(HoldoutError):
+    """The local record of holdout openings could not be read or written."""
+
+
+class HoldoutEvaluationError(HoldoutError):
+    """Scoring failed after the holdout was recorded as opened."""

@@ -9,6 +9,7 @@ remains local and only metrics are transmitted to the backend session API.
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from traigent.cloud._detached_raise import raise_detached
 from traigent.cloud.client import (
     CloudRemoteExecutionUnavailableError,
     CloudServiceError,
@@ -23,6 +24,7 @@ from traigent.cloud.models import (
 )
 from traigent.cloud.trial_operations import TrialOperations
 from traigent.utils.artifact_fingerprints import build_dataset_only_fingerprint_payload
+from traigent.utils.env_config import is_backend_offline
 from traigent.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -228,7 +230,7 @@ class PrivacyOperations:
 
         except Exception as e:
             logger.exception(f"Failed to create privacy optimization session: {e}")
-            raise CloudServiceError(f"Failed to create session: {e}") from None
+            raise_detached(CloudServiceError(f"Failed to create session: {e}"))
 
     async def get_next_privacy_trial(
         self,
@@ -322,6 +324,32 @@ class PrivacyOperations:
             logger.exception(f"Failed to get next trial for session {session_id}: {e}")
             return None
 
+    @staticmethod
+    def _valid_privacy_trial_inputs(
+        session_id: Any,
+        trial_id: Any,
+        config: Any,
+        metrics: Any,
+        duration: Any,
+    ) -> bool:
+        """Validate trial submission inputs, logging the first problem found."""
+        if not session_id or not isinstance(session_id, str):
+            logger.error("Invalid session_id provided")
+            return False
+        if not trial_id or not isinstance(trial_id, str):
+            logger.error("Invalid trial_id provided")
+            return False
+        if not isinstance(config, dict):
+            logger.error("Config must be a dictionary")
+            return False
+        if not isinstance(metrics, dict):
+            logger.error("Metrics must be a dictionary")
+            return False
+        if not isinstance(duration, (int, float)) or duration < 0:
+            logger.error("Duration must be a non-negative number")
+            return False
+        return True
+
     async def submit_privacy_trial_results(
         self,
         session_id: str,
@@ -345,20 +373,9 @@ class PrivacyOperations:
             True if submission successful
         """
         # Input validation
-        if not session_id or not isinstance(session_id, str):
-            logger.error("Invalid session_id provided")
-            return False
-        if not trial_id or not isinstance(trial_id, str):
-            logger.error("Invalid trial_id provided")
-            return False
-        if not isinstance(config, dict):
-            logger.error("Config must be a dictionary")
-            return False
-        if not isinstance(metrics, dict):
-            logger.error("Metrics must be a dictionary")
-            return False
-        if not isinstance(duration, (int, float)) or duration < 0:
-            logger.error("Duration must be a non-negative number")
+        if not self._valid_privacy_trial_inputs(
+            session_id, trial_id, config, metrics, duration
+        ):
             return False
 
         # Validate session exists and has valid token
@@ -389,8 +406,13 @@ class PrivacyOperations:
                 metrics,
                 "COMPLETED" if not error_message else "FAILED",
                 error_message,
+                # The measured trial duration (seconds) rides in metadata so
+                # the results POST carries it top-level (#3238).
+                metadata={"duration": duration},
             )
 
+            if session_submitted is None and is_backend_offline():
+                return False
             if not session_submitted:
                 logger.error(
                     f"Failed to submit trial results for session {session_id}, trial {trial_id}"

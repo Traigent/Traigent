@@ -73,6 +73,33 @@ _LEGACY_BACKEND = (
 )
 ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
     (
+        "config_state_manager.py",
+        "_warn_published_config_not_used",
+        "log",
+        "a01864ed1d092be2",  # pragma: allowlist secret
+    ): (
+        1,
+        "code identifier (function_ref_for), a status and closed code, fixed phrase or exception type name, and an enum constant",
+    ),
+    (
+        "backend_client.py",
+        "BackendIntegratedClient.fetch_best_config_sync",
+        "raise",
+        "a51d2b90da6c14d9",  # pragma: allowlist secret
+    ): (
+        1,
+        "re-raises the SDK error already built, adding a status and closed code or fixed phrase",
+    ),
+    (
+        "backend_client.py",
+        "BackendIntegratedClient.fetch_best_config_sync",
+        "raise",
+        "8bb47872fda1c925",  # pragma: allowlist secret
+    ): (
+        1,
+        "re-raises the SDK error already built, adding a fixed phrase",
+    ),
+    (
         "backend_client.py",
         "_refuse_redirect_response",
         "raise",
@@ -158,7 +185,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient._normalize_interaction_policy_payload",
         "raise",
-        "116ff660cb9f2489",  # pragma: allowlist secret
+        "f48ebc28560af6f9",  # pragma: allowlist secret
     ): (
         1,
         "missing-field names of the backend's fixed policy schema",
@@ -167,7 +194,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient._normalize_interaction_policy_payload",
         "raise",
-        "f48ebc28560af6f9",  # pragma: allowlist secret
+        "116ff660cb9f2489",  # pragma: allowlist secret
     ): (
         1,
         "missing-field names of the backend's fixed policy schema",
@@ -176,10 +203,32 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient._protected_request",
         "raise",
-        "d9d06232d3947c89",  # pragma: allowlist secret
+        "37ca82e44c547aba",  # pragma: allowlist secret
     ): (
         1,
-        _COUNT,
+        (
+            "transport-failure text via raise_detached (#3264): the message is the "
+            "operation argument plus ' transport failed'. The three callers pass SDK-owned "
+            "constants only (backend_client.py:2650 AGENT_HEAD_FETCH, :2778 'Token-refs "
+            "issuance', :2825 BEST_CONFIG_PUBLISH). The transport exception is caught "
+            "without being formatted, and raise_detached clears __cause__ and __context__, "
+            "so no URL, header, host or exception text reaches the message"
+        ),
+    ),
+    (
+        "backend_client.py",
+        "BackendIntegratedClient._protected_request",
+        "raise",
+        "aab18fd60cd2ac6e",  # pragma: allowlist secret
+    ): (
+        1,
+        (
+            "oversize-success-body text via raise_detached: the message is the operation "
+            "argument (the same SDK-owned constants as the transport-failure site above) "
+            "plus ' failed (ResponseTooLargeError)'. The exception is caught without being "
+            "formatted and raise_detached clears __cause__ and __context__, so no body, "
+            "URL or header text reaches the message"
+        ),
     ),
     (
         "backend_client.py",
@@ -221,19 +270,19 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "BackendIntegratedClient.fetch_agent_head_generation_sync",
         "raise",
-        "dcfa7ba99288b9d4",  # pragma: allowlist secret
+        "17fbe89a8b9503f7",  # pragma: allowlist secret
     ): (
         1,
-        "safe_http_error_summary only",
+        "safe_http_error_summary only (the capped, truncated body, read by read_error_text_safely, feeds only its closed-code lookup and is never echoed)",
     ),
     (
         "backend_client.py",
         "BackendIntegratedClient.fetch_best_config_sync",
         "raise",
-        "6e05c0b1ccc04f75",  # pragma: allowlist secret
+        "aa16581e4343578a",  # pragma: allowlist secret
     ): (
         1,
-        "safe_http_error_summary only",
+        "safe_http_error_summary only (the capped, truncated body, read by read_error_text_safely, feeds only its closed-code lookup and is never echoed)",
     ),
     (
         "backend_client.py",
@@ -246,25 +295,25 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.get_interaction_policy",
+        "BackendIntegratedClient._read_interaction_policy_response",
         "raise",
-        "133fb1c23887193a",  # pragma: allowlist secret
+        "f7b05c75e4e5c392",  # pragma: allowlist secret
     ): (
         1,
-        "safe_http_error_summary only",
+        "safe_http_error_summary only (the capped, truncated body feeds only its closed-code lookup and is never echoed)",
     ),
     (
         "backend_client.py",
         "BackendIntegratedClient.publish_best_config_sync",
         "raise",
-        "66eeefe89a47633b",  # pragma: allowlist secret
+        "4b7b48d424df8d12",  # pragma: allowlist secret
     ): (
         1,
-        "safe_http_error_summary only",
+        "safe_http_error_summary only (the capped, truncated body, read by read_error_text_safely, feeds only its closed-code lookup and is never echoed)",
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.upload_example_features",
+        "_post_example_feature_chunks",
         "log",
         "66762c532b1f6fea",  # pragma: allowlist secret
     ): (
@@ -273,7 +322,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.upload_example_features",
+        "_example_feature_upload_headers",
         "log",
         "684478ff85c030ae",  # pragma: allowlist secret
     ): (
@@ -282,16 +331,33 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.upload_example_features",
+        "_post_example_feature_chunks",
         "log",
-        "a00ec674afa6f7c5",  # pragma: allowlist secret
+        "52781906c722fd80",  # pragma: allowlist secret
     ): (
         1,
-        _LEGACY_BACKEND,
+        (
+            "partial-upload warning (#2992 chunking): interpolates only the caller's "
+            "run id, an int count of accepted rows and len(features); no feature "
+            "values, exception text or response body"
+        ),
     ),
     (
         "backend_client.py",
-        "BackendIntegratedClient.upload_example_features",
+        "BackendIntegratedClient._post_example_feature_chunk",
+        "log",
+        "34a4ed68f1a2638b",  # pragma: allowlist secret
+    ): (
+        1,
+        (
+            "rejected-chunk warning: run id plus safe_http_error_summary only "
+            "(session_types.py:231: status code and a closed error code, never the "
+            "backend message or body text)"
+        ),
+    ),
+    (
+        "backend_client.py",
+        "_example_feature_upload_headers",
         "log",
         "b61870d25225ca50",  # pragma: allowlist secret
     ): (
@@ -332,7 +398,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "_raise_for_transient_backend_response",
         "raise",
-        "4213eec4251b9529",  # pragma: allowlist secret
+        "3cbdab9fd7e62c5c",  # pragma: allowlist secret
     ): (
         1,
         "operation literal + safe_http_error_summary (status code and fixed summary only)",
@@ -341,7 +407,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "_run_sync_backend_request_with_retry",
         "raise",
-        "402529dd40c51ccc",
+        "2fba117243608c23",  # pragma: allowlist secret
     ): (
         1,
         "operation literal + pre-sanitized transient text or exception type name",
@@ -350,7 +416,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "_run_sync_backend_request_with_retry",
         "raise",
-        "9c8bd3bbaf3e6fe9",  # pragma: allowlist secret
+        "fe383c90ba16fa5d",  # pragma: allowlist secret
     ): (
         1,
         "operation literal + pre-sanitized transient text or exception type name",
@@ -359,7 +425,7 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         "backend_client.py",
         "_run_sync_backend_request_with_retry",
         "raise",
-        "f1072a0fa4f123e2",  # pragma: allowlist secret
+        "6703b185d33ae951",  # pragma: allowlist secret
     ): (
         1,
         "operation literal + pre-sanitized transient text or exception type name",
@@ -626,6 +692,19 @@ ALLOWLIST: dict[tuple[str, str, str, str], tuple[int, str]] = {
         (
             "fixed text plus the exception type name; the session id lives on details "
             "only (local_storage.py _save_session except-block)"
+        ),
+    ),
+    (
+        "local_storage.py",
+        "LocalStorageManager._persist_append",
+        "raise",
+        "2db4ce80f15be02d",  # pragma: allowlist secret
+    ): (
+        1,
+        (
+            "fixed text plus the exception type name; the session id lives on details "
+            "only (same shape as _save_session; local_storage.py _persist_append "
+            "except-block, #3272)"
         ),
     ),
     (
@@ -1207,6 +1286,14 @@ class _Scan(ast.NodeVisitor):
         return None
 
     def visit_Call(self, node: ast.Call) -> None:
+        callee = node.func
+        name = (
+            callee.id if isinstance(callee, ast.Name) else getattr(callee, "attr", "")
+        )
+        if name == "raise_detached" and node.args:
+            # ``raise_detached(X)`` raises X (see traigent/cloud/_detached_raise.py):
+            # judge X exactly as a ``raise X`` expression, keyed on the call's text
+            self._judge_raise(node, node.args[0])
         sink = self._sink(node)
         if sink is not None:
             method, msgs = sink
@@ -1296,7 +1383,13 @@ class _Scan(ast.NodeVisitor):
         return found
 
     def visit_Raise(self, node: ast.Raise) -> None:
-        exc = node.exc
+        if node.exc is not None:
+            self._judge_raise(node, node.exc)
+        self.generic_visit(node)
+
+    def _judge_raise(self, node: ast.AST, exc: ast.AST) -> None:
+        """Judge the exception expression ``exc`` raised at ``node`` (a raise or a
+        ``raise_detached(...)`` call, which raises its argument)."""
         hv = set(self.handler_vars)
         if isinstance(exc, (ast.Name, ast.Attribute)):
             # ``err = ValueError(f"..{x}"); raise err``: judge the call that built it
@@ -1325,7 +1418,6 @@ class _Scan(ast.NodeVisitor):
             )
             if builds_text:
                 self._add("raise", node, feeders, node.lineno)
-        self.generic_visit(node)
 
     def _call_builds_text(self, exc: ast.Call, hv: set[str]) -> bool:
         """Does this exception constructor print a value (not just a literal)?"""
@@ -1484,6 +1576,9 @@ def _kinds(source: str) -> list[str]:
         ("def f(p):\n logger.exception('fixed')\n", ["log"]),
         ("def f(p):\n logger.warning('fixed', exc_info=True)\n", ["log"]),
         ("def f(p):\n msg = 'bad ' + p\n raise ValueError(msg)\n", ["raise"]),
+        ("def f(p):\n raise_detached(ValueError(f'bad {p}'))\n", ["raise"]),
+        ("def f(p):\n raise_detached(ValueError(p))\n", ["raise"]),
+        ("def f(p):\n m.raise_detached(ValueError(str(p)))\n", ["raise"]),
         ("def f(p):\n raise ValueError(str(p))\n", ["raise"]),
         (
             "class E(ValueError):\n def __init__(self, v):\n  super().__init__(f'bad {v}')\n",
@@ -1548,6 +1643,7 @@ def test_guard_catches_each_bypass(source: str, expected: list[str]) -> None:
         "def f():\n logger.warning('fixed')\n",
         "def f():\n logger.warning('fixed', exc_info=False)\n",
         "def f():\n raise ValueError('fixed')\n",
+        "def f():\n raise_detached(ValueError('fixed'))\n",
         "def f(e):\n diag.log(logger, 30, 'fixed', category=c, exc=e)\n",
         "class E(ValueError):\n def __init__(self):\n  super().__init__('fixed')\n",
     ],

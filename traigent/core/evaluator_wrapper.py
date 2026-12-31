@@ -10,16 +10,16 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 from traigent.api.types import ExampleResult
-from traigent.core.utils import safe_get_nested_attr
+from traigent.core.utils import safe_get_nested_attr, strict_metrics_nulls_enabled
 from traigent.evaluators.base import (
     EXAMPLE_TIMEOUT_ERROR_PREFIX,
     MEASURED_ONLY_METRICS,
+    OBJECTIVE_SOURCE_METRICS,
     BaseEvaluator,
     Dataset,
     EvaluationExample,
@@ -35,6 +35,7 @@ from traigent.evaluators.metrics_tracker import (
     enforce_user_metric_ceiling,
 )
 from traigent.identity.examples import result_identity_fields
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.example_id import stamp_row_index
 from traigent.utils.exceptions import EvaluationError
 from traigent.utils.function_identity import is_coroutine_callable
@@ -58,12 +59,8 @@ def _truthy_flag(value: Any) -> bool:
 
 
 def _strict_metrics_nulls() -> bool:
-    """TRAIGENT_STRICT_METRICS_NULLS: report a missing metric as None, not 0.0."""
-    return os.environ.get("TRAIGENT_STRICT_METRICS_NULLS", "").lower() in (
-        "true",
-        "1",
-        "yes",
-    )
+    """Strict nulls (config or TRAIGENT_STRICT_METRICS_NULLS): None, not 0.0."""
+    return strict_metrics_nulls_enabled()
 
 
 def _measured_number(value: Any) -> float | None:
@@ -154,40 +151,17 @@ def _record_function_duration(
     example_result.metadata["function_duration"] = per_example_duration
 
 
-# Substrings that mark a config key as secret-bearing. Comparison is
-# case-insensitive against the full key, so e.g. "api_key", "API-KEY",
-# "openai_secret", or "x-auth-token" all match.
-_SECRET_KEY_SUBSTRINGS = (
-    "api_key",
-    "apikey",
-    "secret",
-    "password",
-    "passwd",
-    "token",
-    "authorization",
-    "credential",
-    "private_key",
-)
-
-
 def _redact_config_for_log(config: dict[str, Any]) -> dict[str, Any]:
-    """Return a shallow copy of *config* with secret-bearing values redacted.
+    """Return a redacted copy of *config* that is safe to log at INFO.
 
-    Logging full trial configs at INFO leaks API keys when callers pass
-    provider credentials through the config dict. Redact known secret
-    fields here so a config such as ``{"model": "gpt-4o", "api_key": "sk-…"}``  # pragma: allowlist secret
-    is logged as ``{"model": "gpt-4o", "api_key": "***REDACTED***"}``.
+    Credentials can reach a trial config nested (``{"provider": {"api_key":
+    ...}}``), under header names (``x-api-key``, ``Authorization``) or in
+    camelCase (``accessToken``). All of these are masked through the shared
+    redaction primitive; count-like keys such as ``max_tokens`` are kept.
     """
     if not isinstance(config, dict):
         return config
-    redacted: dict[str, Any] = {}
-    for key, value in config.items():
-        key_str = str(key).lower()
-        if any(needle in key_str for needle in _SECRET_KEY_SUBSTRINGS):
-            redacted[key] = "***REDACTED***"
-        else:
-            redacted[key] = value
-    return redacted
+    return cast(dict[str, Any], redact_mapping_for_log(config))
 
 
 if TYPE_CHECKING:
@@ -373,6 +347,12 @@ class CustomEvaluatorWrapper(BaseEvaluator):
                 # the legacy estimator's input when that call had no usage.
                 original_prompt=original_prompt if position == 0 else None,
                 response_text=response_text if position == 0 else None,
+                # A captured response with missing/null usage is an unknown
+                # spend, never an estimate from the prompt/answer text
+                # (Traigent#3251). This deliberately does NOT claim the
+                # response is provider-billed (``response_captured``): the
+                # capture buffer also holds caller-supplied objects (#2505).
+                estimate_from_text=False,
             )
             if not self._has_llm_measurement(metrics):
                 # A call with no usage is an unknown spend, and it stays
@@ -421,6 +401,9 @@ class CustomEvaluatorWrapper(BaseEvaluator):
         total.cost.output_cost += extra.cost.output_cost
         total.cost.total_cost += extra.cost.total_cost
         total.cost.unpriced = total.cost.unpriced or extra.cost.unpriced
+        total.cost.cache_rate_unknown = (
+            total.cost.cache_rate_unknown or extra.cost.cache_rate_unknown
+        )
         total.response.response_time_ms += extra.response.response_time_ms
 
     def _enhance_result_with_llm_metrics(
@@ -611,7 +594,7 @@ class CustomEvaluatorWrapper(BaseEvaluator):
                 continue
             if _any_row_measured(all_metrics, metric):
                 continue
-            source = "total_cost" if metric == "cost" else metric
+            source = OBJECTIVE_SOURCE_METRICS.get(metric, (metric,))[0]
             captured = _measured_number(aggregated.get(source))
             if captured is not None:
                 aggregated[metric] = captured

@@ -27,7 +27,6 @@ Usage:
 from __future__ import annotations
 
 import asyncio
-import json
 import math
 import os
 import threading
@@ -37,7 +36,20 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from traigent.labels.transport_gate import gate_session, preflight_requests
+from traigent.utils.bounded_read import (
+    ResponseDepthError,
+    ResponseTooLargeError,
+    closing_response,
+    loads_json_depth_safe,
+    read_aiohttp_json,
+    read_requests_json,
+)
 from traigent.utils.logging import get_logger
+from traigent.utils.url_segments import quote_path_segment
+
+# Raised by the bounded readers when a Langfuse response is oversized or nested too
+# deeply. They are not requests/aiohttp errors, so every handler lists them.
+_CAP_ERRORS = (ResponseTooLargeError, ResponseDepthError)
 
 logger = get_logger(__name__)
 
@@ -490,7 +502,7 @@ class LangfuseClient:
                 if not self._switch_to_legacy():
                     logger.error(f"Failed to get trace {trace_id}: v2 404")
                     return None
-            except requests.exceptions.RequestException as e:
+            except (requests.exceptions.RequestException, *_CAP_ERRORS) as e:
                 logger.exception(f"Failed to get trace {trace_id}: {e}")
                 return None
             else:
@@ -505,21 +517,29 @@ class LangfuseClient:
     ) -> dict[str, Any] | None:
         """Legacy v1 ``GET /api/public/traces/{id}`` (Langfuse v3 self-hosted only)."""
         try:
+            trace_segment = quote_path_segment(trace_id, field="trace_id")
             preflight_requests(
-                "GET", f"{self.host}/api/public/traces/{trace_id}", external=True
+                "GET", f"{self.host}/api/public/traces/{trace_segment}", external=True
             )
             response = requests.get(
-                f"{self.host}/api/public/traces/{trace_id}",
+                f"{self.host}/api/public/traces/{trace_segment}",
                 headers=self._get_auth_header(),
                 timeout=self.timeout,
+                stream=True,
             )
 
-            if response.status_code == 404:
-                return None
+            with closing_response(response):
+                if response.status_code == 404:
+                    return None
 
-            response.raise_for_status()
-            result: dict[str, Any] = response.json()
+                response.raise_for_status()
+                result: dict[str, Any] = read_requests_json(response)
             return result if include_io else self._strip_io(result)
+        except _CAP_ERRORS as e:
+            logger.warning(
+                f"Failed to get trace {trace_id}: response cap hit: {e}"
+            )  # no-echo-ok: local log of a trace id and our own limit text; the caller gets no error text
+            return None
         except requests.exceptions.RequestException as e:
             logger.exception(f"Failed to get trace {trace_id}: {e}")
             return None
@@ -652,14 +672,21 @@ class LangfuseClient:
                     params=self._v2_params(trace_id, cursor, window, include_io),
                     headers=self._get_auth_header(),
                     timeout=self.timeout,
+                    stream=True,
                 )
-                if response.status_code == 404:
-                    LangfuseClient._raise_v2_not_found(self, page_no, False)
-                response.raise_for_status()
-                page, cursor = self._v2_page(response.json())
-            except requests.exceptions.RequestException:
+                with closing_response(response):
+                    if response.status_code == 404:
+                        LangfuseClient._raise_v2_not_found(self, page_no, False)
+                    response.raise_for_status()
+                    page, cursor = self._v2_page(read_requests_json(response))
+            except (requests.exceptions.RequestException, *_CAP_ERRORS) as exc:
                 if not rows:
                     raise
+                if isinstance(exc, _CAP_ERRORS):
+                    logger.warning(  # no-echo-ok: local log of a trace id and our own limit text; the caller gets no error text
+                        f"Response cap hit fetching observations for {trace_id}; "
+                        f"returning {len(rows)} partial row(s): {exc}"
+                    )
                 return rows, True
             self._confirm_v2()
             invalid += self._merge_rows(rows, seen_ids, page)
@@ -703,10 +730,15 @@ class LangfuseClient:
                         if response.status == 404:
                             LangfuseClient._raise_v2_not_found(self, page_no, True)
                         response.raise_for_status()
-                        page, cursor = self._v2_page(await response.json())
-                except (TimeoutError, aiohttp.ClientError):
+                        page, cursor = self._v2_page(await read_aiohttp_json(response))
+                except (TimeoutError, aiohttp.ClientError, *_CAP_ERRORS) as exc:
                     if not rows:
                         raise
+                    if isinstance(exc, _CAP_ERRORS):
+                        logger.warning(  # no-echo-ok: local log of a trace id and our own limit text; the caller gets no error text
+                            f"Response cap hit fetching observations for "
+                            f"{trace_id}; returning {len(rows)} partial row(s): {exc}"
+                        )
                     return rows, True
                 self._confirm_v2()
                 invalid += self._merge_rows(rows, seen_ids, page)
@@ -729,8 +761,8 @@ class LangfuseClient:
         """JSON-decode a string payload; keep the raw string if it is not JSON."""
         if isinstance(value, str):
             try:
-                return json.loads(value)
-            except ValueError:
+                return loads_json_depth_safe(value)
+            except (ValueError, ResponseDepthError):
                 return value
         return value
 
@@ -849,7 +881,7 @@ class LangfuseClient:
                 if not self._switch_to_legacy():
                     self._observations_partial_by_trace[trace_id] = True
                     return []
-            except requests.exceptions.RequestException as e:
+            except (requests.exceptions.RequestException, *_CAP_ERRORS) as e:
                 logger.exception(
                     f"Failed to get observations for trace {trace_id}: {e}"
                 )
@@ -891,9 +923,11 @@ class LangfuseClient:
                     },
                     headers=self._get_auth_header(),
                     timeout=self.timeout,
+                    stream=True,
                 )
-                response.raise_for_status()
-                data = response.json()
+                with closing_response(response):
+                    response.raise_for_status()
+                    data = read_requests_json(response)
 
                 page_data = data.get("data", [])
                 if not page_data:
@@ -919,7 +953,7 @@ class LangfuseClient:
                 self._observations_partial_by_trace[trace_id] = True
 
             return observations
-        except requests.exceptions.RequestException as e:
+        except (requests.exceptions.RequestException, *_CAP_ERRORS) as e:
             logger.exception(f"Failed to get observations for trace {trace_id}: {e}")
             self._observations_partial_by_trace[trace_id] = True
             return observations  # Return what we have so far
@@ -981,7 +1015,7 @@ class LangfuseClient:
                 if not self._switch_to_legacy():
                     logger.error(f"Failed to get trace {trace_id}: v2 404")
                     return None
-            except (TimeoutError, aiohttp.ClientError) as e:
+            except (TimeoutError, aiohttp.ClientError, *_CAP_ERRORS) as e:
                 logger.exception(f"Failed to get trace {trace_id}: {e}")
                 return None
             else:
@@ -996,20 +1030,21 @@ class LangfuseClient:
     ) -> dict[str, Any] | None:
         """Legacy v1 trace endpoint (Langfuse v3 self-hosted only)."""
         try:
+            trace_segment = quote_path_segment(trace_id, field="trace_id")
             async with gate_session(
                 aiohttp.ClientSession(trust_env=True), external=True
             ) as session:
                 async with session.get(
-                    f"{self.host}/api/public/traces/{trace_id}",
+                    f"{self.host}/api/public/traces/{trace_segment}",
                     headers=self._get_auth_header(),
                     timeout=aiohttp.ClientTimeout(total=self.timeout),
                 ) as response:
                     if response.status == 404:
                         return None
                     response.raise_for_status()
-                    result: dict[str, Any] = await response.json()
+                    result: dict[str, Any] = await read_aiohttp_json(response)
                     return result if include_io else self._strip_io(result)
-        except (TimeoutError, aiohttp.ClientError) as e:
+        except (TimeoutError, aiohttp.ClientError, *_CAP_ERRORS) as e:
             logger.exception(f"Failed to get trace {trace_id}: {e}")
             return None
 
@@ -1049,7 +1084,7 @@ class LangfuseClient:
                 if not self._switch_to_legacy():
                     self._observations_partial_by_trace[trace_id] = True
                     return []
-            except (TimeoutError, aiohttp.ClientError) as e:
+            except (TimeoutError, aiohttp.ClientError, *_CAP_ERRORS) as e:
                 logger.exception(
                     f"Failed to get observations for trace {trace_id}: {e}"
                 )
@@ -1085,7 +1120,7 @@ class LangfuseClient:
                         timeout=aiohttp.ClientTimeout(total=self.timeout),
                     ) as response:
                         response.raise_for_status()
-                        data = await response.json()
+                        data = await read_aiohttp_json(response)
 
                         page_data = data.get("data", [])
                         if not page_data:
@@ -1111,7 +1146,7 @@ class LangfuseClient:
                 self._observations_partial_by_trace[trace_id] = True
 
             return observations
-        except (TimeoutError, aiohttp.ClientError) as e:
+        except (TimeoutError, aiohttp.ClientError, *_CAP_ERRORS) as e:
             logger.exception(f"Failed to get observations for trace {trace_id}: {e}")
             self._observations_partial_by_trace[trace_id] = True
             return observations  # Return what we have so far

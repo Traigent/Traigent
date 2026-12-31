@@ -9,7 +9,7 @@ Records: 476  Aliases: 18  Skipped (no top-level shape): 22
 # fmt: off
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 # source: traigent_schema/schemas/agent_decision/agent_decision_answer_request_schema.json
@@ -1511,7 +1511,7 @@ class ApiKeyListResponseSchema:
 @dataclass(frozen=True)
 class ApiKeyResourceSchema:
     """Generated from traigent_schema/schemas/auth/api_key_resource_schema.json."""
-    key: str
+    key: str = field(repr=False)
     key_id: str
     key_prefix: str
     key_name: str | None
@@ -1552,7 +1552,7 @@ class ApiKeyUpdateRequestSchema:
 @dataclass(frozen=True)
 class ApiKeyValidateRequestSchema:
     """Generated from traigent_schema/schemas/auth/api_key_validate_request_schema.json."""
-    api_key: str
+    api_key: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -1658,7 +1658,7 @@ DeviceTokenResponseSchema = dict[str, Any]
 @dataclass(frozen=True)
 class DeviceTokenSuccessSchema:
     """Generated from traigent_schema/schemas/auth/device_token_success_schema.json."""
-    api_key: str
+    api_key: str = field(repr=False)
     tenant_id: str
     project_id: str
     user: dict[str, Any]
@@ -1693,8 +1693,8 @@ class LoginMfaResponseSchema:
 class LoginRequestSchema:
     """Generated from traigent_schema/schemas/auth/login_request_schema.json."""
     email: str
-    password: str
-    mfa_token: str | None = None
+    password: str = field(repr=False)
+    mfa_token: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -1714,7 +1714,7 @@ class RbacPrivilegeVocabularySchema:
 @dataclass(frozen=True)
 class RefreshRequestSchema:
     """Generated from traigent_schema/schemas/auth/refresh_request_schema.json."""
-    refresh_token: str | None = None
+    refresh_token: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -1735,13 +1735,13 @@ class RegisterCreatedResponseSchema:
 class RegisterRequestSchema:
     """Generated from traigent_schema/schemas/auth/register_request_schema.json."""
     email: str
-    password: str
+    password: str = field(repr=False)
     name: str | None = None
     organization: str | None = None
     role: str | None = None
     access_code: str | None = None
     tier: str | None = None
-    invite_token: Any | None = None
+    invite_token: Any | None = field(default=None, repr=False)
     registration_code: Any | None = None
 
 
@@ -1764,8 +1764,8 @@ class ResendVerificationRequestSchema:
 @dataclass(frozen=True)
 class ResetPasswordRequestSchema:
     """Generated from traigent_schema/schemas/auth/reset_password_request_schema.json."""
-    reset_token: str
-    new_password: str
+    reset_token: str = field(repr=False)
+    new_password: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -1801,7 +1801,7 @@ class VerifyEmailMfaResponseSchema:
 @dataclass(frozen=True)
 class VerifyEmailPreviewRequestSchema:
     """Generated from traigent_schema/schemas/auth/verify_email_preview_request_schema.json."""
-    verification_token: str
+    verification_token: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -1814,8 +1814,8 @@ class VerifyEmailPreviewResponseSchema:
 @dataclass(frozen=True)
 class VerifyEmailRequestSchema:
     """Generated from traigent_schema/schemas/auth/verify_email_request_schema.json."""
-    verification_token: str
-    password: str | None = None
+    verification_token: str = field(repr=False)
+    password: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -2362,9 +2362,9 @@ class ProhibitedRegisterBaselineV1Schema:
 class ConnectorRunSummarySchema:
     """Generated from traigent_schema/schemas/connectors/connector_run_summary.json."""
     schema_version: Literal['1']
-    run_token: str
+    run_token: str = field(repr=False)
     connector_kind: Literal['langfuse', 'bedrock', 'traigent_cloud', 'mlflow', 'wandb', 'langsmith', 'n8n', 'git_file']
-    connection_token: str
+    connection_token: str = field(repr=False)
     command: Literal['check', 'bootstrap_dataset', 'correlate', 'report_experiment', 'write_scores', 'promote']
     status: Literal['queued', 'running', 'cancelled', 'failed', 'partial', 'succeeded']
     counts: dict[str, Any]
@@ -2378,7 +2378,7 @@ class ConnectorRunSummarySchema:
 class CorrelationSummarySchema:
     """Generated from traigent_schema/schemas/connectors/correlation_summary.json."""
     schema_version: Literal['1']
-    run_token: str
+    run_token: str = field(repr=False)
     trials_total: int
     trials_linked: int
     trials_unknown: int
@@ -2391,7 +2391,7 @@ class CorrelationSummarySchema:
 class DatasetRevisionSummarySchema:
     """Generated from traigent_schema/schemas/connectors/dataset_revision_summary.json."""
     schema_version: Literal['1']
-    dataset_token: str
+    dataset_token: str = field(repr=False)
     revision: int
     source_connector_kind: Literal['langfuse', 'bedrock', 'traigent_cloud', 'mlflow', 'wandb', 'langsmith', 'n8n', 'git_file']
     item_count: int
@@ -3175,7 +3175,7 @@ class HybridSessionSchema:
     experiment_id: str
     customer_id: str
     status: SessionLifecycleStatusSchema
-    token_info: dict[str, Any]
+    token_info: dict[str, Any] = field(repr=False)
     optimizer_endpoint: str
     created_at: str
     expires_at: str
@@ -3355,7 +3355,7 @@ class GuidancePlanSchema:
     plan_kind: Literal['prompt_rewrite', 'benchmark_guide']
     items: list[GuidancePlanItemSchema]
     plan_budget: dict[str, Any]
-    plan_token: str
+    plan_token: str = field(repr=False)
     expires_at: str
 
 
@@ -3363,7 +3363,7 @@ class GuidancePlanSchema:
 class GuidanceResultSubmissionSchema:
     """Generated from traigent_schema/schemas/guidance/guidance_result_submission_schema.json."""
     plan_id: str
-    plan_token: str
+    plan_token: str = field(repr=False)
     results: list[dict[str, Any]] | None = None
 
 
@@ -3423,7 +3423,7 @@ class LabelLocalProtectionSchema:
     protection: Literal['passkey_prf', 'passphrase_argon2id']
     nonce: str
     ciphertext: str
-    credential_id: str | None = None
+    credential_id: str | None = field(default=None, repr=False)
     prf_input_salt: str | None = None
     argon2id: dict[str, Any] | None = None
 
@@ -3566,7 +3566,7 @@ class MfaSetupResponseSchema:
 @dataclass(frozen=True)
 class MfaSetupVerifyRequestSchema:
     """Generated from traigent_schema/schemas/mfa/mfa_setup_verify_request_schema.json."""
-    setup_token: str
+    setup_token: str = field(repr=False)
     verification_code: str
 
 
@@ -3603,7 +3603,7 @@ class MfaStepUpRequestSchema:
 @dataclass(frozen=True)
 class MfaVerifyRequestSchema:
     """Generated from traigent_schema/schemas/mfa/mfa_verify_request_schema.json."""
-    token: str
+    token: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -4846,7 +4846,7 @@ class HybridApiOptionsSchema:
     keep_alive: bool | None = None
     heartbeat_interval: float | None = None
     timeout: float | None = None
-    auth_header: str | None = None
+    auth_header: str | None = field(default=None, repr=False)
     auto_discover_tvars: bool | None = None
     tunable_id: str | None = None
 
@@ -6267,7 +6267,7 @@ class XExtensionsMetaSchema:
     x_source_of_truth: str | None = None
     x_stability: Literal['stable', 'pre-release', 'experimental', 'deprecated'] | None = None
     x_timing_metric_vocabulary: str | None = None
-    x_token_ref: str | None = None
+    x_token_ref: str | None = field(default=None, repr=False)
     x_traigent_body: str | None = None
     x_traigent_contract: dict[str, Any] | None = None
     x_traigent_invariants: list[dict[str, Any]] | None = None

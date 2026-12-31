@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import numbers
 import sys
 from collections.abc import Iterable
 from typing import Any
@@ -62,23 +63,13 @@ def stepped_int_values(low: int, high: int, step: int) -> tuple[int, ...]:
     """Build the integer grid, preserving the inclusive high endpoint."""
 
     if step <= 0 or low > high:
-        return ()
-    values = tuple(range(low, high + 1, step))
+        return tuple[int, ...]()
+    values = list(range(low, high + 1, step))
     if not values:
-        return (low,)
-    if values[-1] != high:
-        return (*values, high)
-    return values
-
-
-def stepped_int_at(low: int, high: int, step: int, index: int) -> int:
-    """Return point ``index`` of :func:`stepped_int_values` without building it.
-
-    ``index`` must lie in ``range(stepped_int_cardinality(low, high, step))``.
-    """
-
-    on_grid = ((high - low) // step) + 1
-    return low + (index * step) if index < on_grid else high
+        values.append(low)
+    elif values[-1] != high:
+        values.append(high)
+    return tuple(values)
 
 
 def stepped_int_contains(low: int, high: int, step: int, value: int) -> bool:
@@ -163,6 +154,126 @@ def stepped_float_cardinality(low: float, high: float, step: float) -> int:
     if rounded != high_value:
         count += 1
     return count
+
+
+# Grids up to this many points keep the materialized-tuple draw, so a seeded
+# run over a small grid produces the same sequence as before (#3193).
+STEPPED_FLOAT_LIST_SAMPLE_CAP = 10_000
+
+
+def sample_stepped_float(rng: Any, low: float, high: float, step: float) -> float:
+    """Draw from the stepped float grid without materializing a large grid.
+
+    Small grids (at most ``STEPPED_FLOAT_LIST_SAMPLE_CAP`` points) keep the
+    original ``rng.choice`` over :func:`stepped_float_values`, so seeded
+    sequences are unchanged. Larger grids draw one integer index and map it to
+    ``low + index * step`` with the same clamping and rounding that
+    :func:`stepped_float_values` applies, so the value is a grid member.
+
+    Known limit: on the indexed path, neighbouring indices that rounding
+    collapses into one grid value (only when ``|low|`` is so large that
+    ``index * step`` loses precision) are drawn in proportion to their index
+    count, not uniformly.
+
+    Raises:
+        ValueError: if the inputs are non-finite, ``step <= 0``, the range is
+            empty, or the grid is too large to index.
+    """
+
+    count = stepped_float_cardinality(low, high, step)
+    if count <= 0:
+        raise ValueError("float range has no values")
+    if count <= STEPPED_FLOAT_LIST_SAMPLE_CAP:
+        values = stepped_float_values(low, high, step)
+        if not values:
+            raise ValueError("float range has no values")
+        return float(rng.choice(values))
+    if count == sys.maxsize:  # non-finite interval count
+        raise ValueError("float range is too large to sample")
+
+    digits = _grid_round_digits(step)
+    # Index only the points at or below ``high`` (no tolerance), so grid points
+    # that merely clamp to ``high`` are not counted as extra draws; ``high``
+    # itself is one more entry when the last regular point rounds elsewhere.
+    regular = math.floor((high - low) / step) + 1
+    last = round(min(max(low + (regular - 1) * step, low), high), digits)
+    high_value = round(high, digits)
+    total = regular + (1 if last != high_value else 0)
+    index = rng.randrange(total)
+    if index >= regular:
+        return float(high_value)
+    value = min(max(low + index * step, low), high)
+    return float(round(value, digits))
+
+
+def sample_stepped_int(rng: Any, low: int, high: int, step: int) -> int:
+    """Draw from the integer grid without materializing it.
+
+    The grid is ``low, low+step, ...`` plus the inclusive ``high`` endpoint when
+    it is off-grid. Uses one ``randrange`` call, so seeded sequences match
+    ``rng.choice`` over the materialized grid.
+    """
+
+    count = stepped_int_cardinality(low, high, step)
+    if count <= 0:
+        raise ValueError("integer range has no values")
+    index = rng.randrange(count)
+    regular = (high - low) // step + 1
+    return low + index * step if index < regular else high
+
+
+def _bounded_sample(value: float, low: float, high: float) -> float:
+    """``value`` at 12 significant digits, clamped into ``[low, high]``.
+
+    The digits are significant, not decimal places: rounding to 6 decimals
+    collapsed bounds below 1e-6 onto a coarse lattice (#3216).
+    """
+
+    return min(max(float(f"{value:.12g}"), low), high)
+
+
+def uniform_within(rng: Any, low: float, high: float) -> float:
+    """Uniform draw at 12 significant digits, never leaving ``[low, high]``."""
+
+    return _bounded_sample(rng.uniform(low, high), low, high)
+
+
+def log_uniform_within(rng: Any, low: float, high: float) -> float:
+    """Log-uniform draw in ``[low, high]``: every decade is equally likely (#3214).
+
+    Raises:
+        ValueError: if a bound is not positive.
+    """
+
+    if low <= 0 or high <= 0:
+        raise ValueError("log-scale range requires positive bounds")
+    exponent = rng.uniform(math.log10(low), math.log10(high))
+    return _bounded_sample(10.0**exponent, low, high)
+
+
+def log_uniform_int(rng: Any, low: int, high: int) -> int:
+    """Log-uniform integer draw in ``[low, high]``, rounded half up."""
+
+    sampled = log_uniform_within(rng, float(low), float(high))
+    return min(max(math.floor(sampled + 0.5), low), high)
+
+
+def sample_range_dict(rng: Any, definition: dict[Any, Any]) -> int | float:
+    """Sample one value from a typed ``{"low", "high", ...}`` range dict."""
+
+    low, high = definition["low"], definition["high"]
+    step = definition.get("step")
+    log_scale = bool(definition.get("log")) and step is None
+    if str(definition.get("type", "")).lower() in _INT_TYPES:
+        if log_scale:
+            return log_uniform_int(rng, int(low), int(high))
+        return sample_stepped_int(rng, int(low), int(high), int(step or 1))
+    low_f, high_f = float(low), float(high)
+    if step is not None:
+        return sample_stepped_float(rng, low_f, high_f, float(step))
+    if log_scale:
+        return log_uniform_within(rng, low_f, high_f)
+    return uniform_within(rng, low_f, high_f)
 
 
 _CATEGORICAL_TYPES = {"categorical", "choice"}
@@ -314,6 +425,32 @@ def _dict_values(definition: dict[Any, Any]) -> tuple[Any, ...] | None:
         return _range_values(definition, param_type)
 
     return (definition,)
+
+
+def range_definition(definition: Any) -> Any:
+    """A ``(low, high)`` range as a typed range dict; anything else unchanged.
+
+    A tuple is a range exactly when it has no finite values, as for the samplers;
+    its values are integers only when both bounds are ``int``. A tuple leaves
+    Python as a JSON list, which reads as choices, so serialize through this.
+    """
+    if not isinstance(definition, tuple):
+        return definition
+    if discrete_values_for_config_param(definition) is not None:
+        return definition
+    low, high = definition
+    if not (isinstance(low, numbers.Real) and isinstance(high, numbers.Real)):
+        return definition
+    if isinstance(low, int) and isinstance(high, int):
+        return {"type": "int", "low": int(low), "high": int(high)}
+    return {"type": "float", "low": float(low), "high": float(high)}
+
+
+def typed_ranges(space: Any) -> Any:
+    """``space`` with every range tuple written as a typed range dict."""
+    if not isinstance(space, dict):
+        return space
+    return {name: range_definition(entry) for name, entry in space.items()}
 
 
 def discrete_cardinality_for_config_param(definition: Any) -> int | None:

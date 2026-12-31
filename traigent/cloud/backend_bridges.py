@@ -22,6 +22,7 @@ from traigent.cloud.dataset_converter import (
 )
 from traigent.core.constants import DEFAULT_MODEL as _SDK_DEFAULT_MODEL
 from traigent.evaluators.base import Dataset
+from traigent.utils.discrete_domains import typed_ranges
 from traigent.utils.hashing import generate_benchmark_hash, generate_experiment_hash
 from traigent.utils.logging import get_logger
 from traigent.utils.wire_text import filter_wire_metadata
@@ -29,7 +30,6 @@ from traigent.utils.wire_text import filter_wire_metadata
 from .models import (
     AgentSpecification,
     OptimizationRequest,
-    SessionCreationRequest,
     TrialSuggestion,
 )
 
@@ -49,16 +49,6 @@ class BackendExperimentRequest:
     model_parameters_data: dict[str, Any]  # Model parameters creation data
     measures: list[str]  # Measure IDs
     experiment_parameters: dict[str, Any]  # Additional experiment config
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class BackendExperimentRunRequest:
-    """Request to create backend experiment run from SDK session."""
-
-    experiment_id: str
-    run_id: str
-    experiment_data: dict[str, Any]  # Complete experiment snapshot
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -157,7 +147,7 @@ class SDKBackendBridge:
             "max_trials": request.max_trials,
             "target_cost_reduction": request.target_cost_reduction,
             "billing_tier": request.billing_tier,
-            "configuration_space": request.configuration_space,
+            "configuration_space": typed_ranges(request.configuration_space),
             "objectives": request.objectives,
         }
 
@@ -172,42 +162,6 @@ class SDKBackendBridge:
             measures=measures,
             experiment_parameters=experiment_parameters,
             metadata=sanitize_backend_metadata(request.metadata),
-        )
-
-    def session_creation_to_backend_run(
-        self, session_request: SessionCreationRequest, experiment_id: str
-    ) -> BackendExperimentRunRequest:
-        """Convert SDK session creation to backend experiment run.
-
-        Args:
-            session_request: SDK session creation request
-            experiment_id: Backend experiment ID
-
-        Returns:
-            Backend experiment run request
-        """
-        # Don't generate ID here - the backend will provide it via session endpoint
-        # This method is deprecated and shouldn't be used
-        run_id = experiment_id  # Just use experiment_id as placeholder
-
-        experiment_data = {
-            "function_name": session_request.function_name,
-            "configuration_space": session_request.configuration_space,
-            "objectives": session_request.objectives,
-            "dataset_metadata": session_request.dataset_metadata,
-            "max_trials": session_request.max_trials,
-            "optimization_strategy": session_request.optimization_strategy,
-            "user_id": session_request.user_id,
-            "billing_tier": session_request.billing_tier,
-            "run_id": run_id,
-            "experiment_id": experiment_id,
-        }
-
-        return BackendExperimentRunRequest(
-            experiment_id=experiment_id,
-            run_id=run_id,
-            experiment_data=experiment_data,
-            metadata=session_request.metadata,
         )
 
     def trial_suggestion_to_config_run(
@@ -250,13 +204,6 @@ class SDKBackendBridge:
                     getattr(trial.dataset_subset, "estimated_representativeness", 0.0)
                     if hasattr(trial, "dataset_subset") and trial.dataset_subset
                     else 0.0
-                ),
-                "subset_size": (
-                    len(trial.dataset_subset.indices)
-                    if hasattr(trial, "dataset_subset")
-                    and trial.dataset_subset
-                    and hasattr(trial.dataset_subset, "indices")
-                    else 0
                 ),
             },
             # Trial execution metadata

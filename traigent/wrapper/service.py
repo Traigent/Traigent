@@ -34,15 +34,19 @@ Example:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
+import hashlib
 import inspect
 import json
 import math
 import os
 import re
+import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
@@ -52,13 +56,54 @@ from traigent.hybrid.protocol import (
     ScalarValue,
 )
 from traigent.utils.logging import get_logger
-from traigent.wrapper.errors import BadRequestError, HybridAPIError
+from traigent.wrapper.errors import (
+    BadRequestError,
+    HybridAPIError,
+    IdempotencyConflictError,
+    InvalidInputsError,
+    InvalidRequestError,
+    ServerMisconfigurationError,
+    ServiceUnavailableError,
+    UnknownTunableIdError,
+)
 
 logger = get_logger(__name__)
 
 
+def _misconfigured(detail: str) -> ServerMisconfigurationError:
+    """Log a server setup fault and return the error with the constant client text."""
+    logger.error(
+        "Service misconfigured: %s", detail
+    )  # no-echo-ok: the operator's own server log; the client gets fixed text
+    return ServerMisconfigurationError(detail)
+
+
+@contextlib.contextmanager
+def _declaration_faults() -> Iterator[None]:
+    """Turn a ValueError raised while resolving a declaration into a 500 fault.
+
+    Declarations are the server's own setup, so a ``ValueError`` from a
+    declaration handler or from validating its result is never the client's
+    fault. Request-time ``ValueError`` handling is unchanged.
+    """
+    try:
+        yield
+    except ServerMisconfigurationError:
+        raise
+    except ValueError as exc:
+        raise _misconfigured(
+            str(exc)
+        ) from exc  # no-echo-ok: the operator's own log and exception detail; the client gets fixed text
+
+
 # OpenAPI contract: tunable and objective names must be valid Python identifiers.
-_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*$", re.ASCII)
+#: Most distinct request_ids that may be running at once; further new requests
+#: get a retryable 503 instead of growing the in-flight map. Completed results
+#: live in the separate FIFO cache bounded by ``_idempotency_cache_max_size``.
+MAX_INFLIGHT_REQUESTS = 512
+MAX_SESSIONS = 10_000
+
+_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*\Z", re.ASCII)
 _ESTIMATED_INPUT_TOKENS_ENV = "TRAIGENT_ESTIMATED_INPUT_TOKENS_PER_EXAMPLE"
 _ESTIMATED_OUTPUT_TOKENS_ENV = "TRAIGENT_ESTIMATED_OUTPUT_TOKENS_PER_EXAMPLE"
 
@@ -275,7 +320,9 @@ class TraigentService:
         self._evaluate_handler_arity: int | None = None
 
         # Session management
-        self._sessions: dict[str, Session] = {}
+        # Bounded LRU: a client choosing session ids cannot grow it without limit.
+        self._sessions: OrderedDict[str, Session] = OrderedDict()
+        self._sessions_lock = threading.Lock()
         self._started_at: float = time.time()
 
         # In-process idempotency caches keyed by request_id.
@@ -284,27 +331,34 @@ class TraigentService:
         self._idempotency_cache_max_size = 1000
         self._execute_idempotency_cache: dict[str, tuple[str, dict[str, Any]]] = {}
         self._evaluate_idempotency_cache: dict[str, tuple[str, dict[str, Any]]] = {}
+        # request_id -> (payload fingerprint, future) for requests still running.
+        self._inflight_requests: dict[
+            tuple[str, str], tuple[str, asyncio.Future[dict[str, Any]]]
+        ] = {}
         self._execution_context_cache: dict[str, _ExecutionContextEntry] = {}
 
         # Cached config space
         self._cached_tvars: dict[str, Any] | None = None
 
     def _fingerprint_request(self, request: dict[str, Any]) -> str:
-        """Build stable request fingerprint for idempotency checks.
+        """Build a fixed-size, stable request fingerprint for idempotency checks.
 
         Excludes request_id because request_id is used as the dedupe key itself.
+        The fingerprint is a SHA-256 hex digest of a canonical JSON encoding, so
+        a cache entry costs a constant 64 characters however large the request.
         """
         payload = {k: v for k, v in request.items() if k != "request_id"}
         try:
-            return json.dumps(
+            canonical = json.dumps(
                 payload,
                 sort_keys=True,
                 separators=(",", ":"),
-                ensure_ascii=True,
+                ensure_ascii=False,
             )
         except TypeError:
             # Fallback for non-JSON-native values in custom wrappers.
-            return repr(payload)
+            canonical = repr(payload)
+        return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()
 
     def tvars[F: Callable[..., Any]](self, func: F) -> F:
         """Decorator to register TVAR configuration function.
@@ -448,16 +502,17 @@ class TraigentService:
         """Resolve section value from decorator handler or constructor config."""
         if handler is None:
             return configured
-        if inspect.iscoroutinefunction(handler):
-            raise ValueError("declaration handlers must be synchronous functions")
-        value = handler()
-        if inspect.isawaitable(value):
-            # Defensive: close accidental coroutine objects to avoid runtime warnings.
-            close = getattr(value, "close", None)
-            if callable(close):
-                close()
-            raise ValueError("declaration handlers must be synchronous functions")
-        return value
+        with _declaration_faults():
+            if inspect.iscoroutinefunction(handler):
+                raise ValueError("declaration handlers must be synchronous functions")
+            value = handler()
+            if inspect.isawaitable(value):
+                # Defensive: close accidental coroutine objects to avoid runtime warnings.
+                close = getattr(value, "close", None)
+                if callable(close):
+                    close()
+                raise ValueError("declaration handlers must be synchronous functions")
+            return value
 
     @staticmethod
     def _is_scalar_value(value: Any) -> bool:
@@ -561,12 +616,12 @@ class TraigentService:
         )
         if raw_value is None:
             return None
-        if not isinstance(raw_value, list):
-            raise ValueError("evaluation_kwargs must be a list")
-
-        normalized = [
-            self._normalize_evaluation_kwarg_definition(item) for item in raw_value
-        ]
+        with _declaration_faults():
+            if not isinstance(raw_value, list):
+                raise ValueError("evaluation_kwargs must be a list")
+            normalized = [
+                self._normalize_evaluation_kwarg_definition(item) for item in raw_value
+            ]
         return normalized or None
 
     def _validate_evaluation_kwarg_value(
@@ -688,27 +743,41 @@ class TraigentService:
             ("promotion_policy", dict, "promotion_policy must be a dict"),
             ("defaults", dict, "defaults must be a dict"),
         ]
-        for key, expected, msg in _type_rules:
-            value = sections.get(key)
-            if value is not None and not isinstance(value, expected):
-                raise ValueError(msg)
-        measures = sections.get("measures")
-        if measures is not None and (
-            not isinstance(measures, list)
-            or not all(isinstance(m, str) for m in measures)
-        ):
-            raise ValueError("measures must be a list of strings")
+        with _declaration_faults():
+            for key, expected, msg in _type_rules:
+                value = sections.get(key)
+                if value is not None and not isinstance(value, expected):
+                    raise ValueError(
+                        msg
+                    )  # no-echo-ok: fixed type-rule text from the table above
+            measures = sections.get("measures")
+            if measures is not None and (
+                not isinstance(measures, list)
+                or not all(isinstance(m, str) for m in measures)
+            ):
+                raise ValueError("measures must be a list of strings")
 
-    def get_config_space(self) -> dict[str, Any]:
+    def get_config_space(self, tunable_id: str | None = None) -> dict[str, Any]:
         """Get TVAR definitions.
+
+        Args:
+            tunable_id: Optional tunable the caller asked for. A tunable this
+                service does not serve is rejected with ``UNKNOWN_TUNABLE_ID``
+                rather than answered with the default space.
 
         Returns:
             Dictionary with schema_version, tunable_id, and tunables.
         """
+        if tunable_id is not None and tunable_id != self.config.tunable_id:
+            raise UnknownTunableIdError(
+                "Unknown tunable_id. Use GET /traigent/v1/capabilities to list "
+                "valid tunable_ids."
+            )
         if self._cached_tvars is None and self._tvars_handler is not None:
-            tvars_dict = self._tvars_handler()
+            with _declaration_faults():
+                tvars_dict = self._tvars_handler()
             if not isinstance(tvars_dict, dict):
-                raise ValueError("tunables handler must return a dict")
+                raise _misconfigured("tunables handler must return a dict")
             self._cached_tvars = self._normalize_tvars(tvars_dict)
 
         tvars = self._cached_tvars or {}
@@ -789,9 +858,9 @@ class TraigentService:
         """Normalize TVAR definitions to TVL format."""
         normalized: dict[str, dict[str, Any]] = {}
         for name, spec in tvars.items():
-            if not _IDENTIFIER_RE.fullmatch(name):
-                raise ValueError(
-                    f"Invalid TVAR name '{name}': must be a valid Python identifier "
+            if not _IDENTIFIER_RE.match(name):
+                raise _misconfigured(  # no-echo-ok: the operator's own server log; the client gets fixed text
+                    f"Invalid TVAR name {name!r}: must be a valid Python identifier "
                     f"(pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$)"
                 )
             normalized[name] = self._normalize_single_tvar(spec)
@@ -847,7 +916,7 @@ class TraigentService:
             return None
         cached_fingerprint, cached_response = cached
         if cached_fingerprint != fingerprint:
-            raise ValueError(
+            raise IdempotencyConflictError(
                 f"request_id reuse with different payload in {operation} request"
             )
         return copy.deepcopy(cached_response)
@@ -920,9 +989,12 @@ class TraigentService:
 
     @staticmethod
     def _parse_example_input(inp: Any) -> tuple[str, Any]:
-        """Extract (example_id, data) from a single execute input."""
+        """Extract (input id, data) from a single execute input.
+
+        The contract key is ``input_id``; ``example_id`` is the deprecated alias.
+        """
         if isinstance(inp, dict):
-            raw_id = inp.get("example_id")
+            raw_id = inp.get("input_id") or inp.get("example_id")
             example_id = str(raw_id) if raw_id else str(uuid.uuid4())
             return example_id, inp.get("data", inp)
         return str(uuid.uuid4()), inp
@@ -998,6 +1070,8 @@ class TraigentService:
         example_id: str, unpacked: dict[str, Any]
     ) -> dict[str, Any]:
         output_item: dict[str, Any] = {
+            "input_id": example_id,
+            # Deprecated alias, kept for the SDK's own legacy HTTP client.
             "example_id": example_id,
             "output": unpacked["output"],
         }
@@ -1031,19 +1105,31 @@ class TraigentService:
             "failed_examples": failed_example_ids,
         }
 
-    def _validate_execute_batch(self, examples: Any, tunable_id: Any) -> None:
+    @staticmethod
+    def _select_execute_inputs(request: dict[str, Any]) -> tuple[str, Any]:
+        """Pick the input array: ``inputs`` wins over the deprecated ``examples``."""
+        if "inputs" in request:
+            # Present wins, even when null or wrong-shaped: that is INVALID_INPUTS.
+            return "inputs", request["inputs"]
+        if request.get("examples") is not None:
+            return "examples", request["examples"]
+        return "inputs (or the deprecated alias examples)", None
+
+    def _validate_execute_batch(
+        self, examples: Any, tunable_id: Any, field_name: str = "examples"
+    ) -> None:
         if not isinstance(examples, list) or len(examples) == 0:
-            raise ValueError("examples must be a non-empty list")
+            raise InvalidInputsError(f"{field_name} must be a non-empty list")
 
         if tunable_id != self.config.tunable_id:
-            raise ValueError(
-                f"tunable_id mismatch: request has '{tunable_id}', "
-                f"service is '{self.config.tunable_id}'"
+            raise InvalidRequestError(
+                "tunable_id mismatch: the request's tunable_id does not match "
+                "this service"
             )
 
         max_batch = self.config.max_batch_size
         if max_batch and len(examples) > max_batch:
-            raise ValueError(
+            raise InvalidRequestError(  # no-echo-ok: batch size and limit only
                 f"Batch size {len(examples)} exceeds max_batch_size {max_batch}"
             )
 
@@ -1069,9 +1155,89 @@ class TraigentService:
         if session_id:
             response["session_id"] = session_id
 
-    async def handle_execute(
+    async def _run_idempotent(
+        self,
+        operation: str,
+        request: dict[str, Any],
+        impl: Callable[[dict[str, Any], str | None], Awaitable[dict[str, Any]]],
+    ) -> dict[str, Any]:
+        """Run ``impl`` once per ``request_id``, including concurrent requests.
+
+        The request_id is reserved (with its payload fingerprint) before the
+        handler runs. A concurrent request with the same id and a different
+        payload gets 409 immediately; one with the same payload waits for the
+        first outcome and never runs the handler a second time. If the first run
+        raises, waiters get the same exception; if it is cancelled they get a
+        retryable 503. The reservation is always removed afterwards, so only a
+        new request arriving later may run again.
+        """
+        if "request_id" not in request:
+            return await impl(request, None)
+        request_id = str(request["request_id"])
+        fingerprint = self._fingerprint_request(request)
+        key = (operation, request_id)
+        reserved = self._inflight_requests.get(key)
+        if reserved is not None:
+            reserved_fingerprint, existing = reserved
+            if reserved_fingerprint != fingerprint:
+                raise IdempotencyConflictError(
+                    f"request_id reuse with different payload in {operation} request"
+                )
+            # Same payload: share the first run's outcome, success or failure.
+            # A waiter never re-runs the batch (that could repeat cost or side
+            # effects); it re-raises the first run's exception.
+            return copy.deepcopy(await asyncio.shield(existing))
+        if len(self._inflight_requests) >= MAX_INFLIGHT_REQUESTS:
+            raise ServiceUnavailableError(
+                "Too many in-flight requests; retry shortly",
+                retry_after=1,
+                error_code="TOO_MANY_IN_FLIGHT_REQUESTS",
+            )
+        future: asyncio.Future[dict[str, Any]] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._inflight_requests[key] = (fingerprint, future)
+        try:
+            # Hand the fingerprint on: hashing a large request twice is waste.
+            outcome = await impl(request, fingerprint)
+        except asyncio.CancelledError:
+            future.set_exception(
+                ServiceUnavailableError(
+                    "The original request was cancelled before it finished; "
+                    "retry the request",
+                    retry_after=1,
+                    error_code="REQUEST_CANCELLED",
+                )
+            )
+            future.exception()  # mark retrieved when nobody is waiting
+            raise
+        except BaseException as exc:
+            future.set_exception(exc)
+            future.exception()
+            raise
+        finally:
+            self._inflight_requests.pop(key, None)
+        future.set_result(copy.deepcopy(outcome))
+        return outcome
+
+    async def handle_execute(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Handle execute request (see ``_handle_execute_impl``)."""
+        if self._execute_handler is None:
+            raise _misconfigured("No execute handler registered")
+        return await self._run_idempotent("execute", request, self._handle_execute_impl)
+
+    async def handle_evaluate(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Handle evaluate request (see ``_handle_evaluate_impl``)."""
+        if self._evaluate_handler is None:
+            raise _misconfigured("No evaluate handler registered")
+        return await self._run_idempotent(
+            "evaluate", request, self._handle_evaluate_impl
+        )
+
+    async def _handle_execute_impl(
         self,
         request: dict[str, Any],
+        fingerprint: str | None = None,
     ) -> dict[str, Any]:
         """Handle execute request.
 
@@ -1082,13 +1248,13 @@ class TraigentService:
             Execute response with outputs and metrics.
 
         Raises:
-            ValueError: If no execute handler registered.
+            ServerMisconfigurationError: If no execute handler registered.
         """
         if self._execute_handler is None:
-            raise ValueError("No execute handler registered")
+            raise _misconfigured("No execute handler registered")
 
         request_id = str(request.get("request_id", str(uuid.uuid4())))
-        request_fingerprint = self._fingerprint_request(request)
+        request_fingerprint = fingerprint or self._fingerprint_request(request)
         cached = self._check_idempotency_cache(
             self._execute_idempotency_cache, request_id, request_fingerprint, "execute"
         )
@@ -1097,10 +1263,10 @@ class TraigentService:
 
         tunable_id = request.get("tunable_id", self.config.tunable_id)
         config = request.get("config", {})
-        examples = request.get("examples")
+        input_field, examples = self._select_execute_inputs(request)
         session_id = request.get("session_id")
 
-        TraigentService._validate_execute_batch(self, examples, tunable_id)
+        TraigentService._validate_execute_batch(self, examples, tunable_id, input_field)
 
         if session_id:
             self._touch_or_create_session(session_id)
@@ -1143,7 +1309,9 @@ class TraigentService:
                 # A handler that raised may have spent before it did: a
                 # failure alone does not establish zero cost.
                 cost_complete = False
-                outputs.append({"example_id": example_id, "error": str(e)})
+                outputs.append(
+                    {"input_id": example_id, "example_id": example_id, "error": str(e)}
+                )
 
         elapsed_ms = (time.time() - start_time) * 1000
         status = self._determine_batch_status(len(outputs), len(failed_example_ids))
@@ -1180,7 +1348,7 @@ class TraigentService:
     @staticmethod
     def _resolve_evaluation_fields(evaluation: dict[str, Any]) -> tuple[str, Any, Any]:
         """Extract (example_id, output, target) from an evaluation item."""
-        raw_id = evaluation.get("example_id")
+        raw_id = evaluation.get("input_id") or evaluation.get("example_id")
         example_id = str(raw_id) if raw_id else str(uuid.uuid4())
 
         output = evaluation.get("output")
@@ -1225,12 +1393,12 @@ class TraigentService:
 
     def _validate_evaluation_batch(self, evaluations: Any, tunable_id: Any) -> None:
         if not isinstance(evaluations, list):
-            raise ValueError("evaluations must be a list")
+            raise InvalidRequestError("evaluations must be a list")
 
         if tunable_id != self.config.tunable_id:
-            raise ValueError(
-                f"tunable_id mismatch: request has '{tunable_id}', "
-                f"service is '{self.config.tunable_id}'"
+            raise InvalidRequestError(
+                "tunable_id mismatch: the request's tunable_id does not match "
+                "this service"
             )
 
     def _invoke_evaluate_handler(
@@ -1251,9 +1419,10 @@ class TraigentService:
                 output, target, effective_kwargs, evaluation_context
             )
 
-    async def handle_evaluate(
+    async def _handle_evaluate_impl(
         self,
         request: dict[str, Any],
+        fingerprint: str | None = None,
     ) -> dict[str, Any]:
         """Handle evaluate request.
 
@@ -1264,13 +1433,13 @@ class TraigentService:
             Evaluate response with results and aggregate metrics.
 
         Raises:
-            ValueError: If no evaluate handler registered.
+            ServerMisconfigurationError: If no evaluate handler registered.
         """
         if self._evaluate_handler is None:
-            raise ValueError("No evaluate handler registered")
+            raise _misconfigured("No evaluate handler registered")
 
         request_id = str(request.get("request_id", str(uuid.uuid4())))
-        request_fingerprint = self._fingerprint_request(request)
+        request_fingerprint = fingerprint or self._fingerprint_request(request)
         cached = self._check_idempotency_cache(
             self._evaluate_idempotency_cache,
             request_id,
@@ -1312,7 +1481,14 @@ class TraigentService:
 
                 metrics = result if isinstance(result, dict) else {"score": result}
                 all_metrics.append(metrics)
-                results.append({"example_id": example_id, "metrics": metrics})
+                results.append(
+                    {
+                        "input_id": example_id,
+                        # Deprecated alias, kept for the legacy HTTP client.
+                        "example_id": example_id,
+                        "metrics": metrics,
+                    }
+                )
 
             except HybridAPIError:
                 raise
@@ -1322,7 +1498,12 @@ class TraigentService:
                 logger.exception(f"Evaluate failed for {example_id}: {e}")
                 failed_example_ids.append(example_id)
                 results.append(
-                    {"example_id": example_id, "metrics": {}, "error": str(e)}
+                    {
+                        "input_id": example_id,
+                        "example_id": example_id,
+                        "metrics": {},
+                        "error": str(e),
+                    }
                 )
 
         status = self._determine_batch_status(len(results), len(failed_example_ids))
@@ -1376,7 +1557,15 @@ class TraigentService:
     def _compute_aggregate_metrics(
         self, metrics_list: list[dict[str, float]]
     ) -> dict[str, dict[str, float | int]]:
-        """Compute aggregate statistics (mean, std, n) for each metric."""
+        """Compute wire aggregate statistics (mean, std, n) for each metric.
+
+        The published hybrid schemas (docs/hybrid-mode-schemas.json,
+        docs/hybrid-mode-openapi.yaml) require ``std`` to be a number, so a
+        single observation (n == 1) is emitted as 0.0 on the wire. Sample std
+        is undefined there; the client-side describe statistics
+        (``hybrid_api.py``) keep it as None internally. A nullable ``std`` is a
+        later cross-repo schema change.
+        """
         if not metrics_list:
             return {}
 
@@ -1409,16 +1598,25 @@ class TraigentService:
         if not session_id:
             return False
 
-        session = self._sessions.get(session_id)
-        if session is not None:
-            session.touch()
+        with self._sessions_lock:
+            session = self._sessions.get(session_id)
+            if session is not None:
+                session.touch()
+                self._sessions.move_to_end(session_id)
+                return True
+
+            if not self.config.supports_keep_alive:
+                return False
+
+            self._store_session_locked(session_id)
             return True
 
-        if not self.config.supports_keep_alive:
-            return False
-
+    def _store_session_locked(self, session_id: str) -> None:
+        """Insert a session, evicting the least recently used beyond the cap."""
         self._sessions[session_id] = Session(session_id=session_id)
-        return True
+        self._sessions.move_to_end(session_id)
+        while len(self._sessions) > MAX_SESSIONS:
+            self._sessions.popitem(last=False)
 
     def create_session(self, session_id: str | None = None) -> str:
         """Create a new session.
@@ -1427,7 +1625,8 @@ class TraigentService:
             New session ID.
         """
         session_id = session_id or str(uuid.uuid4())
-        self._sessions[session_id] = Session(session_id=session_id)
+        with self._sessions_lock:
+            self._store_session_locked(session_id)
         return session_id
 
     def run(
@@ -1435,15 +1634,41 @@ class TraigentService:
         host: str = "0.0.0.0",  # nosec B104 - intentional for server binding
         port: int = 8080,
         server: Literal["uvicorn", "hypercorn"] = "uvicorn",
+        *,
+        max_body_bytes: int | None = None,
+        max_json_depth: int | None = None,
+        max_buffered_bytes: int | None = None,
+        body_read_timeout_s: float | None = None,
     ) -> None:
         """Start HTTP server.
+
+        The default host ``0.0.0.0`` listens on all interfaces; bind
+        ``127.0.0.1`` or put an authenticating, body-limiting proxy in front.
 
         Args:
             host: Host to bind to.
             port: Port to listen on.
             server: ASGI server to use (uvicorn or hypercorn).
+            max_body_bytes: Largest accepted request body (None keeps the
+                ``create_app`` default).
+            max_json_depth: Deepest accepted JSON nesting (None keeps the
+                ``create_app`` default).
+            max_buffered_bytes: Budget for request bytes buffered across the
+                app's in-flight requests (None keeps the ``create_app``
+                default of 8 times ``max_body_bytes``).
+            body_read_timeout_s: Deadline for receiving a whole request body
+                (None keeps the ``create_app`` default of 30 seconds).
         """
         from traigent.wrapper.server import create_app, run_server
 
-        app = create_app(self)
+        limits: dict[str, Any] = {}
+        if max_body_bytes is not None:
+            limits["max_body_bytes"] = max_body_bytes
+        if max_json_depth is not None:
+            limits["max_json_depth"] = max_json_depth
+        if max_buffered_bytes is not None:
+            limits["max_buffered_bytes"] = max_buffered_bytes
+        if body_read_timeout_s is not None:
+            limits["body_read_timeout_s"] = body_read_timeout_s
+        app = create_app(self, **limits)
         run_server(app, host=host, port=port, server=server)

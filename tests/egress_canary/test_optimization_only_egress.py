@@ -33,10 +33,9 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", _SESS + r"/intermediate-report$", oo.PHASE_INTERMEDIATE_REPORT),
     (
         "PUT",
-        r"/configuration-runs/[^/]+/(status|measures|summary-stats)$",
+        r"/projects/[^/]+/configuration-runs/[^/]+/(status|measurement|summary-stats)$",
         oo.PHASE_CONFIGURATION_RUN,
     ),
-    ("PUT", r"/experiment-runs/runs/[^/]+$", oo.PHASE_CONFIGURATION_RUN),
     ("POST", r"/hybrid/optimizer/[^/]+(/batch)?$", oo.PHASE_OPTIMIZER_METRICS),
 ]
 FORBIDDEN_PATH = re.compile(
@@ -113,7 +112,6 @@ def test_every_body_the_sdk_sends_is_already_the_projection(
         oo.PHASE_FINALIZE,
         oo.PHASE_CONFIGURATION_RUN,
         oo.PHASE_INTERMEDIATE_REPORT,
-        oo.PHASE_OPTIMIZER_METRICS,
     ):
         assert checked.get(phase, 0) > 0, (phase, checked)
 
@@ -125,11 +123,6 @@ def test_every_body_the_sdk_sends_is_already_the_projection(
     )
     assert "OptimizationOnlyRefusal" in (
         result.exerciser_outcomes.get("aiohttp_retry_optimize") or ""
-    )
-    # Review finding 3: POST /hybrid/sessions is refused by the backend unconditionally for
-    # this workspace, so the SDK must not send it (the exerciser now fails locally).
-    assert "OptimizationOnlyRefusal" in (
-        result.exerciser_outcomes.get("hybrid_session_and_optimizer") or ""
     )
     assert [r.route for r in result.requests if "/hybrid/sessions" in r.path] == []
 
@@ -532,40 +525,6 @@ def test_cloud_client_routes_send_projected_bodies(
 
 
 # ------------------------------------------- review findings 1, 2, 3, 4 (regressions)
-
-
-def test_hybrid_session_create_is_refused_locally_with_zero_transport(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Finding 3: the backend refuses POST /hybrid/sessions unconditionally; never send it."""
-    _env(monkeypatch, tmp_path)
-    monkeypatch.setenv(oo.ENV_VAR, "1")
-    with capture_egress() as cap:
-        with pytest.raises(oo.OptimizationOnlyRefusal):
-            asyncio.run(
-                _client().create_hybrid_session(
-                    problem_statement="p",
-                    search_space={"m": ["a"]},
-                    optimization_config={"objectives": ["accuracy"]},
-                )
-            )
-    assert [r for r in cap.requests if "/hybrid/" in r.path] == []
-
-
-def test_hybrid_session_create_unchanged_when_mode_off(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _env(monkeypatch, tmp_path)
-    with capture_egress() as cap:
-        asyncio.run(
-            _client().create_hybrid_session(
-                problem_statement="free text statement",
-                search_space={"m": ["a"]},
-                optimization_config={"objectives": ["accuracy"]},
-            )
-        )
-    (post,) = [r for r in cap.requests if r.path.endswith("/hybrid/sessions")]
-    assert json.loads(post.body)["problem_statement"] == "free text statement"
 
 
 def test_director_turn_with_notes_never_reaches_the_transport(

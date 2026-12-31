@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import builtins
 import contextlib
-import hashlib
+import gc
 import io
 import json
 import logging
 import os
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,16 +17,38 @@ from types import ModuleType
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit, urlunsplit
 
+from traigent._site_imports import (
+    _site_roots,
+    site_only_imports,
+)
 from traigent.analytics.optimization_plan import OptimizationPlanClient
 from traigent.cloud.credential_manager import CredentialManager
 from traigent.config.backend_config import BackendConfig
+from traigent.config.plan_endpoint import (
+    backend_url_from_env,
+    resolve_api_key,
+    resolve_backend_url,
+)
 from traigent.config.project import read_optional_project_env
 from traigent.config.tenant import TENANT_ENV_VAR, read_optional_env
 from traigent.evaluators.base import DATASET_ROOT_ENV, _resolve_dataset_source
-from traigent.hooks.validator import DEFAULT_TOKENS_PER_QUERY, MODEL_COST_PER_1K
+from traigent.hooks.validator import (
+    _SNAPSHOT_BASES,
+    DEFAULT_TOKENS_PER_QUERY,
+    MODEL_COST_PER_1K,
+)
+from traigent.security.redaction import (
+    is_secret_key_name,
+    redact_credential_text,
+    redact_mapping_for_log,
+)
 from traigent.tuned_variables.detection_types import DetectionResult
 from traigent.tuned_variables.detector import TunedVariableDetector
-from traigent.utils.cost_calculator import UnknownModelError
+from traigent.utils.cost_calculator import (
+    UnknownModelError,
+    _is_dated_snapshot_of,
+    cost_from_tokens,
+)
 from traigent.utils.env_config import mock_cost_preflight_guidance
 from traigent.utils.exceptions import CostLimitExceeded
 from traigent.utils.exceptions import ValidationError as TraigentValidationError
@@ -35,7 +59,13 @@ from traigent.utils.module_loading import (
     load_user_module,
 )
 from traigent.utils.persistence import PersistenceManager
-from traigent.utils.secure_path import PathTraversalError, validate_path
+from traigent.utils.secure_path import (
+    PathTraversalError,
+    is_confinement_refusal,
+    replace_texts_nofollow,
+    validate_path,
+    write_text_nofollow,
+)
 from traigent.utils.validation import ValidationResult, Validators
 
 _TRAIGENT_DIRNAME = ".traigent"
@@ -73,106 +103,265 @@ def _failure(message: str, *, code: str = "invalid_input") -> dict[str, Any]:
     return {"ok": False, "code": code, "message": message}
 
 
-def _optimization_failure(exc: Exception, *, mode: str) -> dict[str, Any]:
+# Modules whose exceptions can surface from a run; imported when this module
+# loads (before any script runs) so their classes are in the trusted table.
+_ERROR_SOURCE_MODULES = (
+    "traigent.utils.exceptions",
+    "traigent.core.cost_enforcement",
+    "traigent.core.execution_budget",
+    "traigent.hybrid.transport",
+    "traigent.cloud.auth",
+    "traigent.utils.error_handler",
+    "traigent.utils.optimization_only_egress",
+    "traigent.api.config_space",
+    "traigent.core.best_config_runtime",
+    "traigent.core.config_state_manager",
+)
+
+
+_PROVIDER_ERROR_MODULES = (
+    "openai",
+    "anthropic",
+    "httpx",
+    "litellm",
+    "requests",
+    "botocore.exceptions",
+)
+
+
+def _provider_exception_classes() -> list[type[BaseException]]:
+    """Exception classes of provider libraries that are importable right now.
+
+    Registered by identity at import time, so a script class that merely reuses
+    a provider's class name is not trusted. A provider is imported only after
+    its top-level spec (found without executing it) resolves under site-packages,
+    so a project-local ``anthropic.py`` on ``sys.path`` never runs at server
+    import. Importing a verified provider also imports its own dependencies, so
+    for the duration of the window a ``sys.meta_path`` finder resolves the
+    top-level imports of the calling thread only from the standard library and
+    site roots; a project-local ``jiter.py`` or ``h11.py`` is never found by
+    those transitive imports. ``sys.path`` is not modified and no global import
+    lock is held, so other threads import normally from the full ``sys.path``.
+    Modules imported during the window are cached process-wide: a later import
+    of, say, ``h11`` elsewhere gets the site copy if the window imported it
+    first. A library that is not installed (its top-level spec is not found)
+    is skipped silently; a provider that is shadowed, or whose import fails
+    (``ImportError`` and ``SystemExit`` included), is skipped with a warning
+    and never aborts the server import. ``KeyboardInterrupt`` still
+    propagates.
+    """
+    classes: list[type[BaseException]] = []
+    with site_only_imports():
+        _collect_provider_classes(classes)
+    return classes
+
+
+def _collect_provider_classes(classes: list[type[BaseException]]) -> None:
+    """Append trusted provider exception classes; see the caller for the policy."""
+    import importlib
+    import importlib.util
+
+    for name in _PROVIDER_ERROR_MODULES:
+        top = name.partition(".")[0]
+        loaded = sys.modules.get(top)
+        try:
+            spec = (
+                getattr(loaded, "__spec__", None)
+                if loaded is not None
+                else importlib.util.find_spec(top)
+            )
+        except ImportError:
+            continue  # not installed
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:  # noqa: BLE001 - broken provider metadata
+            logger.warning(  # no-echo-ok: own provider module name and exception class name
+                "provider %s failed to import (%s); its exceptions are not named",
+                name,
+                type(exc).__name__,
+            )
+            continue
+        if loaded is None and spec is None:
+            continue  # not installed
+        try:
+            if not _origin_in_site_packages(getattr(spec, "origin", None)):
+                logger.warning(  # no-echo-ok: own provider module name
+                    "provider %s is not an installed package; its exceptions "
+                    "are not named",
+                    name,
+                )
+                continue
+            module = importlib.import_module(name)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:  # noqa: BLE001 - broken/shadowed provider
+            logger.warning(  # no-echo-ok: own provider module name and exception class name
+                "provider %s failed to import (%s); its exceptions are not named",
+                name,
+                type(exc).__name__,
+            )
+            continue
+        if not _is_site_packages_module(module):
+            logger.warning(  # no-echo-ok: own provider module name
+                "provider %s is not an installed package; its exceptions are not named",
+                name,
+            )
+            continue
+        classes.extend(
+            value
+            for value in list(vars(module).values())
+            if isinstance(value, type)
+            and issubclass(value, BaseException)
+            and value.__module__.partition(".")[0] == top
+        )
+
+
+def _is_site_packages_module(module: Any) -> bool:
+    """True when the module was loaded from site-packages, not the cwd."""
+    return _origin_in_site_packages(
+        getattr(getattr(module, "__spec__", None), "origin", None)
+    )
+
+
+def _origin_in_site_packages(origin: Any) -> bool:
+    """True when a spec origin path lies under a site-packages root."""
+    if not isinstance(origin, str):
+        return False
+    try:
+        path = Path(origin).resolve()
+        roots = _site_roots()
+    except (OSError, KeyError, AttributeError):
+        return False
+    # A module shadowed from the cwd resolves outside every site root. A
+    # virtualenv that lives under the cwd still qualifies: its site-packages
+    # is a site root.
+    return any(path.is_relative_to(root) for root in roots)
+
+
+def _build_known_error_types() -> dict[int, tuple[type[BaseException], str]]:
+    """Trusted exception classes, keyed by ``id`` and built once at import.
+
+    Covers builtins, the modules in ``_ERROR_SOURCE_MODULES`` and every other
+    ``traigent`` package module already loaded. The class objects are kept
+    (strong references) so the ids stay valid.
+    """
+    import importlib
+
+    for name in _ERROR_SOURCE_MODULES:
+        importlib.import_module(name)
+    package_root = Path(__file__).resolve().parent.parent
+    modules: list[Any] = [builtins]
+    for name, module in list(sys.modules.items()):
+        origin = getattr(getattr(module, "__spec__", None), "origin", None)
+        if not name.startswith("traigent") or not isinstance(origin, str):
+            continue
+        try:
+            Path(origin).resolve().relative_to(package_root)
+        except (OSError, ValueError):
+            continue
+        modules.append(module)
+    classes: list[type[BaseException]] = [
+        value
+        for module in modules
+        for value in list(vars(module).values())
+        if isinstance(value, type)
+        and issubclass(value, BaseException)
+        and (module is builtins or value.__module__.startswith("traigent"))
+    ]
+    classes += [
+        ToolInputError,
+        PathTraversalError,
+        UnknownModelError,
+        TraigentValidationError,
+    ]
+    classes += _provider_exception_classes()
+    return {id(cls): (cls, cls.__name__) for cls in classes}
+
+
+_KNOWN_ERROR_TYPES = _build_known_error_types()
+
+
+def _safe_error_type(exc: BaseException) -> str:
+    """Class name for the client and the log, or ``UserCodeError``.
+
+    Only classes in a table built at import (builtins and the SDK's own
+    exceptions) are named. A class that is not in the table is named after its
+    nearest ancestor that is. The lookup uses ``type()``, ``id()`` and type's
+    own ``__mro__`` descriptor, which script code cannot hook: no attribute,
+    module or ``sys.modules`` access on script-controlled objects happens here,
+    so this cannot run script code or raise.
+    """
+    try:
+        cls = type(exc)
+        for klass in type.__dict__["__mro__"].__get__(cls):
+            entry = _KNOWN_ERROR_TYPES.get(id(klass))
+            if entry is not None:
+                return entry[1]
+    except BaseException:  # noqa: BLE001 - failure path must not raise
+        pass
+    return "UserCodeError"
+
+
+def _log_error_safely(msg: str, *args: Any) -> None:
+    """Log from a failure path without letting a hook raise past the caller.
+
+    Script code can install logging filters or handlers that raise. Logging in
+    an ``except`` handler must never turn the fixed failure result into an
+    exception whose text carries script content. The filter is not removed:
+    it stays installed but is neutralised by this guard on every later run.
+    """
+    try:
+        logger.error(
+            msg, *args
+        )  # no-echo-ok: callers pass fixed text, the mode constant and a closed class name
+    except BaseException:  # noqa: BLE001 - failure path must not raise
+        pass
+
+
+def _optimization_failure(exc: BaseException, *, mode: str) -> dict[str, Any]:
     """Build a content-free failure for a script/evaluator exception (#2625).
 
     Exception text can carry prompts, completions, customer data or credentials
     that pattern redaction cannot reliably catch, and the MCP response lands in
     the coding assistant's transcript. Both modes therefore return only a fixed
-    message plus the exception class name. The log records the class name and a
-    non-content fingerprint (length and a short hash of the message), never the
-    text. No dedicated log file is created or named: the server's logger
-    destination is deployer-configured, not a fixed path the SDK owns.
+    message plus a safe exception class name. The log records that class name
+    only, never message text or a derived fingerprint. No dedicated log file is
+    created or named: the server's logger destination is deployer-configured,
+    not a fixed path the SDK owns.
     """
-    error_type = type(exc).__name__
-    raw = str(exc)
-    fingerprint = hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:12]
-    logger.error(
-        "run_optimization failed (mode=%s, type=%s, message_len=%d, sha256=%s)",
-        mode,
-        error_type,
-        len(raw),
-        fingerprint,
-    )
+    error_type = _safe_error_type(exc)
+    # str(exc) is deliberately never called: it runs user code, which could
+    # raise or write to the protocol stream. The log carries the safe class
+    # name only.
     message = (
         f"Optimization failed with {error_type}. Exception details are withheld "
         "from the tool response; re-run the script directly to see them."
     )
-    if mode == "mock" and isinstance(exc, _COST_PREFLIGHT_REFUSALS):
+    if mode == "mock" and issubclass(type(exc), _COST_PREFLIGHT_REFUSALS):
         # Fixed text, no exception content: a simulated run refused by the
         # pre-run cost preflight needs the dry-run route, not spend approval
         # (#2795).
         message += " " + mock_cost_preflight_guidance()
+    _log_error_safely("run_optimization failed (mode=%s, type=%s)", mode, error_type)
     return _failure(message, code="optimization_failed")
 
 
-# Draft eval JSONL and manifests can hold customer examples: owner-only
-# (CodeQL py/overly-permissive-file, confidentiality).
-_PRIVATE_FILE_MODE = 0o600
-
-
-def _open_after_lstat_checks(
-    path: Path, root: Path, rel_parts: tuple[str, ...], flags: int
-) -> int:
-    """Reduced-guarantee open: refuse symlinked components, then a plain open."""
-    current = root
-    for part in rel_parts[:-1]:
-        current = current / part
-        if current.is_symlink():
-            raise OSError(f"refusing to write through symlink: {current}")
-    if path.is_symlink():
-        raise OSError(f"refusing to write through symlink: {path}")
-    return os.open(path, flags, _PRIVATE_FILE_MODE)
-
-
 def _write_text_nofollow(
-    path: Path, text: str, *, overwrite: bool, root: Path | None = None
+    path: Path,
+    text: str,
+    *,
+    overwrite: bool,
+    root: Path | None = None,
+    ensure_parents: bool = False,
 ) -> None:
-    """Write ``text`` without ever following a symlink (#2626).
+    """Owner-only write that never follows a symlink (#2626).
 
-    ``root`` is the trusted workspace root (default: the resolved cwd). Where
-    the platform has ``O_NOFOLLOW``, ``O_DIRECTORY`` and ``dir_fd`` support
-    (POSIX), the path is walked from ``root`` one component at a time, each
-    directory opened with ``O_NOFOLLOW`` relative to its parent's fd, and the
-    final file opened relative to the last directory fd, so a symlink swapped
-    in at ANY level after an earlier check is refused (``OSError``). Without
-    ``overwrite`` the final open is also ``O_EXCL``.
-
-    Reduced guarantee (e.g. Windows, no ``O_NOFOLLOW``/``dir_fd``): fall back to
-    ``lstat`` checks of every component under ``root`` followed by a plain
-    ``os.open``. That narrows but cannot close the check-then-open race.
+    Thin wrapper over :func:`traigent.utils.secure_path.write_text_nofollow`,
+    the shared no-follow confined writer; ``OSError`` means refused.
     """
-    root = (root or Path.cwd()).resolve()
-    try:
-        rel_parts = path.relative_to(root).parts
-    except ValueError as exc:
-        raise OSError(f"path escapes the workspace root: {path}") from exc
-    if not rel_parts:
-        raise OSError("refusing to write to the workspace root itself")
-
-    no_follow = getattr(os, "O_NOFOLLOW", 0)
-    o_directory = getattr(os, "O_DIRECTORY", 0)
-    flags = os.O_WRONLY | os.O_CREAT | no_follow
-    flags |= os.O_TRUNC if overwrite else os.O_EXCL
-
-    if no_follow and o_directory and os.open in os.supports_dir_fd:
-        dir_flags = os.O_RDONLY | o_directory | no_follow
-        fd = os.open(root, os.O_RDONLY | o_directory)
-        try:
-            for part in rel_parts[:-1]:
-                next_fd = os.open(part, dir_flags, dir_fd=fd)
-                os.close(fd)
-                fd = next_fd
-            file_fd = os.open(rel_parts[-1], flags, _PRIVATE_FILE_MODE, dir_fd=fd)
-        finally:
-            os.close(fd)
-    else:
-        file_fd = _open_after_lstat_checks(path, root, rel_parts, flags)
-    if hasattr(os, "fchmod"):
-        # Tighten a pre-existing file too (os.open's mode only applies on create).
-        os.fchmod(file_fd, _PRIVATE_FILE_MODE)
-    with os.fdopen(file_fd, "w", encoding="utf-8") as handle:
-        handle.write(text)
+    write_text_nofollow(
+        path, text, overwrite=overwrite, root=root, ensure_parents=ensure_parents
+    )
 
 
 def _serialize_validation_result(result: ValidationResult) -> dict[str, Any]:
@@ -529,20 +718,10 @@ def scaffold_eval_tool(
             code="already_exists",
         )
 
-    resolved_path.parent.mkdir(parents=True, exist_ok=True)
-    rows = [_draft_eval_row(index, agent_type) for index in range(1, example_count + 1)]
-    try:
-        _write_text_nofollow(
-            resolved_path,
-            "\n".join(json.dumps(row, sort_keys=True) for row in rows) + "\n",
-            overwrite=overwrite,
-        )
-    except OSError:
-        return _failure(
-            "Could not write the draft eval file (symlink or existing file).",
-            code="path_rejected",
-        )
-
+    # Fail closed on partial failure: write the draft manifest FIRST. A refused
+    # manifest write (e.g. a hard-linked approved one) then leaves the dataset
+    # untouched, and a refused dataset write leaves a *draft* manifest, never an
+    # old approval sitting over replaced draft rows.
     now = datetime.now(UTC).isoformat()
     manifest = {
         "schema_version": "traigent.eval_provenance.v1",
@@ -559,15 +738,34 @@ def scaffold_eval_tool(
             "Real optimization refuses this dataset until approval_status is user_approved or approved.",
         ],
     }
+    manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    if not overwrite:
+        try:
+            _write_text_nofollow(
+                manifest_path, manifest_text, overwrite=False, ensure_parents=True
+            )
+        except OSError:
+            return _failure(
+                "Could not write the approval manifest (symlink or existing file).",
+                code="path_rejected",
+            )
+
+    rows = [_draft_eval_row(index, agent_type) for index in range(1, example_count + 1)]
+    dataset_text = "\n".join(json.dumps(row, sort_keys=True) for row in rows) + "\n"
     try:
-        _write_text_nofollow(
-            manifest_path,
-            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-            overwrite=overwrite,
-        )
+        if overwrite:
+            # Both or neither; the manifest goes in first and comes out last.
+            replace_texts_nofollow(
+                [(manifest_path, manifest_text), (resolved_path, dataset_text)]
+            )
+        else:
+            _write_text_nofollow(
+                resolved_path, dataset_text, overwrite=False, ensure_parents=True
+            )
     except OSError:
         return _failure(
-            "Could not write the approval manifest (symlink or existing file).",
+            "Could not write the draft eval file or its manifest (symlink, hard "
+            "link or existing file).",
             code="path_rejected",
         )
 
@@ -590,10 +788,10 @@ def scaffold_eval_tool(
 
 def _count_dataset_examples(path: Path) -> int:
     if path.suffix == ".jsonl":
-        with path.open(encoding="utf-8") as handle:
+        with path.open(encoding="utf-8-sig") as handle:
             return sum(1 for line in handle if line.strip())
 
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
     if isinstance(payload, list):
         return len(payload)
     if isinstance(payload, dict) and isinstance(payload.get("examples"), list):
@@ -605,17 +803,40 @@ def _estimate_model_cost_per_call(model: str | None) -> tuple[float | None, str 
     if not model:
         return None, None
 
-    normalized = model.lower()
+    # Strip an optional provider prefix (``openai/gpt-4o`` -> ``gpt-4o``).
+    normalized = model.lower().split("/", 1)[-1]
     cost_per_1k = MODEL_COST_PER_1K.get(normalized)
     if cost_per_1k is None:
-        for known_model, known_cost in MODEL_COST_PER_1K.items():
-            if known_model in normalized or normalized in known_model:
-                cost_per_1k = known_cost
-                break
+        # Only <known model> + a strict dated-snapshot suffix matches. No
+        # substring match in either direction: typos and different models
+        # sharing a stem must stay unpriced (Traigent#3218).
+        for known_model in _SNAPSHOT_BASES:
+            if _is_dated_snapshot_of(normalized, known_model.lower()):
+                cost_per_1k = MODEL_COST_PER_1K.get(known_model.lower())
+                if cost_per_1k is not None:
+                    break
 
-    if cost_per_1k is None:
+    if cost_per_1k is not None:
+        return cost_per_1k * (DEFAULT_TOKENS_PER_QUERY / 1000), "sdk_estimation_table"
+
+    # The static table lags current-generation models. Fall back to the same
+    # canonical resolver the pre-run cost check uses (``cost_from_tokens``,
+    # strict), so the estimate and the pre-run check agree. Offline, and it
+    # honours custom pricing overrides. Unresolvable names stay unpriced.
+    try:
+        # The resolver imports lazily, and this runs after server start.
+        with site_only_imports():
+            input_per_1k, _ = cost_from_tokens(1000, 0, model, strict=True)
+            _, output_per_1k = cost_from_tokens(0, 1000, model, strict=True)
+    except (ImportError, RuntimeError, UnknownModelError):
         return None, None
-    return cost_per_1k * (DEFAULT_TOKENS_PER_QUERY / 1000), "sdk_estimation_table"
+    if input_per_1k + output_per_1k <= 0:
+        return None, None  # same "no non-zero price" rule as the pre-run check
+    blended_per_1k = (input_per_1k + output_per_1k) / 2
+    return (
+        blended_per_1k * (DEFAULT_TOKENS_PER_QUERY / 1000),
+        "sdk_pricing_resolver",
+    )
 
 
 def estimate_cost_tool(
@@ -643,7 +864,7 @@ def estimate_cost_tool(
         "Upper-bound LLM calls = max_trials * dataset example count.",
         "Assumes one model invocation per trial/example and no retries/tool fan-out.",
         (
-            "When model pricing is available, the SDK hook pricing table is used "
+            "When model pricing is available, the SDK pricing is used "
             f"with {DEFAULT_TOKENS_PER_QUERY} tokens per call."
         ),
         "Actual provider billing depends on prompt size, output size, retries, tools, and provider pricing.",
@@ -677,7 +898,16 @@ async def get_optimization_plan_tool(
     offline: bool | None = None,
 ) -> dict[str, Any]:
     """Fetch a backend-provided optimization plan without local planning."""
-    async with OptimizationPlanClient() as client:
+    # Same resolution as ``traigent plan``: env, stored CLI credentials, default.
+    try:
+        backend_url, _ = resolve_backend_url(backend_url_from_env())
+    except ValueError as exc:
+        # The message names the kind of problem and never echoes the value.
+        return _failure(str(exc))
+    api_key = resolve_api_key(None)
+    async with OptimizationPlanClient(
+        backend_url=backend_url, api_key=api_key
+    ) as client:
         return await client.get_optimization_plan(
             task_description=task_description,
             dataset_size=dataset_size,
@@ -727,6 +957,16 @@ def _temporary_env(updates: dict[str, str | None]) -> Iterator[None]:
                 os.environ[key] = value
 
 
+def _redacted_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """``payload`` with credential-named values masked, always a dict.
+
+    ``redact_mapping_for_log`` fails closed by returning its marker string; callers
+    that read keys get the marker under ``redacted`` instead of a crash.
+    """
+    redacted = redact_mapping_for_log(payload)
+    return redacted if isinstance(redacted, dict) else {"redacted": redacted}
+
+
 def _serialize_optimization_result_summary(
     function_name: str,
     result_name: str,
@@ -734,18 +974,20 @@ def _serialize_optimization_result_summary(
 ) -> dict[str, Any]:
     successful_trials = getattr(result, "successful_trials", None) or []
     trials = getattr(result, "trials", None) or []
-    return {
-        "function_name": function_name,
-        "result_name": result_name,
-        "algorithm": getattr(result, "algorithm", None),
-        "best_config": getattr(result, "best_config", None),
-        "best_score": getattr(result, "best_score", None),
-        "best_metrics": getattr(result, "best_metrics", None),
-        "total_trials": len(trials),
-        "successful_trials": len(successful_trials),
-        "stop_reason": getattr(result, "stop_reason", None),
-        "duration": getattr(result, "duration", None),
-    }
+    return _redacted_payload(
+        {
+            "function_name": function_name,
+            "result_name": result_name,
+            "algorithm": getattr(result, "algorithm", None),
+            "best_config": getattr(result, "best_config", None),
+            "best_score": getattr(result, "best_score", None),
+            "best_metrics": getattr(result, "best_metrics", None),
+            "total_trials": len(trials),
+            "successful_trials": len(successful_trials),
+            "stop_reason": getattr(result, "stop_reason", None),
+            "duration": getattr(result, "duration", None),
+        }
+    )
 
 
 def _run_loaded_optimizations(
@@ -756,20 +998,23 @@ def _run_loaded_optimizations(
     max_trials: int | None,
     algorithm: str,
 ) -> tuple[list[dict[str, Any]], str, str]:
-    module = _load_user_module(script_path)
-    optimizable_functions = _find_optimizable_functions(module)
-    if not optimizable_functions:
-        raise ToolInputError(f"No @traigent.optimize functions found in {script_path}.")
-
     stdout_buffer = io.StringIO()
     stderr_buffer = io.StringIO()
     persistence = PersistenceManager(_TRAIGENT_DIRNAME)
     timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     summaries: list[dict[str, Any]] = []
+    # Capture starts before the script is imported: import-time prints would
+    # otherwise reach the real stdout, which is the MCP JSON-RPC stream.
     with (
         contextlib.redirect_stdout(stdout_buffer),
         contextlib.redirect_stderr(stderr_buffer),
     ):
+        module = _load_user_module(script_path)
+        optimizable_functions = _find_optimizable_functions(module)
+        if not optimizable_functions:
+            raise ToolInputError(  # no-echo-ok: path of the caller's own script
+                f"No @traigent.optimize functions found in {script_path}."
+            )
         for function_name, function in optimizable_functions:
             kwargs: dict[str, Any] = {
                 "algorithm": algorithm,
@@ -867,7 +1112,14 @@ def run_optimization_tool(
     max_trials: int | None = None,
     algorithm: str | None = None,
 ) -> dict[str, Any]:
-    """Run local optimization; real mode is gated by confirm and cost_limit."""
+    """Run local optimization; real mode is gated by confirm and cost_limit.
+
+    The script runs in-process with stdout/stderr captured. Raw file-descriptor
+    writes, or background threads writing to fd 1 after this returns, can still
+    reach the stdio protocol stream; that is a limit of the in-process model.
+    Finalizers of a failed script's exception and module run, with output
+    discarded, before this returns.
+    """
     refusal = _optimization_mode_refusal(mode, confirm, cost_limit)
     if refusal is not None:
         return refusal
@@ -904,32 +1156,70 @@ def run_optimization_tool(
     # blocks the MCP stdio event loop for the full duration of the run. No other
     # tool requests are serviced until it returns. This is acceptable for the
     # local single-client v1 server; concurrency is deferred to a later version.
-    try:
-        if mode == "mock":
-            env = {
-                "TRAIGENT_MOCK_LLM": "true",
-                "TRAIGENT_OFFLINE_MODE": "true",
-                "TRAIGENT_API_KEY": None,
-                "TRAIGENT_DEV_API_KEY": None,
-            }
-            with _temporary_env(env):
+    failure: dict[str, Any] | None = None
+    interrupted = False
+    # The script's exception, its traceback and the user module can carry
+    # finalizers (__del__) that print. They must run while output is still
+    # discarded, so the whole attempt and the collection below sit inside one
+    # discard redirect; the real stdout is the MCP JSON-RPC stream.
+    sink = io.StringIO()
+    with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+        try:
+            if mode == "mock":
+                env = {
+                    "TRAIGENT_MOCK_LLM": "true",
+                    "TRAIGENT_OFFLINE_MODE": "true",
+                    "TRAIGENT_API_KEY": None,
+                    "TRAIGENT_DEV_API_KEY": None,
+                }
+                with _temporary_env(env):
+                    summaries, stdout_text, stderr_text = _run_loaded_optimizations(
+                        resolved_script,
+                        mode=mode,
+                        cost_limit=None,
+                        max_trials=effective_trials,
+                        algorithm=effective_algorithm,
+                    )
+            else:
                 summaries, stdout_text, stderr_text = _run_loaded_optimizations(
                     resolved_script,
                     mode=mode,
-                    cost_limit=None,
+                    cost_limit=cost_limit,
                     max_trials=effective_trials,
                     algorithm=effective_algorithm,
                 )
-        else:
-            summaries, stdout_text, stderr_text = _run_loaded_optimizations(
-                resolved_script,
-                mode=mode,
-                cost_limit=cost_limit,
-                max_trials=effective_trials,
-                algorithm=effective_algorithm,
-            )
-    except Exception as exc:
-        return _optimization_failure(exc, mode=mode)
+        except KeyboardInterrupt as exc:
+            # The operator must be able to stop the server, but a script can
+            # define a KeyboardInterrupt subclass whose text would propagate.
+            # Only the exact builtin class is re-raised, as a fresh instance
+            # (below, outside this handler, so no script exception is chained).
+            interrupted = True
+            if type(exc) is not KeyboardInterrupt:
+                _log_error_safely("run_optimization interrupted by a script exception")
+        except BaseException as exc:  # noqa: BLE001
+            # SystemExit, custom BaseException subclasses, GeneratorExit and
+            # BaseExceptionGroup would otherwise carry script text past this
+            # handler into the MCP framework.
+            if _group_has_bare_keyboard_interrupt(exc):
+                # An operator interrupt wrapped in a group (e.g. by a task
+                # group) must still stop the server; re-raised bare below.
+                interrupted = True
+            else:
+                try:
+                    failure = _optimization_failure(exc, mode=mode)
+                except BaseException:  # noqa: BLE001 - fixed result only
+                    failure = _failure(
+                        "Optimization failed. Exception details are withheld from "
+                        "the tool response; re-run the script directly to see them.",
+                        code="optimization_failed",
+                    )
+        # The handler has ended, so the exception and its traceback frames are
+        # unreferenced; collect cycles (module globals, tracebacks) now.
+        gc.collect()
+    if interrupted:
+        raise KeyboardInterrupt()
+    if failure is not None:
+        return failure
 
     stdout_payload, stderr_payload = _optimization_output(
         mode, stdout_text, stderr_text
@@ -948,13 +1238,44 @@ def run_optimization_tool(
     }
 
 
+def _group_has_bare_keyboard_interrupt(exc: BaseException, _depth: int = 0) -> bool:
+    """True when ``exc`` is a ``BaseExceptionGroup`` holding an exact builtin
+    ``KeyboardInterrupt`` leaf. Reads members through the builtin descriptor so
+    a script-defined subclass cannot lie about them."""
+    if _depth > 16 or not issubclass(type(exc), BaseExceptionGroup):
+        return False
+    try:
+        members = BaseExceptionGroup.exceptions.__get__(exc)
+    except BaseException:  # noqa: BLE001 - never raise past the fixed result
+        return False
+    return any(
+        type(member) is KeyboardInterrupt
+        or _group_has_bare_keyboard_interrupt(member, _depth + 1)
+        for member in members
+    )
+
+
+def _mask_output(text: str) -> str:
+    """``text`` without the environment's credentials and credential shapes."""
+    secrets_held = [
+        value
+        for name, value in os.environ.items()
+        if len(value) >= 4 and is_secret_key_name(name)
+    ]
+    # Longest first: one value may contain another.
+    for value in sorted(secrets_held, key=len, reverse=True):
+        text = text.replace(value, "[REDACTED]")
+    return redact_credential_text(text)
+
+
 def _optimization_output(
     mode: str, stdout_text: str, stderr_text: str
 ) -> tuple[str, str]:
     if mode == "real":
         # Real runs touch live providers; captured stdout/stderr can contain
         # prompts, completions, or other sensitive provider data. Scrub the tails
-        # rather than returning them. Mock mode output is canned and harmless.
+        # rather than returning them. Mock mode output is returned with
+        # credentials masked: the script still runs with the real environment.
         stdout_payload = (
             "<redacted: real-run stdout suppressed to avoid leaking provider data>"
         )
@@ -962,8 +1283,9 @@ def _optimization_output(
             "<redacted: real-run stderr suppressed to avoid leaking provider data>"
         )
     else:
-        stdout_payload = stdout_text[-4000:]
-        stderr_payload = stderr_text[-4000:]
+        # Mask first: a cut could leave part of a value that no longer matches.
+        stdout_payload = _mask_output(stdout_text)[-4000:]
+        stderr_payload = _mask_output(stderr_text)[-4000:]
 
     return stdout_payload, stderr_payload
 
@@ -1064,8 +1386,21 @@ def get_results_tool(result_name: str | None = None) -> dict[str, Any]:
         "ok": True,
         "storage_dir": str(persistence.base_dir),
         "result_name": result_name,
-        "result": _serialize_loaded_result(result),
+        "result": _redacted_payload(_serialize_loaded_result(result)),
     }
+
+
+def _evidence_write_failure(exc: OSError) -> dict[str, Any]:
+    if is_confinement_refusal(exc):
+        return _failure(
+            "Could not write the evidence bundle (symlink, hard link or path "
+            "outside the workspace).",
+            code="path_rejected",
+        )
+    return _failure(
+        f"Could not write the evidence bundle ({type(exc).__name__}).",
+        code="write_failed",
+    )
 
 
 def export_evidence_tool(
@@ -1095,9 +1430,9 @@ def export_evidence_tool(
         )
     except PathTraversalError as exc:
         return _failure(str(exc), code="path_rejected")
-    resolved_output_dir.mkdir(parents=True, exist_ok=True)
 
-    result_payload = _serialize_loaded_result(result)
+    # The bundle is a shareable file: mask credential-named configuration values.
+    result_payload = _redacted_payload(_serialize_loaded_result(result))
     approval_summary = _eval_approval_summary(Path.cwd().resolve())
     evidence_status = (
         "user_approved_evidence"
@@ -1121,11 +1456,11 @@ def export_evidence_tool(
     safe_name = sanitize_identifier(result_name)
     json_path = resolved_output_dir / f"{safe_name}.evidence.json"
     md_path = resolved_output_dir / f"{safe_name}.evidence.md"
-    json_path.write_text(
-        json.dumps(bundle, indent=2, sort_keys=True, default=str) + "\n",
-        encoding="utf-8",
-    )
-
+    # The names are deterministic, so a pre-planted symlink there must not
+    # redirect the write: no-follow, owner-only, replaces a prior bundle. Missing
+    # parent directories are created inside that same walk (never by a separate
+    # mkdir after the path check), so a link swapped in meanwhile is refused.
+    workspace_root = Path.cwd().resolve()
     md_lines = [
         "# Traigent Evidence Bundle",
         "",
@@ -1142,7 +1477,15 @@ def export_evidence_tool(
         "- Claims must stay scoped to the evaluated slice and selected configuration.",
         "",
     ]
-    md_path.write_text("\n".join(md_lines), encoding="utf-8")
+    json_text = json.dumps(bundle, indent=2, sort_keys=True, default=str) + "\n"
+    try:
+        # Both files or neither: a refused export leaves an older pair as it was.
+        replace_texts_nofollow(
+            [(json_path, json_text), (md_path, "\n".join(md_lines))],
+            root=workspace_root,
+        )
+    except OSError as exc:
+        return _evidence_write_failure(exc)
 
     return {
         "ok": True,

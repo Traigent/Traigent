@@ -7,6 +7,7 @@ from unittest import mock
 import pytest
 
 from traigent.observability import ObservabilityClient, ObservabilityConfig
+from traigent.observability import client as client_module
 from traigent.utils import optimization_only_egress as oo
 
 
@@ -31,6 +32,7 @@ def _client() -> ObservabilityClient:
     client = ObservabilityClient(
         ObservabilityConfig(
             backend_origin="https://auth.example.com",
+            project_id="proj_test",
             api_key="test-key",  # pragma: allowlist secret
             batch_size=1,
             max_buffer_age=5.0,
@@ -58,7 +60,8 @@ def test_mode_on_makes_zero_transport_calls(monkeypatch) -> None:
 def test_mode_on_blocks_post_and_request_paths_directly(monkeypatch) -> None:
     monkeypatch.setenv(oo.ENV_VAR, "1")
     client = _client()
-    assert client._post_batch_sync([{"trace_id": "x"}]) is None
+    outcome = client._post_batch_sync([{"trace_id": "x"}])
+    assert outcome is client_module._BATCH_SUPPRESSED
     with pytest.raises(oo.OptimizationOnlyRefusal):
         client._request_json("GET", "/traces")
     assert client._http_opener.open.call_count == 0

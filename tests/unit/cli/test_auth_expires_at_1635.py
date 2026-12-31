@@ -18,6 +18,8 @@ from traigent.cli.auth_commands import STORAGE_SECURE, TraigentAuthCLI
 from traigent.cloud.auth import AuthManager
 from traigent.config.tenant import TENANT_ENV_VAR
 
+pytestmark = pytest.mark.backend_online
+
 API_KEY = "sk_" + "a" * 43  # pragma: allowlist secret
 
 

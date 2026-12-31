@@ -9,10 +9,13 @@ import io
 import json
 import math
 import numbers
+import os
+import re
 import sys
 import threading
 import time
 import uuid
+import weakref
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -20,9 +23,18 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, cast
 from urllib import error, request
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 from traigent.cloud.async_batch_transport import BatchFlushResult
+from traigent.cloud.key_project import (
+    KEY_REFUSED_MESSAGE,
+    PROJECT_REQUIRED_MESSAGE,
+    KeyProject,
+    ask_key_project,
+    known_answer,
+)
+from traigent.config.context import in_held_out_trial
+from traigent.config.project import require_project_id, scope_api_path
 from traigent.identity.agent_scope import ScopeLedger, new_trace_ledger
 from traigent.identity.workload import resolve_environment
 from traigent.observability.config import (
@@ -60,19 +72,30 @@ from traigent.observability.dtos import (
     TraceListResponse,
     TraceObservationsResponse,
     TraceRecord,
+    _SuppressedFlushResult,
     utc_now,
 )
 from traigent.security.redaction import redact_sensitive_data, redact_sensitive_text
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    loads_json_depth_safe,
+    read_response_bytes,
+    read_response_text,
+)
+from traigent.utils.env_config import is_backend_offline, is_mock_llm
 from traigent.utils.exceptions import (
     AuthenticationError,
     ClientError,
     ContentDisabledError,
+    ProjectRequiredError,
     TraigentConnectionError,
 )
 from traigent.utils.logging import get_logger
 from traigent.utils.pagination import iter_pages
 from traigent.utils.retry import CLOUD_API_RETRY_CONFIG, RetryHandler
+from traigent.utils.retry import ServiceUnavailableError as CircuitBreakerRefusedError
+from traigent.utils.send_policy import may_send_telemetry
+from traigent.utils.url_segments import quote_path_segment
 
 logger = get_logger(__name__)
 
@@ -110,6 +133,14 @@ def _gate_opener(opener: Any) -> Any:
     from traigent.labels.transport_gate import gate_opener
 
     return gate_opener(opener)
+
+
+def _offline_request_error() -> ClientError:
+    """ClientError for a backend request skipped because offline mode is enabled."""
+    return ClientError(
+        "Observability backend request skipped because offline mode is "
+        f"enabled ({describe_offline_mode_cause()})"
+    )
 
 
 class _NoRedirectHandler(request.HTTPRedirectHandler):
@@ -1015,6 +1046,40 @@ class _BufferedPayload:
     generation: int = 0
 
 
+class _SuppressedBatch:
+    """Tell the trace outbox to settle a batch without counting a delivery."""
+
+
+_BATCH_SUPPRESSED = _SuppressedBatch()
+
+
+@dataclass(frozen=True)
+class _BatchUndeliverable:
+    """Tell the trace outbox to drop a batch that can never be sent, and count it."""
+
+    reason: str
+    message: str
+
+
+_CREDENTIAL_NOT_CLEARED_MESSAGE = (
+    "Traces cannot be sent with this credential: a user-login (bearer) token, or a "
+    "request without an API key, is never cleared for trace export. Set "
+    "TRAIGENT_API_KEY"
+)
+
+# How long a new client waits for the backend to say which project its key has.
+_PROJECT_ASK_WAIT_SECONDS = 3.0
+
+
+class _BatchRetrySuppressed(Exception):
+    """Abort a breaker-refused retry before its backoff: sending is now denied."""
+
+
+@dataclass
+class _TraceBatchFlushResult(BatchFlushResult):
+    items_suppressed: int = 0
+
+
 class _SyncBatchTransport:
     """Thread-safe batch transport that avoids cross-thread asyncio coordination.
 
@@ -1036,7 +1101,10 @@ class _SyncBatchTransport:
 
     def __init__(
         self,
-        sender: Callable[[list[dict[str, Any]]], dict[str, Any] | None],
+        sender: Callable[
+            [list[dict[str, Any]]],
+            dict[str, Any] | _SuppressedBatch | _BatchUndeliverable | None,
+        ],
         *,
         batch_size: int,
         max_buffer_age: float,
@@ -1045,8 +1113,11 @@ class _SyncBatchTransport:
         health_callback: Callable[[str, dict[str, Any]], None] | None = None,
         max_traces_per_request: int | None = INGEST_MAX_TRACES_PER_REQUEST,
         max_observations_per_request: int | None = INGEST_MAX_OBSERVATIONS_PER_REQUEST,
+        send_policy: Callable[[], bool] | None = None,
     ) -> None:
         self._sender = sender
+        # Live "may this sink be sent to?" check; None leaves it to the sender.
+        self._send_policy = send_policy
         self._health_callback = health_callback
         self.batch_size = batch_size
         self.max_buffer_age = max_buffer_age
@@ -1062,6 +1133,10 @@ class _SyncBatchTransport:
                 raise ValueError(f"{name} must be greater than 0 or None")
         self.max_traces_per_request = max_traces_per_request
         self.max_observations_per_request = max_observations_per_request
+        self._start_empty()
+
+    def _start_empty(self) -> None:
+        """Locks, outbox and counters of this process, all empty."""
         # A client-side timeout against a slow-but-working server must not count
         # toward the breaker (#2599): ingest upserts by trace id, so the retry is
         # safe, and a timeout alone does not show the server is down.
@@ -1101,6 +1176,7 @@ class _SyncBatchTransport:
         # in-flight snapshot of a lower generation (#2609).
         self._inflight_generations: dict[str, int] = {}
         self._delivered_digests: OrderedDict[str, bytes] = OrderedDict()
+        self._suppressed_digests: OrderedDict[str, bytes] = OrderedDict()
         # Items whose latest snapshot the backend accepted (#2604). Unlike
         # `_delivered_digests` it survives a response with warnings, so the
         # client can tell "confirmed" from "pending". Not an LRU: an entry
@@ -1110,6 +1186,9 @@ class _SyncBatchTransport:
         self._settled_items: set[str] = set()
         self._oldest_inflight_started_at: float | None = None
         self._active_send_completion: threading.Event | None = None
+        self._items_suppressed = 0
+        # Items dropped because they can never be sent (no project, refused key).
+        self.undeliverable_items = 0
         self._stats: dict[str, int] = {
             "submitted_items": 0,
             "sent_items": 0,
@@ -1123,6 +1202,9 @@ class _SyncBatchTransport:
         }
         self._dropped_by_reason: dict[str, int] = {}
         self._health_dispatcher_thread: threading.Thread | None = None
+        self._start_health_dispatcher()
+
+    def _start_health_dispatcher(self) -> None:
         if self._health_callback is not None:
             self._health_dispatcher_thread = threading.Thread(
                 target=self._dispatch_health_events,
@@ -1130,6 +1212,27 @@ class _SyncBatchTransport:
                 daemon=True,
             )
             self._health_dispatcher_thread.start()
+
+    def reset_after_fork(self, *, closed: bool) -> None:
+        """Start over in a forked child.
+
+        What is queued or being sent belongs to the parent, which sends it; the
+        threads and the holders of the locks do not exist here. A thread is
+        only started once there is something for it to do.
+        """
+        callback, self._health_callback = self._health_callback, None
+        self._start_empty()
+        self._health_callback = callback
+        self._closed = self._health_dispatch_closed = closed
+
+    def record_parent_trace_drop(self) -> None:
+        """Count a trace of the parent process that this child cannot send."""
+        with self._lock:
+            event = self._record_drop_locked(
+                "trace_of_parent_process",
+                "trace started before the fork belongs to the parent process",
+            )
+        self._emit_health_events([event])
 
     def submit(
         self,
@@ -1227,13 +1330,16 @@ class _SyncBatchTransport:
                 )
             elif (
                 item_id not in self._buffer
-                and self._delivered_digests.get(item_id) == buffered_payload.digest
+                and buffered_payload.digest
+                in (
+                    self._delivered_digests.get(item_id),
+                    self._suppressed_digests.get(item_id),
+                )
                 and self._inflight_digests.get(item_id, buffered_payload.digest)
                 == buffered_payload.digest
             ):
-                # Already delivered exactly this snapshot, and nothing different
-                # is queued or in flight that would land after it: re-sending it
-                # would only repeat the same write.
+                # Exactly this snapshot was delivered or settled under suppression.
+                # Nothing different is queued or in flight to supersede it.
                 self._stats["skipped_unchanged_items"] += 1
             elif (
                 item_id not in self._buffer and len(self._buffer) >= self.max_queue_size
@@ -1250,6 +1356,7 @@ class _SyncBatchTransport:
             else:
                 self._buffer.pop(item_id, None)
                 self._settled_items.discard(item_id)
+                self._suppressed_digests.pop(item_id, None)
                 self._buffer[item_id] = replace(
                     buffered_payload,
                     generation=self._resolve_generation_locked(
@@ -1279,9 +1386,7 @@ class _SyncBatchTransport:
         return True
 
     def is_settled(self, item_id: str) -> bool:
-        """True iff the backend accepted this item and nothing newer for it is
-        queued or in flight. A failed send leaves the item buffered, so a
-        failed or unconfirmed item is never settled (#2604)."""
+        """Whether the item was sent or suppressed and has no pending update."""
         with self._lock:
             return (
                 item_id in self._settled_items
@@ -1293,6 +1398,7 @@ class _SyncBatchTransport:
         """Forget an item's settled mark once the client has evicted it."""
         with self._lock:
             self._settled_items.discard(item_id)
+            self._suppressed_digests.pop(item_id, None)
 
     def flush(
         self,
@@ -1841,13 +1947,88 @@ class _SyncBatchTransport:
     ) -> tuple[bool, list[tuple[str, dict[str, Any]]]]:
         events: list[tuple[str, dict[str, Any]]] = []
         payloads = [payload for _, payload in batch_items]
-        result = self._retry_handler.execute_with_result(self._sender, payloads)
+        if self._send_policy is not None and not self._send_policy():
+            # Denied before the retry runner: no breaker probe, backoff or send.
+            self._record_batch_suppressed(batch_items)
+            return True, events
+        try:
+            result = self._retry_handler.execute_with_result(self._sender, payloads)
+        except _BatchRetrySuppressed:
+            self._record_batch_suppressed(batch_items)
+            return True, events
 
         if result.success:
+            if result.result is _BATCH_SUPPRESSED:
+                self._record_batch_suppressed(batch_items)
+                return True, events
+            if isinstance(result.result, _BatchUndeliverable):
+                return True, self._record_batch_undeliverable(
+                    batch_items, result.result, events
+                )
             return True, self._record_batch_success(
                 batch_items, payloads, result, events
             )
+        if (
+            self._send_policy is not None
+            and isinstance(result.error, CircuitBreakerRefusedError)
+            and not self._send_policy()
+        ):
+            # An open or half-open breaker never reached the sender's own check.
+            self._record_batch_suppressed(batch_items)
+            return True, events
         return False, self._record_batch_failure(batch_items, payloads, result, events)
+
+    def _record_batch_undeliverable(
+        self,
+        batch_items: list[tuple[str, dict[str, Any]]],
+        undeliverable: _BatchUndeliverable,
+        events: list[tuple[str, dict[str, Any]]],
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Drop a batch that can never be sent, counting every item."""
+        with self._lock:
+            self._stats["failed_batches"] += 1
+            for item_id, _ in batch_items:
+                digest = self._inflight_digests.pop(item_id, None)
+                if digest is not None:
+                    # An identical snapshot is not queued, or counted, twice.
+                    self._suppressed_digests[item_id] = digest
+                self._settled_items.add(item_id)
+                events.append(
+                    self._record_drop_locked(
+                        undeliverable.reason, undeliverable.message, item_id=item_id
+                    )
+                )
+            self.undeliverable_items += len(batch_items)
+            while len(self._suppressed_digests) > self.max_queue_size:
+                self._suppressed_digests.popitem(last=False)
+        # The client has already logged the reason once; this is only the count.
+        logger.debug(  # no-echo-ok: a count and a fixed reason code
+            "Observability dropped %d trace(s): %s",
+            len(batch_items),
+            undeliverable.reason,
+        )
+        return events
+
+    def _record_batch_suppressed(
+        self, batch_items: list[tuple[str, dict[str, Any]]]
+    ) -> None:
+        """Settle this batch and the queued items without counting a delivery."""
+        with self._lock:
+            self._items_suppressed += len(
+                {item_id for item_id, _ in batch_items} | self._buffer.keys()
+            )
+            for item_id, _ in batch_items:
+                digest = self._inflight_digests.pop(item_id, None)
+                if digest is not None:
+                    self._suppressed_digests[item_id] = digest
+                self._settled_items.add(item_id)
+            for item_id, buffered in self._buffer.items():
+                self._suppressed_digests[item_id] = buffered.digest
+                self._settled_items.add(item_id)
+            while len(self._suppressed_digests) > self.max_queue_size:
+                self._suppressed_digests.popitem(last=False)
+            self._buffer.clear()
+            self._cancel_timer_locked()
 
     def _build_result(
         self,
@@ -1876,7 +2057,8 @@ class _SyncBatchTransport:
                     "Observability transport flush deadline exceeded before "
                     "delivery completed"
                 )
-            return BatchFlushResult(
+            return _TraceBatchFlushResult(
+                items_suppressed=self._items_suppressed,
                 success=self._stats["failed_batches"] == 0 and remaining == 0,
                 items_sent=self._stats["sent_items"],
                 items_pending=remaining,
@@ -1978,7 +2160,14 @@ class _SyncBatchTransport:
         )
 
     def _record_retry(self, error: Exception, attempt: int) -> None:
-        del error, attempt
+        del attempt
+        if (
+            self._send_policy is not None
+            and isinstance(error, CircuitBreakerRefusedError)
+            and not self._send_policy()
+        ):
+            # Observe the denial now; it may be cleared again during the backoff.
+            raise _BatchRetrySuppressed
         with self._lock:
             self._stats["retry_attempts"] += 1
 
@@ -1991,14 +2180,16 @@ class _SyncBatchTransport:
             return event
         if self._health_dispatch_closed:
             self._dropped_health_events += 1
-            return event
-        self._next_health_event_sequence += 1
-        if len(self._health_event_queue) >= 256:
-            self._health_event_queue.popleft()
-            self._dropped_health_events += 1
-        self._health_event_queue.append(
-            (self._next_health_event_sequence, event_type, payload)
-        )
+        else:
+            if self._health_dispatcher_thread is None:
+                self._start_health_dispatcher()
+            self._next_health_event_sequence += 1
+            if len(self._health_event_queue) >= 256:
+                self._health_event_queue.popleft()
+                self._dropped_health_events += 1
+            self._health_event_queue.append(
+                (self._next_health_event_sequence, event_type, payload)
+            )
         return event
 
     def _emit_health_events(
@@ -2135,6 +2326,21 @@ class _EvictedTrace:
     content_history: dict[str, frozenset[str]]
 
 
+#: Live clients, so that a forked child can reset each of them.
+_clients: weakref.WeakSet[ObservabilityClient] = weakref.WeakSet()
+
+
+def _reset_clients_in_forked_child() -> None:
+    # Copied first to keep the read short: a thread started by an earlier fork
+    # handler may create a client, and a set that grows cannot be iterated.
+    for client in list(_clients):
+        client._reset_after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_clients_in_forked_child)
+
+
 class ObservabilityClient:
     """Client for capturing and shipping generic application traces.
 
@@ -2151,6 +2357,11 @@ class ObservabilityClient:
     updates are expected.
     """
 
+    # A client the application creates waits briefly for its key's project and
+    # raises when the key is unusable. The SDK's default client does neither:
+    # see decorators.py.
+    _raises_for_unusable_key = True
+
     def __init__(
         self,
         config: ObservabilityConfig | None = None,
@@ -2165,6 +2376,16 @@ class ObservabilityClient:
         if trace_state_grace_seconds < 0:
             raise ValueError("trace_state_grace_seconds must be >= 0")
         self.config = config or ObservabilityConfig()
+        # Buffered traces are sent later than they are captured: resolve the
+        # scoped destination once, here, and send only to that bound value.
+        self._bound_project_id = self.config.project_id
+        self._bound_destination: tuple[str, str] | None = (
+            self._current_destination() if self.config.project_id else None
+        )
+        # The project the backend says this key belongs to, when none is configured.
+        self._key_project: str | None = None
+        self._unusable_key_logged = False
+        self._mock_no_project_logged = False
         self._sender_override = sender
         self._request_sender_override = request_sender
         self._trace_states: dict[str, _TraceState] = {}
@@ -2192,7 +2413,13 @@ class ObservabilityClient:
         self._credential_egress_disabled = False
         self._http_opener = _gate_opener(request.build_opener(_NoRedirectHandler))
         self._transport = self._create_transport()
+        # Traces the parent process held when this one was forked from it; the
+        # value says whether this process has counted it as lost.
+        self._parent_traces: dict[str, bool] = {}
+        self._parent_trace_logged = False
+        _clients.add(self)
         self._disable_egress_if_credential_missing()
+        self._ask_project_at_start()
 
         # The registration holds a strong reference on purpose: an open client
         # the caller dropped without close() must survive until exit so the
@@ -2202,6 +2429,35 @@ class ObservabilityClient:
         if self.config.enable_atexit_flush:
             atexit.register(self._atexit_close)
             self._atexit_registered = True
+
+    def _reset_after_fork(self) -> None:
+        """Start over in a forked child, which must not send the parent's traces."""
+        self._lock = threading.RLock()
+        self._parent_traces = dict.fromkeys(
+            [*self._parent_traces, *self._trace_states, *self._evicted_traces], False
+        )
+        self._parent_trace_logged = False
+        self._snapshot_submission_complete = threading.Event()
+        self._snapshot_submission_complete.set()
+        self._inflight_snapshot_submissions = 0
+        self._closing = self._close_pending = False
+        self._close_complete = threading.Event()
+        self._close_complete.set()
+        self._transport.reset_after_fork(closed=self._closed)
+
+    def _report_parent_trace(self, trace_id: str) -> None:
+        """The child added to a trace of its parent: say that this is lost."""
+        with self._lock:
+            if self._parent_traces.get(trace_id, True):
+                return
+            self._parent_traces[trace_id] = True
+            log, self._parent_trace_logged = not self._parent_trace_logged, True
+        self._transport.record_parent_trace_drop()
+        if log:
+            logger.error(
+                "Observability does not send what a forked process adds to a trace "
+                "started before the fork; start a new trace in the child process"
+            )
 
     def _resolve_content_mode(self, content_mode: str | None) -> str:
         """Resolve a `content_mode` override against the CLIENT-level default.
@@ -2318,6 +2574,9 @@ class ObservabilityClient:
         redact_output: bool = False,
     ) -> str:
         trace_id = trace_id or _new_trace_id()
+        # Held-out test data: keep no trace, so no flush can ever send it.
+        if in_held_out_trial():
+            return trace_id
         # Read the ambient agent scope before any span of this trace opens: a
         # scope that already encloses the trace belongs to it.
         scope_ledger = new_trace_ledger()
@@ -2372,6 +2631,7 @@ class ObservabilityClient:
             content_mode is not None or self.config.content_mode_explicit
         )
         with self._lock:
+            self._parent_traces.pop(trace_id, None)
             previous = self._trace_states.get(trace_id)
             tombstone = self._evicted_traces.pop(trace_id, None)
             if previous is not None:
@@ -2634,6 +2894,26 @@ class ObservabilityClient:
         )
         return observation
 
+    def _note_missing_usage_locked(self, observation: Any) -> None:
+        """Say once that a finished generation has no usage. Needs the lock."""
+        if (
+            observation.type is ObservationType.GENERATION
+            and observation.status in {"completed", "failed"}
+            and observation.input_tokens is None
+            and observation.output_tokens is None
+            and observation.total_tokens is None
+            and observation.cost_usd is None
+            and not self._missing_generation_usage_notice_logged
+        ):
+            self._missing_generation_usage_notice_logged = True
+            logger.warning(  # no-echo-ok: name the caller gave this observation
+                "Generation observation '%s' has no token/cost usage fields; "
+                "usage will be reported as unknown. Pass input_tokens, "
+                "output_tokens, total_tokens, or cost_usd from your provider "
+                "response when recording generation spans.",
+                observation.name,
+            )
+
     def record_observation(
         self,
         trace_id: str,
@@ -2662,6 +2942,11 @@ class ObservabilityClient:
         redact_output: bool = False,
         error: BaseException | None = None,
     ) -> str:
+        # Nothing observed for held-out test data is kept, whichever trace it
+        # would have joined.
+        if in_held_out_trial():
+            return observation_id or _new_observation_id()
+
         requested_type = (
             ObservationType(observation_type)
             if isinstance(observation_type, str)
@@ -2765,23 +3050,7 @@ class ObservabilityClient:
 
             state.observations[observation_id] = observation
 
-            if (
-                observation.type is ObservationType.GENERATION
-                and observation.status in {"completed", "failed"}
-                and observation.input_tokens is None
-                and observation.output_tokens is None
-                and observation.total_tokens is None
-                and observation.cost_usd is None
-                and not self._missing_generation_usage_notice_logged
-            ):
-                self._missing_generation_usage_notice_logged = True
-                logger.warning(
-                    "Generation observation '%s' has no token/cost usage fields; "
-                    "usage will be reported as unknown. Pass input_tokens, "
-                    "output_tokens, total_tokens, or cost_usd from your provider "
-                    "response when recording generation spans.",
-                    observation.name,
-                )
+            self._note_missing_usage_locked(observation)
 
         self._queue_trace_snapshot(trace_id)
         return observation_id
@@ -2801,6 +3070,8 @@ class ObservabilityClient:
         if status not in OBSERVABILITY_STATUSES:
             allowed = ", ".join(sorted(OBSERVABILITY_STATUSES))
             raise ValueError(f"status must be one of: {allowed}")
+        if in_held_out_trial():
+            return
         # A1: resolve against the trace's own base mode, not the client
         # config directly -- see `_resolve_trace_scoped_content_mode`.
         effective_content_mode = self._resolve_trace_scoped_content_mode(
@@ -2965,7 +3236,11 @@ class ObservabilityClient:
                     if state is not None:
                         state.eviction_scheduled = False
                     continue
-                if self._ingest_suppressed or self._transport.is_settled(trace_id):
+                if (
+                    self._ingest_suppressed
+                    or trace_id in self._parent_traces
+                    or self._transport.is_settled(trace_id)
+                ):
                     del self._trace_states[trace_id]
                     self._transport.release_settled(trace_id)
                     self._remember_evicted_locked(trace_id, state)
@@ -2993,13 +3268,17 @@ class ObservabilityClient:
 
         When delivery is suppressed (offline mode, ``TRAIGENT_DISABLE_TELEMETRY``,
         or no credential), the result keeps ``success=True`` so telemetry never
-        breaks the host application, but ``items_sent`` is 0 and ``warnings``
-        names the cause. Check ``items_sent`` rather than ``success`` alone to
+        breaks the host application. ``items_suppressed`` counts queued snapshots
+        discarded under the current policy, and ``items_sent`` counts deliveries. Check ``items_sent`` rather than ``success`` alone to
         confirm delivery.
         """
         deadline = self._flush_deadline(timeout)
         if self._ingest_suppressed:
             self._log_offline_mode_once()
+            if not may_send_telemetry():
+                return self._with_suppressed_delivery_warning(
+                    self._flush_transport_until(deadline)
+                )
             return self._suppressed_flush_result()
         if not self._acquire_client_lock_until(deadline):
             return self._flush_lock_timeout_result(deadline)
@@ -3178,7 +3457,14 @@ class ObservabilityClient:
 
     @staticmethod
     def _flush_result_from_transport(result: BatchFlushResult) -> FlushResult:
-        return FlushResult(
+        suppressed = getattr(result, "items_suppressed", 0)
+        warnings = result.warnings
+        if suppressed:
+            warnings = [
+                *warnings,
+                "Observability trace batches were suppressed by telemetry policy",
+            ]
+        flushed = FlushResult(
             success=result.success,
             items_sent=result.items_sent,
             items_pending=result.items_pending,
@@ -3186,8 +3472,11 @@ class ObservabilityClient:
             successful_batches=result.successful_batches,
             failed_batches=result.failed_batches,
             errors=result.errors,
-            warnings=result.warnings,
+            warnings=warnings,
         )
+        if suppressed:
+            return _SuppressedFlushResult(**vars(flushed), items_suppressed=suppressed)
+        return flushed
 
     def _flush_transport_until(self, deadline: float | None) -> FlushResult:
         """Return the current transport truth without waiting past ``deadline``."""
@@ -3210,16 +3499,7 @@ class ObservabilityClient:
             "Observability transport close is pending; the client remains closed "
             "to new snapshots until a later close completes teardown"
         )
-        return FlushResult(
-            success=False,
-            items_sent=result.items_sent,
-            items_pending=result.items_pending,
-            items_dropped=result.items_dropped,
-            successful_batches=result.successful_batches,
-            failed_batches=result.failed_batches,
-            errors=result.errors,
-            warnings=[*result.warnings, warning],
-        )
+        return replace(result, success=False, warnings=[*result.warnings, warning])
 
     def _flush_lock_timeout_result(self, deadline: float | None) -> FlushResult:
         """Report that flush never inspected client state or submitted snapshots."""
@@ -3322,7 +3602,9 @@ class ObservabilityClient:
         )
 
     def list_comments(self, trace_id: str) -> TraceCommentsResponse:
-        payload = self._request_json("GET", f"/traces/{trace_id}/comments")
+        payload = self._request_json(
+            "GET", f"/traces/{quote_path_segment(trace_id, field='trace_id')}/comments"
+        )
         return TraceCommentsResponse.from_dict(
             self._unwrap_data(payload, "trace comments")
         )
@@ -3377,7 +3659,7 @@ class ObservabilityClient:
                 gated_content = _REDACTED
         payload = self._request_json(
             "POST",
-            f"/traces/{trace_id}/comments",
+            f"/traces/{quote_path_segment(trace_id, field='trace_id')}/comments",
             {"content": gated_content},
         )
         return TraceCommentRecord.from_dict(self._unwrap_data(payload, "trace comment"))
@@ -3411,10 +3693,12 @@ class ObservabilityClient:
                 gated_correction_output = redact_sensitive_data(
                     gated_correction_output, redact_credential_keys=True
                 )
-            except Exception:
-                logger.exception(
-                    "Feedback correction_output secret scrubbing failed; "
+            except Exception as exc:
+                # The message can quote the caller's mapping: type only.
+                logger.error(  # no-echo-ok: exception class name only
+                    "Feedback correction_output secret scrubbing failed (%s); "
                     "withholding it rather than sending it unscrubbed.",
+                    type(exc).__name__,
                 )
                 gated_correction_output = None
         return gated_correction_output
@@ -3474,7 +3758,7 @@ class ObservabilityClient:
 
         payload = self._request_json(
             "PUT",
-            f"/traces/{trace_id}/feedback",
+            f"/traces/{quote_path_segment(trace_id, field='trace_id')}/feedback",
             feedback_payload,
         )
         return TraceFeedbackResponse.from_dict(
@@ -3490,7 +3774,7 @@ class ObservabilityClient:
     ) -> TraceCollaborationState:
         payload = self._request_json(
             "PATCH",
-            f"/traces/{trace_id}/collaboration",
+            f"/traces/{quote_path_segment(trace_id, field='trace_id')}/collaboration",
             {
                 "is_bookmarked": is_bookmarked,
                 "is_published": is_published,
@@ -3586,11 +3870,17 @@ class ObservabilityClient:
         )
 
     def get_trace(self, trace_id: str) -> TraceRecord:
-        payload = self._request_json("GET", f"/traces/{trace_id}")
+        payload = self._request_json(
+            "GET",
+            f"/traces/{quote_path_segment(trace_id, field='trace_id')}",
+        )
         return TraceRecord.from_dict(self._unwrap_data(payload, "trace detail"))
 
     def get_trace_observations(self, trace_id: str) -> TraceObservationsResponse:
-        payload = self._request_json("GET", f"/traces/{trace_id}/observations")
+        payload = self._request_json(
+            "GET",
+            f"/traces/{quote_path_segment(trace_id, field='trace_id')}/observations",
+        )
         return TraceObservationsResponse.from_dict(
             self._unwrap_data(payload, "trace observations")
         )
@@ -3659,7 +3949,9 @@ class ObservabilityClient:
         )
 
     def get_session(self, session_id: str) -> SessionRecord:
-        payload = self._request_json("GET", f"/sessions/{session_id}")
+        payload = self._request_json(
+            "GET", f"/sessions/{quote_path_segment(session_id, field='session_id')}"
+        )
         return SessionRecord.from_dict(self._unwrap_data(payload, "session detail"))
 
     def _create_transport(self) -> _SyncBatchTransport:
@@ -3679,15 +3971,218 @@ class ObservabilityClient:
             max_observations_per_request=(
                 INGEST_MAX_OBSERVATIONS_PER_REQUEST if backend_sink else None
             ),
+            send_policy=may_send_telemetry if backend_sink else None,
         )
 
     def _send_payload_batch(
         self, traces: list[dict[str, Any]]
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | _SuppressedBatch | _BatchUndeliverable | None:
         if self._sender_override is not None:
             return self._sender_override(traces)
-
+        if not may_send_telemetry():
+            return _BATCH_SUPPRESSED
         return self._post_batch_sync(traces)
+
+    def _current_destination(self) -> tuple[str, str]:
+        """(origin, project-scoped API root) from the current config.
+
+        Raises ``ProjectRequiredError`` when there is no project, ``ValueError`` when an
+        already-scoped ``api_path`` names a project other than ``project_id``.
+        """
+        project_id = self.config.project_id or self._key_project or ""
+        path = scope_api_path(
+            self.config.api_path,
+            require_project_id(project_id, purpose="Observability request"),
+        )
+        match = re.match(r"/api/v1beta/projects/([^/]+)(?:/|$)", path)
+        if match is None or unquote(match.group(1)) != project_id:
+            raise ValueError(
+                "The observability api_path names a project other than project_id"
+            )
+        return (self.config.backend_origin, path)
+
+    def _bound_api_url(self) -> str:
+        """The destination fixed at construction; refuses if config no longer matches.
+
+        Requests and credential probes are built only from the bound origin and
+        scoped root. The live config is read only to decide whether to refuse:
+        a later change to the project, ``api_path`` or origin raises before any
+        request (a buffered batch then counts as failed).
+        """
+        live_project_id = self.config.project_id
+        current = self._current_destination()
+        if (
+            self._bound_destination is None
+            or current != self._bound_destination
+            or live_project_id != self._bound_project_id
+        ):
+            raise ValueError(
+                "The observability destination changed after this client was "
+                "created; create a new client (nothing was sent)"
+            )
+        origin, path = self._bound_destination
+        return f"{origin}{path}"
+
+    def _may_ask_for_project(self) -> bool:
+        """True when no project is configured and trace sending is on."""
+        return (
+            self.config.project_id is None
+            and self._bound_project_id is None
+            and not self.config.offline_mode
+            and may_send_telemetry()
+            and not self._credential_egress_disabled
+            and not is_mock_llm()
+            and not oo_egress.is_active(self._optimization_only_policy())
+        )
+
+    def _key_may_send_traces(self, headers: dict[str, str]) -> bool | None:
+        """The trace gate's answer for an API key, before anything is asked with it.
+
+        A bearer credential is not put through the gate: the question carries no
+        trace content.
+        """
+        if any(name.lower() == "authorization" for name in headers):
+            return True
+        allowed: bool | None = oo_egress._trace_egress_decision(
+            self.config.api_key, self.config.backend_origin, headers=headers
+        )
+        return allowed
+
+    def _learn_key_project(self, headers: dict[str, str]) -> KeyProject:
+        """Ask (once per credential) for the key's project and bind to it."""
+        answer = ask_key_project(
+            self.config.backend_origin, headers, self._open_http_request
+        )
+        if answer.project_id is not None:
+            with self._lock:
+                if self._key_project not in (None, answer.project_id):
+                    raise ValueError(
+                        "The observability destination changed after this client "
+                        "was created; create a new client (nothing was sent)"
+                    )
+                if self._key_project is None:
+                    self._key_project = answer.project_id
+                    self._bound_destination = self._current_destination()
+        return answer
+
+    def _ask_project_at_start(self) -> None:
+        """Ask for the key's project now, without holding the program for long.
+
+        A client the application created waits briefly, so that a clear "no
+        project" or a refused key raises here. The SDK's default client is made
+        inside a traced call, so it never waits. A slow or failed question does
+        not raise: it is asked again when traces are sent.
+        """
+        if self._sender_override is not None or not self._may_ask_for_project():
+            return
+        headers = dict(self.config.build_headers())
+
+        def ask() -> None:
+            try:
+                if self._key_may_send_traces(headers) is True:
+                    self._learn_key_project(headers)
+            except Exception:  # noqa: BLE001 - silent-ok: asked again on send
+                logger.debug(
+                    "Observability could not read the project of this credential yet"
+                )
+
+        asker = threading.Thread(
+            target=ask, name="traigent-observability-project", daemon=True
+        )
+        asker.start()
+        if self._raises_for_unusable_key:
+            asker.join(min(_PROJECT_ASK_WAIT_SECONDS, self.config.request_timeout))
+        self._check_known_answer(headers)
+
+    def _check_known_answer(self, headers: dict[str, str]) -> None:
+        """Act on a remembered answer only; never sends or waits."""
+        answer = known_answer(self.config.backend_origin, headers)
+        # A key the trace gate saw refused is never asked about: same outcome.
+        refused = self._trace_key_verdict(headers) == "refused" or (
+            answer is not None and answer.refused
+        )
+        if not refused and (answer is None or answer.project_id is not None):
+            return
+        if not self._raises_for_unusable_key:
+            self._log_unusable_key_once(
+                KEY_REFUSED_MESSAGE if refused else PROJECT_REQUIRED_MESSAGE
+            )
+            return
+        if refused:
+            raise AuthenticationError(KEY_REFUSED_MESSAGE)  # no-echo-ok: fixed constant
+        raise ProjectRequiredError(
+            PROJECT_REQUIRED_MESSAGE
+        )  # no-echo-ok: fixed constant
+
+    def _trace_key_verdict(self, headers: dict[str, str]) -> str | None:
+        return oo_egress.trace_key_verdict(
+            self.config.api_key, self.config.backend_origin, headers=headers
+        )
+
+    def _not_cleared(
+        self, headers: dict[str, str]
+    ) -> _SuppressedBatch | _BatchUndeliverable:
+        """What becomes of a batch the trace gate did not clear.
+
+        Never a success: switched off is suppressed, a credential that can never
+        be cleared is dropped and counted, and anything else raises so the batch
+        stays in the outbox under the usual retry and queue rules.
+        """
+        if oo_egress.is_active(self._optimization_only_policy()):
+            return _BATCH_SUPPRESSED
+        lowered = {name.lower(): str(value).strip() for name, value in headers.items()}
+        if lowered.get("authorization") or not lowered.get("x-api-key"):
+            self._log_unusable_key_once(_CREDENTIAL_NOT_CLEARED_MESSAGE)
+            return _BatchUndeliverable(
+                "credential_not_cleared", _CREDENTIAL_NOT_CLEARED_MESSAGE
+            )
+        verdict = self._trace_key_verdict(headers)
+        if verdict == "restricted":
+            return _BATCH_SUPPRESSED
+        if verdict == "refused":
+            self._log_unusable_key_once(KEY_REFUSED_MESSAGE)
+            return _BatchUndeliverable("credential_refused", KEY_REFUSED_MESSAGE)
+        raise TraigentConnectionError(
+            "The API key could not be checked, so no trace was sent; traces are kept"
+        )
+
+    def _log_unusable_key_once(self, message: str) -> None:
+        """Say why traces are being dropped, once, without stopping the program."""
+        with self._lock:
+            if self._unusable_key_logged:
+                return
+            self._unusable_key_logged = True
+        logger.error(message)  # no-echo-ok: one of the fixed constants
+
+    def _find_ingest_project(
+        self, headers: dict[str, str]
+    ) -> _SuppressedBatch | _BatchUndeliverable | None:
+        """Bind the key's project before an ingest; ``None`` means go on and send.
+
+        A failed question raises, so the batch stays in the outbox under the
+        usual retry and queue rules.
+        """
+        if is_mock_llm():
+            if not self._mock_no_project_logged:
+                self._mock_no_project_logged = True
+                logger.info(
+                    "Observability has no project id in mock mode; "
+                    "traces will not be sent"
+                )
+            return _BATCH_SUPPRESSED
+        allowed = self._key_may_send_traces(headers)
+        if allowed is None:
+            return _BATCH_SUPPRESSED
+        if not allowed:
+            return self._not_cleared(headers)
+        answer = self._learn_key_project(headers)
+        if answer.refused:
+            self._log_unusable_key_once(KEY_REFUSED_MESSAGE)
+            return _BatchUndeliverable("credential_refused", KEY_REFUSED_MESSAGE)
+        if answer.project_id is None:
+            self._log_unusable_key_once(PROJECT_REQUIRED_MESSAGE)
+            return _BatchUndeliverable("project_id_required", PROJECT_REQUIRED_MESSAGE)
+        return None
 
     def _optimization_only_policy(self) -> oo_egress.Policy:
         """Policy inputs for this client's credential (no explicit setting of its own)."""
@@ -3695,7 +4190,11 @@ class ObservabilityClient:
             return oo_egress.Policy()
         try:
             headers = self.config.build_headers()
-            origin = self.config.backend_origin
+            origin = (
+                self._bound_destination[0]
+                if self._bound_destination is not None
+                else self.config.backend_origin
+            )
         except Exception:  # noqa: BLE001 - silent-ok: unattributable, env/explicit only
             return oo_egress.Policy()
         return oo_egress.Policy(None, oo_egress.credential_scope(origin, headers))
@@ -3714,58 +4213,93 @@ class ObservabilityClient:
         """
         return (
             self.config.offline_mode
+            or not may_send_telemetry()
             or self._credential_egress_disabled
             or oo_egress.is_active(self._optimization_only_policy())
         ) and not self._has_custom_trace_sender
 
-    def _post_batch_sync(self, traces: list[dict[str, Any]]) -> dict[str, Any] | None:
+    def _read_ingest_answer(self, response: Any) -> dict[str, Any] | None:
+        status_code = getattr(response, "status", 200)
+        body = read_response_text(response) if response else ""
+        if status_code >= 400:
+            raise self._client_error_with_retry_after(  # no-echo-ok: HTTP status only
+                f"Observability ingest failed with status {status_code}",
+                status_code=status_code,
+                details={"body": body},
+                headers=getattr(response, "headers", None),
+            )
+        return self._parse_ingest_response(body)
+
+    def _ingest_http_error(
+        self, exc: error.HTTPError
+    ) -> AuthenticationError | ClientError:
+        """The error to raise for a refused batch."""
+        body = self._read_http_error_body(exc)
+        oo_egress.note_response(exc.code, body, self._optimization_only_policy().scope)
+        if exc.code in {401, 403}:
+            return AuthenticationError(
+                f"Observability ingest rejected with status {exc.code}"
+            )
+        return self._client_error_with_retry_after(
+            f"Observability ingest failed with status {exc.code}",
+            status_code=exc.code,
+            details={"body": body},
+            headers=getattr(exc, "headers", None),
+        )
+
+    def _post_batch_sync(
+        self, traces: list[dict[str, Any]]
+    ) -> dict[str, Any] | _SuppressedBatch | _BatchUndeliverable | None:
         if oo_egress.is_active(self._optimization_only_policy()):
             # optimization_only: the server refuses trace ingest; nothing is sent.
-            return None
+            return _BATCH_SUPPRESSED
         if self.config.offline_mode or self._credential_egress_disabled:
             self._log_offline_mode_once()
-            return None
+            return _BATCH_SUPPRESSED
+        if not may_send_telemetry():
+            return _BATCH_SUPPRESSED
+        # ONE snapshot of destination + headers: validated and sent as-is, never
+        # re-read from config after the (possibly slow) gate.
+        snapshot_headers = dict(self.config.build_headers())
+        if self.config.project_id is None and self._bound_project_id is None:
+            not_sent = self._find_ingest_project(snapshot_headers)
+            if not_sent is not None:
+                return not_sent
+        ingest_url = f"{self._bound_api_url()}/ingest"
+        allowed = oo_egress._trace_egress_decision(
+            self.config.api_key,
+            ingest_url,
+            headers=snapshot_headers,
+        )
+        if allowed is None:
+            return _BATCH_SUPPRESSED
+        if not allowed:
+            # key unvalidated, restricted or unreachable: nothing is sent
+            if not may_send_telemetry():
+                return _BATCH_SUPPRESSED
+            return self._not_cleared(snapshot_headers)
 
         payload = json.dumps({"traces": traces}).encode("utf-8")
         http_request = request.Request(
-            self.config.ingest_url,
+            ingest_url,
             data=payload,
-            headers=self.config.build_headers(),
+            headers=snapshot_headers,
             method="POST",
         )
+        timeout = self.config.effective_request_timeout(len(traces))
+        if not may_send_telemetry():
+            return _BATCH_SUPPRESSED
         try:
             with self._open_http_request(
                 http_request,
-                timeout=self.config.effective_request_timeout(len(traces)),
+                timeout=timeout,
             ) as response:
-                status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
-                if status_code >= 400:
-                    raise self._client_error_with_retry_after(
-                        f"Observability ingest failed with status {status_code}",
-                        status_code=status_code,
-                        details={"body": body},
-                        headers=getattr(response, "headers", None),
-                    )
-                return self._parse_ingest_response(body)
+                return self._read_ingest_answer(response)
         except error.HTTPError as exc:
-            body = self._read_http_error_body(exc)
-            oo_egress.note_response(
-                exc.code, body, self._optimization_only_policy().scope
-            )
-            if exc.code in {401, 403}:
-                raise AuthenticationError(
-                    f"Observability ingest rejected with status {exc.code}"
-                ) from exc
-            raise self._client_error_with_retry_after(
-                f"Observability ingest failed with status {exc.code}",
-                status_code=exc.code,
-                details={"body": body},
-                headers=getattr(exc, "headers", None),
-            ) from exc
+            raise self._ingest_http_error(exc) from exc  # no-echo-ok: HTTP status only
         except error.URLError as exc:
             raise TraigentConnectionError(
-                f"Failed to connect to observability backend at {self.config.ingest_url}"
+                f"Failed to connect to observability backend at {ingest_url}"  # no-echo-ok: configured backend address
             ) from exc
 
     def _log_ingest_warnings(self, body: str) -> None:
@@ -3789,7 +4323,7 @@ class ObservabilityClient:
         if not body:
             return None
         try:
-            parsed = json.loads(body)
+            parsed = loads_json_depth_safe(body)
         except json.JSONDecodeError:
             return None
         data = parsed.get("data")
@@ -3808,10 +4342,19 @@ class ObservabilityClient:
                 raise ClientError("Observability client is closed")
         if self.config.offline_mode:
             self._log_offline_mode_once()
-            raise ClientError(
-                "Observability backend request skipped because offline mode is "
-                f"enabled ({describe_offline_mode_cause()})"
-            )
+            raise _offline_request_error()
+        if self._request_sender_override is None and self._may_ask_for_project():
+            answer = self._learn_key_project(dict(self.config.build_headers()))
+            if answer.refused:
+                raise AuthenticationError(
+                    KEY_REFUSED_MESSAGE
+                )  # no-echo-ok: fixed constant
+            if answer.project_id is None:
+                raise ProjectRequiredError(
+                    PROJECT_REQUIRED_MESSAGE
+                )  # no-echo-ok: fixed constant
+        # No project, no request: refuse before a custom sender or the network.
+        self._bound_api_url()  # raises: no project, or destination changed
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any], self._request_sender_override(method, path, payload)
@@ -3837,16 +4380,26 @@ class ObservabilityClient:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self.config.api_path}{path}",
+            f"{self._bound_api_url()}{path}",
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,
         )
+        # Check the trace and session read routes after request preparation.
+        match method, path.partition("?")[0].split("/"):
+            case (
+                "GET",
+                ["", "traces" | "sessions"]
+                | ["", "traces" | "sessions", _]
+                | ["", "traces", _, "observations"],
+            ) if self.config.offline_mode or is_backend_offline():
+                self._log_offline_mode_once()
+                raise _offline_request_error()
         try:
             with self._open_http_request(http_request) as response:
                 status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
-                parsed = json.loads(body) if body else {}
+                body = read_response_text(response) if response else ""
+                parsed = loads_json_depth_safe(body) if body else {}
                 if status_code >= 400:
                     raise self._client_error_with_retry_after(
                         f"Observability request failed with status {status_code}",
@@ -3914,6 +4467,9 @@ class ObservabilityClient:
     def _queue_trace_snapshot(self, trace_id: str) -> None:
         if self._ingest_suppressed:
             return
+        if trace_id in self._parent_traces:
+            self._report_parent_trace(trace_id)
+            return
         with self._lock:
             state = self._trace_states.get(trace_id)
             if state is None or self._closed or self._close_pending:
@@ -3958,6 +4514,8 @@ class ObservabilityClient:
         # to fail too (e.g. the same scrubbing outage), it must reach the
         # SAME `state.content_history`-aware fallback, not a state-blind one
         # that would drop the placeholder this call just carefully built.
+        if trace_id in self._parent_traces:
+            return
         submitted = (
             self._transport.submit(trace_id, payload, state=state)
             if deadline is None
@@ -4046,7 +4604,7 @@ class ObservabilityClient:
         must never break the host application), so this warning is what lets a
         caller tell "nothing was delivered" apart from a real delivery (#2602).
         """
-        if self.config.offline_mode:
+        if self.config.offline_mode or not may_send_telemetry():
             cause = f"offline mode is enabled ({describe_offline_mode_cause()})"
         else:
             cause = (
@@ -4071,9 +4629,12 @@ class ObservabilityClient:
         )
 
     def _with_suppressed_delivery_warning(self, result: FlushResult) -> FlushResult:
-        return replace(
-            result, warnings=[*result.warnings, self._suppressed_delivery_warning()]
+        warning = (
+            "Observability trace delivery was suppressed for the remaining batches"
+            if result.items_sent and not may_send_telemetry()
+            else self._suppressed_delivery_warning()
         )
+        return replace(result, warnings=[*result.warnings, warning])
 
     def _build_query_string(self, **params: Any) -> str:
         serialized: dict[str, str | list[str]] = {}
@@ -4127,11 +4688,11 @@ class ObservabilityClient:
         try:
             if exc.fp is None:
                 return ""
-            body = exc.read()
+            body = read_response_bytes(exc, truncate=True)
             if isinstance(body, bytes):
-                return body.decode("utf-8")
+                return body.decode("utf-8", "replace")
             if isinstance(body, io.BytesIO):
-                return body.getvalue().decode("utf-8")
+                return body.getvalue().decode("utf-8", "replace")
             return str(body)
         finally:
             exc.close()
@@ -4252,6 +4813,7 @@ class ObservabilityClient:
             logger.warning("Observability atexit flush failed: %s", exc)
             return
         pending = getattr(result, "items_pending", 0)
+        pending += self._transport.undeliverable_items
         if (
             self.config.warn_on_undelivered_at_exit
             and pending > 0

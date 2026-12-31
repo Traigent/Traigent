@@ -11,6 +11,8 @@ Usage:
     # Verify a single example
     python scripts/verify_example_results.py examples/core/simple-prompt/run.py
 
+    # Snapshots read one project's experiments: set TRAIGENT_PROJECT_ID.
+
     # Verify all examples (reads from run_all_examples.sh report)
     python scripts/verify_example_results.py --from-report results.json
 
@@ -31,9 +33,9 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = REPO_ROOT / ".validation_results"
@@ -167,9 +169,25 @@ def query_backend(endpoint: str, api_url: str, api_key: str) -> dict | None:
         return None
 
 
+def get_project_id() -> str:
+    """Return the project from TRAIGENT_PROJECT_ID; stop when there is none."""
+    project_id = os.environ.get("TRAIGENT_PROJECT_ID", "").strip()
+    if not project_id or project_id in {".", ".."}:
+        raise SystemExit(
+            "Set TRAIGENT_PROJECT_ID to the project whose experiments should be "
+            "read. Experiments are listed per project."
+        )
+    return project_id
+
+
 def fetch_experiments(api_url: str, api_key: str) -> list[dict]:
-    """Fetch all experiments from the backend."""
-    data = query_backend("experiments", api_url, api_key)
+    """Fetch the project's experiments from the backend."""
+    project = quote(get_project_id(), safe="")
+    data = query_backend(
+        f"api/v1beta/projects/{project}/experiments",
+        normalize_backend_url(api_url).removesuffix("/api/v1"),
+        api_key,
+    )
     if not data or not data.get("success"):
         return []
     items = data.get("data", {})
@@ -187,7 +205,7 @@ def fetch_sessions(api_url: str, api_key: str) -> list[dict]:
 
 
 def snapshot_backend(label: str) -> Path:
-    """Take a snapshot of all backend experiments and sessions."""
+    """Take a snapshot of the project's experiments and the backend sessions."""
     SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
     api_url, api_key = get_backend_config()
 
@@ -196,7 +214,7 @@ def snapshot_backend(label: str) -> Path:
 
     snapshot = {
         "label": label,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "experiments": experiments,
         "sessions": sessions,
         "experiment_count": len(experiments),
@@ -281,9 +299,9 @@ def diff_snapshots(before_label: str, after_label: str) -> dict:
     write_snapshot_json(diff_path, result)
 
     # Print summary
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f"  Backend Diff: {before_label} → {after_label}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
     print(f"  New experiments:     {result['new_experiments']}")
     print(f"  Changed experiments: {result['changed_experiments']}")
     print(
@@ -291,7 +309,7 @@ def diff_snapshots(before_label: str, after_label: str) -> dict:
     )
 
     if new_experiments:
-        print(f"\n  New experiments:")
+        print("\n  New experiments:")
         for e in result["new"]:
             status_icon = "✓" if e["status"] == "COMPLETED" else "✗"
             print(
@@ -299,7 +317,7 @@ def diff_snapshots(before_label: str, after_label: str) -> dict:
             )
 
     if changed:
-        print(f"\n  Changed experiments:")
+        print("\n  Changed experiments:")
         for c in changed:
             print(
                 f"    {c['name']}: {c['status_before']}→{c['status_after']} "

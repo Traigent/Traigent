@@ -203,9 +203,9 @@ max_retries -> max_retries
 ```
 
 **Supported Models**:
-- gpt-4.1 (all variants: 0314, 0613, 32k, turbo, 1106)
-- gpt-4.1, gpt-4.1-mini
-- gpt-4o, gpt-4o-mini (legacy)
+- gpt-5.2 and its dated variants
+- gpt-5.4-mini
+- Older OpenAI chat models served through the same client (legacy)
 - text-davinci-003, text-davinci-002
 
 **Methods Overridden**:
@@ -241,7 +241,7 @@ anthropic_api_url -> base_url
 ```
 
 **Supported Models**:
-- claude-opus-4-5-20251101
+- claude-opus-4-8
 - claude-3-sonnet-20240229
 - claude-haiku-4-5-20251001
 - claude-2.1, claude-2.0

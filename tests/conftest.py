@@ -24,6 +24,10 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 # setdefault keeps an explicit opt-in (TRAIGENT_SKIP_DOTENV=0) available; the
 # dotenv-loading tests in tests/unit/utils/test_env_config.py clear it themselves.
 os.environ.setdefault("TRAIGENT_SKIP_DOTENV", "1")
+# A run is snapshotted by default into the local storage path, which for a test
+# that sets none is the developer's real home. Tests of that default turn it on
+# against a temporary folder.
+os.environ.setdefault("TRAIGENT_SNAPSHOTS", "off")
 # litellm ignores TRAIGENT_SKIP_DOTENV: while LITELLM_MODE is "DEV" (its default)
 # it calls a bare load_dotenv() on import. That searches upward from
 # site-packages, or from cwd when a tracer is active (coverage, a debugger) or
@@ -286,13 +290,11 @@ def jwt_development_mode(monkeypatch, request):
     # kill switch — see each branch.
     _live_gates = (
         "TRAIGENT_LIVE_SYNC_E2E",
-        "TRAIGENT_HYBRID_LIVE",
         "TRAIGENT_BACKEND_LIVE",
         "TRAIGENT_CTD_LIVE",
     )
     _live_test_paths = (
         "tests/cloud/test_sync_live_contract.py",
-        "tests/integration/backend/test_hybrid_session_live.py",
         "tests/integration/test_ctd_execution_modes_live.py",
     )
     _node_path = _test_path(request.node)
@@ -357,14 +359,14 @@ def jwt_development_mode(monkeypatch, request):
         monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "false")
         monkeypatch.setenv("TRAIGENT_OFFLINE", "false")
     else:
-        # Setting TRAIGENT_OFFLINE_MODE=true is enough for is_backend_offline(),
-        # which ORs the two spellings. It is NOT a blanket offline default:
-        # consumers that read only TRAIGENT_OFFLINE (e.g.
-        # TraigentConfig.from_environment, resolve_execution_policy) still see
-        # whatever the ambient shell has, so they stay online-capable unless the
-        # operator exported TRAIGENT_OFFLINE themselves. The zero-egress
-        # guarantee for unit tests rests on mocked transports plus the cloud
-        # canaries, not on this line alone.
+        # Default lane: TRAIGENT_OFFLINE_MODE=true. Since #1773 the two
+        # spellings are equivalent everywhere, so BOTH is_backend_offline() and
+        # the execution-policy readers (resolve_execution_policy,
+        # TraigentConfig.from_environment) see offline by default. Tests that
+        # assert a connected policy (cloud_brain, managed/smart algorithms,
+        # allows_cloud_fallback) opt in with the ``connected_policy_env``
+        # fixture below. The zero-egress guarantee for unit tests also rests on
+        # mocked transports plus the cloud canaries, not on this line alone.
         monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "true")
     monkeypatch.setenv("MOCK_MODE", "true")
     if not _test_exercises_policy(request.node, _CI_APPROVAL_POLICY_TEST_PATHS):
@@ -387,6 +389,20 @@ def jwt_development_mode(monkeypatch, request):
 
 
 # Global State Reset Fixture - Critical for test isolation
+@pytest.fixture
+def connected_policy_env(monkeypatch):
+    """Clear both offline spellings so execution-policy readers see connected.
+
+    The default unit-test lane exports TRAIGENT_OFFLINE_MODE=true, which since
+    #1773 also forces a local-only execution policy. Tests asserting a
+    connected policy request this fixture (``pytestmark =
+    pytest.mark.usefixtures("connected_policy_env")``). It runs after the
+    autouse env fixture, so the deletion wins.
+    """
+    monkeypatch.delenv("TRAIGENT_OFFLINE", raising=False)
+    monkeypatch.delenv("TRAIGENT_OFFLINE_MODE", raising=False)
+
+
 @pytest.fixture(autouse=True)
 def reset_global_state():
     """Reset all global state before and after each test to prevent state pollution.
@@ -499,22 +515,6 @@ def cloud_session_cleanup(monkeypatch):
 
             monkeypatch.setattr(
                 BackendIntegratedClient, "create_session", wrapped_create_session
-            )
-
-        if hasattr(BackendIntegratedClient, "create_hybrid_session"):
-            original_create_hybrid = BackendIntegratedClient.create_hybrid_session
-
-            @functools.wraps(original_create_hybrid)
-            async def wrapped_create_hybrid(self, *args, **kwargs):
-                result = await original_create_hybrid(self, *args, **kwargs)
-                if isinstance(result, tuple) and result:
-                    register_session(self, result[0])
-                return result
-
-            monkeypatch.setattr(
-                BackendIntegratedClient,
-                "create_hybrid_session",
-                wrapped_create_hybrid,
             )
 
         if hasattr(BackendIntegratedClient, "_create_traigent_session_via_api"):

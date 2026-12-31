@@ -19,15 +19,15 @@ import pytest
 
 from traigent.api.types import ExampleResult
 from traigent.evaluators.base import Dataset, EvaluationExample
-from traigent.identity import content_identity as ci
 from traigent.identity import agent_build
+from traigent.identity import content_identity as ci
+from traigent.identity import run as run_module
 from traigent.identity.agent_build import (
     afp2_source_digest,
     candidate_agent_version,
     collect_agent_build_base,
     declare_agent_assets,
 )
-from traigent.identity import run as run_module
 from traigent.identity.examples import (
     identify_dataset,
     result_identity_fields,
@@ -989,10 +989,10 @@ def test_decorator_lines_do_not_change_afp2() -> None:
 
 
 def test_git_status_ignores_bytecode_caches() -> None:
-    assert agent_build._is_bytecode_cache("__pycache__/")
-    assert agent_build._is_bytecode_cache("pkg/__pycache__/m.cpython-313.pyc")
-    assert agent_build._is_bytecode_cache("legacy.pyc")
-    assert not agent_build._is_bytecode_cache("pkg/pycache_notes.py")
+    assert agent_build.is_bytecode_cache("__pycache__/")
+    assert agent_build.is_bytecode_cache("pkg/__pycache__/m.cpython-313.pyc")
+    assert agent_build.is_bytecode_cache("legacy.pyc")
+    assert not agent_build.is_bytecode_cache("pkg/pycache_notes.py")
 
 
 # ---------------------------------------------------------------------------

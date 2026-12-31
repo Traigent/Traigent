@@ -64,8 +64,10 @@ jobs:
       - name: Capture lint/type status
         id: lint_type_status
         if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.lint_type_run.outcome }}
         run: |
-          if [ "${{ steps.lint_type_run.outcome }}" = "success" ]; then
+          if [ "$RUN_OUTCOME" = "success" ]; then
             echo "status=pass" >> "$GITHUB_OUTPUT"
           else
             echo "status=fail" >> "$GITHUB_OUTPUT"
@@ -98,8 +100,10 @@ jobs:
       - name: Capture unit-test status
         id: tests_unit_status
         if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.tests_unit_run.outcome }}
         run: |
-          if [ "${{ steps.tests_unit_run.outcome }}" = "success" ]; then
+          if [ "$RUN_OUTCOME" = "success" ]; then
             echo "status=pass" >> "$GITHUB_OUTPUT"
           else
             echo "status=fail" >> "$GITHUB_OUTPUT"
@@ -133,7 +137,7 @@ jobs:
       - name: Install test deps
         run: |
           bash scripts/ci/install_sdk_requirements.sh -e ".[all,dev]"
-          pip install "redis>=8,<9"
+          python -m pip install --require-hashes --no-deps -r scripts/ci/release-review-tools.txt
       - name: Verify redis-py 8
         run: |
           python -c 'import redis; major = int(redis.__version__.split(".", 1)[0]); print(f"redis-py {redis.__version__} (major {major})"); assert major == 8, redis.__version__'
@@ -148,8 +152,10 @@ jobs:
       - name: Capture integration-test status
         id: tests_integration_status
         if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.tests_integration_run.outcome }}
         run: |
-          if [ "${{ steps.tests_integration_run.outcome }}" = "success" ]; then
+          if [ "$RUN_OUTCOME" = "success" ]; then
             echo "status=pass" >> "$GITHUB_OUTPUT"
           else
             echo "status=fail" >> "$GITHUB_OUTPUT"
@@ -172,16 +178,17 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install security tooling
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install bandit pip-audit
+          python -m pip install --require-hashes --no-deps -r scripts/ci/release-review-tools.txt
       - name: Security checks
         id: security_run
         run: make security-check
       - name: Capture security status
         id: security_status
         if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.security_run.outcome }}
         run: |
-          if [ "${{ steps.security_run.outcome }}" = "success" ]; then
+          if [ "$RUN_OUTCOME" = "success" ]; then
             echo "status=pass" >> "$GITHUB_OUTPUT"
           else
             echo "status=fail" >> "$GITHUB_OUTPUT"
@@ -202,20 +209,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: PR dependency review
-        id: dependency_review_pr
-        if: github.event_name == 'pull_request'
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        if: github.event_name != 'pull_request'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Tag/manual dependency review
+      - name: Dependency review (pip-audit)
         id: dependency_review_cli
-        if: github.event_name != 'pull_request'
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install pip-audit
+          python -m pip install --require-hashes --no-deps -r scripts/ci/release-review-tools.txt
           # pip-audit currently reports CVE-2026-4539 on Pygments 2.19.2 with no
           # fixed version available. Traigent only brings Pygments in transitively
           # through Rich for local CLI rendering, and the advisory is not presently
@@ -224,13 +224,10 @@ jobs:
       - name: Capture dependency-review status
         id: dependency_review_status
         if: always()
+        env:
+          CLI_OUTCOME: ${{ steps.dependency_review_cli.outcome }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            outcome="${{ steps.dependency_review_pr.outcome }}"
-          else
-            outcome="${{ steps.dependency_review_cli.outcome }}"
-          fi
-          if [ "$outcome" = "success" ]; then
+          if [ "$CLI_OUTCOME" = "success" ]; then
             echo "status=pass" >> "$GITHUB_OUTPUT"
           else
             echo "status=fail" >> "$GITHUB_OUTPUT"
@@ -283,8 +280,11 @@ jobs:
       - name: Capture CodeQL status
         id: codeql_status
         if: always()
+        env:
+          INIT_OUTCOME: ${{ steps.codeql_init.outcome }}
+          ANALYZE_OUTCOME: ${{ steps.codeql_analyze.outcome }}
         run: |
-          if [ "${{ steps.codeql_init.outcome }}" = "success" ] && [ "${{ steps.codeql_analyze.outcome }}" = "success" ]; then
+          if [ "$INIT_OUTCOME" = "success" ] && [ "$ANALYZE_OUTCOME" = "success" ]; then
             echo "status=pass" >> "$GITHUB_OUTPUT"
           else
             echo "status=fail" >> "$GITHUB_OUTPUT"
@@ -339,26 +339,29 @@ jobs:
       - name: Install release-review tooling
         if: steps.release_review_tools.outputs.available == 'true'
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install PyYAML
+          python -m pip install --require-hashes --no-deps -r scripts/ci/release-review-tools.txt
       - name: Build release id
         id: release_id
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           INPUT_RELEASE_ID: ${{ inputs.release_id }}
-          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_REF_TYPE: ${{ github.ref_type }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_RELEASE_ID" ]; then
             release_id="$INPUT_RELEASE_ID"
-          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            release_id="pr-$PULL_REQUEST_NUMBER-$GITHUB_RUN_ID"
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             release_id="$GITHUB_REF_NAME-$GITHUB_RUN_ID"
           else
             release_id="manual-$GITHUB_RUN_ID"
+          fi
+          # The id becomes a directory name and an artifact name: reject anything else.
+          # Fail closed: tag names containing '/' or '+' are rejected too; dispatch with an
+          # explicit release_id override for such tags.
+          if ! [[ "$release_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$release_id" == *..* ]]; then
+            echo "::error::release_id must match ^[A-Za-z0-9][A-Za-z0-9._-]*$ and must not contain '..'"
+            exit 1
           fi
           echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
 
@@ -393,32 +396,51 @@ jobs:
 
       - name: Build check_results.json from upstream job outcomes
         if: steps.release_review_tools.outputs.available == 'true'
+        env:
+          RELEASE_ID: ${{ steps.release_id.outputs.release_id }}
+          LINT_TYPE_STATUS: ${{ needs.lint_type.outputs.gate_status || 'fail' }}
+          TESTS_UNIT_STATUS: ${{ needs.tests_unit.outputs.gate_status || 'fail' }}
+          TESTS_INTEGRATION_STATUS: ${{ needs.tests_integration.outputs.gate_status || 'fail' }}
+          SECURITY_STATUS: ${{ needs.security.outputs.gate_status || 'fail' }}
+          DEPENDENCY_REVIEW_STATUS: ${{ needs.dependency_review.outputs.gate_status || 'fail' }}
+          CODEQL_STATUS: ${{ needs.codeql.outputs.gate_status || 'fail' }}
         run: |
-          run_dir=".release_review/runs/${{ steps.release_id.outputs.release_id }}"
+          run_dir=".release_review/runs/${RELEASE_ID}"
           mkdir -p "$run_dir/gate_results"
-          required=true
+          # Build the JSON in Python from env so no value is spliced into shell or JSON text.
+          RUN_DIR="$run_dir" python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
 
-          cat > "$run_dir/gate_results/check_results.json" <<JSON
-          {
-            "release_id": "${{ steps.release_id.outputs.release_id }}",
-            "checks": [
-              {"key": "lint-type", "status": "${{ needs.lint_type.outputs.gate_status || 'fail' }}", "required": $required},
-              {"key": "tests-unit", "status": "${{ needs.tests_unit.outputs.gate_status || 'fail' }}", "required": $required},
-              {"key": "tests-integration", "status": "${{ needs.tests_integration.outputs.gate_status || 'fail' }}", "required": $required},
-              {"key": "security", "status": "${{ needs.security.outputs.gate_status || 'fail' }}", "required": $required},
-              {"key": "dependency-review", "status": "${{ needs.dependency_review.outputs.gate_status || 'fail' }}", "required": $required},
-              {"key": "codeql", "status": "${{ needs.codeql.outputs.gate_status || 'fail' }}", "required": $required},
-              {"key": "release-review-consistency", "status": "pass", "required": $required}
-            ]
+          checks = [
+              ("lint-type", "LINT_TYPE_STATUS"),
+              ("tests-unit", "TESTS_UNIT_STATUS"),
+              ("tests-integration", "TESTS_INTEGRATION_STATUS"),
+              ("security", "SECURITY_STATUS"),
+              ("dependency-review", "DEPENDENCY_REVIEW_STATUS"),
+              ("codeql", "CODEQL_STATUS"),
+          ]
+          payload = {
+              "release_id": os.environ["RELEASE_ID"],
+              "checks": [
+                  {"key": key, "status": os.environ[var], "required": True}
+                  for key, var in checks
+              ]
+              + [{"key": "release-review-consistency", "status": "pass", "required": True}],
           }
-          JSON
+          target = Path(os.environ["RUN_DIR"]) / "gate_results" / "check_results.json"
+          target.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+          PY
 
       - name: Build canonical verdict
         if: steps.release_review_tools.outputs.available == 'true'
+        env:
+          RELEASE_ID: ${{ steps.release_id.outputs.release_id }}
         run: |
-          run_dir=".release_review/runs/${{ steps.release_id.outputs.release_id }}"
+          run_dir=".release_review/runs/${RELEASE_ID}"
           python3 local/release_review/automation/build_release_verdict.py \
-            --release-id "${{ steps.release_id.outputs.release_id }}" \
+            --release-id "$RELEASE_ID" \
             --run-dir "$run_dir" \
             --checks-file "$run_dir/gate_results/check_results.json" \
             --required-check lint-type \
@@ -474,6 +496,10 @@ jobs:
             release_id="$INPUT_RELEASE_ID"
           else
             release_id="manual-$GITHUB_RUN_ID"
+          fi
+          if ! [[ "$release_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$release_id" == *..* ]]; then
+            echo "::error::release_id must match ^[A-Za-z0-9][A-Za-z0-9._-]*$ and must not contain '..'"
+            exit 1
           fi
           waiver_dir=".release_review/runs/${release_id}/waivers"
           mkdir -p "$waiver_dir"

@@ -21,14 +21,17 @@ Functions:
 from __future__ import annotations
 
 import inspect
+import operator
 from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 from traigent.core.objectives import ObjectiveSchema, create_default_objectives
 from traigent.evaluators.base import BaseEvaluator, Dataset
 from traigent.optimizers.base import BaseOptimizer
-from traigent.utils.exceptions import TVLConstraintError
+from traigent.utils.example_manifest import mark_derived
+from traigent.utils.exceptions import OptimizationError, TVLConstraintError
 from traigent.utils.logging import get_logger
+from traigent.utils.numeric_validation import validate_positive_int
 from traigent.utils.trial_costs import is_cost_unmeasured, trial_cost_unknown
 from traigent.utils.validation import (
     validate_max_trials_value,
@@ -56,15 +59,15 @@ def validate_constructor_arguments(
 
     Raises:
         TypeError: If optimizer or evaluator are not instances of their base classes
-        ValueError: If max_trials is non-positive, or max_total_examples/timeout are negative
+        ValueError: If max_trials is non-positive, or max_total_examples is not a positive integer, or timeout is negative
     """
     if not isinstance(optimizer, BaseOptimizer):
         raise TypeError("optimizer must be an instance of BaseOptimizer")
     if not isinstance(evaluator, BaseEvaluator):
         raise TypeError("evaluator must be an instance of BaseEvaluator")
     validate_max_trials_value(max_trials)
-    if max_total_examples is not None and max_total_examples < 0:
-        raise ValueError("max_total_examples must be non-negative")
+    if max_total_examples is not None:
+        validate_positive_int("max_total_examples", max_total_examples)
     validate_timeout_value(timeout)
 
 
@@ -239,17 +242,54 @@ def extract_optuna_trial_id(
 EFFECTIVE_SUBSET_ATTR = "_traigent_effective_subset"
 
 
-def effective_subset_indices(requested: Any, dataset_size: int) -> list[Any]:
-    """The requested subset indices that pass develop's range filter, in order.
+def trial_dataset(config: Any, dataset: Dataset) -> Dataset:
+    """The dataset a trial evaluates: the suggested rows of ``dataset``.
 
-    Exactly develop's filter (``0 <= j < len(examples)``, applied to
-    ``list(requested or [])``): out-of-range and negative indices are dropped,
-    anything else is kept AS GIVEN, so indexing the examples with it raises (or
-    not) exactly as it does on develop -- ``0.5`` and ``"1"`` raise, ``True``
-    addresses row 1 -- and the caller falls back to the full dataset on the
-    exception. Use :func:`operator.index` on the kept values for the rows.
+    No suggested list, an empty one, or one naming every row once means the
+    whole dataset. A list with an entry that is not a row of ``dataset`` is
+    refused; the error carries counts and positions only.
     """
-    return [j for j in (requested or []) if 0 <= j < dataset_size]
+    requested = config.get("__subset_indices__") if isinstance(config, dict) else None
+    if requested is None:
+        return dataset
+    try:
+        entries = list(requested)
+    except TypeError:
+        raise OptimizationError("Suggested dataset rows are not a list.") from None
+    if not entries:
+        return dataset
+
+    size = len(dataset.examples)
+    rows: list[int] = []
+    bad: list[int] = []
+    for position, entry in enumerate(entries):
+        try:
+            row = -1 if isinstance(entry, bool) else operator.index(entry)
+        except TypeError:
+            row = -1
+        if 0 <= row < size:
+            rows.append(row)
+        else:
+            bad.append(position)
+    if bad:
+        shown = ", ".join(map(str, bad[:10])) + (", ..." if len(bad) > 10 else "")
+        raise OptimizationError(  # no-echo-ok: counts and positions only
+            f"Suggested dataset rows are not valid for a dataset of {size} rows: "
+            f"{len(bad)} of {len(entries)} entries (positions {shown})."
+        )
+    if len(rows) == size and len(set(rows)) == size:
+        return dataset
+
+    selected = Dataset(
+        examples=[dataset.examples[row] for row in rows],
+        name=dataset.name,
+        description=dataset.description,
+    )
+    # Rows are kept on the dataset object only -- never on the config, which is
+    # hashed and sent to callbacks/optimizers/the backend.
+    mark_derived(selected, dataset, rows)
+    setattr(selected, EFFECTIVE_SUBSET_ATTR, rows)
+    return selected
 
 
 def subset_indices_of_dataset(dataset: Any) -> list[int] | None:

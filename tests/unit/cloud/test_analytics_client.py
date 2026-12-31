@@ -75,6 +75,9 @@ def _mock_get_response(client, data: object, *, envelope: bool = True):
     return mock_http, mock_response
 
 
+_RUN_REF = "experiment_run_" + "0123456789abcdef" * 2
+
+
 class TestInit:
     def test_defaults_resolve_backend_url_and_key(self) -> None:
         from traigent.cloud.analytics_client import BackendAnalyticsClient
@@ -184,11 +187,11 @@ class TestGetRunReport:
         mock_http.get.return_value = mock_response
         client._client = mock_http
 
-        result = await client.get_run_report("proj_abc", "run_123")
+        result = await client.get_run_report("proj_abc", _RUN_REF)
 
         assert result == run_report_payload
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/report",
+            f"/api/v1/projects/proj_abc/experiment-runs/{_RUN_REF}/report",
             headers={"X-Project-Id": "proj_abc"},
             params=None,
         )
@@ -203,10 +206,12 @@ class TestGetRunReport:
         mock_http.get.return_value = mock_response
         client._client = mock_http
 
-        await client.get_run_report("proj/with slash", "run id")
+        await client.get_run_report("proj/with slash", _RUN_REF)
 
         called_path = mock_http.get.call_args.args[0]
-        assert "run%20id" in called_path
+        assert called_path == (
+            f"/api/v1/projects/proj%2Fwith%20slash/experiment-runs/{_RUN_REF}/report"
+        )
         assert mock_http.get.call_args.kwargs["headers"] == {
             "X-Project-Id": "proj/with slash"
         }
@@ -216,7 +221,7 @@ class TestGetRunReport:
         client = _make_client()
         client._client = AsyncMock()
         with pytest.raises(ValueError, match="project_id"):
-            await client.get_run_report("", "run_123")
+            await client.get_run_report("", _RUN_REF)
 
     @pytest.mark.asyncio
     async def test_non_object_response_raises(self) -> None:
@@ -231,7 +236,7 @@ class TestGetRunReport:
         client._client = mock_http
 
         with pytest.raises(AnalyticsClientError, match="expected a JSON object"):
-            await client.get_run_report("proj_abc", "run_123")
+            await client.get_run_report("proj_abc", _RUN_REF)
 
     @pytest.mark.asyncio
     async def test_bare_dto_response_raises(
@@ -248,7 +253,7 @@ class TestGetRunReport:
         client._client = mock_http
 
         with pytest.raises(AnalyticsClientError, match="success envelope"):
-            await client.get_run_report("proj_abc", "run_123")
+            await client.get_run_report("proj_abc", _RUN_REF)
 
 
 class TestGetProjectOverview:
@@ -268,7 +273,7 @@ class TestGetProjectOverview:
 
         assert result == {"project_id": "proj_abc", "runs": []}
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/dashboards/optimization-overview",
+            "/api/v1/projects/proj_abc/analytics/optimization-overview",
             headers={"X-Project-Id": "proj_abc"},
             params=None,
         )
@@ -316,16 +321,55 @@ class TestGetRunDecisionBrief:
         client._client = mock_http
 
         result = await client.get_run_decision_brief(
-            "proj_abc", "run_123", intent="deploy"
+            "proj_abc",
+            _RUN_REF,
+            intent="deploy",
         )
 
         assert result == decision_payload
         path = mock_http.get.call_args.args[0]
         params = mock_http.get.call_args.kwargs["params"]
         headers = mock_http.get.call_args.kwargs["headers"]
-        assert path == "/api/v1/analytics/runs/run_123/decision-payload"
+        assert (
+            path
+            == f"/api/v1/projects/proj_abc/experiment-runs/{_RUN_REF}/decision-payload"
+        )
         assert params == {"intent": "deploy"}
         assert headers == {"X-Project-Id": "proj_abc"}
+
+    @pytest.mark.asyncio
+    async def test_project_segment_comes_only_from_the_project_argument(
+        self, decision_payload: dict[str, object], monkeypatch
+    ) -> None:
+        monkeypatch.setenv("TRAIGENT_PROJECT_ID", "proj_env")
+        client = _make_client()
+        mock_response = MagicMock()
+        mock_response.json.return_value = _success_envelope(decision_payload)
+        mock_response.raise_for_status = MagicMock()
+        mock_http = AsyncMock()
+        mock_http.get.return_value = mock_response
+        client._client = mock_http
+
+        await client.get_run_decision_brief("proj/abc", _RUN_REF)
+
+        call = mock_http.get.call_args
+        assert call.args[0] == (
+            f"/api/v1/projects/proj%2Fabc/experiment-runs/{_RUN_REF}/decision-payload"
+        )
+        assert call.kwargs["headers"] == {"X-Project-Id": "proj/abc"}
+        assert call.kwargs["params"] == {"intent": "iterate"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("blank", ["", "   "])
+    async def test_blank_project_raises_and_sends_nothing(self, blank: str) -> None:
+        client = _make_client()
+        mock_http = AsyncMock()
+        client._client = mock_http
+
+        with pytest.raises(ValueError, match="project_id"):
+            await client.get_run_decision_brief(blank, _RUN_REF)
+
+        mock_http.get.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_defaults_intent_to_iterate(
@@ -339,7 +383,7 @@ class TestGetRunDecisionBrief:
         mock_http.get.return_value = mock_response
         client._client = mock_http
 
-        await client.get_run_decision_brief("proj_abc", "run_123")
+        await client.get_run_decision_brief("proj_abc", _RUN_REF)
 
         params = mock_http.get.call_args.kwargs["params"]
         assert params["intent"] == "iterate"
@@ -362,7 +406,7 @@ class TestGetRunDecisionBrief:
         client._client = mock_http
 
         with pytest.raises(AnalyticsClientError, match="missing required key"):
-            await client.get_run_decision_brief("proj_abc", "run_123")
+            await client.get_run_decision_brief("proj_abc", _RUN_REF)
 
     @pytest.mark.asyncio
     async def test_rejects_unsupported_intent_before_request(self) -> None:
@@ -371,7 +415,11 @@ class TestGetRunDecisionBrief:
         client._client = mock_http
 
         with pytest.raises(ValueError, match="intent must be one of"):
-            await client.get_run_decision_brief("proj_abc", "run_123", intent="promote")
+            await client.get_run_decision_brief(
+                "proj_abc",
+                _RUN_REF,
+                intent="promote",
+            )
 
         mock_http.get.assert_not_called()
 
@@ -398,7 +446,7 @@ class TestGetRunDecisionBrief:
         mock_http.get.return_value = mock_response
         client._client = mock_http
 
-        result = await client.get_run_decision_brief("proj_abc", "run_123")
+        result = await client.get_run_decision_brief("proj_abc", _RUN_REF)
 
         assert result == payload_with_attribution
         assert result["attribution"] == attribution
@@ -416,7 +464,7 @@ class TestGetRunDecisionBrief:
         mock_http.get.return_value = mock_response
         client._client = mock_http
 
-        result = await client.get_run_decision_brief("proj_abc", "run_123")
+        result = await client.get_run_decision_brief("proj_abc", _RUN_REF)
 
         assert result == decision_payload
         assert "attribution" not in result
@@ -549,7 +597,7 @@ class TestGetRunDecisionBrief:
         client._client = mock_http
 
         with pytest.raises(AnalyticsClientError, match="attribution"):
-            await client.get_run_decision_brief("proj_abc", "run_123")
+            await client.get_run_decision_brief("proj_abc", _RUN_REF)
 
 
 class TestWave2SingleRunAnalytics:
@@ -666,7 +714,7 @@ class TestWave2SingleRunAnalytics:
         assert result == pareto_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run%20123/pareto",
+            "/api/v1/projects/proj_abc/analytics/runs/run%20123/pareto",
             headers={"X-Project-Id": "proj_abc"},
             params={
                 "x_measure": "cost",
@@ -689,7 +737,7 @@ class TestWave2SingleRunAnalytics:
         assert result == correlations_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/correlations",
+            "/api/v1/projects/proj_abc/analytics/runs/run_123/correlations",
             headers={"X-Project-Id": "proj_abc"},
             params={"method": "spearman", "min_sample": "4"},
         )
@@ -714,7 +762,7 @@ class TestWave2SingleRunAnalytics:
         assert result == leaderboard_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/leaderboard",
+            "/api/v1/projects/proj_abc/analytics/runs/run_123/leaderboard",
             headers={"X-Project-Id": "proj_abc"},
             params={
                 "objective": "weighted",
@@ -745,7 +793,7 @@ class TestWave2SingleRunAnalytics:
         assert result == parameter_insights_payload
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run_123/parameter-insights",
+            "/api/v1/projects/proj_abc/analytics/runs/run_123/parameter-insights",
             headers={"X-Project-Id": "proj_abc"},
             params={
                 "target_measure": "accuracy",
@@ -781,7 +829,7 @@ class TestWave2SingleRunAnalytics:
         assert rows[0]["example_id"] == "ex_a3f4b2c8_17"
         mock_response.raise_for_status.assert_called_once()
         mock_http.get.assert_called_once_with(
-            "/api/v1/analytics/runs/run%20123/example-insights",
+            "/api/v1/projects/proj_abc/analytics/runs/run%20123/example-insights",
             headers={"X-Project-Id": "proj_abc"},
             params=None,
         )
@@ -1169,6 +1217,7 @@ class TestWave2SingleRunAnalytics:
             (
                 lambda client: client.get_single_run_pareto("proj_abc", "run_123"),
                 pareto_payload,
+                "pareto",
                 {
                     "x_measure": "cost",
                     "y_measure": "quality",
@@ -1178,26 +1227,40 @@ class TestWave2SingleRunAnalytics:
             (
                 lambda client: client.get_correlation_matrix("proj_abc", "run_123"),
                 correlations_payload,
+                "correlations",
                 {"method": "pearson", "min_sample": "3"},
             ),
             (
                 lambda client: client.get_run_leaderboard("proj_abc", "run_123"),
                 leaderboard_payload,
-                {"objective": "weighted", "request_count": "1", "limit": "50"},
+                "leaderboard",
+                {
+                    "objective": "weighted",
+                    "request_count": "1",
+                    "limit": "50",
+                },
             ),
             (
                 lambda client: client.get_parameter_insights("proj_abc", "run_123"),
                 parameter_insights_payload,
-                {"target_measure": "quality", "min_trials": "10", "top_k": "10"},
+                "parameter-insights",
+                {
+                    "target_measure": "quality",
+                    "min_trials": "10",
+                    "top_k": "10",
+                },
             ),
         ]
 
-        for call, payload, expected_params in cases:
+        for call, payload, tail, expected_params in cases:
             client = _make_client()
             mock_http, _ = _mock_get_response(client, payload)
 
             await call(client)
 
+            assert mock_http.get.call_args.args[0] == (
+                f"/api/v1/projects/proj_abc/analytics/runs/run_123/{tail}"
+            )
             assert mock_http.get.call_args.kwargs["params"] == expected_params
 
     @pytest.mark.asyncio
@@ -1316,7 +1379,7 @@ class TestAnalyticsTraceparentInjection:
         client._client = mock_http
 
         with _recording_span() as span:
-            await client.get_run_report("proj_abc", "run_123")
+            await client.get_run_report("proj_abc", _RUN_REF)
             expected_trace_id = format(span.get_span_context().trace_id, "032x")
 
         headers = mock_http.get.call_args.kwargs["headers"]
@@ -1360,7 +1423,7 @@ class TestAnalyticsTraceparentInjection:
 
         with _recording_span() as span:
             await client._post_json(
-                "/api/v1/observability/x/analysis/cohorts/compare",
+                "/api/v1/observability/x/analysis/compare",
                 what="observability cohort comparison",
                 json_body={"a": 1},
             )
@@ -1408,7 +1471,7 @@ class TestAnalyticsTraceparentInjection:
         mock_http.get.return_value = mock_response
         client._client = mock_http
 
-        await client.get_run_report("proj_abc", "run_123")
+        await client.get_run_report("proj_abc", _RUN_REF)
 
         headers = mock_http.get.call_args.kwargs["headers"]
         assert headers == {"X-Project-Id": "proj_abc"}
@@ -1933,3 +1996,195 @@ class TestDirectorResponsesAreBareObjects:
 
         with pytest.raises(AnalyticsClientError):
             await client.director_start("proj_1")
+
+
+class TestExperimentRunRefCheck:
+    @pytest.mark.asyncio
+    async def test_valid_ref_sends_exact_report_path(self) -> None:
+        client = _make_client()
+        mock_http, _ = _mock_get_response(client, {"ok": True})
+
+        await client.get_run_report("proj_abc", _RUN_REF)
+
+        assert mock_http.get.call_args.args[0] == (
+            f"/api/v1/projects/proj_abc/experiment-runs/{_RUN_REF}/report"
+        )
+
+    @pytest.mark.asyncio
+    async def test_decision_payload_path_carries_intent(
+        self, decision_payload: dict[str, object]
+    ) -> None:
+        client = _make_client()
+        mock_http, _ = _mock_get_response(client, decision_payload)
+
+        await client.get_run_decision_brief("proj_abc", _RUN_REF, "deploy")
+
+        assert mock_http.get.call_args.args[0] == (
+            f"/api/v1/projects/proj_abc/experiment-runs/{_RUN_REF}/decision-payload"
+        )
+        assert mock_http.get.call_args.kwargs["params"] == {"intent": "deploy"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            None,
+            "",
+            "run_123",
+            "9f2c1d0e-1111-2222-3333-444455556666",
+            "experiment_run_" + "0123456789ABCDEF" * 2,
+            "experiment_run_0123",
+            _RUN_REF + "x",
+            _RUN_REF + "/../x",
+        ],
+    )
+    @pytest.mark.parametrize("which", ["report", "decision"])
+    async def test_non_ref_is_refused_and_nothing_is_sent(self, bad, which) -> None:
+        client = _make_client()
+        mock_http = AsyncMock()
+        client._client = mock_http
+
+        with pytest.raises(ValueError, match="experiment_run_ref") as excinfo:
+            if which == "report":
+                await client.get_run_report("proj_abc", bad)
+            else:
+                await client.get_run_decision_brief("proj_abc", bad)
+
+        mock_http.get.assert_not_called()
+        assert str(bad) not in str(excinfo.value) or not bad
+
+
+class TestGetExperimentRunRef:
+    @pytest.mark.asyncio
+    async def test_reads_one_results_row_once(self) -> None:
+        client = _make_client()
+        mock_http, _ = _mock_get_response(
+            client,
+            {
+                "experiment_run_ref": _RUN_REF,
+                "results": [{"configuration": "row-secret"}],
+                "total": 1,
+            },
+            envelope=False,
+        )
+
+        assert await client.get_experiment_run_ref("proj_abc", "run-1") == _RUN_REF
+
+        mock_http.get.assert_called_once_with(
+            "/api/v1/projects/proj_abc/experiment-runs/run-1/results",
+            headers={"X-Project-Id": "proj_abc"},
+            params={"per_page": "1"},
+        )
+
+    @pytest.mark.asyncio
+    async def test_quotes_both_path_parts(self) -> None:
+        client = _make_client()
+        mock_http, _ = _mock_get_response(
+            client, {"experiment_run_ref": _RUN_REF}, envelope=False
+        )
+
+        await client.get_experiment_run_ref("p/../x?y#z", "r/../../report?view=results")
+
+        assert mock_http.get.call_args.args[0] == (
+            "/api/v1/projects/p%2F..%2Fx%3Fy%23z/experiment-runs/"
+            "r%2F..%2F..%2Freport%3Fview%3Dresults/results"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("project_id", "run_id"), [("..", "run-1"), ("proj_abc", ".."), ("p", ".")]
+    )
+    async def test_dot_segments_send_nothing(
+        self, project_id: str, run_id: str
+    ) -> None:
+        client = _make_client()
+        client._client = AsyncMock()
+        with pytest.raises(ValueError):
+            await client.get_experiment_run_ref(project_id, run_id)
+        client._client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            ({"experiment_run_ref": None}, "predates run references"),
+            ({"status": "COMPLETED"}, "Malformed run results response"),
+            ({"experiment_run_ref": "run-secret-1"}, "Malformed run results response"),
+            (["run-secret-1"], "Malformed run results response"),
+        ],
+    )
+    async def test_no_usable_ref_is_a_fixed_error_after_one_request(
+        self, body: object, message: str
+    ) -> None:
+        from traigent.cloud.analytics_client import AnalyticsClientError
+
+        client = _make_client()
+        mock_http, _ = _mock_get_response(client, body, envelope=False)
+
+        with pytest.raises(AnalyticsClientError, match=message) as excinfo:
+            await client.get_experiment_run_ref("proj_abc", "run-secret-1")
+
+        assert "run-secret-1" not in str(excinfo.value)
+        assert mock_http.get.call_count == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("optimization_only", [False, True])
+    async def test_wire_request_is_bodyless_with_only_per_page(
+        self, monkeypatch, optimization_only: bool
+    ) -> None:
+        if optimization_only:
+            monkeypatch.setenv("TRAIGENT_OPTIMIZATION_ONLY", "true")
+        import httpx
+
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(200, json={"experiment_run_ref": _RUN_REF})
+
+        client = _make_client()
+        client._get_client()._transport = httpx.MockTransport(handler)
+
+        assert await client.get_experiment_run_ref("proj_abc", "run-1") == _RUN_REF
+
+        assert [(r.method, r.url.raw_path, r.content) for r in requests] == [
+            (
+                "GET",
+                b"/api/v1/projects/proj_abc/experiment-runs/run-1/results?per_page=1",
+                b"",
+            )
+        ]
+
+    @pytest.mark.asyncio
+    async def test_unknown_run_is_a_404_after_one_request(self) -> None:
+        import httpx
+
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(404, json={"error": "not found"})
+
+        client = _make_client()
+        client._get_client()._transport = httpx.MockTransport(handler)
+
+        with pytest.raises(httpx.HTTPStatusError) as excinfo:
+            await client.get_experiment_run_ref("proj_abc", "run-1")
+
+        assert excinfo.value.response.status_code == 404
+        assert [r.url.raw_path for r in requests] == [
+            b"/api/v1/projects/proj_abc/experiment-runs/run-1/results?per_page=1"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_backend_client_namespace_passes_through(self) -> None:
+        from traigent.cloud.backend_client import AnalyticsNamespace
+
+        reader = AsyncMock()
+        reader.__aenter__.return_value = reader
+        reader.get_experiment_run_ref.return_value = _RUN_REF
+        namespace = AnalyticsNamespace(MagicMock())
+        namespace._new_read_client = AsyncMock(return_value=reader)
+
+        assert await namespace.get_experiment_run_ref("proj_abc", "run-1") == _RUN_REF
+        reader.get_experiment_run_ref.assert_awaited_once_with("proj_abc", "run-1")

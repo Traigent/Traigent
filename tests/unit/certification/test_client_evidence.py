@@ -15,6 +15,7 @@ import pytest
 from traigent_schema import fp2
 
 from tests.unit.snapshot import helpers
+from tests.unit.snapshot.helpers import WRITE
 from traigent.certification import client_evidence as ce
 from traigent.snapshot import (
     EvaluatorInputs,
@@ -214,7 +215,7 @@ def test_custom_custody_hook_used(snapshot: ExecutionSnapshot) -> None:
 def test_reconstruct_happy_path_and_loss(
     snapshot: ExecutionSnapshot, store: LocalDirStore, custody: ce.LocalFileCustody
 ) -> None:
-    publish_snapshot(store, snapshot)
+    publish_snapshot(store, snapshot, **WRITE)
     evidence = ce.build_client_evidence(snapshot, custody=custody)
     again = ce.reconstruct_and_compare(evidence.root, custody=custody, store=store)
     assert again.root == evidence.root and again.blinds == evidence.blinds
@@ -229,7 +230,7 @@ def test_reconstruct_happy_path_and_loss(
 def test_reconstruct_refuses_tampered_record(
     snapshot: ExecutionSnapshot, store: LocalDirStore, custody: ce.LocalFileCustody
 ) -> None:
-    publish_snapshot(store, snapshot)
+    publish_snapshot(store, snapshot, **WRITE)
     evidence = ce.build_client_evidence(snapshot, custody=custody)
     path = custody._directory / f"{evidence.root_hex}.json"
     record = json.loads(path.read_text())
@@ -269,7 +270,7 @@ def test_reconstruct_refuses_documents_not_derived_from_the_referenced_snapshot(
         config_space={"model": ["x"]},
         evaluator=EvaluatorInputs(metric_functions={"a": helpers.metric_a}),
     )
-    publish_snapshot(store, other)
+    publish_snapshot(store, other, **WRITE)
     # A self-consistent record (valid blinds, matching root) whose slots describe `snapshot`
     # but whose build slot points at the published `other`.
     documents = ce.build_slot_documents(snapshot)
@@ -293,11 +294,14 @@ def test_reconstruct_refuses_documents_not_derived_from_the_referenced_snapshot(
     assert caught.value.code == "EVIDENCE_STALE_OR_CORRUPT"
 
 
-def test_existing_loose_directory_is_tightened(
+def test_existing_loose_directory_keeps_its_mode(
     snapshot: ExecutionSnapshot, tmp_path: Path
 ) -> None:
     directory = tmp_path / "loose"
     directory.mkdir(mode=0o755)
     os.chmod(directory, 0o755)
     ce.build_client_evidence(snapshot, custody=ce.LocalFileCustody(directory))
-    assert stat.S_IMODE(os.stat(directory).st_mode) == 0o700
+    # #2983: a directory the SDK did not create is not chmod-ed; files stay 0600.
+    assert stat.S_IMODE(os.stat(directory).st_mode) == 0o755
+    (saved,) = list(directory.iterdir())
+    assert stat.S_IMODE(os.stat(saved).st_mode) == 0o600

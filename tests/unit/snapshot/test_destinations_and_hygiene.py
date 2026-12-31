@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import traceback
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 
 from tests.unit.snapshot.fakes import FakeS3Client, client_error
+from tests.unit.snapshot.helpers import READ, WRITE
 from traigent.snapshot import (
     SnapshotErrorCode,
     SnapshotStoreError,
@@ -83,7 +85,7 @@ def test_custom_endpoint_ignoring_if_none_match_is_refused() -> None:
     client = FakeS3Client("https://minio.example.com", honour_if_none_match=False)
     store = S3Store("my-bucket", "p", client=client)
     with pytest.raises(SnapshotStoreError) as caught:
-        store.create_if_absent("blobs/x", b"data")
+        store.create_if_absent("blobs/x", b"data", **WRITE)
     assert caught.value.code is SnapshotErrorCode.UNSUPPORTED_BACKEND
     assert all("/.probe/" in key for _, key in client.objects) or not client.objects
     assert ("my-bucket", "p/blobs/x") not in client.objects  # no real write happened
@@ -92,8 +94,8 @@ def test_custom_endpoint_ignoring_if_none_match_is_refused() -> None:
 def test_custom_endpoint_honouring_if_none_match_passes_once() -> None:
     client = FakeS3Client("https://minio.example.com")
     store = S3Store("my-bucket", "p", client=client)
-    store.create_if_absent("blobs/x", b"1")
-    store.create_if_absent("blobs/y", b"2")
+    store.create_if_absent("blobs/x", b"1", **WRITE)
+    store.create_if_absent("blobs/y", b"2", **WRITE)
     probes = [c for c in client.put_calls if "/.probe/" in c["Key"]]
     assert len(probes) == 2  # one probe pair, run once
     assert all(c["Key"].startswith("p/.probe/") for c in probes)
@@ -104,7 +106,7 @@ def test_aws_endpoint_is_trusted_without_probe() -> None:
     client = FakeS3Client(
         "https://s3.eu-west-1.amazonaws.com", honour_if_none_match=False
     )
-    S3Store("my-bucket", client=client).create_if_absent("blobs/x", b"1")
+    S3Store("my-bucket", client=client).create_if_absent("blobs/x", b"1", **WRITE)
     assert not [c for c in client.put_calls if "/.probe/" in c["Key"]]
 
 
@@ -112,7 +114,7 @@ def test_probe_transport_failure_raises_not_unsupported() -> None:
     client = FakeS3Client("https://minio.example.com")
     client.fail_with = client_error("SlowDown", 503)
     with pytest.raises(SnapshotStoreError) as caught:
-        S3Store("my-bucket", client=client).create_if_absent("blobs/x", b"1")
+        S3Store("my-bucket", client=client).create_if_absent("blobs/x", b"1", **WRITE)
     assert caught.value.code is SnapshotErrorCode.BACKEND_UNAVAILABLE
 
 
@@ -123,8 +125,8 @@ def test_locator_never_carries_credentials_or_query() -> None:
     userinfo = "AKIAUSER" + ":" + "SECRETPASS"
     client = FakeS3Client(f"https://{userinfo}@minio.example.com/x?sig=ABC")
     store = S3Store("my-bucket", "pre/fix", client=client)
-    for text in (store.locator(), repr(store), str(store)):
-        assert text == "s3://my-bucket/pre/fix"
+    assert store.locator() == "s3://my-bucket/pre/fix"
+    assert repr(store) == str(store) == "<S3Store>"
 
 
 def test_credentials_not_reachable_from_repr_of_store() -> None:
@@ -163,14 +165,14 @@ def test_no_content_or_locator_canary_in_logs_or_tracebacks(
     store = S3Store("canary-bucket-name", "canary/prefix", client=client)
     texts: list[str] = []
     with caplog.at_level(logging.DEBUG):
-        ref = publish_snapshot(store, snapshot)
+        ref = publish_snapshot(store, snapshot, **WRITE)
         verify_snapshot(store, ref.manifest_digest)
         client.fail_with = client_error(
             "InternalError", 500, CANARY + " canary-bucket-name"
         )
         for operation in (
             lambda: verify_snapshot(store, ref.manifest_digest),
-            lambda: publish_snapshot(store, snapshot),
+            lambda: publish_snapshot(store, snapshot, **WRITE),
         ):
             with pytest.raises(SnapshotStoreError) as caught:
                 operation()
@@ -204,9 +206,10 @@ def test_local_store_errors_hide_paths(
     def boom(*_a: Any, **_k: Any) -> Any:
         raise OSError(f"cannot open {root}/x")
 
-    monkeypatch.setattr(Path, "read_bytes", boom)
+    monkeypatch.setattr(os, "open", boom)
     with pytest.raises(SnapshotStoreError) as caught:
-        store.read("blobs/x")
+        store.read("blobs/x", **READ)
+    assert caught.value.code is SnapshotErrorCode.BACKEND_UNAVAILABLE
     text = "".join(
         traceback.format_exception(
             type(caught.value), caught.value, caught.value.__traceback__
@@ -246,6 +249,6 @@ def test_no_request_reaches_a_traigent_backend(
         LocalDirStore(tmp_path / "s"),
         S3Store("my-bucket", client=FakeS3Client()),
     ):
-        ref = publish_snapshot(store, snapshot)
+        ref = publish_snapshot(store, snapshot, **WRITE)
         verify_snapshot(store, ref.manifest_digest)
     assert network == []

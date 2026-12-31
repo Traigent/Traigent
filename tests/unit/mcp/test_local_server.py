@@ -133,6 +133,10 @@ async def test_get_optimization_plan_delegates_to_backend_client(
     calls: list[dict[str, Any]] = []
 
     class FakeOptimizationPlanClient:
+        def __init__(self, backend_url: str, api_key: str | None = None) -> None:
+            self.backend_url = backend_url
+            self.api_key = api_key
+
         async def __aenter__(self) -> FakeOptimizationPlanClient:
             return self
 
@@ -772,3 +776,30 @@ def test_loaded_optimizations_omit_max_trials_when_unset(
         assert "max_trials" not in kwargs
     else:
         assert kwargs["max_trials"] == max_trials
+
+
+def test_scaffold_eval_swapped_parent_creates_no_directory_outside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from traigent.mcp import tools
+
+    project = tmp_path / "project"
+    project.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(project)
+    real = tools._resolve_cwd_output_file
+
+    def _resolve_then_swap(*args, **kwargs):  # type: ignore[no-untyped-def]
+        resolved = real(*args, **kwargs)
+        (project / "evals").symlink_to(outside)
+        return resolved
+
+    monkeypatch.setattr(tools, "_resolve_cwd_output_file", _resolve_then_swap)
+
+    result = tools.scaffold_eval_tool(
+        agent_type="rag", output_path="evals/deeper/eval.draft.jsonl"
+    )
+
+    assert result["ok"] is False
+    assert list(outside.iterdir()) == []

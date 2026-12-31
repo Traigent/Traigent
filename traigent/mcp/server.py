@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from traigent._site_imports import site_only_imports
 from traigent.mcp.tools import (
     auth_status_tool,
     detect_tvars_tool,
@@ -30,18 +31,21 @@ def create_server() -> Any:
     """
     from traigent.mcp._compat import mcp_server_class
 
-    try:
-        server_class = mcp_server_class()
-    except ImportError as exc:  # pragma: no cover - covered by CLI test
-        raise RuntimeError(_MCP_INSTALL_MESSAGE) from exc
+    with site_only_imports():
+        try:
+            server_class = mcp_server_class()
+        except ImportError as exc:  # pragma: no cover - covered by CLI test
+            raise RuntimeError(
+                _MCP_INSTALL_MESSAGE
+            ) from exc  # no-echo-ok: own constant install hint
 
-    server = server_class(
-        "traigent",
-        instructions=(
-            "Local-first Traigent SDK MCP server. Tools run against local code "
-            "and local auth storage; API keys are never returned."
-        ),
-    )
+        server = server_class(
+            "traigent",
+            instructions=(
+                "Local-first Traigent SDK MCP server. Tools run against local code "
+                "and local auth storage; API keys are never returned."
+            ),
+        )
 
     @server.tool(
         description=(

@@ -78,5 +78,9 @@ def test_scripts_readme_named_files_exist() -> None:
     text = _README.read_text(encoding="utf-8")
     names = {a or b for a, b in _README_NAME_RE.findall(text)}
     scripts = _REPO / "scripts"
-    missing = sorted(n for n in names if next(scripts.rglob(n), None) is None)
+    missing = sorted(
+        n
+        for n in names
+        if next(scripts.rglob(n), None) is None and not (_REPO / n).is_file()
+    )
     assert missing == []

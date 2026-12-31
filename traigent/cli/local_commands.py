@@ -13,13 +13,13 @@ import click
 
 from ..cloud.sync_manager import SyncManager
 from ..config.types import TraigentConfig
+from ..security.redaction import redact_mapping_for_log
 from ..storage.local_storage import (
     TERMINAL_SESSION_STATUSES,
     LocalStorageManager,
     parse_session_created_at,
 )
 from ..utils.incentives import show_upgrade_hint
-from ..utils.local_analytics import collect_and_submit_analytics
 from ..utils.logging import get_logger
 
 _NOT_SET = "not set"
@@ -46,7 +46,10 @@ def _portal_sync_status(config: TraigentConfig) -> str:
     if _offline_requested(config):
         return "disabled (offline)"
     if config.auto_sync:
-        return "automatic for eligible results"
+        return (
+            "auto_sync requested but automatic upload is not implemented; "
+            "run `traigent sync`"
+        )
     return "available with `traigent sync`"
 
 
@@ -129,13 +132,6 @@ def list_sessions(status: str | None, limit: int, output_format: str) -> None:
 
         sessions = storage.list_sessions(status=status)[:limit]
 
-        # Submit analytics when user checks their sessions (privacy-safe)
-        if config.enable_usage_analytics and sessions:
-            try:
-                collect_and_submit_analytics(config)
-            except Exception as e:
-                logger.debug(f"Analytics submission failed: {e}")
-
         if output_format == "json":
             _echo_sessions_json(storage, sessions)
         else:
@@ -155,17 +151,17 @@ def _echo_session_json(session: Any) -> None:
         "status": session.status,
         "total_trials": session.total_trials,
         "completed_trials": session.completed_trials,
-        "best_config": session.best_config,
+        "best_config": redact_mapping_for_log(session.best_config),
         "best_score": session.best_score,
         "baseline_score": session.baseline_score,
-        "optimization_config": session.optimization_config,
+        "optimization_config": redact_mapping_for_log(session.optimization_config),
         "trials": [
             {
                 "trial_id": trial.trial_id,
-                "config": trial.config,
+                "config": redact_mapping_for_log(trial.config),
                 "score": trial.score,
                 "timestamp": trial.timestamp,
-                "error": trial.error,
+                "error": redact_mapping_for_log(trial.error),
             }
             for trial in (session.trials or [])
         ],
@@ -173,20 +169,16 @@ def _echo_session_json(session: Any) -> None:
     click.echo(json.dumps(session_data, indent=2, default=str))
 
 
-def _echo_best_score_lines(session: Any, summary: dict[str, Any] | None) -> None:
+def _echo_best_score_lines(session: Any) -> None:
+    # No "Improvement" line: the SDK never records a baseline score for a local
+    # session, so there is nothing to compare the best score against.
     if session.best_score is not None:
         click.echo(f"Best Score: {session.best_score:.4f}")
-        improvement = (summary or {}).get("improvement")
-        if improvement is not None:
-            click.echo(f"Improvement: {improvement * 100:.1f}%")
-        elif (summary or {}).get("baseline_score") == 0:
-            click.echo("Improvement: n/a (baseline 0)")
 
 
 def _echo_session_detailed(
     session: Any, storage: LocalStorageManager, session_id: str
 ) -> None:
-    summary = storage.get_session_summary(session_id)
     click.echo(f"\n📊 Session Details: {session_id}")
     click.echo("=" * 60)
     click.echo(f"Function: {session.function_name}")
@@ -213,11 +205,11 @@ def _echo_session_detailed(
     # here — only the stale justification is corrected.
     click.echo(f"Trials: {session.completed_trials}")
 
-    _echo_best_score_lines(session, summary)
+    _echo_best_score_lines(session)
 
     if session.best_config:
         click.echo("\n🎯 Best Configuration:")
-        for key, value in session.best_config.items():
+        for key, value in redact_mapping_for_log(session.best_config).items():
             click.echo(f"  {key}: {value}")
 
     if session.trials:
@@ -231,14 +223,13 @@ def _echo_session_detailed(
 def _echo_session_summary(
     session: Any, storage: LocalStorageManager, session_id: str, config: Any
 ) -> None:
-    summary = storage.get_session_summary(session_id)
     click.echo(f"\n📊 {session.function_name} Optimization")
     click.echo(f"Status: {session.status} | Trials: {session.completed_trials}")
 
-    _echo_best_score_lines(session, summary)
+    _echo_best_score_lines(session)
 
     if session.best_config:
-        click.echo(f"Best Config: {session.best_config}")
+        click.echo(f"Best Config: {redact_mapping_for_log(session.best_config)}")
 
     # Show context-specific upgrade hints for completed local sessions.
     if config.is_local_mode() and session.status == "completed":

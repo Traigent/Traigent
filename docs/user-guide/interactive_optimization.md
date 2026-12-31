@@ -15,7 +15,10 @@ The interactive optimization model enables a remote-guidance approach where:
 This approach is ideal when:
 
 - Your function cannot be serialized or executed remotely
-- Data privacy requirements prevent sending full datasets to the cloud
+- Data privacy requirements prevent sending full datasets to the cloud (the SDK
+  does not upload your evaluation examples' texts without
+  [`upload_examples`](../api-reference/telemetry.md#uploading-examples-opt-in);
+  see [telemetry](../api-reference/telemetry.md) for what is sent)
 - You need low-latency execution
 - You want to maintain full control over function execution
 
@@ -59,7 +62,8 @@ The service intelligently suggests which subset of your data to use for each tri
 ```python
 suggestion = await optimizer.get_next_suggestion(dataset_size=1000)
 # suggestion.dataset_subset.indices = [5, 23, 67, 89, 156, ...]
-# Use only these indices from your local dataset
+# Use only these indices from your local dataset.
+# selection_strategy "full_dataset" comes with no indices: use every row.
 ```
 
 ### 3. Smart Configuration Suggestions
@@ -100,7 +104,7 @@ remote_service = TraigentCloudRemoteGuidanceAdapter(client)
 optimizer = InteractiveOptimizer(
     config_space={
         "temperature": (0.0, 1.0),
-        "model": ["gpt-4.1-mini", "GPT-4o"],
+        "model": ["gpt-5.4-mini", "GPT-4o"],
         "max_tokens": (50, 500)
     },
     objectives=["accuracy", "latency", "cost"],
@@ -146,7 +150,9 @@ async def run_optimization():
             break
 
         # Extract suggested subset
-        subset = [my_dataset[i] for i in suggestion.dataset_subset.indices]
+        # (no indices means the whole dataset: selection_strategy "full_dataset")
+        rows = suggestion.dataset_subset.indices
+        subset = [my_dataset[i] for i in rows] if rows else my_dataset
 
         # Execute with suggested configuration
         metrics = await evaluate_function(
@@ -314,6 +320,10 @@ else:
 | Cost Efficiency      | ✅ 60-80% savings          | ❌ Full cost         | ✅ No cloud cost |
 | Scalability          | ✅ High                    | ✅ High              | ❌ Limited       |
 
+Without [`upload_examples`](../api-reference/telemetry.md#uploading-examples-opt-in),
+the SDK does not upload your evaluation examples' texts. For what a connected run
+does send, see [telemetry](../api-reference/telemetry.md).
+
 ## Common Use Cases
 
 ### 1. LLM Parameter Tuning
@@ -324,7 +334,7 @@ config_space = {
     "top_p": (0.1, 1.0),
     "frequency_penalty": (-2.0, 2.0),
     "presence_penalty": (-2.0, 2.0),
-    "model": ["gpt-4.1-mini", "GPT-4o", "claude-2"]
+    "model": ["gpt-5.4-mini", "GPT-4o", "claude-2"]
 }
 
 from traigent.core.objectives import create_default_objectives

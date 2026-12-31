@@ -14,6 +14,7 @@ import math
 import numbers
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -25,6 +26,10 @@ from traigent.invokers.base import BaseInvoker, InvocationResult
 from traigent.optimizers.base import BaseOptimizer
 from traigent.optimizers.random import RandomSearchOptimizer
 from traigent.optimizers.results import BatchResult, BatchTrial
+from traigent.security.redaction import (
+    redact_credential_text,
+    redact_mapping_for_log,
+)
 from traigent.utils.batch_processing import AdaptiveBatchSizer
 from traigent.utils.logging import get_logger
 from traigent.utils.trial_costs import is_cost_unmeasured
@@ -113,6 +118,8 @@ class ParallelBatchOptimizer(BaseOptimizer):
     processing its dataset in batches. Useful for CPU-bound optimization tasks.
     """
 
+    _honours_seed = True
+
     def __init__(
         self,
         config_space: dict[str, Any] | BaseOptimizer | None = None,
@@ -134,6 +141,7 @@ class ParallelBatchOptimizer(BaseOptimizer):
                 batch_config = objectives
             objectives = None
 
+        injected_base = base_optimizer is not None
         if base_optimizer is None:
             if config_space is None:
                 raise ValueError(
@@ -155,6 +163,11 @@ class ParallelBatchOptimizer(BaseOptimizer):
             context=context,
             **kwargs,
         )
+        if injected_base and kwargs.get("seed") is not None:
+            self._warn_seed_ignored(
+                "is not applied to the injected base_optimizer (not re-seeded); "
+                "seed it directly."
+            )
         self.base_optimizer = base_optimizer
         self.batch_config = batch_config
         self.adaptive_sizer = AdaptiveBatchSizer(
@@ -261,7 +274,15 @@ class ParallelBatchOptimizer(BaseOptimizer):
                             break
 
                     except Exception as e:
-                        logger.exception(f"Trial failed for config {config}: {e}")
+                        logger.error(  # no-echo-ok: local log; credentials masked
+                            "Trial failed for config %s: %s",
+                            redact_mapping_for_log(config),
+                            redact_credential_text(str(e)),
+                        )
+                        logger.debug(  # no-echo-ok: local debug log; code locations and source lines, no values
+                            "Failure traceback frames: %s",
+                            "".join(traceback.format_tb(e.__traceback__)),
+                        )
                         # Create failed trial
                         failed_trial = BatchTrial(
                             configuration=config,
@@ -321,7 +342,9 @@ class ParallelBatchOptimizer(BaseOptimizer):
         if eligible and trial.score > best_score:
             best_score = trial.score
             best_config = config
-            logger.info(f"New best score: {best_score:.4f} with config: {config}")
+            logger.info(  # no-echo-ok: local log; credentials masked
+                f"New best score: {best_score:.4f} with config: {redact_mapping_for_log(config)}"
+            )
 
         return best_score, best_config, trials_without_improvement
 
@@ -418,7 +441,15 @@ class ParallelBatchOptimizer(BaseOptimizer):
             )
 
         except Exception as e:
-            logger.exception(f"Trial failed for config {config}: {e}")
+            logger.error(  # no-echo-ok: local log; credentials masked
+                "Trial failed for config %s: %s",
+                redact_mapping_for_log(config),
+                redact_credential_text(str(e)),
+            )
+            logger.debug(  # no-echo-ok: local debug log; code locations and source lines, no values
+                "Failure traceback frames: %s",
+                "".join(traceback.format_tb(e.__traceback__)),
+            )
             return BatchTrial(
                 configuration=config,
                 score=float("-inf"),
@@ -460,6 +491,8 @@ class MultiObjectiveBatchOptimizer(BaseOptimizer):
     Optimizes multiple objectives simultaneously while processing datasets in batches.
     Maintains a Pareto frontier of non-dominated solutions.
     """
+
+    _honours_seed = True
 
     def __init__(
         self,
@@ -530,11 +563,15 @@ class MultiObjectiveBatchOptimizer(BaseOptimizer):
         if requested_max_trials is None:
             requested_max_trials = 100
         self._max_trials = requested_max_trials
+        self._seed_kwargs = {
+            key: kwargs[key] for key in ("seed", "random_seed") if key in kwargs
+        }
         self._base_optimizer = RandomSearchOptimizer(
             configuration_space,
             resolved_objectives,
             max_trials=requested_max_trials,
             objective_orientations=self.objective_orientations,
+            **self._seed_kwargs,
         )
 
     def mark_config_evaluated(self, config: dict[str, Any]) -> None:
@@ -589,6 +626,7 @@ class MultiObjectiveBatchOptimizer(BaseOptimizer):
             self.config_space,
             self.objectives,
             objective_orientations=self.objective_orientations,
+            **self._seed_kwargs,
         )
 
         for trial_idx in range(max_trials):
@@ -728,7 +766,15 @@ class MultiObjectiveBatchOptimizer(BaseOptimizer):
             )
 
         except Exception as e:
-            logger.exception(f"Multi-objective trial {trial_idx} failed: {e}")
+            logger.error(  # no-echo-ok: local log; credentials masked
+                "Multi-objective trial %s failed: %s",
+                trial_idx,
+                redact_credential_text(str(e)),
+            )
+            logger.debug(  # no-echo-ok: local debug log; code locations and source lines, no values
+                "Failure traceback frames: %s",
+                "".join(traceback.format_tb(e.__traceback__)),
+            )
             return BatchTrial(
                 configuration=config,
                 score=float("-inf"),
@@ -936,6 +982,8 @@ class MultiObjectiveBatchOptimizer(BaseOptimizer):
 class AdaptiveBatchOptimizer(BaseOptimizer):
     """Adaptive batch optimizer that adjusts batch sizes based on performance."""
 
+    _honours_seed = True
+
     def __init__(
         self,
         config_space: dict[str, Any] | BaseOptimizer | None = None,
@@ -957,6 +1005,7 @@ class AdaptiveBatchOptimizer(BaseOptimizer):
                 batch_config = objectives
             objectives = None
 
+        injected_base = base_optimizer is not None
         if base_optimizer is None:
             if config_space is None:
                 raise ValueError(
@@ -978,6 +1027,11 @@ class AdaptiveBatchOptimizer(BaseOptimizer):
             context=context,
             **kwargs,
         )
+        if injected_base and kwargs.get("seed") is not None:
+            self._warn_seed_ignored(
+                "is not applied to the injected base_optimizer (not re-seeded); "
+                "seed it directly."
+            )
         self.base_optimizer = base_optimizer
         self.batch_config = batch_config
         self.adaptive_sizer = AdaptiveBatchSizer(
@@ -1152,7 +1206,15 @@ class AdaptiveBatchOptimizer(BaseOptimizer):
             )
 
         except Exception as e:
-            logger.exception(f"Adaptive trial {trial_idx} failed: {e}")
+            logger.error(  # no-echo-ok: local log; credentials masked
+                "Adaptive trial %s failed: %s",
+                trial_idx,
+                redact_credential_text(str(e)),
+            )
+            logger.debug(  # no-echo-ok: local debug log; code locations and source lines, no values
+                "Failure traceback frames: %s",
+                "".join(traceback.format_tb(e.__traceback__)),
+            )
             return BatchTrial(
                 configuration=config,
                 score=float("-inf"),

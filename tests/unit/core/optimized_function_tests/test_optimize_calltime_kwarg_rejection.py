@@ -609,7 +609,6 @@ def test_deriving_the_signature_params_rejects_exactly_what_it_did_before():
             "configuration_space",
             "objectives",
             "tvl_spec",
-            "tvl_environment",
             "tvl",
             # #2541: now a declared optimize() parameter (owner-ruled per-call
             # dataset), so it is no longer decorator-only at call time.

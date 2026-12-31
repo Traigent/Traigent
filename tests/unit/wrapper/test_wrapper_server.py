@@ -279,6 +279,8 @@ class TestCreateAppRoutes:
         """Test POST execute endpoint."""
         request_body = json.dumps(
             {
+                "request_id": "550e8400-e29b-41d4-a716-446655440000",
+                "tunable_id": "test_svc",
                 "config": {"model": "gpt-4"},
                 "examples": [{"example_id": "i1", "data": {"q": "hi"}}],
             }
@@ -300,6 +302,8 @@ class TestCreateAppRoutes:
         """Test POST evaluate endpoint."""
         request_body = json.dumps(
             {
+                "request_id": "550e8400-e29b-41d4-a716-446655440000",
+                "tunable_id": "test_svc",
                 "evaluations": [{"example_id": "e1", "output": "a", "target": "a"}],
             }
         ).encode()
@@ -423,21 +427,57 @@ class TestCreateAppErrorHandling:
         assert "Invalid JSON" in send.body_json["error"]["message"]
 
     @pytest.mark.asyncio
-    async def test_value_error_returns_400(self) -> None:
-        """Test that ValueError from handler returns 400."""
+    async def test_missing_handler_is_a_server_fault_500(self) -> None:
+        """A service with no execute handler is the server's fault: 500, constant text."""
         svc = TraigentService()
-        # No execute handler -> handle_execute raises ValueError
+        # No execute handler -> handle_execute raises ServerMisconfigurationError
         app = create_app(svc)
         send = _SendCollector()
-        request_body = json.dumps({"examples": []}).encode()
+        request_body = json.dumps(
+            {
+                "request_id": "550e8400-e29b-41d4-a716-446655440000",
+                "tunable_id": "default",
+                "config": {},
+                "examples": [],
+            }
+        ).encode()
         await app(
             _make_scope("POST", EXECUTE_PATH),
             _make_receive(request_body),
             send,
         )
+        assert send.status == 500
+        assert send.body_json["error"]["code"] == "INTERNAL_ERROR"
+        assert send.body_json["error"]["message"] == "Internal server error"
+        assert "execute" not in json.dumps(send.body_json)
+
+    @pytest.mark.asyncio
+    async def test_value_error_returns_400(self) -> None:
+        """A bare ValueError from a handler is the client's 400 with constant text."""
+        svc = TraigentService()
+        svc.get_capabilities = MagicMock(side_effect=ValueError("secret detail"))
+        app = create_app(svc)
+        send = _SendCollector()
+        await app(
+            _make_scope("GET", CAPABILITIES_PATH),
+            _make_receive(),
+            send,
+        )
         assert send.status == 400
         assert send.body_json["error"]["code"] == "INVALID_REQUEST"
-        assert "No execute handler" in send.body_json["error"]["message"]
+        assert send.body_json["error"]["message"] == "Invalid request"
+
+    @pytest.mark.asyncio
+    async def test_capabilities_report_configured_body_cap(self) -> None:
+        for kwargs, expected in (
+            ({}, 10 * 1024 * 1024),
+            ({"max_body_bytes": 4096}, 4096),
+        ):
+            app = create_app(TraigentService(), **kwargs)
+            send = _SendCollector()
+            await app(_make_scope("GET", CAPABILITIES_PATH), _make_receive(), send)
+            assert send.status == 200
+            assert send.body_json["max_payload_bytes"] == expected
 
     @pytest.mark.asyncio
     async def test_generic_exception_returns_500(self) -> None:
@@ -454,11 +494,12 @@ class TestCreateAppErrorHandling:
         )
         assert send.status == 500
         assert send.body_json["error"]["code"] == "INTERNAL_ERROR"
-        assert "unexpected" in send.body_json["error"]["message"]
+        assert "unexpected" not in send.body_json["error"]["message"]
+        assert send.body_json["error"]["message"] == "Internal server error"
 
     @pytest.mark.asyncio
     async def test_empty_body_returns_400_examples_error(self) -> None:
-        """Empty execute payloads should fail because examples are missing."""
+        """Empty execute payloads should fail because request_id is missing."""
         svc = TraigentService()
 
         @svc.execute
@@ -474,7 +515,7 @@ class TestCreateAppErrorHandling:
         )
         assert send.status == 400
         assert send.body_json["error"]["code"] == "INVALID_REQUEST"
-        assert "examples" in send.body_json["error"]["message"]
+        assert "request_id" in send.body_json["error"]["message"]
 
     @pytest.mark.asyncio
     async def test_evaluate_without_benchmark_id_succeeds(self) -> None:
@@ -489,9 +530,11 @@ class TestCreateAppErrorHandling:
         send = _SendCollector()
         request_body = json.dumps(
             {
+                "request_id": "550e8400-e29b-41d4-a716-446655440000",
+                "tunable_id": "default",
                 "evaluations": [
                     {"example_id": "e1", "output": "a", "target": "a"},
-                ]
+                ],
             }
         ).encode()
         await app(
@@ -716,7 +759,9 @@ class TestErrorHandling:
         app = create_app(svc)
         request_body = json.dumps(
             {
+                "request_id": "550e8400-e29b-41d4-a716-446655440000",
                 "tunable_id": "default",
+                "config": {},
                 "examples": [{"example_id": "i1", "data": {}}],
             }
         ).encode()
@@ -748,7 +793,9 @@ class TestErrorHandling:
         app = create_app(svc)
         request_body = json.dumps(
             {
+                "request_id": "550e8400-e29b-41d4-a716-446655440000",
                 "tunable_id": "default",
+                "config": {},
                 "timeout_ms": 1000,  # 1 second timeout
                 "examples": [{"example_id": "i1", "data": {}}],
             }
@@ -780,6 +827,7 @@ class TestErrorHandling:
         app = create_app(svc)
         request_body = json.dumps(
             {
+                "request_id": "550e8400-e29b-41d4-a716-446655440000",
                 "tunable_id": "default",
                 "timeout_ms": 1000,  # 1 second timeout
                 "evaluations": [{"example_id": "e1", "output": "a", "target": "a"}],
@@ -811,7 +859,9 @@ class TestErrorHandling:
         app = create_app(svc)
         request_body = json.dumps(
             {
+                "request_id": "550e8400-e29b-41d4-a716-446655440000",
                 "tunable_id": "default",
+                "config": {},
                 "examples": [{"example_id": "i1", "data": {}}],
             }
         ).encode()
@@ -825,3 +875,90 @@ class TestErrorHandling:
 
         assert send.status == 429
         assert send.body_json["error"]["code"] == "RATE_LIMITED"
+
+
+class TestDeclarationFaultsAreServerFaults:
+    """A bad declaration is the server's fault: 500 with constant text, detail logged."""
+
+    _EVALUATE_BODY = json.dumps(
+        {
+            "request_id": "550e8400-e29b-41d4-a716-446655440000",
+            "tunable_id": "default",
+            "evaluations": [{"example_id": "e1", "output": "a", "target": "a"}],
+        }
+    ).encode()
+
+    @staticmethod
+    def _bad_evaluation_kwargs() -> TraigentService:
+        svc = TraigentService(evaluation_kwargs="bad")  # type: ignore[arg-type]
+        svc.evaluate(lambda output, target, config: {"accuracy": 1.0})
+        return svc
+
+    @staticmethod
+    def _bad_constraints() -> TraigentService:
+        svc = TraigentService(constraints=5)  # type: ignore[arg-type]
+        svc.evaluate(lambda output, target, config: {"accuracy": 1.0})
+        return svc
+
+    @staticmethod
+    def _raising_tunables() -> TraigentService:
+        svc = TraigentService()
+
+        @svc.tvars
+        def cfg():
+            raise ValueError("SECRET-DETAIL tunables exploded")
+
+        svc.evaluate(lambda output, target, config: {"accuracy": 1.0})
+        return svc
+
+    @staticmethod
+    def _async_handler() -> TraigentService:
+        svc = TraigentService()
+
+        @svc.constraints
+        async def cons():
+            return {}
+
+        svc.evaluate(lambda output, target, config: {"accuracy": 1.0})
+        return svc
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("factory", "method", "path", "detail"),
+        [
+            ("_bad_evaluation_kwargs", "GET", CONFIG_SPACE_PATH, "must be a list"),
+            ("_bad_evaluation_kwargs", "GET", CAPABILITIES_PATH, "must be a list"),
+            ("_bad_evaluation_kwargs", "POST", EVALUATE_PATH, "must be a list"),
+            ("_bad_constraints", "GET", CONFIG_SPACE_PATH, "constraints must be"),
+            ("_raising_tunables", "GET", CONFIG_SPACE_PATH, "SECRET-DETAIL"),
+            ("_async_handler", "GET", CONFIG_SPACE_PATH, "must be synchronous"),
+        ],
+    )
+    async def test_declaration_fault_is_500_with_detail_only_in_log(
+        self, caplog, factory, method, path, detail
+    ) -> None:
+        app = create_app(getattr(self, factory)())
+        send = _SendCollector()
+        body = self._EVALUATE_BODY if method == "POST" else b""
+        with caplog.at_level("ERROR"):
+            await app(_make_scope(method, path), _make_receive(body), send)
+        assert send.status == 500
+        assert send.body_json["error"]["code"] == "INTERNAL_ERROR"
+        assert send.body_json["error"]["message"] == "Internal server error"
+        assert detail not in json.dumps(send.body_json)
+        assert "SECRET-DETAIL" not in json.dumps(send.body_json)
+        assert detail in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_request_time_value_error_is_still_400(self) -> None:
+        svc = TraigentService()
+        svc.handle_evaluate = MagicMock(side_effect=ValueError("client-ish"))  # type: ignore[method-assign]
+        send = _SendCollector()
+        await create_app(svc)(
+            _make_scope("POST", EVALUATE_PATH),
+            _make_receive(self._EVALUATE_BODY),
+            send,
+        )
+        assert send.status == 400
+        assert send.body_json["error"]["code"] == "INVALID_REQUEST"
+        assert send.body_json["error"]["message"] == "Invalid request"

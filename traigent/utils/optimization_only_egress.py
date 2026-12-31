@@ -33,17 +33,29 @@ import hashlib
 import io
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
 import threading
+import time
 import tokenize
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from dataclasses import field as dc_field
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
+
+from traigent.utils.example_manifest import (
+    EXAMPLE_MANIFEST_KEY,
+    closed_example_manifest,
+)
+from traigent.utils.exception_pickling import PicklableExceptionMixin
+from traigent.utils.mock_transport_guard import _canonical_host
+
+logger = logging.getLogger(__name__)
 
 METADATA_CONTRACT_VERSION = 1
 CONTRACT_VERSION_KEY = "metadata_contract_version"
@@ -53,7 +65,7 @@ OPTIMIZATION_ONLY_METADATA_INVALID_MESSAGE = "This workspace requires request me
 
 ID_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
 VERSION_RE = re.compile(r"^[0-9A-Za-z.+-]{1,32}$")
-SHA256_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{64}$")
+SHA256_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{64}\Z")
 COLOR_RE = re.compile(r"^#?[0-9A-Za-z]{1,16}$")
 METRIC_KEY_RE = re.compile(r"^[A-Za-z0-9_.%-]{1,64}$")
 
@@ -132,7 +144,7 @@ DEFAULT_FINALIZE_REASON = "sdk_explicit_finalization"
 DEFAULT_PROBLEM_STATEMENT = "optimization"
 
 
-class MetadataContractViolation(ValueError):
+class MetadataContractViolation(PicklableExceptionMixin, ValueError):
     """A flagged tenant's request broke the metadata contract. Carries no request data."""
 
     error_code = OPTIMIZATION_ONLY_METADATA_INVALID
@@ -1951,12 +1963,10 @@ _RUN_METADATA = s_obj(
 
 
 #: Top-level keys of ``POST /experiments/<id>/runs`` (``name``/``description`` are free text:
-#: dropped). Any other key refuses.
+#: dropped). Any other key refuses, including ``id`` and ``run_id``: the server mints the run id.
 _PARENT_RUN_ENVELOPE: dict[str, Spec | None] = {
     "name": None,
     "description": None,
-    "id": None,
-    "run_id": None,
     "metadata": None,
     "experiment_data": None,
 }
@@ -1964,8 +1974,6 @@ _EXPERIMENT_DATA_KEYS = frozenset(
     {
         "name",
         "description",
-        "id",
-        "run_id",
         "agent_id",
         "benchmark_id",
         "measures",
@@ -1982,7 +1990,7 @@ def _project_parent_experiment_data(experiment_data: Any, ctx: _Ctx) -> Any:
     experiment_data = dict(experiment_data)
     for key in ("name", "description"):
         experiment_data.pop(key, None)
-    for key in ("id", "run_id", "agent_id", "benchmark_id"):
+    for key in ("agent_id", "benchmark_id"):
         if experiment_data.get(key) is not None:
             experiment_data[key] = _strict_id(experiment_data[key], ctx)
     if "measures" in experiment_data:
@@ -2007,9 +2015,6 @@ def project_parent_run_create(payload: dict[str, Any]) -> dict[str, Any]:
     _enforce_envelope(out, _PARENT_RUN_ENVELOPE, ctx)
     for key in ("name", "description"):
         out.pop(key, None)
-    for key in ("id", "run_id"):
-        if out.get(key) is not None:
-            out[key] = _strict_id(out[key], ctx)
     if out.get("metadata") is not None:
         out["metadata"] = _run(_RUN_METADATA, out["metadata"], ctx)
     if "experiment_data" in out and out["experiment_data"] is not None:
@@ -2037,7 +2042,7 @@ class OptimizationOnlyConfigError(ValueError):
     """``TRAIGENT_OPTIMIZATION_ONLY`` (or the explicit argument) is not a recognised value."""
 
 
-class OptimizationOnlyRefusal(RuntimeError):
+class OptimizationOnlyRefusal(PicklableExceptionMixin, RuntimeError):
     """An operation the server refuses for ``optimization_only`` workspaces, refused locally.
 
     Raised BEFORE any transport call. Carries the operation name only, never request data.
@@ -2092,7 +2097,7 @@ def normalised_origin(url: Any) -> str:
     try:
         parts = urlsplit(str(url))
         scheme = parts.scheme.lower()
-        host = (parts.hostname or "").lower().rstrip(".")
+        host = _canonical_host(parts.hostname or "")
         port = parts.port
     except ValueError:
         return ""
@@ -2254,6 +2259,7 @@ def reset_latch() -> None:
         _latched_scopes.clear()
     with _objectives_lock:
         _session_objectives.clear()
+    reset_trace_gate()
 
 
 def is_active(explicit: bool | Policy | None = None, scope: str | None = None) -> bool:
@@ -2321,6 +2327,499 @@ def note_key_validation(body: Any, scope: str | None = None) -> bool:
         return False
     latch_on(scope)
     return True
+
+
+# ---- trace-egress preflight (one gate for every SDK-owned trace delivery path) -----------
+
+#: Hard wall-clock bound for a whole key preflight (DNS + connect + response).
+TRACE_PREFLIGHT_DEADLINE_S = 10.0
+#: A failed/timed-out preflight is remembered this long, then the gate revalidates (so a
+#: transient outage self-heals and a dead backend costs one deadline per window, not per
+#: span). Definitive answers (allowed / restricted) are remembered for the life of the
+#: process. Timeline of a failure at t=0: calls at t<60s are denied from the cache with no
+#: new work; the first call at t>=60s revalidates (and may block up to the deadline).
+_TRACE_PREFLIGHT_FAILURE_TTL_S = 60.0
+#: At most this many validations may be outstanding at once (one per key+backend); extra
+#: distinct keys are denied immediately rather than spawning more workers.
+_MAX_TRACE_VALIDATORS = 4
+#: Most decisions kept, oldest dropped first. A dropped key has no decision, so it is
+#: validated again before anything is sent with it.
+_MAX_TRACE_DECISIONS = 256
+_TRACE_DOMAIN = "traigent.ai"
+
+#: Injectable monotonic clock (tests drive the failure TTL and deadline with it).
+_trace_clock: Callable[[], float] = time.monotonic
+
+# Guards only the dicts below. It is NEVER held while waiting on the network, so no
+# caller can block another behind it and it cannot deadlock with a caller's own lock.
+_trace_gate_lock = threading.Lock()
+
+
+def _reset_trace_gate_in_forked_child() -> None:
+    # A lock held at fork time stays locked in the child, and the validator
+    # threads do not exist there: the child validates for itself. It also takes over no
+    # earlier answer, because the key's restriction may have changed since.
+    global _trace_gate_lock, _latch_lock
+    _trace_gate_lock = threading.Lock()
+    _latch_lock = threading.Lock()  # what is latched stays latched
+    _trace_validators.clear()
+    _trace_decisions.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_trace_gate_in_forked_child)
+
+#: Per-process random salt for the in-memory cache handle below. The handle only stops
+#: the raw credential being a dict key; it never leaves the process. It is derived with
+#: a computationally expensive KDF (PBKDF2), not a bare fast hash, so it is not a usable
+#: credential fingerprint even if a cache dump leaked. The iteration count is kept low
+#: on purpose: ``ensure_trace_egress_allowed`` runs on every send, so the cost is paid
+#: per send (100k iterations would cost ~17 ms each).
+_CACHE_DIGEST_SALT = os.urandom(32)
+_CACHE_DIGEST_ITERATIONS = 2000
+
+
+def _cache_digest(key_text: str) -> str:
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        key_text.encode("utf-8"),
+        _CACHE_DIGEST_SALT,
+        _CACHE_DIGEST_ITERATIONS,  # NOSONAR(S5344) - in-memory cache handle with a per-process random salt; never stored or sent, so a password-storage iteration floor does not apply; 100k costs ~17 ms per egress send
+    ).hex()
+
+
+#: (keyed digest of key, validation origin) -> (allowed, definitive, decided_at)
+_trace_decisions: OrderedDict[tuple[str, str], tuple[bool, bool, float]] = OrderedDict()
+
+
+@dataclass
+class _TraceValidator:
+    """One in-flight ``/keys/validate``; stays registered until its thread really ends."""
+
+    started: float
+    done: threading.Event = dc_field(default_factory=threading.Event)
+    box: dict[str, Any] = dc_field(default_factory=dict)
+
+
+#: (keyed digest of key, validation origin) -> the single in-flight validator for that key.
+_trace_validators: dict[tuple[str, str], _TraceValidator] = {}
+_warned_bearer_only = False
+#: Cache handles of keys whose last completed check said the key is not accepted,
+#: oldest first. Forgetting one never clears it: the gate still has to check it.
+_trace_refused: OrderedDict[tuple[str, str], None] = OrderedDict()
+_MAX_REFUSED_KEYS = 256
+#: Validator reasons (their leading category) that mean the key itself is refused.
+_KEY_REFUSED_REASONS = (
+    "invalid API key",
+    "expired API key",
+    "insufficient scope",
+    "backend reported key invalid",
+)
+
+
+def _hostname(url: Any) -> str:
+    """Host as the transport will resolve it: IDNA-folded (U+3002/FF0E/FF61 dots), lower,
+    no trailing dot. Same helper the mock transport guard uses."""
+    try:
+        raw = urlsplit(str(url)).hostname or ""
+    except ValueError:
+        return ""
+    return _canonical_host(raw) if raw else ""
+
+
+def _endpoint_port(url: Any) -> int | None:
+    try:
+        parts = urlsplit(str(url))
+        port = parts.port
+    except ValueError:
+        return None
+    return port or {"https": 443, "http": 80}.get(parts.scheme.lower())
+
+
+def is_traigent_trace_endpoint(endpoint: Any) -> bool:
+    """True unless ``endpoint`` is positively a third-party collector.
+
+    Rule: ``None``/blank/unparseable is Traigent. Otherwise the endpoint is Traigent when
+    its canonical hostname (IDNA-folded, case and trailing dots irrelevant) is
+    ``traigent.ai`` or a subdomain (any port), or equals host AND port of the default
+    cloud URL / configured backend / cloud backend. If the configuration cannot be read,
+    only the ``traigent.ai`` domain counts: an explicit non-Traigent host is third-party
+    (strict-endpoint mode legitimately has no backend configured).
+    """
+    if endpoint is None or not str(endpoint).strip():
+        return True
+    host = _hostname(endpoint)
+    if not host:
+        return True
+    if host == _TRACE_DOMAIN or host.endswith("." + _TRACE_DOMAIN):
+        return True
+    known: set[tuple[str, int | None]] = set()
+    try:
+        from traigent.config.backend_config import DEFAULT_CLOUD_URL, BackendConfig
+
+        urls: list[Any] = [DEFAULT_CLOUD_URL]
+        for getter in (
+            BackendConfig.get_backend_url,
+            BackendConfig.get_cloud_backend_url,
+        ):
+            try:
+                urls.append(getter())
+            except Exception:  # noqa: BLE001 - that getter is unavailable
+                continue
+        known = {(_hostname(u), _endpoint_port(u)) for u in urls}
+    except Exception:  # noqa: BLE001 - no configured backend to match against
+        known = set()
+    known.discard(("", None))
+    return (host, _endpoint_port(endpoint)) in known
+
+
+class _DaemonExecutor:
+    """Runs ``run_in_executor`` work on daemon threads so a stalled resolver cannot keep
+    the interpreter alive (stdlib executor workers are joined at exit)."""
+
+    @staticmethod
+    def install(loop: Any) -> None:
+        original = loop.run_in_executor
+
+        def run_in_executor(executor: Any, func: Any, *args: Any) -> Any:
+            if executor is not None:
+                return original(executor, func, *args)
+            import concurrent.futures
+
+            future: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+            def work() -> None:
+                if not future.set_running_or_notify_cancel():
+                    return
+                try:
+                    future.set_result(func(*args))
+                except BaseException as exc:  # noqa: BLE001  # NOSONAR(S5754) - relayed to awaiter
+                    future.set_exception(exc)
+
+            threading.Thread(
+                target=work, name="traigent-trace-preflight-io", daemon=True
+            ).start()
+            import asyncio
+
+            return asyncio.wrap_future(future, loop=loop)
+
+        loop.run_in_executor = run_in_executor
+
+
+def _run_validator(
+    key: tuple[str, str], entry: _TraceValidator, api_key: str, base: str
+) -> None:
+    box = entry.box
+    try:
+        import asyncio
+
+        from traigent.cloud.auth import (
+            AuthManager,
+            UnifiedAuthConfig,
+            _WithheldKeyValidation,
+        )
+        from traigent.utils.send_policy import _telemetry_key_validation_context
+
+        manager = AuthManager(config=UnifiedAuthConfig(backend_base_url=base))
+        loop = asyncio.new_event_loop()
+        _DaemonExecutor.install(loop)
+        try:
+            reason = _telemetry_key_validation_context().run(
+                loop.run_until_complete, manager._validate_api_key_with_backend(api_key)
+            )
+        finally:
+            loop.close()
+        if isinstance(reason, _WithheldKeyValidation):
+            box["withheld"] = True
+            return
+        box["error"] = reason
+        box["restricted"] = bool(getattr(manager, "_server_optimization_only", False))
+        # Unrestricted only on an explicit boolean false; absent/malformed is a refusal.
+        box["unrestricted"] = (
+            getattr(manager, "_key_validation_unrestricted", False) is True
+        )
+    except BaseException as exc:  # noqa: BLE001  # NOSONAR(S5754) - fail closed
+        box["exception"] = type(exc).__name__
+    finally:
+        with _trace_gate_lock:
+            if _trace_validators.get(key) is entry:
+                del _trace_validators[key]
+            entry.done.set()
+
+
+def _credential_headers(
+    api_key: str | None, headers: Mapping[str, Any] | None
+) -> tuple[str | None, str | None]:
+    """``(api_key, bearer)`` of the credential the request will actually carry."""
+    if headers is None:
+        return (api_key.strip() if api_key and api_key.strip() else None), None
+    lowered = {str(k).lower(): v for k, v in headers.items()}
+    key = lowered.get("x-api-key")
+    auth = lowered.get("authorization")
+    bearer = None
+    if isinstance(auth, str) and auth.strip():
+        bearer = auth.strip()
+    return (key.strip() if isinstance(key, str) and key.strip() else None), bearer
+
+
+def _validation_base(endpoint: Any) -> str | None:
+    """The backend that is the authority for ``endpoint``: its own origin when explicit,
+    else the configured cloud backend. None when neither can be determined."""
+    if endpoint is not None and str(endpoint).strip():
+        origin = normalised_origin(endpoint)
+        return origin or None
+    try:
+        from traigent.config.backend_config import BackendConfig
+
+        return normalised_origin(BackendConfig.get_cloud_backend_url()) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _trace_origins(base: str, endpoint: Any) -> set[str]:
+    """Origins whose latch can restrict this credential (destination plus configured)."""
+    origins = {base, normalised_origin(endpoint) if endpoint else base}
+    try:
+        from traigent.config.backend_config import BackendConfig
+
+        origins.add(normalised_origin(BackendConfig.get_backend_url()))
+    except Exception:  # noqa: BLE001 - config unavailable: base/endpoint still checked
+        pass
+    return origins
+
+
+def _start_trace_validator(
+    key: tuple[str, str], entry: _TraceValidator, key_text: str, base: str
+) -> bool:
+    """Start the validator thread; on failure deregister it and report False (fail closed)."""
+    try:
+        threading.Thread(
+            target=_run_validator,
+            args=(key, entry, key_text, base),
+            name="traigent-trace-preflight",
+            daemon=True,
+        ).start()
+    except BaseException:  # noqa: BLE001  # NOSONAR(S5754) - fail closed
+        with _trace_gate_lock:
+            _trace_validators.pop(key, None)
+        return False
+    return True
+
+
+def _await_trace_validation(entry: _TraceValidator) -> str:
+    """Wait (bounded) for the validator and classify its outcome."""
+    remaining = TRACE_PREFLIGHT_DEADLINE_S - (_trace_clock() - entry.started)
+    finished = entry.done.is_set() or (remaining > 0 and entry.done.wait(remaining))
+    if not finished:
+        logger.warning(
+            "Traigent trace export disabled: API key validation did not finish "
+            "within %.0fs (fail closed)",
+            TRACE_PREFLIGHT_DEADLINE_S,
+        )
+        return "failed"
+    if entry.box.get("withheld"):
+        return "withheld"
+    if "exception" in entry.box or entry.box.get("error") is not None:
+        logger.warning(
+            "Traigent trace export disabled: API key could not be validated "
+            "(fail closed)"
+        )
+        if str(entry.box.get("error") or "").startswith(_KEY_REFUSED_REASONS):
+            return "refused"
+        return "failed"
+    if entry.box.get("restricted"):
+        return "restricted"
+    if entry.box.get("unrestricted") is True:
+        return "ok"
+    logger.warning(
+        "Traigent trace export disabled: key validation did not carry an "
+        "explicit optimization_only=false (fail closed)"
+    )
+    return "failed"
+
+
+def _warn_bearer_once() -> None:
+    global _warned_bearer_only
+    if not _warned_bearer_only:
+        _warned_bearer_only = True
+        logger.warning(
+            "trace export to Traigent with a Bearer credential cannot be "
+            "checked for optimization_only; refusing"
+        )
+
+
+def _claim_trace_validator(
+    key: tuple[str, str],
+) -> tuple[bool | None, _TraceValidator | None, bool]:
+    """Under the gate lock: ``(cached_allowed, None, False)`` when a usable decision is
+    cached, ``(None, None, False)`` when too many validations are in flight (deny), else
+    ``(None, entry, started)`` where ``started`` means the caller must launch the thread."""
+    now = _trace_clock()
+    with _trace_gate_lock:
+        cached = _trace_decisions.get(key)
+        if cached is not None and (
+            cached[1] or now - cached[2] < _TRACE_PREFLIGHT_FAILURE_TTL_S
+        ):
+            return cached[0], None, False
+        entry = _trace_validators.get(key)
+        if entry is not None:
+            return None, entry, False
+        if len(_trace_validators) >= _MAX_TRACE_VALIDATORS:
+            logger.warning(
+                "Traigent trace export disabled: too many key validations in "
+                "flight (fail closed)"
+            )
+            return None, None, False
+        entry = _TraceValidator(started=now)
+        _trace_validators[key] = entry
+        return None, entry, True
+
+
+def _credential_latched(origins: set[str], key_text: str) -> bool:
+    """True if any known origin has latched optimization_only for this X-API-Key."""
+    cred = {"X-API-Key": key_text}
+    return any(is_latched(credential_scope(o, cred)) for o in origins)
+
+
+def _env_denies() -> bool:
+    """optimization_only env switch on, or invalid (fail closed)."""
+    try:
+        return bool(env_setting())
+    except ValueError:
+        return True
+
+
+def ensure_trace_egress_allowed(
+    api_key: str | None,
+    endpoint: Any = None,
+    *,
+    headers: Mapping[str, Any] | None = None,
+) -> bool:
+    """THE gate for SDK-owned trace delivery: True only if Traigent may receive traces.
+
+    Call before building AND before using (every send) any exporter / trace batch. A
+    third-party endpoint (see :func:`is_traigent_trace_endpoint`) is not ours to restrict:
+    True. For a Traigent endpoint:
+
+    * ``TRAIGENT_OPTIMIZATION_ONLY=true`` denies outright;
+    * the credential is the one the request carries: with ``headers`` (e.g.
+      ``ObservabilityConfig.build_headers()``) it is ``X-API-Key``; without, ``api_key``.
+      Any request carrying an ``Authorization: Bearer`` credential, alone or alongside
+      an ``X-API-Key``, FAILS CLOSED (one warning): the backend authenticates the Bearer
+      first and the SDK cannot validate its tenant restriction. Only API-key-only
+      requests are validated;
+    * a fresh process has no latch, so ``/keys/validate`` runs against the destination's
+      own origin (explicit endpoint origin, else the configured cloud backend), once per
+      key+origin per process, bounded by :data:`TRACE_PREFLIGHT_DEADLINE_S`; at most one
+      validation per key is ever in flight, later callers share it or are denied;
+    * invalid, unreachable, stalled or flagged keys, a latch for this credential, and
+      AuthManager's own restriction (kept even if latching raised) all mean False.
+
+    Failures are not permanent: after :data:`_TRACE_PREFLIGHT_FAILURE_TTL_S` (60 s) the
+    next call revalidates (and can block up to the deadline); calls inside the window are
+    denied from the cache. A latch set later still wins on every call.
+    """
+    return _trace_egress_decision(api_key, endpoint, headers=headers) is True
+
+
+def _store_trace_decision(
+    key: tuple[str, str], status: str, *, allowed: bool, definitive: bool
+) -> None:
+    """Cache a finished validation, and whether the key itself was refused."""
+    with _trace_gate_lock:
+        _trace_decisions[key] = (allowed, definitive, _trace_clock())
+        _trace_decisions.move_to_end(key)
+        while len(_trace_decisions) > _MAX_TRACE_DECISIONS:
+            _trace_decisions.popitem(last=False)
+        if status == "refused":
+            _trace_refused[key] = None
+            _trace_refused.move_to_end(key)
+            while len(_trace_refused) > _MAX_REFUSED_KEYS:
+                _trace_refused.popitem(last=False)
+        elif status != "failed":
+            _trace_refused.pop(key, None)
+
+
+def _trace_egress_decision(
+    api_key: str | None,
+    endpoint: Any,
+    *,
+    headers: Mapping[str, Any] | None = None,
+) -> bool | None:
+    """Return None when telemetry policy withheld key validation."""
+    if not is_traigent_trace_endpoint(endpoint):
+        return True
+    if _env_denies():
+        return False
+    key_text, bearer = _credential_headers(api_key, headers)
+    # Any Bearer credential fails closed: the backend authenticates the JWT before the
+    # API key, and the SDK cannot validate the Bearer's tenant restriction, so a request
+    # carrying one (with or without an X-API-Key) cannot be checked for optimization_only.
+    if bearer:
+        _warn_bearer_once()
+        return False
+    if not key_text:
+        return False
+    base = _validation_base(endpoint)
+    if base is None:
+        return False
+    key = (_cache_digest(key_text), base)
+    origins = _trace_origins(base, endpoint)
+
+    cached, entry, start = _claim_trace_validator(key)
+    if entry is None:  # cached decision, or None (too many in flight): deny
+        return bool(cached) and not _credential_latched(origins, key_text)
+    if start and not _start_trace_validator(key, entry, key_text, base):
+        return False
+
+    status = _await_trace_validation(entry)
+    if status == "withheld":
+        return None
+    latched = _credential_latched(origins, key_text)
+    allowed = status == "ok" and not latched
+    definitive = allowed or status == "restricted" or latched
+    _store_trace_decision(key, status, allowed=allowed, definitive=definitive)
+    return allowed
+
+
+def trace_key_verdict(
+    api_key: str | None,
+    endpoint: Any,
+    *,
+    headers: Mapping[str, Any] | None = None,
+) -> str | None:
+    """What is already known about a key the gate did not clear.
+
+    "refused": the key itself is not accepted. "restricted": optimization_only
+    holds for it. None: not known, so checking again may clear it. Reads only:
+    never sends or waits, and grants nothing.
+    """
+    if _env_denies():
+        return "restricted"
+    key_text, _ = _credential_headers(api_key, headers)
+    base = _validation_base(endpoint)
+    if not key_text or base is None:
+        return None
+    key = (_cache_digest(key_text), base)
+    with _trace_gate_lock:
+        if key in _trace_refused:
+            return "refused"
+        cached = _trace_decisions.get(key)
+    if cached is not None and cached[1] and not cached[0]:
+        return "restricted"
+    return None
+
+
+def reset_trace_gate() -> None:
+    """Test hook: forget every preflight decision (also done by :func:`reset_latch`).
+
+    In-flight validators are left registered: they still own their key until they end.
+    """
+    global _warned_bearer_only
+    with _trace_gate_lock:
+        _trace_decisions.clear()
+        _trace_refused.clear()
+    _warned_bearer_only = False
 
 
 # ---- per-session declared objectives (objective-aware metric rules need them) -----------
@@ -2472,6 +2971,7 @@ PHASE_NEXT_TRIAL = "next_trial"
 PHASE_OPTIMIZER_METRICS = "optimizer_metrics"
 PHASE_INTERMEDIATE_REPORT = "intermediate_report"
 PHASE_BEST_CONFIG = "best_config"
+PHASE_RUN_SNAPSHOT_LINK = "run_snapshot_link"
 
 _RESULT_FREEFORM_KEYS = (
     "metrics",
@@ -2481,6 +2981,14 @@ _RESULT_FREEFORM_KEYS = (
     "error_message",
 )
 _s_wire_scalar_id = s_null(s_id)
+
+
+def _s_example_manifest(value: Any, _c: _Ctx, _d: int) -> Any:
+    closed = closed_example_manifest(value)
+    if closed is None:
+        raise _Drop
+    return closed
+
 
 #: Top-level keys of a ``POST /sessions/<id>/results`` body (trial registration, trial result,
 #: privacy-mode summary submission, content-less session import). ``None`` = dedicated handling
@@ -2500,6 +3008,7 @@ _RESULT_ENVELOPE: dict[str, Spec | None] = {
     "status": _s_wire_scalar_id,
     "duration": s_null(s_num(0)),
     "cost_floor_usd": s_null(s_num(0)),
+    EXAMPLE_MANIFEST_KEY: _s_example_manifest,
 }
 
 #: Top-level keys of one optimizer-direct metric submission
@@ -2829,6 +3338,73 @@ def _project_best_config_ids(spec: dict[str, Any]) -> None:
             spec[key] = _strict_id(spec[key], _Ctx())
 
 
+#: Closed reason codes of a run snapshot link (a unit test keeps them equal to
+#: ``traigent.snapshot.run_capture.REASON_CODES``).
+SNAPSHOT_LINK_REASONS = frozenset(
+    {
+        "AGENT_SOURCE_UNAVAILABLE",
+        "AGENT_STATE_UNAVAILABLE",
+        "PROMPTS_NOT_CAPTURED",
+        "TOOLS_NOT_CAPTURED",
+        "DATASET_NOT_CAPTURED",
+        "EVALUATOR_NOT_CAPTURED",
+        "CONFIG_SPACE_NOT_CAPTURED",
+        "TRIALS_NOT_CAPTURED",
+        "SETTINGS_NOT_CAPTURED",
+        "NO_LOCKFILE",
+        "NO_SEED",
+        "GIT_UNAVAILABLE",
+        "UNCOMMITTED_CODE_NOT_CAPTURED",
+        "UNTRACKED_FILES_NOT_CAPTURED",
+        "SECRET_DETECTED",
+        "INPUT_CHANGED_DURING_RUN",
+    }
+)
+_SNAPSHOT_LINK_ID = re.compile(r"sha256:[0-9a-f]{64}")
+_SNAPSHOT_LINK_PARENT = re.compile(r"experiment_run_[0-9a-f]{32}")
+
+
+def project_run_snapshot_link(payload: Any) -> dict[str, Any]:
+    """One run snapshot link: exactly the contract's fields, everything else dropped.
+
+    ``phase``, ``snapshot_id``, ``status`` and ``reasons`` are required and closed; a
+    body without them, or with another value, is refused. ``parent_run_ref`` (a run
+    reference or null) is kept only on the start link.
+    """
+    body = _canonical_wire(payload)
+    if not isinstance(body, dict):
+        raise MetadataContractViolation
+    phase = body.get("phase")
+    snapshot_id = body.get("snapshot_id")
+    status = body.get("status")
+    reasons = body.get("reasons")
+    if (
+        phase not in ("start", "end")
+        or not isinstance(snapshot_id, str)
+        or not _SNAPSHOT_LINK_ID.fullmatch(snapshot_id)
+        or status not in ("complete", "partial")
+        or not isinstance(reasons, list)
+        or not all(isinstance(r, str) and r in SNAPSHOT_LINK_REASONS for r in reasons)
+        or len(set(reasons)) != len(reasons)
+        or (status == "complete") == bool(reasons)
+    ):
+        raise MetadataContractViolation
+    out = {
+        "phase": phase,
+        "snapshot_id": snapshot_id,
+        "status": status,
+        "reasons": reasons,
+    }
+    if phase == "start" and "parent_run_ref" in body:
+        parent = body["parent_run_ref"]
+        if parent is not None and not (
+            isinstance(parent, str) and _SNAPSHOT_LINK_PARENT.fullmatch(parent)
+        ):
+            raise MetadataContractViolation
+        out["parent_run_ref"] = parent
+    return out
+
+
 def project_best_config_payload(payload: Any) -> dict[str, Any]:
     """A best-config publish body ``{"spec": ..., "environment"?}``.
 
@@ -2924,6 +3500,31 @@ FINALIZE_KEYS = frozenset(
 )
 #: Closed values of the finalize ``optimization_outcome`` member (#2853).
 FINALIZE_OUTCOMES = frozenset({"completed", "failed", "cancelled"})
+#: Closed stop-reason vocabulary for the internal finalize threading (#2508);
+#: mirrors ``traigent.api.types.StopReason`` (a unit test keeps them equal).
+#: NOT a wire key: ``stop_reason`` is not in ``FINALIZE_KEYS``.
+FINALIZE_STOP_REASONS = frozenset(
+    {
+        "max_trials_reached",
+        "max_samples_reached",
+        "timeout",
+        "cost_limit",
+        "execution_budget",
+        "metric_limit",
+        "optimizer",
+        "plateau",
+        "convergence",
+        "semantic_saturation",
+        "safety_constraint",
+        "safety_constraint_insufficient_evidence",
+        "no_usage_captured",
+        "user_cancelled",
+        "condition",
+        "error",
+        "vendor_error",
+        "network_error",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -2961,15 +3562,20 @@ ALLOWED_ROUTES: tuple[Route, ...] = (
     _route("POST", r"/sessions/[^/]+/next-trial", PHASE_NEXT_TRIAL),
     _route("POST", r"/sessions/[^/]+/finalize", PHASE_FINALIZE),
     _route("POST", r"/sessions/[^/]+/intermediate-report", PHASE_INTERMEDIATE_REPORT),
+    # no body: the server evaluates its own records
+    _route("POST", r"/sessions/[^/]+/identity-binding/complete", None, "read"),
     _route("DELETE", r"/sessions/[^/]+", None, "read"),
     _route(
         "PUT",
-        r"/configuration-runs/[^/]+/(?:status|measures|summary-stats)",
+        r"/projects/[^/]+/configuration-runs/[^/]+/(?:status|measurement|summary-stats)",
         PHASE_CONFIGURATION_RUN,
     ),
-    _route("PUT", r"/experiment-runs/runs/[^/]+", PHASE_CONFIGURATION_RUN),
-    _route("POST", r"/experiments/[^/]+/runs", PHASE_PARENT_RUN),
     _route("POST", r"/best-configs", PHASE_BEST_CONFIG),
+    _route(
+        "POST",
+        r"/projects/[^/]+/experiment-runs/[^/]+/snapshot-links",
+        PHASE_RUN_SNAPSHOT_LINK,
+    ),
     _route("POST", r"/director/sessions", None, "director"),
     _route("POST", r"/director/sessions/[^/]+/turn", None, "director"),
     _route("POST", r"/hybrid/optimizer/[^/]+", PHASE_OPTIMIZER_METRICS),
@@ -3327,6 +3933,7 @@ _PROJECTORS: dict[str, Callable[[Any, tuple[str, ...]], Any]] = {
         p, INTERMEDIATE_REPORT_KEYS
     ),
     PHASE_BEST_CONFIG: lambda p, d: project_best_config_payload(p),
+    PHASE_RUN_SNAPSHOT_LINK: lambda p, d: project_run_snapshot_link(p),
 }
 PHASES = frozenset(_PROJECTORS) | {PHASE_SESSION_CREATE_AUTO}
 

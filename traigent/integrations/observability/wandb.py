@@ -39,9 +39,19 @@ except ImportError:
 
 from ...api.types import OptimizationResult, TrialResult
 from ...core.objective_directions import resolve_objective_orientation
+from ...security.redaction import redact_mapping_for_log
+from ...utils.callbacks import OptimizationCallback
+from ...utils.discrete_domains import (
+    discrete_cardinality_for_config_param,
+    discrete_values_for_config_param,
+)
 from ...utils.logging import get_logger
+from ._offline_guard import offline_guarded
 
 logger = get_logger(__name__)
+
+#: Run-name prefix when the optimized function's name is not available.
+_DEFAULT_RUN_LABEL = "traigent"
 
 
 def _write_run_artifact(
@@ -71,6 +81,7 @@ def _write_run_artifact(
 class TraigentWandBTracker:
     """Weights & Biases experiment tracker for Traigent optimizations."""
 
+    @offline_guarded("W&B tracking")
     def __init__(
         self,
         project: str = "traigent-optimization",
@@ -100,6 +111,7 @@ class TraigentWandBTracker:
         self.auto_log = auto_log
         self.current_run = None
 
+    @offline_guarded("W&B tracking")
     def start_optimization_run(
         self,
         function_name: str,
@@ -151,7 +163,7 @@ class TraigentWandBTracker:
             name=run_name,
             tags=all_tags,
             notes=self.notes,
-            config=run_config,
+            config=redact_mapping_for_log(run_config),
             reinit=True,
         )
 
@@ -162,7 +174,9 @@ class TraigentWandBTracker:
         # Log configuration space as artifact, inside the run's own directory.
         try:
             written = _write_run_artifact(
-                run, "configuration_space.json", configuration_space
+                run,
+                "configuration_space.json",
+                redact_mapping_for_log(configuration_space),
             )
             if written is not None:
                 path, base = written
@@ -177,6 +191,7 @@ class TraigentWandBTracker:
         logger.info(f"Started W&B run: {run.id}")
         return cast(str, run.id)
 
+    @offline_guarded("W&B tracking")
     def log_trial(
         self, trial: TrialResult, trial_number: int, step: int | None = None
     ) -> None:
@@ -198,8 +213,10 @@ class TraigentWandBTracker:
         status_value = trial.status.value
         duration_value = float(trial.duration)
 
-        config_values = self._mapping_or_warn(
-            trial_id, getattr(trial, "config", None), "config", "config"
+        config_values = redact_mapping_for_log(
+            self._mapping_or_warn(
+                trial_id, getattr(trial, "config", None), "config", "config"
+            )
         )
         metric_values = self._mapping_or_warn(
             trial_id, getattr(trial, "metrics", None), "metrics", "metric"
@@ -233,9 +250,9 @@ class TraigentWandBTracker:
             logger.warning("Failed to log trial data to W&B: %s", exc, exc_info=False)
 
         # Create trial artifact
-        sanitized_config = {
-            name: self._loggable_param(value) for name, value in config_values.items()
-        }
+        sanitized_config = redact_mapping_for_log(
+            {name: self._loggable_param(value) for name, value in config_values.items()}
+        )
         sanitized_metrics = {
             name: value
             for name, value in metric_values.items()
@@ -356,6 +373,7 @@ class TraigentWandBTracker:
             summary_data[f"statistics/{metric_name}_min"] = min(metric_values)
             summary_data[f"statistics/{metric_name}_max"] = max(metric_values)
 
+    @offline_guarded("W&B tracking")
     def log_optimization_result(
         self, result: OptimizationResult, dataset_path: str | None = None
     ) -> None:
@@ -378,7 +396,9 @@ class TraigentWandBTracker:
 
         # Log best configuration and metrics
         if result.best_config:
-            for param_name, param_value in result.best_config.items():
+            for param_name, param_value in redact_mapping_for_log(
+                result.best_config
+            ).items():
                 summary_data[f"best_config/{param_name}"] = param_value
 
         if result.best_metrics:
@@ -391,7 +411,7 @@ class TraigentWandBTracker:
 
         # Log metadata
         if result.metadata:
-            for key, value in result.metadata.items():
+            for key, value in redact_mapping_for_log(result.metadata).items():
                 summary_data[f"metadata/{key}"] = value
 
         # Log summary
@@ -399,16 +419,16 @@ class TraigentWandBTracker:
 
         # Save complete result as artifact
         result_data = {
-            "best_config": result.best_config,
+            "best_config": redact_mapping_for_log(result.best_config),
             "best_metrics": result.best_metrics,
             "total_trials": len(result.trials),
             "duration": result.duration,
             "status": result.status.value,
-            "metadata": result.metadata,
+            "metadata": redact_mapping_for_log(result.metadata),
             "trial_summary": [
                 {
                     "trial_id": t.trial_id,
-                    "config": t.config,
+                    "config": redact_mapping_for_log(t.config),
                     "metrics": t.metrics,
                     "duration": t.duration,
                     "status": t.status.value,
@@ -437,6 +457,7 @@ class TraigentWandBTracker:
 
         logger.info(f"Logged optimization result to W&B run: {self.current_run.id}")
 
+    @offline_guarded("W&B tracking")
     def end_optimization_run(self) -> None:
         """End current W&B run."""
         if self.current_run:
@@ -444,6 +465,7 @@ class TraigentWandBTracker:
             logger.info(f"Ended W&B run: {self.current_run.id}")
             self.current_run = None
 
+    @offline_guarded("W&B tracking")
     def log_hyperparameter_sweep(
         self, sweep_config: dict[str, Any], function_name: str
     ) -> str:
@@ -470,52 +492,48 @@ class TraigentWandBTracker:
         return cast(str, sweep_id)
 
 
-#: Run name used when neither the hook nor the constructor names the function.
-_DEFAULT_RUN_FUNCTION_NAME = "traigent_optimization"
-
-
-class WandBOptimizationCallback:
+class WandBOptimizationCallback(OptimizationCallback):
     """Callback for automatic W&B logging during optimization."""
 
-    def __init__(
-        self, tracker: TraigentWandBTracker, function_name: str | None = None
-    ) -> None:
+    def __init__(self, tracker: TraigentWandBTracker) -> None:
         """Initialize callback with W&B tracker.
 
         Args:
             tracker: TraigentWandBTracker instance
-            function_name: Name the run is logged under when the start hook is
-                called by ``CallbackManager``, which does not pass one.
         """
         self.tracker = tracker
         self.trial_count = 0
-        self.function_name = function_name
+        self._function_name: str | None = None
 
-    def on_optimization_start(
+    def on_run_settings(self, settings: dict[str, Any]) -> None:
+        """Remember the optimized function's name for the W&B run name."""
+        name = settings.get("function_name")
+        if isinstance(name, str) and name:
+            self._function_name = name
+
+    def on_optimization_start(  # type: ignore[override]
         self,
         config_space: dict[str, Any] | None = None,
         objectives: list[str] | None = None,
-        algorithm: str | Mapping[str, Any] | None = None,
+        algorithm: str | None = None,
         *,
         function_name: str | None = None,
         configuration_space: dict[str, Any] | None = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         """Called when optimization starts.
 
-        ``CallbackManager`` calls this as ``(config_space, objectives,
-        algorithm)``, the same contract as every other callback. The keyword
-        form ``function_name=..., configuration_space=...`` is also accepted.
+        Accepts the ``OptimizationCallback`` signature
+        ``(config_space, objectives, algorithm)``. The legacy keyword form
+        ``function_name=..., configuration_space=...`` still works.
         """
         if isinstance(config_space, str):
-            # Legacy order (function_name, objectives, configuration_space),
-            # used before CallbackManager's contract; the space may come
-            # third by position or as configuration_space=.
+            # Legacy positional order (function_name, objectives, config_space),
+            # possibly mixed with keywords.
             function_name = function_name or config_space
-            config_space = dict(algorithm) if isinstance(algorithm, Mapping) else None
-            algorithm = None
-        space = configuration_space if configuration_space is not None else config_space
-        name = function_name or self.function_name or _DEFAULT_RUN_FUNCTION_NAME
+            config_space = algorithm if isinstance(algorithm, dict) else None
+        space = config_space if config_space is not None else configuration_space
+        name = function_name or self._function_name or _DEFAULT_RUN_LABEL
         self.tracker.start_optimization_run(
             function_name=name,
             objectives=list(objectives or []),
@@ -525,11 +543,13 @@ class WandBOptimizationCallback:
         )
 
     def on_trial_start(self, trial_number: int, config: dict[str, Any]) -> None:
-        """Called when a trial starts. No-op: W&B/MLflow log per completed trial."""
+        """Called when a trial starts (nothing to log until it completes)."""
         return None
 
-    def on_trial_complete(self, trial: TrialResult, progress: Any = None) -> None:
-        """Called when trial completes; ``progress`` is passed by CallbackManager."""
+    def on_trial_complete(  # type: ignore[override]
+        self, trial: TrialResult, progress: Any = None
+    ) -> None:
+        """Called when trial completes."""
         self.trial_count += 1
         self.tracker.log_trial(trial, self.trial_count)
 
@@ -635,6 +655,83 @@ def log_traigent_optimization(
     return run_id
 
 
+_WANDB_MAX_GRID_VALUES = 10_000
+
+
+def _is_unit_or_no_step(param_range: Mapping[str, Any]) -> bool:
+    step = param_range.get("step")
+    if step is None:
+        return True
+    is_int = str(param_range.get("type", "")).lower() in {"int", "integer"}
+    return is_int and step == 1
+
+
+def _wandb_int_or_float_bounds(param_range: dict[str, Any]) -> dict[str, Any]:
+    """Plain min/max domain for a typed numeric range dict without a step."""
+    bounds: dict[str, Any] = {
+        "min": param_range["low"],
+        "max": param_range["high"],
+    }
+    range_type = str(param_range.get("type", "")).lower()
+    if range_type in {"int", "integer"}:
+        bounds["distribution"] = "int_uniform"
+    elif range_type == "float":
+        # Explicit float domain: integer-valued bounds must not be
+        # inferred as int_uniform by W&B (#3211).
+        bounds = {
+            "min": float(param_range["low"]),
+            "max": float(param_range["high"]),
+            "distribution": "uniform",
+        }
+    return bounds
+
+
+def _wandb_stepped_values(
+    param_name: str, param_range: dict[str, Any]
+) -> dict[str, Any]:
+    # Stepped range: export the exact grid so the sweep never leaves it.
+    # Bound the size arithmetically before materializing the grid.
+    count = discrete_cardinality_for_config_param(param_range) or 0
+    if count < 1 or count > _WANDB_MAX_GRID_VALUES:
+        raise ValueError(
+            f"Parameter '{param_name}' has a stepped range with "
+            f"{count} values; W&B export supports "
+            f"1..{_WANDB_MAX_GRID_VALUES}"
+        )
+    grid = discrete_values_for_config_param(param_range) or ()
+    return {"values": list(grid)}
+
+
+def _wandb_parameter_spec(param_name: str, param_range: Any) -> dict[str, Any]:
+    if isinstance(param_range, list):
+        # Categorical parameter
+        return {"values": param_range}
+    if isinstance(param_range, tuple) and len(param_range) == 2:
+        # Continuous parameter
+        min_val, max_val = param_range
+        return {"min": min_val, "max": max_val}
+    if (
+        isinstance(param_range, dict)
+        and "low" in param_range
+        and "high" in param_range
+        and not param_range.get("log")
+        and _is_unit_or_no_step(param_range)
+    ):
+        # Typed numeric range dict without a step, or an integer range
+        # with step 1 (e.g. IntRange): a plain min/max domain
+        return _wandb_int_or_float_bounds(param_range)
+    if (
+        isinstance(param_range, dict)
+        and "low" in param_range
+        and "high" in param_range
+        and param_range.get("step") is not None
+        and not param_range.get("log")
+    ):
+        return _wandb_stepped_values(param_name, param_range)
+    # Single value - treat as constant
+    return {"value": param_range}
+
+
 def create_wandb_sweep_config(
     function_name: str,
     configuration_space: dict[str, Any],
@@ -670,16 +767,7 @@ def create_wandb_sweep_config(
     wandb_parameters: dict[str, dict[str, Any]] = {}
 
     for param_name, param_range in configuration_space.items():
-        if isinstance(param_range, list):
-            # Categorical parameter
-            wandb_parameters[param_name] = {"values": param_range}
-        elif isinstance(param_range, tuple) and len(param_range) == 2:
-            # Continuous parameter
-            min_val, max_val = param_range
-            wandb_parameters[param_name] = {"min": min_val, "max": max_val}
-        else:
-            # Single value - treat as constant
-            wandb_parameters[param_name] = {"value": param_range}
+        wandb_parameters[param_name] = _wandb_parameter_spec(param_name, param_range)
 
     # Create sweep config
     sweep_config = {

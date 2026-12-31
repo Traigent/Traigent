@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ..security.redaction import redact_mapping_for_log
 from ..utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -194,6 +195,27 @@ def _shutdown_callback_executor(
 ) -> None:
     """Shut down a shared callback executor without blocking process exit."""
     executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _count_executed_trials(trials: Any) -> int:
+    """Count trials that actually ran, skipping never-started placeholders.
+
+    The orchestrator keeps permit-denied / constraint-rejected configurations
+    in ``result.trials`` flagged ``abandoned`` (and ``_traigent_never_started``);
+    they spent nothing and must not count toward the closing progress total.
+    Failed or pruned trials that did start are counted. The metadata keys are
+    the orchestrator's ``_ABANDONED_TRIAL_METADATA_KEY`` and
+    ``mandatory_metrics.NEVER_STARTED_METADATA_KEY`` (not imported: cycle).
+    """
+    count = 0
+    for trial in trials or []:
+        metadata = getattr(trial, "metadata", None)
+        if isinstance(metadata, dict) and (
+            metadata.get("abandoned") or metadata.get("_traigent_never_started")
+        ):
+            continue
+        count += 1
+    return count
 
 
 @dataclass
@@ -389,7 +411,14 @@ class ProgressBarCallback(OptimizationCallback):
         """Called when optimization completes."""
         # Draw final 100% progress bar (throttle may have skipped the last update)
         if self._last_progress is not None:
-            self._print_final_progress_bar(self._last_progress)
+            trials = getattr(result, "trials", None)
+            self._print_final_progress_bar(
+                self._last_progress,
+                # Without a usable trial list keep the recorded total.
+                executed_trials=(
+                    _count_executed_trials(trials) if isinstance(trials, list) else None
+                ),
+            )
 
         _safe_print("\n")
         self._print_completion_status(result)
@@ -408,14 +437,24 @@ class ProgressBarCallback(OptimizationCallback):
 
         self._print_results_table(result)
 
-    def _print_final_progress_bar(self, progress: ProgressInfo) -> None:
-        """Print the closing 100% progress line from the last recorded progress."""
+    def _print_final_progress_bar(
+        self, progress: ProgressInfo, executed_trials: int | None = None
+    ) -> None:
+        """Print the closing 100% progress line from the last recorded progress.
+
+        ``progress.total_trials`` is the *budget* (``max_trials``); a finite
+        search space (e.g. a 4-point grid with ``max_trials=8``) can finish
+        sooner. When the executed count is known, close on that so the line
+        never claims trials that did not run (Traigent#3207).
+        """
         bar = "█" * self.width
         elapsed = _format_elapsed(progress.elapsed_time)
         best_score_str = (
             f"{progress.best_score:.3f}" if progress.best_score is not None else "N/A"
         )
-        total = progress.total_trials
+        total = (
+            executed_trials if executed_trials is not None else progress.total_trials
+        )
         # Using print for final progress display output
         _safe_print(
             f"\r[{bar}] 100.0% "
@@ -697,7 +736,9 @@ class LoggingCallback(OptimizationCallback):
 
     def on_trial_start(self, trial_number: int, config: dict[str, Any]) -> None:
         """Called when a trial starts."""
-        self._log(f"Trial {trial_number} started: config={config}")
+        self._log(
+            f"Trial {trial_number} started: config={redact_mapping_for_log(config)}"
+        )
 
     def on_trial_complete(self, trial: TrialResult, progress: ProgressInfo) -> None:
         """Called when a trial completes."""
@@ -855,19 +896,39 @@ class StatisticsCallback(OptimizationCallback):
         return importance
 
 
+def _redacted_config(config: Any) -> dict[str, Any]:
+    """``config`` with credential-named values masked, always a dict.
+
+    ``redact_mapping_for_log`` fails closed by returning its marker string; a caller
+    that needs ``.items()`` / ``.get()`` gets that marker under one key instead.
+    """
+    redacted = redact_mapping_for_log(config)
+    return redacted if isinstance(redacted, dict) else {"config": redacted}
+
+
 def _format_trial_config(config: dict[str, Any]) -> str:
-    """Format the details shown when a trial starts."""
+    """Format the details shown when a trial starts (credential values masked)."""
     config_parts = []
 
-    # Prioritize showing model/approach/method first
-    primary_param = (
-        config.get("model") or config.get("approach") or config.get("method")
-    )
+    # Read the caller's config in the characterised order (primary lookups, then one
+    # ``items()``) and mask only what was read, so redaction never touches the original.
+    primary_key = None
+    primary_param = None
+    for candidate in ("model", "approach", "method"):
+        primary_param = config.get(candidate)
+        if primary_param:
+            primary_key = candidate
+            break
+    items = dict(config.items())
+    if primary_key is not None:
+        masked = _redacted_config({primary_key: primary_param})
+        # A failed walk keys its marker under "config": show that, never the raw value.
+        primary_param = masked.get(primary_key, masked.get("config"))
     if primary_param:
         config_parts.append(str(primary_param))
 
     # Add other important parameters
-    for key, value in config.items():
+    for key, value in _redacted_config(items).items():
         if key not in ["model", "approach", "method"] and value is not None:
             # Format the value nicely
             if isinstance(value, float):
@@ -876,6 +937,45 @@ def _format_trial_config(config: dict[str, Any]) -> str:
                 config_parts.append(f"{key}={value}")
 
     return ", ".join(config_parts) if config_parts else "config"
+
+
+class _StartedTrials:
+    """Remember which trial number started with which config.
+
+    Parallel batches fire ``on_trial_start`` for every trial before any
+    completes, so the completion line cannot rely on the last-started number.
+    """
+
+    def __init__(self) -> None:
+        self._started: list[tuple[int, Any]] = []
+
+    @staticmethod
+    def _normalise(config: Any) -> Any:
+        # Results carry the config with internal keys removed (Optuna ids,
+        # subset indices); strip them the same way so both sides compare equal.
+        from ..core.orchestrator_helpers import prepare_evaluation_config
+
+        return copy.deepcopy(prepare_evaluation_config(config))
+
+    def start(self, number: int, config: Any) -> None:
+        # Only keep a reference: start-time handlers must not read the config
+        # (characterised); it is normalised when a completion looks it up.
+        self._started.append((number, config))
+
+    def take(self, config: Any, fallback: int) -> int:
+        """Number of the oldest started trial with ``config``, else ``fallback``.
+
+        The completion hook carries no trial index, so identical configs are
+        matched in start order (a per-config FIFO).
+        """
+        if config is None:
+            return fallback
+        wanted = self._normalise(config)
+        for index, (number, started_config) in enumerate(self._started):
+            if self._normalise(started_config) == wanted:
+                del self._started[index]
+                return number
+        return fallback
 
 
 class SimpleProgressCallback(OptimizationCallback):
@@ -898,6 +998,7 @@ class SimpleProgressCallback(OptimizationCallback):
         self.total_trials = 0
         self._primary_objective: str | None = None
         self.current_trial = 0
+        self._started_trials = _StartedTrials()
         self.best_score: float | None = None
         self._output_handler = self._get_output_handler(output)
 
@@ -941,6 +1042,7 @@ class SimpleProgressCallback(OptimizationCallback):
     def on_trial_start(self, trial_number: int, config: dict[str, Any]) -> None:
         """Called when a trial starts."""
         self.current_trial = trial_number + 1
+        self._started_trials.start(self.current_trial, config)
 
         if self.show_details:
             config_str = _format_trial_config(config)
@@ -950,6 +1052,9 @@ class SimpleProgressCallback(OptimizationCallback):
 
     def on_trial_complete(self, trial: TrialResult, progress: ProgressInfo) -> None:
         """Called when a trial completes."""
+        trial_number = self._started_trials.take(
+            getattr(trial, "config", None), self.current_trial
+        )
         if progress.best_score is not None:
             self.best_score = progress.best_score
 
@@ -962,12 +1067,12 @@ class SimpleProgressCallback(OptimizationCallback):
                     f"{self.best_score:.1%}" if self.best_score is not None else "n/a"
                 )
                 self._output(
-                    f"[{self.current_trial}/{self.total_trials}] "
+                    f"[{trial_number}/{self.total_trials}] "
                     f"Completed. Score: {score:.1%} | Best so far: {best_str}"
                 )
             elif self.best_score is not None:
                 self._output(
-                    f"[{self.current_trial}/{self.total_trials}] "
+                    f"[{trial_number}/{self.total_trials}] "
                     f"Completed. Best score so far: {self.best_score:.1%}"
                 )
 
@@ -980,7 +1085,9 @@ class SimpleProgressCallback(OptimizationCallback):
         if self.show_details and result.best_score is not None:
             self._output(f"🏆 Best score: {result.best_score:.3f}")
             if result.best_config:
-                self._output(f"⚙️  Best config: {result.best_config}")
+                self._output(
+                    f"⚙️  Best config: {redact_mapping_for_log(result.best_config)}"
+                )
 
 
 @dataclass
@@ -1064,6 +1171,7 @@ class CallbackManager:
             CallbackInvocationKey, concurrent.futures.Future[Any]
         ] = {}
         self._running_callbacks_lock = threading.Lock()
+        self._warned_missing_hooks: set[tuple[int, str]] = set()
 
     def _ensure_executor(self) -> concurrent.futures.ThreadPoolExecutor:
         """Create or return the shared callback executor."""
@@ -1308,7 +1416,7 @@ class CallbackManager:
             ],
         }
 
-    _REQUIRED_HOOKS = (
+    _LIFECYCLE_HOOKS = (
         "on_optimization_start",
         "on_trial_start",
         "on_trial_complete",
@@ -1317,22 +1425,18 @@ class CallbackManager:
 
     @classmethod
     def _validate_callback(cls, callback: Any) -> None:
-        """Reject entries that cannot receive the lifecycle hooks, at registration.
+        """Reject an entry that is not a callback at all, at registration.
 
-        Hook lookup happens at the call site, outside the manager's failure
-        isolation, so a mistyped entry (``None``, a bare function) would escape as
-        an ``AttributeError`` from inside the run instead of a clear error here.
+        A mistyped entry (``None``, a bare function) has none of the lifecycle
+        hooks and could only be skipped on every event of the run. A partial
+        callback stays allowed: ``_optional_hook`` warns once per missing hook.
         """
-        missing = [
-            hook
-            for hook in cls._REQUIRED_HOOKS
-            if not callable(getattr(callback, hook, None))
-        ]
-        if missing:
+        if not any(
+            callable(getattr(callback, hook, None)) for hook in cls._LIFECYCLE_HOOKS
+        ):
             raise TypeError(
-                f"callbacks must be OptimizationCallback instances; got "
-                f"{type(callback).__name__} ({callback!r}) without callable "
-                f"hook(s): {', '.join(missing)}"
+                "callbacks must be OptimizationCallback instances; got "
+                f"{type(callback).__name__}, which has no lifecycle hook"
             )
 
     def add_callback(self, callback: OptimizationCallback) -> None:
@@ -1344,6 +1448,26 @@ class CallbackManager:
         """Remove a callback."""
         if callback in self.callbacks:
             self.callbacks.remove(callback)
+
+    def _optional_hook(
+        self, callback: Any, method_name: str
+    ) -> Callable[..., Any] | None:
+        """Look up a hook; warn once and return None if the callback lacks it.
+
+        Only the attribute lookup is guarded. Exceptions raised *inside* a hook
+        still go through ``_invoke_callback_safe`` and are recorded as before.
+        """
+        hook = getattr(callback, method_name, None)
+        if callable(hook):
+            return hook  # type: ignore[no-any-return]
+        key = (id(callback), method_name)
+        if key not in self._warned_missing_hooks:
+            self._warned_missing_hooks.add(key)
+            logger.warning(
+                f"Callback {callback.__class__.__name__} has no {method_name}; "
+                "skipping it (subclass OptimizationCallback to implement every hook)"
+            )
+        return None
 
     def on_run_settings(self, settings: dict[str, Any]) -> None:
         """Notify callbacks that implement the optional run-settings hook."""
@@ -1362,10 +1486,13 @@ class CallbackManager:
         )
         for i, callback in enumerate(self.callbacks):
             logger.debug(f"Calling callback {i}: {callback.__class__.__name__}")
+            hook = self._optional_hook(callback, "on_optimization_start")
+            if hook is None:
+                continue
             self._invoke_callback_safe(
                 callback,
                 "on_optimization_start",
-                callback.on_optimization_start,
+                hook,
                 config_space,
                 objectives,
                 algorithm,
@@ -1374,10 +1501,13 @@ class CallbackManager:
     def on_trial_start(self, trial_number: int, config: dict[str, Any]) -> None:
         """Notify all callbacks of trial start."""
         for callback in self.callbacks:
+            hook = self._optional_hook(callback, "on_trial_start")
+            if hook is None:
+                continue
             self._invoke_callback_safe(
                 callback,
                 "on_trial_start",
-                callback.on_trial_start,
+                hook,
                 trial_number,
                 config,
             )
@@ -1385,10 +1515,13 @@ class CallbackManager:
     def on_trial_complete(self, trial: TrialResult, progress: ProgressInfo) -> None:
         """Notify all callbacks of trial completion."""
         for callback in self.callbacks:
+            hook = self._optional_hook(callback, "on_trial_complete")
+            if hook is None:
+                continue
             self._invoke_callback_safe(
                 callback,
                 "on_trial_complete",
-                callback.on_trial_complete,
+                hook,
                 trial,
                 progress,
             )
@@ -1397,10 +1530,13 @@ class CallbackManager:
         """Notify all callbacks of optimization completion."""
         try:
             for callback in self.callbacks:
+                hook = self._optional_hook(callback, "on_optimization_complete")
+                if hook is None:
+                    continue
                 self._invoke_callback_safe(
                     callback,
                     "on_optimization_complete",
-                    callback.on_optimization_complete,
+                    hook,
                     result,
                 )
         finally:
@@ -1430,6 +1566,7 @@ class DetailedProgressCallback(OptimizationCallback):
         self.show_config_details = show_config_details
         self.show_metrics = show_metrics
         self.trial_count = 0
+        self._started_trials = _StartedTrials()
         self.total_trials = 0
         self.configs_tested: list[Any] = []
 
@@ -1458,7 +1595,7 @@ class DetailedProgressCallback(OptimizationCallback):
         _safe_print(f"🎯 Objectives: {_sanitize_user_labels(objectives)}")
         _safe_print("🔧 Configuration Space:")
 
-        for param, values in config_space.items():
+        for param, values in _redacted_config(config_space).items():
             _safe_print(f"   • {param}: {values}")
 
         if self.total_trials > 0:
@@ -1472,6 +1609,7 @@ class DetailedProgressCallback(OptimizationCallback):
     def on_trial_start(self, trial_number: int, config: dict[str, Any]) -> None:
         """Called when a trial starts."""
         self.trial_count = trial_number + 1
+        self._started_trials.start(self.trial_count, config)
         self.configs_tested.append(config)
 
         total_display = self.total_trials if self.total_trials > 0 else "?"
@@ -1479,7 +1617,7 @@ class DetailedProgressCallback(OptimizationCallback):
 
         if self.show_config_details:
             _safe_print("   Configuration:")
-            for key, value in config.items():
+            for key, value in _redacted_config(config).items():
                 if isinstance(value, float):
                     _safe_print(f"     • {key}: {value:.2f}")
                 else:
@@ -1488,6 +1626,9 @@ class DetailedProgressCallback(OptimizationCallback):
     def on_trial_complete(self, trial: TrialResult, progress: ProgressInfo) -> None:
         """Called when a trial completes."""
         status_icon = "✅" if trial.status == "completed" else "❌"
+        trial_number = self._started_trials.take(
+            getattr(trial, "config", None), self.trial_count
+        )
 
         total_display = self.total_trials or progress.total_trials
         if not total_display or total_display <= 0:
@@ -1495,9 +1636,7 @@ class DetailedProgressCallback(OptimizationCallback):
         else:
             total_display_str = str(total_display)
 
-        _safe_print(
-            f"{status_icon} Trial {self.trial_count}/{total_display_str} completed"
-        )
+        _safe_print(f"{status_icon} Trial {trial_number}/{total_display_str} completed")
 
         if self.show_metrics and trial.metrics:
             _safe_print("   Metrics:")
@@ -1568,7 +1707,7 @@ class DetailedProgressCallback(OptimizationCallback):
     def _print_config(self, config: dict[str, Any]) -> None:
         """Print the best configuration."""
         _safe_print("⚙️  Best Configuration:")
-        for key, value in config.items():
+        for key, value in _redacted_config(config).items():
             formatted = f"{value:.2f}" if isinstance(value, float) else str(value)
             _safe_print(f"   • {key}: {formatted}")
 

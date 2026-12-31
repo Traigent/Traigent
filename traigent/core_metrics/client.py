@@ -25,10 +25,12 @@ from traigent.core_metrics.dtos import (
     ProjectPricingCatalogDTO,
     ProjectUsageDashboardDTO,
 )
+from traigent.utils.bounded_read import loads_json_depth_safe, read_response_text
 from traigent.utils.env_config import raise_if_backend_offline
 from traigent.utils.exceptions import (
     AuthenticationError,
     ClientError,
+    ProjectRequiredError,
     TraigentConnectionError,
 )
 
@@ -49,7 +51,9 @@ class CoreMetricsClient:
         self._request_sender_override = request_sender
 
     def get_core_metrics_overview(self) -> CoreMetricsOverviewDTO:
-        payload = self._request_json("GET", "/core-metrics/overview")
+        payload = self._request_json(
+            "GET", self._project_scoped_path("/core-metrics/overview")
+        )
         return CoreMetricsOverviewDTO.from_dict(
             self._unwrap_data(payload, "core metrics overview")
         )
@@ -57,7 +61,7 @@ class CoreMetricsClient:
     def get_analytics_summary(self, *, days: int = 30) -> ProjectAnalyticsSummaryDTO:
         payload = self._request_json(
             "GET",
-            self._build_query_path("/analytics/summary", days=days),
+            self._build_query_path(self._project_analytics_path("summary"), days=days),
         )
         return ProjectAnalyticsSummaryDTO.from_dict(
             self._unwrap_data(payload, "analytics summary")
@@ -66,7 +70,7 @@ class CoreMetricsClient:
     def get_pricing_catalog(self) -> ProjectPricingCatalogDTO:
         payload = self._request_json(
             "GET",
-            "/analytics/pricing-catalog",
+            self._project_analytics_path("pricing-catalog"),
         )
         return ProjectPricingCatalogDTO.from_dict(
             self._unwrap_data(payload, "pricing catalog")
@@ -81,7 +85,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/dashboards/optimization-overview",
+                self._project_analytics_path("optimization-overview"),
                 days=days,
                 limit=limit,
             ),
@@ -99,7 +103,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/dashboards/evaluator-quality",
+                self._project_analytics_path("evaluator-quality"),
                 days=days,
                 limit=limit,
             ),
@@ -117,7 +121,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/dashboards/project-usage",
+                self._project_analytics_path("project-usage"),
                 days=days,
                 limit=limit,
             ),
@@ -135,7 +139,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/dashboards/observability-summary",
+                self._project_analytics_path("observability-summary"),
                 days=days,
                 limit=limit,
             ),
@@ -154,7 +158,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/trends/run-volume",
+                self._project_analytics_path("run-volume"),
                 experiment_id=experiment_id,
                 days=days,
                 bucket=bucket,
@@ -174,7 +178,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                f"/analytics/distributions/measures/{quote(measure_key, safe='')}",
+                self._project_analytics_path(f"measures/{quote(measure_key, safe='')}"),
                 experiment_id=experiment_id,
                 bins=bins,
             ),
@@ -185,7 +189,10 @@ class CoreMetricsClient:
 
     def get_experiment_trend(self, experiment_id: str) -> CoreExperimentTrendDTO:
         payload = self._request_json(
-            "GET", f"/core-metrics/experiments/{quote(experiment_id, safe='')}/trend"
+            "GET",
+            self._project_scoped_path(
+                f"/core-metrics/experiments/{quote(experiment_id, safe='')}/trend"
+            ),
         )
         return CoreExperimentTrendDTO.from_dict(
             self._unwrap_data(payload, "core experiment trend")
@@ -198,13 +205,14 @@ class CoreMetricsClient:
         experiment_run_id: str | None = None,
         limit: int = 1000,
     ) -> FineTuningExportDTO:
-        path = self._build_query_path(
-            "/core-exports/fine-tuning.jsonl",
-            experiment_id=experiment_id,
-            experiment_run_id=experiment_run_id,
-            limit=limit,
+        body, headers = self._run_export_job(
+            {
+                "kind": "fine_tuning_jsonl",
+                "experiment_id": experiment_id,
+                "experiment_run_id": experiment_run_id,
+                "limit": limit,
+            }
         )
-        body, headers = self._request_text("GET", path)
         return FineTuningExportDTO(
             content=body,
             filename=self._parse_filename(
@@ -223,18 +231,42 @@ class CoreMetricsClient:
         limit: int = 1000,
         include_content: bool = False,
     ) -> FineTuningManifestDTO:
-        payload = self._request_json(
-            "GET",
-            self._build_query_path(
-                "/analytics/exports/fine-tuning.manifest",
-                experiment_id=experiment_id,
-                experiment_run_id=experiment_run_id,
-                limit=limit,
-                include_content=str(include_content).lower(),
-            ),
+        body, _headers = self._run_export_job(
+            {
+                "kind": "fine_tuning_manifest",
+                "experiment_id": experiment_id,
+                "experiment_run_id": experiment_run_id,
+                "limit": limit,
+                "include_content": include_content,
+            }
         )
-        return FineTuningManifestDTO.from_dict(
-            self._unwrap_data(payload, "fine-tuning manifest")
+        try:
+            manifest = loads_json_depth_safe(body)
+        except ValueError as exc:
+            raise ClientError(
+                "Unexpected response structure for fine-tuning manifest"
+            ) from exc
+        if not isinstance(manifest, dict):
+            raise ClientError("Unexpected response structure for fine-tuning manifest")
+        return FineTuningManifestDTO.from_dict(manifest)
+
+    def _run_export_job(self, body: dict[str, Any]) -> tuple[str, dict[str, str]]:
+        """Create one export job, then read its stored artifact."""
+        create_path = self._project_analytics_path("export-jobs")
+        created = self._request_json(
+            "POST",
+            create_path,
+            {key: value for key, value in body.items() if value is not None},
+        )
+        job = self._unwrap_data(created, "export job").get("job")
+        job_id = job.get("job_id") if isinstance(job, dict) else None
+        if not isinstance(job_id, str) or not job_id:
+            raise ClientError("Unexpected response structure for export job")
+        return self._request_text(
+            "GET",
+            self._project_analytics_path(
+                f"export-jobs/{quote(job_id, safe='')}/artifact"
+            ),
         )
 
     def list_export_jobs(
@@ -246,7 +278,7 @@ class CoreMetricsClient:
         payload = self._request_json(
             "GET",
             self._build_query_path(
-                "/analytics/export-jobs",
+                self._project_analytics_path("export-jobs"),
                 page=page,
                 per_page=per_page,
             ),
@@ -258,7 +290,7 @@ class CoreMetricsClient:
     def get_export_job(self, job_id: str) -> ProjectExportJobResponseDTO:
         payload = self._request_json(
             "GET",
-            f"/analytics/export-jobs/{quote(job_id, safe='')}",
+            self._project_analytics_path(f"export-jobs/{quote(job_id, safe='')}"),
         )
         return ProjectExportJobResponseDTO.from_dict(
             self._unwrap_data(payload, "export job")
@@ -308,7 +340,7 @@ class CoreMetricsClient:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self.config.api_path}{path}",
+            self._build_url(path),
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,
@@ -318,8 +350,8 @@ class CoreMetricsClient:
                 http_request, timeout=self.config.request_timeout
             ) as response:
                 status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
-                parsed = json.loads(body) if body else {}
+                body = read_response_text(response) if response else ""
+                parsed = loads_json_depth_safe(body) if body else {}
                 if status_code >= 400:
                     raise ClientError(
                         f"Core metrics request failed with status {status_code}",
@@ -329,7 +361,11 @@ class CoreMetricsClient:
                 return parsed
         except error.HTTPError as exc:
             try:
-                body = exc.read().decode("utf-8") if exc.fp else ""
+                body = (
+                    read_response_text(exc, truncate=True, errors="replace")
+                    if exc.fp
+                    else ""
+                )
             finally:
                 exc.close()
             if exc.code in {401, 403}:
@@ -355,7 +391,7 @@ class CoreMetricsClient:
             encoded_payload = json.dumps(payload).encode("utf-8")
 
         http_request = request.Request(
-            f"{self.config.backend_origin}{self.config.api_path}{path}",
+            self._build_url(path),
             data=encoded_payload,
             headers=self.config.build_headers(),
             method=method,
@@ -365,7 +401,7 @@ class CoreMetricsClient:
                 http_request, timeout=self.config.request_timeout
             ) as response:
                 status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
+                body = read_response_text(response) if response else ""
                 headers = dict(getattr(response, "headers", {}) or {})
                 if status_code >= 400:
                     raise ClientError(
@@ -376,7 +412,11 @@ class CoreMetricsClient:
                 return body, headers
         except error.HTTPError as exc:
             try:
-                body = exc.read().decode("utf-8") if exc.fp else ""
+                body = (
+                    read_response_text(exc, truncate=True, errors="replace")
+                    if exc.fp
+                    else ""
+                )
             finally:
                 exc.close()
             if exc.code in {401, 403}:
@@ -392,6 +432,27 @@ class CoreMetricsClient:
             raise TraigentConnectionError(
                 f"Failed to connect to core metrics backend at {self.config.backend_origin}"
             ) from exc
+
+    def _project_analytics_path(self, suffix: str) -> str:
+        project_id = self.config.project_id
+        if not project_id:
+            raise ProjectRequiredError(
+                "A project id is required for project analytics; set "
+                "CoreMetricsConfig.project_id or the project environment variable"
+            )
+        return f"/api/v1/projects/{quote(project_id, safe='')}/analytics/{suffix}"
+
+    def _project_scoped_path(self, suffix: str) -> str:
+        project_id = self.config.project_id
+        if not project_id:
+            raise ProjectRequiredError(
+                "A project id is required for this request; set "
+                "CoreMetricsConfig.project_id or the project environment variable"
+            )
+        return f"/api/v1beta/projects/{quote(project_id, safe='')}{suffix}"
+
+    def _build_url(self, path: str) -> str:
+        return f"{self.config.backend_origin}{path}"
 
     @staticmethod
     def _unwrap_data(payload: dict[str, Any], label: str) -> dict[str, Any]:

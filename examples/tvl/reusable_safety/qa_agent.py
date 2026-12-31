@@ -6,7 +6,7 @@ accuracy for knowledge base queries.
 
 Key Features:
 - Inherits 3 safety constraints from base_safety.tvl.yml
-- Accuracy-focused optimization (weighted 3x)
+- Accuracy-focused optimization
 - RAGAS faithfulness evaluation
 - Task-specific Q&A dataset (50 examples)
 
@@ -72,7 +72,7 @@ def retrieve_context(query: str, k: int = 5) -> str:
 def qa_agent(
     question: str,
     *,
-    model: str = "gpt-4.1-mini",
+    model: str = "gpt-5.4-mini",
     temperature: float = 0.1,
     max_tokens: int = 1024,
     retrieval_k: int = 5,

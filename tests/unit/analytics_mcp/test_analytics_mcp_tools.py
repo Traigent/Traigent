@@ -11,6 +11,9 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import logging
+import os
+from pathlib import Path
+from unittest import mock
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -82,6 +85,9 @@ def _assert_failure_context(
     assert "secret-host" not in rendered
 
 
+_RUN_REF = "experiment_run_" + "0123456789abcdef" * 2
+
+
 class TestRunReportTool:
     @pytest.mark.asyncio
     async def test_calls_client_and_wraps_payload(self, monkeypatch) -> None:
@@ -91,11 +97,11 @@ class TestRunReportTool:
         reader.get_run_report.return_value = {"run_id": "run_123"}
         _install_fake_client(monkeypatch, reader)
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is True
         assert result["run_report"] == {"run_id": "run_123"}
-        reader.get_run_report.assert_awaited_once_with("proj_abc", "run_123")
+        reader.get_run_report.assert_awaited_once_with("proj_abc", _RUN_REF)
 
     @pytest.mark.asyncio
     async def test_missing_project_id_rejected_without_call(self, monkeypatch) -> None:
@@ -104,7 +110,7 @@ class TestRunReportTool:
         reader = AsyncMock()
         _install_fake_client(monkeypatch, reader)
 
-        result = await analytics_get_run_report_tool("", "run_123")
+        result = await analytics_get_run_report_tool("", _RUN_REF)
 
         assert result["ok"] is False
         assert "project_id" in result["message"]
@@ -123,7 +129,7 @@ class TestRunReportTool:
         )
         _install_fake_client(monkeypatch, reader)
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == "backend_unavailable"
@@ -140,7 +146,7 @@ class TestRunReportTool:
         reader.get_run_report.side_effect = AnalyticsClientError("bad shape")
         _install_fake_client(monkeypatch, reader)
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == "malformed_response"
@@ -161,7 +167,7 @@ class TestRunReportTool:
             tools_mod, "_new_analytics_client", _raise_invalid_credentials
         )
 
-        result = await tools_mod.analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await tools_mod.analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == "authentication_failed"
@@ -222,7 +228,7 @@ class TestBackendErrorTaxonomy:
             backend_url=_backend_url_with_userinfo(),
         )
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == expected_code
@@ -252,7 +258,7 @@ class TestBackendErrorTaxonomy:
             backend_url=_backend_url_with_userinfo(),
         )
 
-        result = await analytics_get_run_report_tool("proj_abc", "run_123")
+        result = await analytics_get_run_report_tool("proj_abc", _RUN_REF)
 
         assert result["ok"] is False
         assert result["code"] == "backend_unavailable"
@@ -315,13 +321,15 @@ class TestDecisionBriefTool:
         _install_fake_client(monkeypatch, reader)
 
         result = await analytics_get_run_decision_brief_tool(
-            "proj_abc", "run_123", intent="deploy"
+            "proj_abc",
+            _RUN_REF,
+            intent="deploy",
         )
 
         assert result["ok"] is True
         assert result["decision_brief"] == {"run_id": "run_123"}
         reader.get_run_decision_brief.assert_awaited_once_with(
-            "proj_abc", "run_123", "deploy"
+            "proj_abc", _RUN_REF, "deploy"
         )
 
     @pytest.mark.asyncio
@@ -332,7 +340,7 @@ class TestDecisionBriefTool:
         reader.get_run_decision_brief.return_value = {"run_id": "run_123"}
         _install_fake_client(monkeypatch, reader)
 
-        await analytics_get_run_decision_brief_tool("proj_abc", "run_123")
+        await analytics_get_run_decision_brief_tool("proj_abc", _RUN_REF)
 
         args = reader.get_run_decision_brief.await_args.args
         assert args[2] == "iterate"
@@ -347,7 +355,9 @@ class TestDecisionBriefTool:
         _install_fake_client(monkeypatch, reader)
 
         result = await analytics_get_run_decision_brief_tool(
-            "proj_abc", "run_123", intent="promote"
+            "proj_abc",
+            _RUN_REF,
+            intent="promote",
         )
 
         assert result["ok"] is False
@@ -664,7 +674,7 @@ class TestExperimentGroupTools:
         _install_fake_client(monkeypatch, reader)
 
         result = await analytics_list_experiment_group_configuration_runs_tool(
-            "proj_abc", "group_123"
+            "proj_abc", "group_123", cursor="cur_1", limit=10
         )
 
         assert result["ok"] is True
@@ -672,8 +682,27 @@ class TestExperimentGroupTools:
             "items": [{"configuration_run_id": "cfg_run_123"}]
         }
         reader.list_experiment_group_configuration_runs.assert_awaited_once_with(
-            "group_123", "proj_abc"
+            "group_123", "proj_abc", cursor="cur_1", limit=10
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kwargs", [{"limit": 0}, {"limit": 101}, {"cursor": ""}])
+    async def test_configuration_runs_tool_refuses_bad_page(
+        self, monkeypatch, kwargs
+    ) -> None:
+        from traigent.analytics_mcp.tools import (
+            analytics_list_experiment_group_configuration_runs_tool,
+        )
+
+        reader = AsyncMock()
+        _install_fake_client(monkeypatch, reader)
+
+        result = await analytics_list_experiment_group_configuration_runs_tool(
+            "proj_abc", "group_123", **kwargs
+        )
+
+        assert result["ok"] is False
+        reader.list_experiment_group_configuration_runs.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_missing_required_ids_rejected_without_call(
@@ -735,6 +764,263 @@ class TestExperimentGroupTools:
 
 
 class TestRenderChartTool:
+    @pytest.fixture(autouse=True)
+    def _cwd_is_tmp(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
+
+    def test_path_outside_cwd_refused(self, tmp_path, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        target = tmp_path / "elsewhere" / "deep" / "x.png"
+        payload = {
+            "run_id": "run_123",
+            "measures": {},
+            "frontier": [
+                {"config_id": "cfg_1", "metrics": {"quality": 0.9, "cost": 0.02}}
+            ],
+            "dominated": [],
+        }
+        result = analytics_render_chart_tool(payload, "run_pareto", str(target))
+
+        assert result["ok"] is False
+        assert result["code"] == "render_failed"
+        assert not (tmp_path / "elsewhere").exists()
+
+    def _payload(self) -> dict:
+        return {
+            "run_id": "run_123",
+            "measures": {},
+            "frontier": [
+                {"config_id": "cfg_1", "metrics": {"quality": 0.9, "cost": 0.02}}
+            ],
+            "dominated": [],
+        }
+
+    def test_cwd_root_refused(self, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        monkeypatch.delenv("TRAIGENT_CHART_DIR", raising=False)
+        monkeypatch.chdir("/")
+        result = analytics_render_chart_tool(self._payload(), "run_pareto")
+        assert result["ok"] is False
+        assert "filesystem root" in result["message"]
+
+    def test_chart_dir_env_honoured_and_created_private(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        import stat as _stat
+
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        chart_dir = tmp_path / "charts" / "out"
+        monkeypatch.setenv("TRAIGENT_CHART_DIR", str(chart_dir))
+        monkeypatch.chdir("/")  # cwd would be refused; the env dir wins
+        result = analytics_render_chart_tool(self._payload(), "run_pareto")
+        assert result["ok"] is True
+        assert Path(result["chart_path"]).parent == chart_dir.resolve()
+        assert _stat.S_IMODE(chart_dir.stat().st_mode) == 0o700
+
+        outside = analytics_render_chart_tool(
+            self._payload(), "run_pareto", str(tmp_path / "elsewhere.png")
+        )
+        assert outside["ok"] is False
+
+    def test_chart_dir_symlink_refused(self, tmp_path, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        real = tmp_path / "real"
+        real.mkdir()
+        # owner/mode checks must pass so only the symlink check can fire
+        real.chmod(0o700)
+        link = tmp_path / "link"
+        link.symlink_to(real, target_is_directory=True)
+        monkeypatch.setenv("TRAIGENT_CHART_DIR", str(link))
+        result = analytics_render_chart_tool(self._payload(), "run_pareto")
+        assert result["ok"] is False
+        assert "symlink" in result["message"]
+        assert list(real.iterdir()) == []
+
+    def test_chart_dir_symlink_swapped_after_check_refused(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from unittest import mock
+
+        from traigent.analytics_mcp import tools
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        victim = tmp_path / "victim_private"
+        victim.mkdir(mode=0o700)
+        (victim / "keep.png").write_bytes(b"ORIGINAL")
+        cfg = shared / "charts"
+        monkeypatch.setenv("TRAIGENT_CHART_DIR", str(cfg))
+        real_is_symlink = Path.is_symlink
+
+        def racy(self):
+            result = real_is_symlink(self)
+            if self == cfg and not result and not os.path.lexists(cfg):
+                os.symlink(victim, cfg)  # attacker wins the window
+            return result
+
+        with mock.patch.object(Path, "is_symlink", racy):
+            with pytest.raises(tools.ChartDirError, match="symlink"):
+                tools._chart_output_root()
+            os.unlink(cfg)
+            result = analytics_render_chart_tool(
+                self._payload(), "run_pareto", "keep.png"
+            )
+        assert result["ok"] is False
+        assert (victim / "keep.png").read_bytes() == b"ORIGINAL"
+
+    def test_chart_dir_swapped_after_lstat_is_refused(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The checked directory is pinned by (dev, ino): a link swapped in
+        right after the lstat must not receive the chart."""
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        victim = tmp_path / "victim_private"
+        victim.mkdir(mode=0o700)
+        cfg = shared / "charts"
+        cfg.mkdir(mode=0o700)
+        monkeypatch.setenv("TRAIGENT_CHART_DIR", str(cfg))
+        real_lstat = Path.lstat
+        real_mkdir = Path.mkdir
+        swapped: list[int] = []
+        made: list[int] = []
+
+        def mkdir_seen(self, *args, **kwargs):
+            real_mkdir(self, *args, **kwargs)
+            if self == cfg:
+                made.append(1)
+
+        def lstat_then_swap(self, *args, **kwargs):
+            result = real_lstat(self, *args, **kwargs)
+            # swap right after the validating lstat (the one after mkdir)
+            if self == cfg and made and not swapped:
+                swapped.append(1)
+                os.rename(cfg, shared / "moved")
+                os.symlink(victim, cfg)
+            return result
+
+        with (
+            mock.patch.object(Path, "mkdir", mkdir_seen),
+            mock.patch.object(Path, "lstat", lstat_then_swap),
+        ):
+            result = analytics_render_chart_tool(self._payload(), "run_pareto", "c.png")
+        assert swapped
+        assert result["ok"] is False
+        assert list(victim.iterdir()) == []
+
+    def test_ancestor_swapped_at_writer_open_is_refused(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """An ancestor of the validated chart dir swapped for a link to a real
+        look-alike directory exactly at the writer's open of the root: only the
+        (dev, ino) pin handed through by the tool catches it."""
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        base = tmp_path.resolve()
+        shared = base / "shared"
+        shared.mkdir()
+        cfg = shared / "charts"
+        cfg.mkdir(mode=0o700)
+        decoy = base / "evil" / "charts"
+        decoy.mkdir(parents=True)
+        decoy.chmod(0o700)
+        monkeypatch.setenv("TRAIGENT_CHART_DIR", str(cfg))
+        real_open = os.open
+        swapped: list[int] = []
+
+        def hook(path, *args, **kwargs):
+            if not swapped and "dir_fd" not in kwargs and str(path) == str(cfg):
+                swapped.append(1)
+                os.rename(shared, base / "shared.moved")
+                os.symlink(base / "evil", shared)
+            return real_open(path, *args, **kwargs)
+
+        with (
+            mock.patch("os.open", hook),
+            mock.patch("os.supports_dir_fd", set(os.supports_dir_fd) | {hook}),
+        ):
+            result = analytics_render_chart_tool(self._payload(), "run_pareto", "c.png")
+        assert swapped
+        assert result["ok"] is False
+        assert list(decoy.iterdir()) == []
+
+    def test_write_refused_when_root_is_not_the_validated_directory(
+        self, tmp_path
+    ) -> None:
+        from traigent.analytics.render import ChartRenderError, render_chart
+
+        real = tmp_path / "real"
+        real.mkdir()
+        other = tmp_path / "other"
+        other.mkdir()
+        info = other.stat()
+        with pytest.raises(ChartRenderError):
+            render_chart(
+                self._payload(),
+                "run_pareto",
+                "c.png",
+                output_root=real,
+                output_root_id=(info.st_dev, info.st_ino),
+            )
+        assert list(real.iterdir()) == []
+
+    def test_chart_dir_is_a_file_refused(self, tmp_path, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        target = tmp_path / "afile"
+        target.write_text("x", encoding="utf-8")
+        monkeypatch.setenv("TRAIGENT_CHART_DIR", str(target))
+        result = analytics_render_chart_tool(self._payload(), "run_pareto")
+        assert result["ok"] is False
+        assert "TRAIGENT_CHART_DIR" in result["message"]
+
+    def test_chart_dir_uncreatable_names_setting(self, tmp_path, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        blocker = tmp_path / "afile"
+        blocker.write_text("x", encoding="utf-8")
+        monkeypatch.setenv("TRAIGENT_CHART_DIR", str(blocker / "sub"))
+        result = analytics_render_chart_tool(self._payload(), "run_pareto")
+        assert result["ok"] is False
+        assert "TRAIGENT_CHART_DIR cannot be used" in result["message"]
+        assert str(blocker) not in result["message"]
+
+    def test_chart_dir_group_writable_refused(self, tmp_path, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        monkeypatch.setenv("TRAIGENT_CHART_DIR", str(shared))
+        result = analytics_render_chart_tool(self._payload(), "run_pareto")
+        assert result["ok"] is False
+        assert "group/world-writable" in result["message"]
+        assert list(shared.iterdir()) == []
+
+    def test_chart_dir_group_only_writable_refused(self, tmp_path, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_render_chart_tool
+
+        shared = tmp_path / "group_shared"
+        shared.mkdir()
+        shared.chmod(0o770)
+        monkeypatch.setenv("TRAIGENT_CHART_DIR", str(shared))
+        result = analytics_render_chart_tool(self._payload(), "run_pareto")
+        assert result["ok"] is False
+        # The deeper writer re-checks the root with the same words, so pin the
+        # chart-dir check itself: its message names the setting.
+        assert "TRAIGENT_CHART_DIR must be owned by you" in result["message"]
+        assert list(shared.iterdir()) == []
+
     def test_renders_and_returns_path(self, tmp_path) -> None:
         from traigent.analytics_mcp.tools import analytics_render_chart_tool
 
@@ -1039,6 +1325,7 @@ class TestNoTenantArgument:
         from traigent.analytics_mcp import tools as tools_mod
 
         tool_callables = [
+            tools_mod.analytics_get_experiment_run_ref_tool,
             tools_mod.analytics_get_run_report_tool,
             tools_mod.analytics_get_project_overview_tool,
             tools_mod.analytics_compare_runs_tool,
@@ -1250,3 +1537,74 @@ class TestServerToolParity:
         registered = {tool.name for tool in await server.list_tools()}
         missing = set(ANALYTICS_TOOL_NAMES) - registered
         assert not missing, f"tools declared but not registered: {sorted(missing)}"
+
+
+class TestRunRefRejectedBeforeAnyRequest:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", [None, "", "run_123", "internal-uuid-1"])
+    async def test_report_and_decision_tools_refuse_non_refs(
+        self, monkeypatch, bad
+    ) -> None:
+        from traigent.analytics_mcp.tools import (
+            analytics_get_run_decision_brief_tool,
+            analytics_get_run_report_tool,
+        )
+
+        reader = AsyncMock()
+        _install_fake_client(monkeypatch, reader)
+
+        for result in (
+            await analytics_get_run_report_tool("proj_abc", bad),
+            await analytics_get_run_decision_brief_tool("proj_abc", bad),
+        ):
+            assert result["ok"] is False
+            assert "experiment_run_ref" in result["message"]
+        reader.get_run_report.assert_not_called()
+        reader.get_run_decision_brief.assert_not_called()
+
+
+class TestGetExperimentRunRefTool:
+    @pytest.mark.asyncio
+    async def test_returns_the_ref(self, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_get_experiment_run_ref_tool
+
+        reader = AsyncMock()
+        reader.get_experiment_run_ref.return_value = _RUN_REF
+        _install_fake_client(monkeypatch, reader)
+
+        result = await analytics_get_experiment_run_ref_tool("proj_abc", "run-1")
+
+        assert result == {"ok": True, "experiment_run_ref": _RUN_REF}
+        reader.get_experiment_run_ref.assert_awaited_once_with("proj_abc", "run-1")
+
+    @pytest.mark.asyncio
+    async def test_refusal_text_reaches_the_assistant(self, monkeypatch) -> None:
+        from traigent.analytics_mcp.tools import analytics_get_experiment_run_ref_tool
+        from traigent.cloud.analytics_client import AnalyticsClientError
+
+        reader = AsyncMock()
+        reader.get_experiment_run_ref.side_effect = AnalyticsClientError(
+            "This run has no experiment_run_ref: it predates run references."
+        )
+        _install_fake_client(monkeypatch, reader)
+
+        result = await analytics_get_experiment_run_ref_tool("proj_abc", "run-secret-1")
+
+        assert result["ok"] is False
+        assert "predates run references" in result["message"]
+        assert "run-secret-1" not in str(result)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("project_id", "run_id"), [("", "run-1"), ("p", " ")])
+    async def test_blank_ids_send_nothing(
+        self, monkeypatch, project_id: str, run_id: str
+    ) -> None:
+        from traigent.analytics_mcp.tools import analytics_get_experiment_run_ref_tool
+
+        reader = AsyncMock()
+        _install_fake_client(monkeypatch, reader)
+
+        result = await analytics_get_experiment_run_ref_tool(project_id, run_id)
+
+        assert result["ok"] is False
+        reader.get_experiment_run_ref.assert_not_called()

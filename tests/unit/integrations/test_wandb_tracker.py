@@ -12,6 +12,10 @@ import pytest
 from traigent.api.types import TrialResult, TrialStatus
 from traigent.integrations.observability import wandb as wandb_module
 
+# Mocked tracker transports: these tests exercise the tracker itself, which is
+# gated while offline (#3186), so run them in the connected lane.
+pytestmark = pytest.mark.backend_online
+
 # Real directory standing in for wandb.run.dir: artifacts are written here (#3042).
 _RUN_DIR = tempfile.TemporaryDirectory(prefix="traigent-wandb-run-")
 

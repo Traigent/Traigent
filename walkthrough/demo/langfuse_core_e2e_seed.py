@@ -12,6 +12,7 @@ import argparse
 import base64
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -21,12 +22,58 @@ from urllib.parse import quote, urlparse
 
 import requests
 
+from traigent.utils.secure_path import unlink_nofollow, write_text_nofollow
+from traigent.utils.url_segments import quote_path_segment
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 GUIDED_RUNNER = SCRIPT_DIR / "guided_optimize_and_observe.py"
-TOKEN_CACHE_PATH = Path(
-    os.getenv("LANGFUSE_CORE_E2E_TOKEN_CACHE", "/tmp/langfuse_core_e2e_token.json")
-)
+
+
+def _default_token_cache_path() -> Path:
+    """Per-user cache file in a dedicated ``traigent/walkthrough`` directory.
+
+    The demo creates that directory ``0700`` itself and validates only it, so a
+    shared ``~/.cache/traigent`` (e.g. ``0775`` under ``umask 002``) does not
+    prevent caching. Never a shared, predictable /tmp name.
+    """
+    cache_home = os.getenv("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return (
+        Path(cache_home) / "traigent" / "walkthrough" / "langfuse_core_e2e_token.json"
+    )
+
+
+# Shared, predictable name used by earlier versions (mode 0644 by default).
+LEGACY_TOKEN_CACHE_PATH = Path("/tmp/langfuse_core_e2e_token.json")
+
+# None means the per-user default, resolved lazily (no Path.home() at import).
+_env_cache = os.getenv("LANGFUSE_CORE_E2E_TOKEN_CACHE")
+TOKEN_CACHE_PATH: Path | None = Path(_env_cache) if _env_cache else None
+
+
+def _is_legacy_cache_path(path: Path) -> bool:
+    """True when ``path`` names the legacy shared file (parent resolved, as macOS /tmp)."""
+    try:
+        candidate = path.expanduser()
+        return (
+            candidate.parent.resolve() / candidate.name
+            == LEGACY_TOKEN_CACHE_PATH.parent.resolve() / LEGACY_TOKEN_CACHE_PATH.name
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
+def _token_cache_path() -> Path:
+    path = TOKEN_CACHE_PATH or _default_token_cache_path()
+    if _is_legacy_cache_path(path):
+        raise RuntimeError(
+            f"LANGFUSE_CORE_E2E_TOKEN_CACHE={path} is the legacy shared token "
+            "cache, which is deleted on load; choose a path in a private "
+            "directory instead."
+        )
+    return path
+
+
 ALLOWED_OUTPUT_ROOTS = (REPO_ROOT, Path("/tmp"))
 ALLOWED_BACKEND_HOSTS = {"localhost", "127.0.0.1", "::1"}
 ALLOWED_BACKEND_SUFFIXES = (".traigent.ai", ".traigent.dev")
@@ -118,6 +165,11 @@ def parse_args() -> argparse.Namespace:
         help="Backend base URL used for canonical verification.",
     )
     parser.add_argument(
+        "--project-id",
+        default=os.getenv("TRAIGENT_PROJECT_ID"),
+        help="Project that owns every fixture and request (required; default: TRAIGENT_PROJECT_ID).",
+    )
+    parser.add_argument(
         "--baseline-runs",
         type=int,
         default=1,
@@ -142,6 +194,48 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+PROMPT_SCENARIOS = frozenset(
+    {
+        "prompt-version-lineage",
+        "playground-run-and-compare",
+        "trace-to-prompt-lineage",
+    }
+)
+
+
+def phase_env(args: argparse.Namespace) -> dict[str, str]:
+    """Environment for guided phases: every phase targets the resolved project."""
+    env = os.environ.copy()
+    project_id = (getattr(args, "project_id", None) or "").strip()
+    if project_id:
+        env["TRAIGENT_PROJECT_ID"] = project_id
+    return env
+
+
+def project_segment(args: argparse.Namespace) -> str:
+    """The validated, quoted project id; refuses before any request without one."""
+    project_id = (getattr(args, "project_id", None) or "").strip()
+    if project_id in {"", ".", ".."} or "/" in project_id:
+        raise RuntimeError(
+            "A project id is required: pass --project-id or set TRAIGENT_PROJECT_ID"
+        )
+    return quote(project_id, safe="")
+
+
+def project_api_path(args: argparse.Namespace, family: str, tail: str) -> str:
+    """Project-scoped address ``/api/<family>/projects/<project>/<tail>``."""
+    return f"/api/{family}/projects/{project_segment(args)}{tail}"
+
+
+def _seg(value: str) -> str:
+    return quote(value, safe="")
+
+
+def prompts_api_path(args: argparse.Namespace) -> str:
+    """Project-scoped prompts route; the project id travels in the path only."""
+    return project_api_path(args, "v1", "/prompts")
+
+
 def ensure_api_key() -> str:
     api_key = os.getenv("TRAIGENT_API_KEY")
     if api_key:
@@ -160,12 +254,98 @@ def _decode_jwt_expiration(token: str) -> int | None:
         return None
 
 
-def _load_cached_bearer_token() -> str | None:
-    if not TOKEN_CACHE_PATH.exists():
+def _is_private_owned(info: os.stat_result, *, max_mode: int) -> bool:
+    """True when ``info`` is owned by this user and has no group/other access
+    beyond ``max_mode``'s complement (POSIX; always True where unsupported)."""
+    if not hasattr(os, "geteuid"):
+        return True
+    return info.st_uid == os.geteuid() and not (info.st_mode & max_mode)
+
+
+def _read_private_token_cache() -> bytes | None:
+    """Read the cache only if it is a regular, owner-only file we own."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        cache_path = _token_cache_path()
+    except (OSError, RuntimeError) as exc:  # no resolvable home directory
+        print(f"Token cache unavailable: {exc}", file=sys.stderr)
         return None
     try:
-        payload = json.loads(TOKEN_CACHE_PATH.read_text(encoding="utf-8"))
+        fd = os.open(cache_path, flags)
+    except OSError:
+        return None  # missing, or a symlink: not trusted
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not _is_private_owned(
+            info, max_mode=0o077
+        ):
+            print(
+                f"Ignoring token cache {cache_path}: not a private "
+                "regular file owned by this user.",
+                file=sys.stderr,
+            )
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
+
+
+def _remove_legacy_token_cache() -> None:
+    """Delete the old shared ``/tmp`` token cache, which may hold a live bearer token.
+
+    Removed only when it is a regular file (``lstat``, never a symlink) owned
+    by this user, and without following a link at any level; anything else is
+    left alone with a warning. Never raises.
+    """
+    # Resolve the parent only (e.g. macOS /tmp -> /private/tmp); the final
+    # component is never resolved, so a symlinked cache file is still left alone.
+    configured = LEGACY_TOKEN_CACHE_PATH
+    real_parent = configured.parent.resolve()
+    legacy = real_parent / configured.name
+    try:
+        info = legacy.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        print(f"Could not inspect legacy token cache {legacy}: {exc}", file=sys.stderr)
+        return
+    owned = not hasattr(os, "geteuid") or info.st_uid == os.geteuid()
+    if not stat.S_ISREG(info.st_mode) or not owned:
+        print(
+            f"Legacy token cache {legacy} is not a regular file owned by you; "
+            "left in place. Remove it manually if it is yours.",
+            file=sys.stderr,
+        )
+        return
+    try:
+        unlink_nofollow(legacy, root=real_parent)
+    except OSError as exc:
+        print(f"Could not remove legacy token cache {legacy}: {exc}", file=sys.stderr)
+        return
+    print(
+        f"Removed legacy token cache {legacy} (tokens are now cached per user).",
+        file=sys.stderr,
+    )
+
+
+def _load_cached_bearer_token() -> str | None:
+    try:
+        _token_cache_path()
+    except (OSError, RuntimeError) as exc:
+        # Refused configuration (legacy path) or no resolvable home: do not
+        # run the legacy cleanup, which would delete a configured cache.
+        print(f"Token cache unavailable: {exc}", file=sys.stderr)
+        return None
+    _remove_legacy_token_cache()
+    raw = _read_private_token_cache()
+    if raw is None:
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
     except Exception:
+        return None
+    if not isinstance(payload, dict):
         return None
 
     token = payload.get("token")
@@ -184,9 +364,39 @@ def _load_cached_bearer_token() -> str | None:
 
 
 def _store_cached_bearer_token(token: str) -> None:
+    """Best-effort: an unusable cache warns and the in-memory token is used."""
+    try:
+        _write_token_cache(token)
+    except (OSError, RuntimeError) as exc:
+        print(f"Token cache not written: {exc}", file=sys.stderr)
+
+
+def _write_token_cache(token: str) -> None:
     expires_at = _decode_jwt_expiration(token)
-    TOKEN_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN_CACHE_PATH.write_text(
+    cache_dir = _token_cache_path().parent
+    cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = cache_dir.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError(
+            f"Token cache directory is not a plain directory: {cache_dir}"
+        )
+    if not _is_private_owned(info, max_mode=0o022):
+        raise RuntimeError(
+            f"Token cache directory {cache_dir} must be owned by you and not "
+            "group/world-writable; set LANGFUSE_CORE_E2E_TOKEN_CACHE to a file "
+            "in a private directory."
+        )
+    # Owner-only file, written without following a symlink at the final name.
+    # Pin the checked directory: resolve, require it to be the lstat'd inode,
+    # and have the writer verify the root it opens is that same directory.
+    real_dir = cache_dir.resolve()
+    real_info = os.stat(real_dir)
+    if (real_info.st_dev, real_info.st_ino) != (info.st_dev, info.st_ino):
+        raise RuntimeError(
+            f"Token cache directory changed while it was being checked: {cache_dir}"
+        )
+    write_text_nofollow(
+        real_dir / _token_cache_path().name,
         json.dumps(
             {
                 "token": token,
@@ -196,7 +406,10 @@ def _store_cached_bearer_token(token: str) -> None:
             indent=2,
             sort_keys=True,
         ),
-        encoding="utf-8",
+        overwrite=True,
+        root=real_dir,
+        mode=0o600,
+        expected_root_id=(info.st_dev, info.st_ino),
     )
 
 
@@ -272,7 +485,7 @@ def run_phase(
         check=False,
         capture_output=True,
         text=True,
-        env=os.environ.copy(),
+        env=phase_env(args),
     )
 
     phase_log = _resolve_allowed_path(artifacts_dir / args.run_id / f"{phase}.log")
@@ -430,29 +643,33 @@ def build_frontend_urls(
 
 
 def build_backend_urls(
+    args: argparse.Namespace,
     backend_url: str,
     experiment_id: str | None,
     experiment_run_id: str | None,
     dataset_id: str | None,
 ) -> dict[str, str]:
+    root = backend_url.rstrip("/")
     urls = {
         "base": backend_url,
     }
     if experiment_id:
         urls["experiment"] = (
-            f"{backend_url.rstrip('/')}/api/v1/experiments/{experiment_id}"
+            f"{root}{project_api_path(args, 'v1beta', f'/experiments/{experiment_id}')}"
         )
         urls["experiment_runs"] = (
-            f"{backend_url.rstrip('/')}/api/v1/experiment-runs/{experiment_id}/runs?per_page=25"
+            f"{root}{project_api_path(args, 'v1', f'/experiment-runs?experiment_id={_seg(experiment_id)}&per_page=25')}"
         )
     if experiment_run_id:
         urls["experiment_run_results"] = (
-            f"{backend_url.rstrip('/')}/api/v1/experiment-runs/runs/{experiment_run_id}/results"
+            f"{root}{project_api_path(args, 'v1', f'/experiment-runs/{_seg(experiment_run_id)}/results')}"
         )
     if dataset_id:
-        urls["dataset"] = f"{backend_url.rstrip('/')}/api/v1/datasets/{dataset_id}"
+        urls["dataset"] = (
+            f"{root}{project_api_path(args, 'v1', f'/datasets/{dataset_id}')}"
+        )
         urls["dataset_examples"] = (
-            f"{backend_url.rstrip('/')}/api/v1/datasets/{dataset_id}/examples"
+            f"{root}{project_api_path(args, 'v1', f'/datasets/{dataset_id}/examples')}"
         )
     return urls
 
@@ -473,13 +690,13 @@ def add_dataset_version_lineage(
     v1_payload = api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/versions",
+        project_api_path(args, "v1", f"/datasets/{dataset_id}/versions"),
         {"version_label": v1_label, "description": "Pre-mutation snapshot"},
     )
     api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/examples",
+        project_api_path(args, "v1", f"/datasets/{dataset_id}/examples"),
         {
             "input_text": f"What changed in {run_id}?",
             "expected_output": f"{run_id} version two",
@@ -489,13 +706,13 @@ def add_dataset_version_lineage(
     v2_payload = api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/versions",
+        project_api_path(args, "v1", f"/datasets/{dataset_id}/versions"),
         {"version_label": v2_label, "description": "Post-mutation snapshot"},
     )
     versions_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/versions",
+        project_api_path(args, "v1", f"/datasets/{dataset_id}/versions"),
     )
 
     write_json(output_dir / "dataset-versions.json", versions_payload)
@@ -520,10 +737,12 @@ def add_feedback_roundtrip(
     if not trace_id:
         return [], {"skipped": "trace_id unavailable"}
 
+    project_segment(args)  # fail before any request when no project is given
+
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        project_api_path(args, "v1beta", "/observability/ingest"),
         {
             "traces": [
                 {
@@ -543,12 +762,12 @@ def add_feedback_roundtrip(
     scores_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/scores",
+        project_api_path(args, "v1", "/scores"),
         {
             "trace_id": trace_id,
             "name": "helpfulness",
             "value": 0.91,
-            "source": "HUMAN",
+            "source": "human",
             "comment": f"Feedback submitted for {run_id}",
             "metadata": {"scenario": args.scenario},
         },
@@ -556,7 +775,9 @@ def add_feedback_roundtrip(
     listed_scores = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/scores?trace_id={trace_id}",
+        project_api_path(
+            args, "v1beta", f"/scores?trace_id={quote(trace_id, safe='')}"
+        ),
     )
 
     write_json(output_dir / "observability-ingest.json", ingest_payload)
@@ -585,18 +806,17 @@ def add_trace_curation(
     curated_payload = api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/traces/{trace_id}/curate",
+        project_api_path(args, "v1beta", f"/evaluation-datasets/{dataset_id}/examples"),
         {
-            "dataset_id": dataset_id,
+            "source_trace_id": trace_id,
             "input_text": curated_input,
             "expected_output": curated_output,
-            "metadata": {"scenario": args.scenario, "run_id": run_id},
         },
     )
     examples_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/examples",
+        project_api_path(args, "v1", f"/datasets/{dataset_id}/examples"),
     )
 
     write_json(output_dir / "curated-example.json", curated_payload)
@@ -619,7 +839,13 @@ def add_auto_evaluator_artifacts(
     features_payload = api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1/analytics/example-scoring/{experiment_run_id}/features",
+        project_api_path(
+            args,
+            "v1",
+            "/example-scoring/"
+            f"{quote_path_segment(experiment_run_id, field='experiment_run_id')}"
+            "/features",
+        ),
         {
             "feature_kind": "scenario_tokens",
             "features": {
@@ -663,7 +889,7 @@ def seed_observability_fixture(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        project_api_path(args, "v1beta", "/observability/ingest"),
         {
             "traces": [
                 {
@@ -729,17 +955,23 @@ def seed_observability_fixture(
     trace_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/traces/{quote(trace_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/traces/{quote(trace_id, safe='')}"
+        ),
     )
     session_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/sessions/{quote(session_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/sessions/{quote(session_id, safe='')}"
+        ),
     )
     user_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/users/{quote(user_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/users/{quote(user_id, safe='')}"
+        ),
     )
 
     write_json(output_dir / "observability-fixture-ingest.json", ingest_payload)
@@ -774,7 +1006,7 @@ def seed_tool_calling_multistep_trace_fixture(
     ingest_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/observability/ingest",
+        project_api_path(args, "v1beta", "/observability/ingest"),
         {
             "traces": [
                 {
@@ -801,7 +1033,7 @@ def seed_tool_calling_multistep_trace_fixture(
                         "tool_decision_count": 2,
                         "tool_strategy": "sequential",
                         "traigent_active_config": {
-                            "model": "gpt-4.1-mini",
+                            "model": "gpt-5.4-mini",
                             "tool_choice": "auto",
                             "tools": tool_names,
                         },
@@ -837,7 +1069,7 @@ def seed_tool_calling_multistep_trace_fixture(
                                     "latency_ms": 91,
                                     "input_tokens": 22,
                                     "output_tokens": 18,
-                                    "model_name": "gpt-4.1-mini",
+                                    "model_name": "gpt-5.4-mini",
                                     "input_data": {
                                         "question": "Where is the enterprise shipment and can we expedite it?"
                                     },
@@ -918,7 +1150,7 @@ def seed_tool_calling_multistep_trace_fixture(
                                     "latency_ms": 84,
                                     "input_tokens": 16,
                                     "output_tokens": 28,
-                                    "model_name": "gpt-4.1-mini",
+                                    "model_name": "gpt-5.4-mini",
                                     "output_data": {
                                         "answer": "The shipment is still on schedule for tomorrow morning and has already been escalated for enterprise handling."
                                     },
@@ -934,22 +1166,32 @@ def seed_tool_calling_multistep_trace_fixture(
     trace_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/traces/{quote(trace_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/traces/{quote(trace_id, safe='')}"
+        ),
     )
     observations_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/traces/{quote(trace_id, safe='')}/observations",
+        project_api_path(
+            args,
+            "v1beta",
+            f"/observability/traces/{quote(trace_id, safe='')}/observations",
+        ),
     )
     session_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/sessions/{quote(session_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/sessions/{quote(session_id, safe='')}"
+        ),
     )
     user_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/observability/users/{quote(user_id, safe='')}",
+        project_api_path(
+            args, "v1beta", f"/observability/users/{quote(user_id, safe='')}"
+        ),
     )
 
     write_json(output_dir / "tool-calling-multistep-ingest.json", ingest_payload)
@@ -983,12 +1225,12 @@ def seed_prompt_fixture(
     prompt_name = (
         f"langfuse.e2e.{run_id.replace(':', '-').replace('_', '-').replace('/', '-')}"
     )
-    encoded_prompt_name = quote(prompt_name, safe="")
+    prompts_path = prompts_api_path(args)
 
     create_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1beta/prompts",
+        prompts_path,
         {
             "name": prompt_name,
             "prompt_type": "text",
@@ -1000,10 +1242,14 @@ def seed_prompt_fixture(
             "commit_message": "Seed v1",
         },
     )
+    prompt_id = _first_value(create_payload, "id")
+    if not prompt_id:
+        raise RuntimeError("Prompt create response has no prompt id")
+    prompt_path = f"{prompts_path}/{_seg(prompt_id)}"
     version_payload = api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/prompts/{encoded_prompt_name}/versions",
+        f"{prompt_path}/versions",
         {
             "prompt_text": "Hi {{name}} from version two",
             "config": {"model": "mock-model", "provider": "mock"},
@@ -1014,17 +1260,15 @@ def seed_prompt_fixture(
     labels_payload = api_patch_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/prompts/{encoded_prompt_name}/labels",
+        f"{prompt_path}/labels",
         {"labels": {"latest": 2, "production": 2}},
     )
-    prompt_detail = api_get_json(
-        args.backend_url, api_key, f"/api/v1beta/prompts/{encoded_prompt_name}"
-    )
+    prompt_detail = api_get_json(args.backend_url, api_key, prompt_path)
 
     analytics_payload = api_get_json(
         args.backend_url,
         api_key,
-        f"/api/v1beta/prompts/{encoded_prompt_name}/analytics",
+        f"{prompt_path}/analytics",
     )
 
     compare_trace_ids: list[str] = []
@@ -1034,7 +1278,7 @@ def seed_prompt_fixture(
             run_payload = api_post_json(
                 args.backend_url,
                 api_key,
-                f"/api/v1beta/prompts/{encoded_prompt_name}/playground/run",
+                f"{prompt_path}/playground/run",
                 {
                     "version": version,
                     "variables": {"name": "Langfuse"},
@@ -1051,7 +1295,7 @@ def seed_prompt_fixture(
         analytics_payload = api_get_json(
             args.backend_url,
             api_key,
-            f"/api/v1beta/prompts/{encoded_prompt_name}/analytics",
+            f"{prompt_path}/analytics",
         )
 
     write_json(output_dir / "prompt-create.json", create_payload)
@@ -1064,6 +1308,7 @@ def seed_prompt_fixture(
 
     return {
         "prompt_name": prompt_name,
+        "prompt_id": prompt_id,
         "prompt_version_ids": [
             extract_payload(create_payload).get("versions", [{}])[0].get("id"),
             extract_payload(version_payload).get("versions", [{}])[0].get("id"),
@@ -1090,9 +1335,7 @@ def seed_access_control_fixture(
     api_key: str,
     output_dir: Path,
 ) -> dict[str, Any]:
-    agent_types_payload = api_get_json(
-        args.backend_url, api_key, "/api/v1/agents/agent-types"
-    )
+    agent_types_payload = api_get_json(args.backend_url, api_key, "/api/v1/agent-types")
     write_json(output_dir / "access-control-agent-types.json", agent_types_payload)
 
     agent_types = extract_items(agent_types_payload)
@@ -1112,7 +1355,7 @@ def seed_access_control_fixture(
     agent_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1/agents",
+        project_api_path(args, "v1", "/agents"),
         {
             "name": agent_name,
             "agent_type_id": agent_type_id,
@@ -1130,7 +1373,7 @@ def seed_access_control_fixture(
     dataset_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1/datasets",
+        project_api_path(args, "v1", "/datasets"),
         {
             "name": dataset_name,
             "label": dataset_name,
@@ -1150,7 +1393,7 @@ def seed_access_control_fixture(
     dataset_example_payload = api_post_json(
         args.backend_url,
         api_key,
-        f"/api/v1/datasets/{dataset_id}/examples",
+        project_api_path(args, "v1", f"/datasets/{dataset_id}/examples"),
         {
             "input_text": f"What is protected in run {args.run_id}?",
             "expected_output": "Owned datasets and experiments stay private.",
@@ -1165,7 +1408,7 @@ def seed_access_control_fixture(
     experiment_payload = api_post_json(
         args.backend_url,
         api_key,
-        "/api/v1/experiments",
+        project_api_path(args, "v1beta", "/experiments"),
         {
             "name": experiment_name,
             "description": "Experiment owned by the primary user for access control isolation.",
@@ -1173,7 +1416,7 @@ def seed_access_control_fixture(
             "dataset_id": dataset_id,
             "agent_id": agent_id,
             "measures": [{"measure_id": "faithfulness"}],
-            "configurations": {"model": "gpt-4.1"},
+            "configurations": {"model": "gpt-5.2"},
         },
     )
     write_json(output_dir / "access-control-experiment.json", experiment_payload)
@@ -1196,6 +1439,9 @@ def seed_access_control_fixture(
 
 def main() -> int:
     args = parse_args()
+    if args.scenario in PROMPT_SCENARIOS:
+        prompts_api_path(args)  # fail before any phase runs
+    project_segment(args)  # fail before any request when no project is given
     args.backend_url = _validate_backend_url(args.backend_url)
     output_path = _resolve_allowed_path(args.output)
     artifacts_dir = (
@@ -1224,7 +1470,7 @@ def main() -> int:
             args.frontend_url, experiment_id, None, dataset_id
         )
         backend_urls = build_backend_urls(
-            args.backend_url, experiment_id, None, dataset_id
+            args, args.backend_url, experiment_id, None, dataset_id
         )
 
         manifest = {
@@ -1300,19 +1546,25 @@ def main() -> int:
         experiment_payload = api_get_json(
             args.backend_url,
             api_key,
-            f"/api/v1/experiments/{experiment_id}",
+            project_api_path(args, "v1beta", f"/experiments/{experiment_id}"),
         )
         write_json(output_path.parent / "backend-experiment.json", experiment_payload)
     if experiment_id and experiment_run_id:
         run_results_payload = api_get_json(
             args.backend_url,
             api_key,
-            f"/api/v1/experiment-runs/runs/{experiment_run_id}/results",
+            project_api_path(
+                args, "v1", f"/experiment-runs/{_seg(experiment_run_id)}/results"
+            ),
         )
         runs_payload = api_get_json(
             args.backend_url,
             api_key,
-            f"/api/v1/experiment-runs/{experiment_id}/runs?per_page=25",
+            project_api_path(
+                args,
+                "v1",
+                f"/experiment-runs?experiment_id={_seg(experiment_id)}&per_page=25",
+            ),
         )
         write_json(output_path.parent / "backend-run-results.json", run_results_payload)
         write_json(output_path.parent / "backend-runs.json", runs_payload)
@@ -1503,7 +1755,11 @@ def main() -> int:
             observations_payload = api_get_json(
                 args.backend_url,
                 api_key,
-                f"/api/v1beta/observability/traces/{quote(trace_for_prompt, safe='')}/observations",
+                project_api_path(
+                    args,
+                    "v1beta",
+                    f"/observability/traces/{quote(trace_for_prompt, safe='')}/observations",
+                ),
             )
             write_json(
                 output_path.parent / "trace-to-prompt-observations.json",
@@ -1525,7 +1781,7 @@ def main() -> int:
         args.frontend_url, experiment_id, experiment_run_id, dataset_id
     )
     backend_urls = build_backend_urls(
-        args.backend_url, experiment_id, experiment_run_id, dataset_id
+        args, args.backend_url, experiment_id, experiment_run_id, dataset_id
     )
 
     if observability_fixture:
@@ -1544,9 +1800,9 @@ def main() -> int:
         )
         backend_urls.update(
             {
-                "trace": f"{args.backend_url.rstrip('/')}/api/v1beta/observability/traces/{quote(trace_id, safe='')}",
-                "session": f"{args.backend_url.rstrip('/')}/api/v1beta/observability/sessions/{quote(session_id, safe='')}",
-                "user": f"{args.backend_url.rstrip('/')}/api/v1beta/observability/users/{quote(user_id, safe='')}",
+                "trace": f"{args.backend_url.rstrip('/')}{project_api_path(args, 'v1beta', '/observability/traces/' + _seg(trace_id))}",
+                "session": f"{args.backend_url.rstrip('/')}{project_api_path(args, 'v1beta', '/observability/sessions/' + _seg(session_id))}",
+                "user": f"{args.backend_url.rstrip('/')}{project_api_path(args, 'v1beta', '/observability/users/' + _seg(user_id))}",
             }
         )
         tag_values = sorted(
@@ -1554,8 +1810,8 @@ def main() -> int:
         )
 
     if prompt_fixture:
-        prompt_name = prompt_fixture["prompt_name"]
-        encoded_prompt_name = quote(prompt_name, safe="")
+        encoded_prompt_id = _seg(prompt_fixture["prompt_id"])
+        prompts_path = prompts_api_path(args)
         compare_trace_ids = [
             value for value in prompt_fixture.get("compare_trace_ids", []) if value
         ]
@@ -1566,14 +1822,14 @@ def main() -> int:
         frontend_urls.update(
             {
                 "prompts": f"{args.frontend_url.rstrip('/')}/prompts",
-                "prompt": f"{args.frontend_url.rstrip('/')}/prompts/{encoded_prompt_name}",
-                "playground": f"{args.frontend_url.rstrip('/')}/playground?prompt={encoded_prompt_name}&playground=1&lhs=1&rhs=2",
+                "prompt": f"{args.frontend_url.rstrip('/')}/prompts/{encoded_prompt_id}",
+                "playground": f"{args.frontend_url.rstrip('/')}/playground?prompt={encoded_prompt_id}&playground=1&lhs=1&rhs=2",
             }
         )
         backend_urls.update(
             {
-                "prompt": f"{args.backend_url.rstrip('/')}/api/v1beta/prompts/{encoded_prompt_name}",
-                "prompt_analytics": f"{args.backend_url.rstrip('/')}/api/v1beta/prompts/{encoded_prompt_name}/analytics",
+                "prompt": f"{args.backend_url.rstrip('/')}{prompts_path}/{encoded_prompt_id}",
+                "prompt_analytics": f"{args.backend_url.rstrip('/')}{prompts_path}/{encoded_prompt_id}/analytics",
             }
         )
         if compare_trace_ids:
@@ -1582,7 +1838,7 @@ def main() -> int:
                 f"{args.frontend_url.rstrip('/')}/observability/traces/{quote(compare_trace_ids[-1], safe='')}"
             )
             backend_urls["prompt_trace"] = (
-                f"{args.backend_url.rstrip('/')}/api/v1beta/observability/traces/{quote(compare_trace_ids[-1], safe='')}"
+                f"{args.backend_url.rstrip('/')}{project_api_path(args, 'v1beta', '/observability/traces/' + _seg(compare_trace_ids[-1]))}"
             )
 
     user_ids = {"guided-demo-user"}

@@ -25,5 +25,5 @@ Pins the SDK port in `traigent/utils/optimization_only_egress.py` to the backend
   asserts SDK output == `expected.json` for every case.
 
 Boundaries with no backend counterpart (next-trial, optimizer metrics, intermediate report,
-hybrid session create, best-config publish) are SDK-side extensions covered by SDK tests only.
+hybrid session create, best-config publish, run snapshot link) are SDK-side extensions covered by SDK tests only.
 To move the pin: re-dump the backend module at the new SHA, rerun the generator, review the diff.

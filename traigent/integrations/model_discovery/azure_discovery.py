@@ -12,6 +12,11 @@ import os
 from traigent.integrations.model_discovery.base import ModelDiscovery
 from traigent.integrations.utils import Framework
 from traigent.labels.transport_gate import preflight_requests
+from traigent.utils.bounded_read import (
+    ACCEPT_ENCODING,
+    loads_json_depth_safe,
+    read_httpx_body_capped_sync,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,13 +100,17 @@ class AzureOpenAIDiscovery(ModelDiscovery):
             # Azure API: GET {endpoint}/openai/deployments?api-version=2024-02-01
             url = f"{endpoint.rstrip('/')}/openai/deployments"
             params = {"api-version": "2024-02-01"}
-            headers = {"api-key": api_key}
+            # Only encodings the bounded reader decodes (gzip, deflate).
+            headers = {"api-key": api_key, "Accept-Encoding": ACCEPT_ENCODING}
 
             preflight_requests("GET", url, external=True, params=params)
-            response = httpx.get(url, params=params, headers=headers, timeout=10)
-            response.raise_for_status()
-
-            data = response.json()
+            # The endpoint is user-supplied: read the body with a size cap and
+            # a depth-safe parse so a hostile endpoint cannot exhaust memory.
+            with httpx.stream(
+                "GET", url, params=params, headers=headers, timeout=10
+            ) as response:
+                response.raise_for_status()
+                data = loads_json_depth_safe(read_httpx_body_capped_sync(response))
             deployments = [d["id"] for d in data.get("data", [])]
 
             logger.info(f"Discovered {len(deployments)} Azure OpenAI deployments")

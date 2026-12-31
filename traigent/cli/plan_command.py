@@ -16,55 +16,76 @@ from rich.console import Console
 from rich.table import Table
 
 from traigent.analytics.optimization_plan import OptimizationPlanClient
-from traigent.config.backend_config import (
-    DEFAULT_LOCAL_URL,
-    BackendConfig,
-    EndpointNotConfiguredError,
-    _endpoint_required_error,
-    is_strict_endpoint_mode,
+from traigent.config.backend_config import BackendConfig, EndpointNotConfiguredError
+from traigent.config.plan_endpoint import (
+    PLAN_BACKEND_URL_ENV_VARS,
+    resolve_api_key,
+    resolve_backend_url,
 )
+
+# BackendConfig stays importable here: existing tests patch
+# ``traigent.cli.plan_command.BackendConfig`` (the class is shared, so the
+# patch also reaches the shared resolver in traigent.config.plan_endpoint).
+__all__ = ["BackendConfig", "plan"]
 
 _STYLE_BOLD_MAGENTA = "bold magenta"
 
 
-def _require_finite_cost_limit(
-    _ctx: click.Context, _param: click.Parameter, value: float
-) -> float:
-    """Reject NaN/inf, which ``FloatRange`` lets through."""
-    if not math.isfinite(value):
-        raise click.BadParameter(f"{value!r} is not a finite number")
-    return value
+def _parse_positive_int(value: Any) -> int | None:
+    """Return ``value`` as an int >= 1, or None. Never raises, never echoes."""
+    try:
+        number = int(value)
+    # silent-ok: None is a checked signal; the caller fails with fixed text, no echo
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 1 else None
+
+
+def _parse_positive_finite_float(value: Any) -> float | None:
+    """Return ``value`` as a finite float > 0, or None. Never raises."""
+    try:
+        number = float(value)
+    # silent-ok: None is a checked signal; the caller fails with fixed text, no echo
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+class _PositiveInt(click.ParamType):
+    """Integer >= 1. Failure text is fixed: click's own range and int types echo the value."""
+
+    name = "integer"
+
+    def convert(self, value: Any, param: Any, ctx: Any) -> int:
+        # Parsed in a helper and failed outside any ``except``: the rejected
+        # text is never held by an exception context or a traceback frame.
+        number = _parse_positive_int(value)
+        if number is not None:
+            return number
+        value = None
+        self.fail("must be a positive integer", param, ctx)
+        raise AssertionError("click fail() always raises")
+
+
+class _PositiveFiniteFloat(click.ParamType):
+    """Finite number > 0 (rejects NaN, infinity, zero and negatives); fixed failure text."""
+
+    name = "number"
+
+    def convert(self, value: Any, param: Any, ctx: Any) -> float:
+        number = _parse_positive_finite_float(value)
+        if number is not None:
+            return number
+        value = None
+        self.fail("must be a positive finite number", param, ctx)
+        raise AssertionError("click fail() always raises")
 
 
 console = Console(width=120)
 
 
-def _resolve_backend_url(explicit: str | None) -> tuple[str, bool]:
-    """Resolve the backend URL.
-
-    Precedence: explicit flag/env value, then env-var / stored-CLI-credential
-    configuration (previously ignored; Traigent#1721), then the local default.
-    We fall back to ``DEFAULT_LOCAL_URL`` rather than the prod cloud so an
-    unconfigured local-dev user keeps hitting localhost as before.
-
-    Returns (resolved_url, used_explicit_source).
-    """
-    if explicit:
-        return explicit, True
-    configured = BackendConfig.get_configured_backend_url()
-    if not configured and is_strict_endpoint_mode():
-        # Strict (self-hosted) mode: no implicit localhost fallback either.
-        raise _endpoint_required_error()
-    return (configured or DEFAULT_LOCAL_URL), False
-
-
-def _resolve_api_key(explicit: str | None) -> str | None:
-    """Resolve the API key the same way other authenticated commands do:
-    ``TRAIGENT_API_KEY`` env var, then stored CLI credentials from
-    ``traigent auth login`` (Traigent#1721)."""
-    if explicit:
-        return explicit
-    return BackendConfig.get_api_key()
+_resolve_backend_url = resolve_backend_url
+_resolve_api_key = resolve_api_key
 
 
 @click.command("plan")
@@ -76,7 +97,7 @@ def _resolve_api_key(explicit: str | None) -> str | None:
 @click.option(
     "--dataset-size",
     required=True,
-    type=click.IntRange(min=1),
+    type=_PositiveInt(),
     help="Number of examples available for optimization planning.",
 )
 @click.option(
@@ -95,15 +116,14 @@ def _resolve_api_key(explicit: str | None) -> str | None:
 @click.option(
     "--max-trials",
     required=True,
-    type=click.IntRange(min=1),
+    type=_PositiveInt(),
     help="Maximum trial count requested for the planned run.",
 )
 @click.option(
     "--cost-limit",
     "cost_limit_usd",
     required=True,
-    type=click.FloatRange(min=0, min_open=True),
-    callback=_require_finite_cost_limit,
+    type=_PositiveFiniteFloat(),
     help="Maximum approved spend for the planned run, in USD.",
 )
 @click.option(
@@ -121,7 +141,7 @@ def _resolve_api_key(explicit: str | None) -> str | None:
 @click.option(
     "--backend-url",
     default=None,
-    envvar=["TRAIGENT_BACKEND_URL", "TRAIGENT_API_URL"],
+    envvar=list(PLAN_BACKEND_URL_ENV_VARS),
     help=(
         "Backend API base URL. Requires the optimization plan endpoint. "
         "Defaults to the backend URL stored by `traigent auth login`, then "
@@ -151,6 +171,9 @@ def plan(
         resolved_backend_url, backend_url_explicit = _resolve_backend_url(backend_url)
     except EndpointNotConfiguredError as exc:
         raise click.ClickException(str(exc)) from exc
+    except ValueError as exc:
+        # The message names the kind of problem and never echoes the value.
+        raise click.ClickException(str(exc)) from None
     resolved_api_key = _resolve_api_key(api_key)
 
     if not output_json and not backend_url_explicit:

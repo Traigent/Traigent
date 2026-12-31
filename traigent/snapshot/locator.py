@@ -1,6 +1,6 @@
 """Open a snapshot store from its locator string.
 
-The closed set of locator forms the backends emit (``repr(store)``):
+The closed set of locator forms the backends emit (``store.locator()``):
 ``s3://bucket[/prefix]``, ``gs://bucket[/prefix]``,
 ``azblob://host[:port]/container[/prefix]``,
 ``github+v2://owner/repo@branch[/prefix]`` and ``file://<path>`` (a plain path is
@@ -32,9 +32,16 @@ import os
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-__all__ = ["LocatorErrorCode", "SnapshotLocatorError", "open_store_from_locator"]
+__all__ = [
+    "LocatorErrorCode",
+    "SnapshotLocatorError",
+    "local_store_path",
+    "stores_overlap",
+    "open_store_from_locator",
+]
 
 _GITHUB_API_URL_ENV = "TRAIGENT_GITHUB_API_URL"
+_GITHUB_API = "https://api.github.com"
 _SCHEMES = ("s3", "gs", "azblob", "github", "github+v2", "file")
 _EXTRA_HINT = {
     "s3": "pip install 'traigent[snapshot-s3]'",
@@ -99,6 +106,63 @@ def _split_locator(locator: str) -> tuple[str, str]:
         raise SnapshotLocatorError(LocatorErrorCode.UNKNOWN_SCHEME) from None
     _refuse_credential_syntax(scheme, rest, True)
     return scheme, rest
+
+
+def local_store_path(locator: str) -> str | None:
+    """The folder a local-directory locator names; ``None`` for any other store.
+
+    Opening such a store creates the folder, so a reader that must not do that
+    checks it first.
+    """
+    scheme, rest = _split_locator(locator)
+    return rest if scheme == "file" else None
+
+
+def _remote_address(locator: str) -> tuple[tuple[str, ...], list[str]] | None:
+    """``(place, prefix segments)`` of a remote store; ``None`` for a local one.
+
+    ``place`` is the kind with its bucket, account and container, or API,
+    repository and branch. Nothing is opened.
+    """
+    scheme, rest = _split_locator(locator)
+    if scheme == "file":
+        return None
+    try:
+        if scheme in ("s3", "gs"):
+            bucket, prefix = _split_path(rest)
+            place: tuple[str, ...] = (scheme, bucket)
+        elif scheme == "azblob":
+            host, tail = _split_path(rest)
+            container, _, prefix = tail.partition("/")
+            place = (scheme, host.lower(), container)
+        else:
+            head, prefix = _split_path_github(rest)
+            repo, _, branch = head.rpartition("@")
+            segments = repo.split("/")
+            api = unquote(segments.pop(0)) if len(segments) == 3 else _GITHUB_API
+            place = (
+                "github",
+                api.rstrip("/").lower(),
+                "/".join(segments).lower(),
+                branch.replace("%2F", "/").replace("%2f", "/"),
+            )
+    except ValueError:
+        raise SnapshotLocatorError(
+            LocatorErrorCode.MALFORMED
+        ) from None  # no-echo-ok: fixed code
+    return place, [part for part in prefix.split("/") if part]
+
+
+def stores_overlap(first: str, second: str) -> bool:
+    """Whether two addresses name one remote place with equal or nested prefixes.
+
+    ``False`` when either is a local folder: compare folders as paths.
+    """
+    one, other = _remote_address(first), _remote_address(second)
+    if one is None or other is None or one[0] != other[0]:
+        return False
+    shared = min(len(one[1]), len(other[1]))
+    return one[1][:shared] == other[1][:shared]
 
 
 def open_store_from_locator(locator: str, *, allow_insecure_local: bool = False) -> Any:

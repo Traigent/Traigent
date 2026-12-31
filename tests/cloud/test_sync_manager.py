@@ -15,11 +15,12 @@ import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 import requests
 
+from tests.unit.cloud.test_sync_manager import typed_finalize_reply
 from traigent.cloud.sync_manager import SyncManager, sanitize_backend_name
 from traigent.config.backend_config import BackendConfig
 from traigent.config.types import TraigentConfig
@@ -442,7 +443,7 @@ class TestSyncManager:
                     backend_response(payload={"id": f"result-{i}"}),
                 )
             ],
-            backend_response(payload={}),
+            backend_response(payload=typed_finalize_reply("sess-id")),
         ]
 
         result = self.sync_manager.sync_session_to_cloud(
@@ -493,7 +494,7 @@ class TestSyncManager:
                     backend_response(payload={"id": f"result-{i}"}),
                 )
             ],
-            backend_response(payload={}),
+            backend_response(payload=typed_finalize_reply("sess-id")),
         ]
 
         result = self.sync_manager.sync_session_to_cloud(
@@ -526,7 +527,7 @@ class TestSyncManager:
                         payload={"suggestion": {"trial_id": "bt-1"}},
                     ),
                     backend_response(payload={"id": "result-id"}),
-                    backend_response(payload={}),
+                    backend_response(payload=typed_finalize_reply("sess-id")),
                 ]
             )
             result = self.sync_manager.sync_session_to_cloud(session_id, dry_run=False)
@@ -576,6 +577,7 @@ class TestSyncManager:
         finalize_payload = calls[3].kwargs["json"]
         assert finalize_payload == {
             "reason": "offline_sync_finalization",
+            "optimization_outcome": "completed",
             "experiment_run_id": "experiment-run-id",
         }
 
@@ -653,7 +655,7 @@ class TestSyncManager:
         # /next-trial mints a backend trial slot.
         slots = iter(f"bt-{i}" for i in range(1000))
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             if url.endswith("/next-trial"):
                 return backend_response(
                     status_code=200,
@@ -661,7 +663,7 @@ class TestSyncManager:
                 )
             if url.endswith("/sessions"):
                 return create_session_response()
-            return backend_response(payload={})
+            return backend_response(payload=typed_finalize_reply(url.split("/")[-2]))
 
         mock_post.side_effect = route
 
@@ -686,7 +688,7 @@ class TestSyncManager:
 
         slots = iter(f"bt-{i}" for i in range(1000))
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             # Fail only the create POST for the "failed_function" session; every
             # other POST (creates, next-trial, results, finalize) succeeds. Keyed
             # off the request body so it is independent of session iteration
@@ -700,7 +702,7 @@ class TestSyncManager:
                 if json.get("function_name") == "failed_function":
                     return backend_response(status_code=400, text="Bad Request")
                 return create_session_response()
-            return backend_response(payload={})
+            return backend_response(payload=typed_finalize_reply(url.split("/")[-2]))
 
         mock_post.side_effect = route
 
@@ -733,6 +735,9 @@ class TestSyncManager:
             f"{self.sync_manager.base_url}/sessions",
             json=session_create,
             timeout=self.sync_manager._request_timeout,
+            allow_redirects=False,
+            stream=True,
+            hooks=ANY,
         )
 
     def test_sync_create_session_context_in_metadata(self):
@@ -768,7 +773,7 @@ class TestSyncManager:
         assert result["tenant_id"] is None
 
     def test_sync_create_session_failure(self):
-        """A non-2xx create response is an error with the HTTP status/text."""
+        """A non-2xx create response is a closed error: HTTP status and code only, never the body."""
         with patch.object(self.sync_manager.session, "post") as mock_post:
             mock_post.return_value = backend_response(
                 status_code=400, text="Validation error"
@@ -777,7 +782,8 @@ class TestSyncManager:
             result = self.sync_manager._sync_create_session({"function_name": "fn"})
 
         assert result["success"] is False
-        assert "HTTP 400: Validation error" in result["error"]
+        assert result["error"] == "HTTP 400 | unknown"
+        assert "Validation error" not in result["error"]
 
     def test_sync_create_session_exception(self):
         """A network exception during create is captured as an error."""
@@ -809,7 +815,7 @@ class TestSyncManager:
 
         slots = iter(["bt-1", "bt-2"])
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             # Each trial first allocates a backend slot via /next-trial, then the
             # result POST binds to that backend-minted id.
             if url.endswith("/next-trial"):
@@ -876,7 +882,7 @@ class TestSyncManager:
             },
         ]
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             if url.endswith("/next-trial"):
                 return backend_response(
                     status_code=200,
@@ -914,7 +920,7 @@ class TestSyncManager:
             },
         ]
 
-        def route(url, json=None, timeout=None):
+        def route(url, json=None, timeout=None, **_kwargs):
             # Slot allocation succeeds; the /results POST is what fails with 400.
             if url.endswith("/next-trial"):
                 return backend_response(
@@ -935,7 +941,9 @@ class TestSyncManager:
     def test_sync_finalize_session_success(self):
         """_sync_finalize_session POSTs to /finalize with a timeout and classifies."""
         with patch.object(self.sync_manager.session, "post") as mock_post:
-            mock_post.return_value = backend_response(payload={})
+            mock_post.return_value = backend_response(
+                payload=typed_finalize_reply("sess-id")
+            )
 
             result = self.sync_manager._sync_finalize_session(
                 "sess-id", "experiment-run-id"
@@ -947,13 +955,17 @@ class TestSyncManager:
             f"{self.sync_manager.base_url}/sessions/sess-id/finalize",
             json={
                 "reason": "offline_sync_finalization",
+                "optimization_outcome": "completed",
                 "experiment_run_id": "experiment-run-id",
             },
             timeout=self.sync_manager._request_timeout,
+            allow_redirects=False,
+            stream=True,
+            hooks=ANY,
         )
 
     def test_sync_finalize_session_failure(self):
-        """A non-2xx finalize response is an error with the HTTP status/text."""
+        """A non-2xx finalize response is a closed error: HTTP status and code only, never the body."""
         with patch.object(self.sync_manager.session, "post") as mock_post:
             mock_post.return_value = backend_response(
                 status_code=400, text="Bad Request"
@@ -962,7 +974,8 @@ class TestSyncManager:
             result = self.sync_manager._sync_finalize_session("sess-id", "run-id")
 
         assert result["success"] is False
-        assert "HTTP 400: Bad Request" in result["error"]
+        assert result["error"] == "HTTP 400 | unknown"
+        assert "Bad Request" not in result["error"]
 
     def test_get_cloud_analytics_preview_empty(self):
         """Test getting analytics preview with no completed sessions."""

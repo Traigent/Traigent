@@ -20,18 +20,20 @@ caller-supplied ``tenant_id``.
 
 Wired analytics endpoints:
 
-* ``GET /api/v1/analytics/runs/{run_id}/report``
-* ``GET /api/v1/analytics/dashboards/optimization-overview``
+* ``GET /api/v1/projects/{project_id}/experiment-runs/{run_id}/results`` (run ref lookup)
+* ``GET /api/v1/projects/{project_id}/experiment-runs/{experiment_run_ref}/report``
+* ``GET /api/v1/projects/{project_id}/analytics/optimization-overview``
 * ``POST /api/v1/optimization-comparisons``
-* ``GET /api/v1/analytics/runs/{run_id}/decision-payload``
-* ``GET /api/v1/analytics/runs/{run_id}/pareto``
-* ``GET /api/v1/analytics/runs/{run_id}/correlations``
-* ``GET /api/v1/analytics/runs/{run_id}/leaderboard``
-* ``GET /api/v1/analytics/runs/{run_id}/parameter-insights``
-* ``GET /api/v1/analytics/runs/{run_id}/example-insights``
-* ``GET /api/v1/experiment-groups``
-* ``GET /api/v1/experiment-groups/{group_id}``
-* ``GET /api/v1/experiment-groups/{group_id}/configuration-runs``
+* ``GET /api/v1/projects/{project_id}/experiment-runs/{experiment_run_ref}/decision-payload``
+* ``GET /api/v1/projects/{project_id}/analytics/runs/{run_id}/pareto``
+* ``GET /api/v1/projects/{project_id}/analytics/runs/{run_id}/correlations``
+* ``GET /api/v1/projects/{project_id}/analytics/runs/{run_id}/leaderboard``
+* ``GET /api/v1/projects/{project_id}/analytics/runs/{run_id}/parameter-insights``
+* ``GET /api/v1/projects/{project_id}/analytics/runs/{run_id}/example-insights``
+* ``GET /api/v1/projects/{project_id}/experiment-groups``
+* ``GET /api/v1/projects/{project_id}/experiment-groups/{group_id}``
+* ``GET /api/v1/projects/{project_id}/experiment-groups/{group_id}/configuration-runs``
+* ``GET /api/v1/projects/{project_id}/experiment-groups/{group_id}/experiments``
 * ``GET /api/v1beta/projects/{project_id}/observability/traces`` (safe projection)
 * ``GET /api/v1beta/projects/{project_id}/observability/issues[/{issue_id}]``
 * ``GET /api/v1beta/projects/{project_id}/observability/variants[/{variant_id}]``
@@ -40,7 +42,7 @@ Wired analytics endpoints:
 * ``GET /api/v1beta/projects/{project_id}/observability/traces/{trace_id}/lineage``
 * ``GET /api/v1beta/projects/{project_id}/observability/analysis/tools``
 * ``GET /api/v1beta/projects/{project_id}/observability/analysis/insights``
-* ``POST /api/v1beta/projects/{project_id}/observability/analysis/cohorts/compare``
+* ``POST /api/v1beta/projects/{project_id}/observability/analysis/compare``
 
 Director (advisory-only):
 
@@ -62,15 +64,21 @@ from urllib.parse import quote
 
 from traigent.cloud.dtos import (
     ExperimentGroupDetailDTO,
+    ExperimentGroupExperimentsPageDTO,
     ExperimentGroupsPageDTO,
-    GroupedConfigurationRunRowDTO,
     GroupedConfigurationRunsPageDTO,
 )
 from traigent.cloud.url_security import validate_cloud_base_url
 from traigent.cloud.user_agent import get_sdk_user_agent
+from traigent.config.project import read_optional_project_env
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import (
+    capped_httpx_event_hooks,
+    json_from_response,
+)
 from traigent.utils.logging import get_logger
+from traigent.utils.url_segments import quote_path_segment
 
 if TYPE_CHECKING:
     from traigent.observability.analytics_dtos import (
@@ -183,7 +191,7 @@ _RUN_EXAMPLE_INSIGHTS_REQUIRED_KEYS = frozenset(
         "redactions",
     }
 )
-_EXAMPLE_INSIGHT_REF_PATTERN = re.compile(r"^exref_[0-9a-f]{16}$")
+_EXAMPLE_INSIGHT_REF_PATTERN = re.compile(r"^exref_[0-9a-f]{16}\Z")
 _EXAMPLE_INSIGHT_MAX_SAFE_EXAMPLE_REFS = 50
 _EXAMPLE_INSIGHTS_DATASET_QUALITIES = frozenset({"low", "medium", "high"})
 _EXAMPLE_INSIGHT_REVIEW_PRIORITIES = frozenset({"critical", "high", "medium", "low"})
@@ -2147,7 +2155,100 @@ def _quote_segment(value: str, *, field: str) -> str:
     text = (value or "").strip()
     if not text:
         raise ValueError(f"{field} must be a non-empty string.")
+    if text in {".", ".."}:
+        # ``quote`` keeps dots, and URL normalisation would then drop or climb a
+        # path segment.
+        raise ValueError(
+            f"{field} is not a valid identifier."
+        )  # no-echo-ok: own field name only, never the value
     return quote(text, safe="")
+
+
+def _project_run_path(project_id: str, run_id: str, tail: str) -> str:
+    """Return the project address of a per-run analytics read."""
+    return (
+        "/api/v1/projects/"
+        f"{_quote_segment(project_id, field='project_id')}/analytics/runs/"
+        f"{_quote_segment(run_id, field='run_id')}/{tail}"
+    )
+
+
+_EXPERIMENT_RUN_REF_RE = re.compile(r"experiment_run_[0-9a-f]{32}")
+
+
+def require_experiment_run_ref(value: object) -> str:
+    """Return ``value`` if it is a public experiment run ref, else raise ``ValueError``.
+
+    The run report and decision brief are addressed by the public
+    ``experiment_run_`` + 32 lowercase hex reference (``experiment_run_ref``),
+    never by an internal run id. Get it from a run id with
+    :meth:`BackendAnalyticsClient.get_experiment_run_ref`. A missing reference
+    (``None``: a run that predates references) is refused here, before any
+    request is sent. The message never echoes the value.
+    """
+    if not isinstance(value, str) or not _EXPERIMENT_RUN_REF_RE.fullmatch(value):
+        raise ValueError(
+            "experiment_run_ref must be a public run reference "
+            "('experiment_run_' followed by 32 lowercase hex characters); get it "
+            "from a run id with get_experiment_run_ref."
+        )
+    return value
+
+
+def _experiment_run_path(project_id: str, experiment_run_ref: str, tail: str) -> str:
+    """Return the project address of a run report or decision-payload read."""
+    return (
+        "/api/v1/projects/"
+        f"{_quote_segment(project_id, field='project_id')}/experiment-runs/"
+        f"{require_experiment_run_ref(experiment_run_ref)}/{tail}"
+    )
+
+
+def _experiment_run_results_path(project_id: str, run_id: str) -> str:
+    """Return the project address of one run's results.
+
+    ``.`` and ``..`` survive URL encoding and would change the address, so they
+    are refused.
+    """
+    segments = [
+        _quote_segment(project_id, field="project_id"),
+        _quote_segment(run_id, field="run_id"),
+    ]
+    if {".", ".."} & set(segments):
+        raise ValueError("project_id and run_id must not be '.' or '..'.")
+    return f"/api/v1/projects/{segments[0]}/experiment-runs/{segments[1]}/results"
+
+
+def _experiment_groups_path(project_id: str) -> str:
+    """Return the project address of the experiment group collection."""
+    project = quote_path_segment(
+        _require_non_empty(project_id, field="project_id"), field="project_id"
+    )
+    return f"/api/v1/projects/{project}/experiment-groups"
+
+
+def _experiment_group_path(project_id: str, group_id: str, tail: str = "") -> str:
+    """Return the project address of one experiment group (or a child of it)."""
+    group = quote_path_segment(
+        _require_non_empty(group_id, field="group_id"), field="group_id"
+    )
+    return f"{_experiment_groups_path(project_id)}/{group}{tail}"
+
+
+def _cursor_page_params(cursor: str | None, limit: int) -> dict[str, str]:
+    """Query of a cursor-paged read; refuses bad values before anything is sent."""
+    if (
+        not isinstance(limit, int)
+        or isinstance(limit, bool)
+        or not 1 <= limit <= _GROUP_MAX_PAGE_LIMIT
+    ):
+        raise ValueError("limit must be between 1 and 100.")
+    params = {"limit": str(limit)}
+    if cursor is not None:
+        if not isinstance(cursor, str) or not cursor:
+            raise ValueError("cursor must be a non-empty string.")
+        params["cursor"] = cursor
+    return params
 
 
 def _exact_agent_id_segment(agent_id: str) -> str:
@@ -2362,6 +2463,8 @@ def _derive_director_idempotency_key(*parts: str) -> str:
 
 
 _OBSERVABILITY_ANALYSIS_INSIGHTS = "observability analysis insights"
+_GROUP_DEFAULT_PAGE_LIMIT = 20
+_GROUP_MAX_PAGE_LIMIT = 100
 
 
 class BackendAnalyticsClient:
@@ -2473,6 +2576,7 @@ class BackendAnalyticsClient:
                     headers=_strip_trace_context_headers(headers),
                     timeout=self.timeout,
                     follow_redirects=False,
+                    event_hooks=capped_httpx_event_hooks(),
                 )
             )
         return self._client
@@ -2538,7 +2642,9 @@ class BackendAnalyticsClient:
             path, headers=self._request_headers(headers), params=params
         )
         response.raise_for_status()
-        return _parse_response(response.json(), what=what, envelope=envelope)
+        return _parse_response(
+            json_from_response(response), what=what, envelope=envelope
+        )
 
     async def _post_json(
         self,
@@ -2563,22 +2669,66 @@ class BackendAnalyticsClient:
             )
         response = await client.post(path, headers=final_headers, json=json_body)
         response.raise_for_status()
-        return _parse_response(response.json(), what=what, envelope=envelope)
+        return _parse_response(
+            json_from_response(response), what=what, envelope=envelope
+        )
 
     # === Read methods (the client.analytics surface) ===
 
-    async def get_run_report(self, project_id: str, run_id: str) -> dict[str, Any]:
+    async def get_experiment_run_ref(self, project_id: str, run_id: str) -> str:
+        """Return a run's public ``experiment_run_ref`` from its run id.
+
+        One ``GET .../experiment-runs/{run_id}/results?per_page=1``; only the
+        reference is read from the answer. The returned reference is what
+        :meth:`get_run_report` and :meth:`get_run_decision_brief` take.
+
+        Args:
+            project_id: Owning project identifier (explicit).
+            run_id: The run id.
+
+        Returns:
+            ``experiment_run_`` + 32 lowercase hex.
+
+        Raises:
+            AnalyticsClientError: the run has no reference (it predates
+                references), or the answer is malformed.
+        """
+        payload = await self._get_json(
+            _experiment_run_results_path(project_id, run_id),
+            what="run results",
+            headers=self._project_headers(project_id),
+            params={"per_page": "1"},
+            envelope=False,
+        )
+        if "experiment_run_ref" in payload and payload["experiment_run_ref"] is None:
+            raise AnalyticsClientError(
+                "This run has no experiment_run_ref: it predates run references, "
+                "so it has no run report or decision brief."
+            )
+        try:
+            return require_experiment_run_ref(payload.get("experiment_run_ref"))
+        except ValueError:
+            raise AnalyticsClientError(
+                "Malformed run results response: no valid experiment_run_ref."
+            ) from None
+
+    async def get_run_report(
+        self, project_id: str, experiment_run_ref: str
+    ) -> dict[str, Any]:
         """Return the backend's full analytics report for one run.
 
         Args:
             project_id: Owning project identifier (explicit; no implicit
                 "latest").
-            run_id: Experiment-run identifier.
+            experiment_run_ref: The run's public reference
+                (``experiment_run_`` + 32 lowercase hex), from
+                :meth:`get_experiment_run_ref`. Anything else raises
+                ``ValueError`` before a request is made.
 
         Returns:
             The backend report payload (returned unchanged).
         """
-        path = f"/api/v1/analytics/runs/{_quote_segment(run_id, field='run_id')}/report"
+        path = _experiment_run_path(project_id, experiment_run_ref, "report")
         return await self._get_json(
             path,
             what="run report",
@@ -2594,7 +2744,10 @@ class BackendAnalyticsClient:
         Returns:
             The backend overview payload (returned unchanged).
         """
-        path = "/api/v1/analytics/dashboards/optimization-overview"
+        path = (
+            "/api/v1/projects/"
+            f"{_quote_segment(project_id, field='project_id')}/analytics/optimization-overview"
+        )
         return await self._get_json(
             path,
             what="project overview",
@@ -2632,17 +2785,17 @@ class BackendAnalyticsClient:
             headers=final_headers,
         )
         response.raise_for_status()
-        return _unwrap_success_data(response.json(), what="run comparison")
+        return _unwrap_success_data(json_from_response(response), what="run comparison")
 
     async def get_run_decision_brief(
         self,
         project_id: str,
-        run_id: str,
+        experiment_run_ref: str,
         intent: str = _DEFAULT_DECISION_INTENT,
     ) -> dict[str, Any]:
         """Return the backend's decision brief (decision_payload v0) for a run.
 
-        Endpoint: ``GET /api/v1/analytics/runs/{run_id}/decision-payload``.
+        Endpoint: ``GET /api/v1/projects/{project_id}/experiment-runs/{experiment_run_ref}/decision-payload``.
 
         The ``decision_payload`` required keys are asserted before the
         payload is returned: a partial/malformed brief must never be presented
@@ -2652,17 +2805,17 @@ class BackendAnalyticsClient:
             project_id: Project identifier (explicit). Sent via
                 ``X-Project-Id`` so the backend can scope/validate against the
                 run's owning project.
-            run_id: Experiment-run identifier.
+            experiment_run_ref: The run's public reference
+                (``experiment_run_`` + 32 lowercase hex), from
+                :meth:`get_experiment_run_ref`; anything else raises
+                ``ValueError`` before a request is made.
             intent: One of ``iterate`` / ``deploy`` / ``debug`` / ``report``.
 
         Returns:
             The decision_payload v0 dict (returned unchanged on success).
         """
         normalized_intent = normalize_decision_intent(intent)
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/decision-payload"
-        )
+        path = _experiment_run_path(project_id, experiment_run_ref, "decision-payload")
         payload = await self._get_json(
             path,
             what=DECISION_BRIEF,
@@ -2684,7 +2837,7 @@ class BackendAnalyticsClient:
         request_count: int = 1,
     ) -> dict[str, Any]:
         """Return the backend's run_pareto v0 payload for one run."""
-        path = f"/api/v1/analytics/runs/{_quote_segment(run_id, field='run_id')}/pareto"
+        path = _project_run_path(project_id, run_id, "pareto")
         payload = await self._get_json(
             path,
             what="single-run Pareto",
@@ -2707,15 +2860,15 @@ class BackendAnalyticsClient:
         min_sample: int = 3,
     ) -> dict[str, Any]:
         """Return the backend's run_correlations v0 payload for one run."""
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/correlations"
-        )
+        path = _project_run_path(project_id, run_id, "correlations")
         payload = await self._get_json(
             path,
             what="correlation matrix",
             headers=self._project_headers(project_id),
-            params={"method": str(method), "min_sample": str(min_sample)},
+            params={
+                "method": str(method),
+                "min_sample": str(min_sample),
+            },
         )
         _require_keys(
             payload, _RUN_CORRELATIONS_REQUIRED_KEYS, what="correlation matrix"
@@ -2734,10 +2887,7 @@ class BackendAnalyticsClient:
         limit: int = 50,
     ) -> dict[str, Any]:
         """Return the backend's run_leaderboard v0 payload for one run."""
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/leaderboard"
-        )
+        path = _project_run_path(project_id, run_id, "leaderboard")
         payload = await self._get_json(
             path,
             what="run leaderboard",
@@ -2767,10 +2917,7 @@ class BackendAnalyticsClient:
         top_k: int = 10,
     ) -> dict[str, Any]:
         """Return the backend's run_parameter_insights v0 payload for one run."""
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/parameter-insights"
-        )
+        path = _project_run_path(project_id, run_id, "parameter-insights")
         payload = await self._get_json(
             path,
             what="parameter insights",
@@ -2811,10 +2958,7 @@ class BackendAnalyticsClient:
         construction, unlike the other thin pass-through readers in this module,
         because it is the IP-sensitive per-example endpoint.
         """
-        path = (
-            "/api/v1/analytics/runs/"
-            f"{_quote_segment(run_id, field='run_id')}/example-insights"
-        )
+        path = _project_run_path(project_id, run_id, "example-insights")
         payload = await self._get_json(
             path,
             what="example insights",
@@ -3169,7 +3313,7 @@ class BackendAnalyticsClient:
                 "metrics contains unsupported value(s): " + ", ".join(unsupported)
             )
         payload = await self._post_json(
-            f"{_observability_path(project_id)}/analysis/cohorts/compare",
+            f"{_observability_path(project_id)}/analysis/compare",
             what="observability cohort comparison",
             json_body={
                 "reference": clean_reference,
@@ -3205,9 +3349,9 @@ class BackendAnalyticsClient:
         page: int = 1,
         page_size: int = 50,
     ) -> ExperimentGroupsPageDTO:
-        """Return experiment groups/cohorts visible to the authenticated user."""
+        """Return the experiment groups/cohorts of one project."""
         payload = await self._get_json(
-            "/api/v1/experiment-groups",
+            _experiment_groups_path(project_id),
             what="experiment groups",
             headers=self._project_headers(project_id),
             params=_without_none(
@@ -3226,13 +3370,16 @@ class BackendAnalyticsClient:
         group_id: str,
         project_id: str,
     ) -> ExperimentGroupDetailDTO:
-        """Return one experiment group/cohort detail payload."""
-        path = f"/api/v1/experiment-groups/{_quote_segment(group_id, field='group_id')}"
+        """Return one experiment group/cohort and its column manifest."""
         payload = await self._get_json(
-            path,
+            _experiment_group_path(project_id, group_id),
             what="experiment group",
             headers=self._project_headers(project_id),
         )
+        if not isinstance(payload.get("group"), dict) or not isinstance(
+            payload.get("column_manifest"), dict
+        ):
+            raise AnalyticsClientError("experiment group: malformed response")
         return ExperimentGroupDetailDTO.from_dict(payload)
 
     async def list_experiment_group_configuration_runs(
@@ -3240,65 +3387,72 @@ class BackendAnalyticsClient:
         group_id: str,
         project_id: str,
         *,
-        page: int = 1,
-        page_size: int = 50,
+        cursor: str | None = None,
+        limit: int = _GROUP_DEFAULT_PAGE_LIMIT,
     ) -> GroupedConfigurationRunsPageDTO:
-        """Return source-preserving configuration rows for one group/cohort."""
-        path = (
-            "/api/v1/experiment-groups/"
-            f"{_quote_segment(group_id, field='group_id')}/configuration-runs"
-        )
-        payload = await self._get_json(
-            path,
+        """Return one cursor page of source-preserving configuration rows.
+
+        ``limit`` is 1..100. Pass ``next_cursor`` back unchanged as ``cursor``
+        to read the following page while ``has_more`` is true.
+        """
+        payload = await self._get_group_page(
+            group_id,
+            project_id,
+            "/configuration-runs",
             what="experiment group configuration runs",
-            headers=self._project_headers(project_id),
-            # The backend reads ``per_page`` (base_route.get_pagination_params);
-            # ``page_size`` was silently ignored and the default 20 applied.
-            params={"page": str(page), "per_page": str(page_size)},
+            cursor=cursor,
+            limit=limit,
         )
         return GroupedConfigurationRunsPageDTO.from_dict(payload)
 
-    async def browse_experiment_group_configuration_runs(
+    async def list_experiment_group_experiments(
         self,
         group_id: str,
         project_id: str,
         *,
         cursor: str | None = None,
-        limit: int = 50,
-    ) -> tuple[list[GroupedConfigurationRunRowDTO], str | None]:
-        """Return one cursor window of browse rows (with ``measures``).
+        limit: int = _GROUP_DEFAULT_PAGE_LIMIT,
+    ) -> ExperimentGroupExperimentsPageDTO:
+        """Return one cursor page of the group's source experiments.
 
-        Uses the backend's cursor mode (``cursor``/``limit`` query params; limit
-        1..200). The legacy page mode rows carry no measures. Returns the rows
-        and the next cursor (``None`` on the last window).
+        ``limit`` and ``cursor`` work as in
+        :meth:`list_experiment_group_configuration_runs`.
         """
-        path = (
-            "/api/v1/experiment-groups/"
-            f"{_quote_segment(group_id, field='group_id')}/configuration-runs"
+        payload = await self._get_group_page(
+            group_id,
+            project_id,
+            "/experiments",
+            what="experiment group experiments",
+            cursor=cursor,
+            limit=limit,
         )
+        return ExperimentGroupExperimentsPageDTO.from_dict(payload)
+
+    async def _get_group_page(
+        self,
+        group_id: str,
+        project_id: str,
+        tail: str,
+        *,
+        what: str,
+        cursor: str | None,
+        limit: int,
+    ) -> dict[str, Any]:
         payload = await self._get_json(
-            path,
-            what="experiment group configuration runs",
+            _experiment_group_path(project_id, group_id, tail),
+            what=what,
             headers=self._project_headers(project_id),
-            params=_without_none({"cursor": cursor, "limit": str(limit)}),
+            params=_cursor_page_params(cursor, limit),
         )
-        items = payload.get("items")
-        if not isinstance(items, list):
-            raise AnalyticsClientError(
-                "experiment group configuration runs: malformed response"
-            )
-        cursor_meta = payload.get("cursor")
-        next_cursor = None
-        if isinstance(cursor_meta, dict) and cursor_meta.get("has_more") is True:
-            raw = cursor_meta.get("next_cursor")
-            if isinstance(raw, str) and raw:
-                next_cursor = raw
-        rows = [
-            GroupedConfigurationRunRowDTO.from_dict(item)
-            for item in items
-            if isinstance(item, dict)
-        ]
-        return rows, next_cursor
+        pagination = payload.get("pagination")
+        if (
+            not isinstance(payload.get("items"), list)
+            or not isinstance(pagination, dict)
+            or not isinstance(pagination.get("has_more"), bool)
+            or (pagination["has_more"] and not pagination.get("next_cursor"))
+        ):
+            raise AnalyticsClientError("experiment group page: malformed response")
+        return payload
 
     # === Director (advisory-only) ===
 
@@ -3476,13 +3630,43 @@ class BackendAnalyticsClient:
         _require_keys(payload, _DIRECTOR_STATE_REQUIRED_KEYS, what="director state")
         return payload
 
+    # === Run snapshot links ===
+
+    async def get_run_snapshot_links(
+        self, project_id: str, experiment_run_ref: str
+    ) -> dict[str, Any]:
+        """Read which execution snapshots belong to a run (the raw answer).
+
+        Endpoint: ``GET /api/v1/projects/{project_id}/experiment-runs/{ref}/snapshot-links``.
+        Validate with :func:`traigent.cloud.run_snapshot_links.parse_run_snapshot_links`.
+        """
+        project = _quote_segment(project_id, field="project_id")
+        run = _quote_segment(experiment_run_ref, field="experiment_run_ref")
+        return await self._get_json(
+            f"/api/v1/projects/{project}/experiment-runs/{run}/snapshot-links",
+            what="run snapshot links",
+            envelope=False,
+        )
+
     # === Agent decision (host-prompt) channel ===
 
     @staticmethod
-    def _agent_decision_headers(project_id: str | None) -> dict[str, str] | None:
-        if project_id is None:
-            return None
-        return BackendAnalyticsClient._project_headers(project_id)
+    def _agent_decision_path(project_id: str | None, agent_id: str, suffix: str) -> str:
+        """Project-level decision path; the project is never sent as ``X-Project-Id``.
+
+        ``/api/v1/projects/{project_id}/agents/{agent_ref}/decisions/{suffix}``. The
+        project is ``project_id`` or the project environment variable; without one the
+        call fails closed before any request is made.
+        """
+        project = (project_id or read_optional_project_env() or "").strip()
+        if not project:
+            raise ValueError(
+                "project_id is required (argument or TRAIGENT_PROJECT_ID)."
+            )
+        return (
+            f"/api/v1/projects/{quote(project, safe='')}"
+            f"/agents/{_exact_agent_id_segment(agent_id)}/decisions/{suffix}"
+        )
 
     async def agent_decision_ensure(
         self,
@@ -3493,19 +3677,18 @@ class BackendAnalyticsClient:
     ) -> dict[str, Any]:
         """Ask the backend for the OPEN decision on an agent (or ``{"decision": None}``).
 
-        Endpoint: ``POST /api/v1beta/agent-decisions/{agent_id}/ensure``. The body is the
-        closed ``{"kind": ...}`` object; tenant and project come from the authenticated
-        principal (``project_id``, when given, only selects the project via the usual header).
+        Endpoint: ``POST /api/v1/projects/{project_id}/agents/{agent_ref}/decisions/ensure``.
+        The body is the closed ``{"kind": ...}`` object; the project is in the path
+        (``project_id`` or ``TRAIGENT_PROJECT_ID``; required, never a header).
         """
         if kind not in AGENT_DECISION_KINDS:
             raise ValueError("kind must be a supported agent decision kind.")
-        aid = _exact_agent_id_segment(agent_id)
+        path = self._agent_decision_path(project_id, agent_id, "ensure")
         payload = await self._post_json(
-            f"/api/v1beta/agent-decisions/{aid}/ensure",
+            path,
             what=_AGENT_DECISION,
             envelope=False,
             json_body={"kind": kind},
-            headers=self._agent_decision_headers(project_id),
         )
         return _validated_agent_decision_response(payload, endpoint="ensure")
 
@@ -3514,19 +3697,19 @@ class BackendAnalyticsClient:
     ) -> dict[str, Any]:
         """Read the latest decision on an agent in any status (read-only).
 
-        Endpoint: ``GET /api/v1beta/agent-decisions/{agent_id}/latest``.
+        Endpoint: ``GET /api/v1/projects/{project_id}/agents/{agent_ref}/decisions/latest``.
         """
-        aid = _exact_agent_id_segment(agent_id)
+        path = self._agent_decision_path(project_id, agent_id, "latest")
         payload = await self._get_json(
-            f"/api/v1beta/agent-decisions/{aid}/latest",
+            path,
             what=_AGENT_DECISION,
             envelope=False,
-            headers=self._agent_decision_headers(project_id),
         )
         return _validated_agent_decision_response(payload, endpoint="latest")
 
     async def agent_decision_answer(
         self,
+        agent_id: str,
         decision_id: str,
         *,
         answer: str,
@@ -3538,7 +3721,8 @@ class BackendAnalyticsClient:
     ) -> dict[str, Any]:
         """Record the human's closed answer.
 
-        Endpoint: ``POST /api/v1beta/agent-decisions/{decision_id}/answer``. Idempotency is
+        Endpoint: ``POST /api/v1/projects/{project_id}/agents/{agent_ref}/decisions/{decision_id}/answer``.
+        Idempotency is
         carried by ``retry_nonce`` in the body (fresh per attempt, reused only to retry that
         attempt); the contract has no ``Idempotency-Key`` header.
         """
@@ -3560,8 +3744,9 @@ class BackendAnalyticsClient:
             retry_nonce
         ):
             raise ValueError("retry_nonce is not a valid retry nonce.")
+        path = self._agent_decision_path(project_id, agent_id, f"{decision_id}/answer")
         payload = await self._post_json(
-            f"/api/v1beta/agent-decisions/{decision_id}/answer",
+            path,
             what=_AGENT_DECISION,
             envelope=False,
             json_body={
@@ -3571,7 +3756,6 @@ class BackendAnalyticsClient:
                 "basis_digest": basis_digest,
                 "retry_nonce": retry_nonce,
             },
-            headers=self._agent_decision_headers(project_id),
         )
         return _validated_agent_decision_response(payload, endpoint="answer")
 
@@ -3632,23 +3816,8 @@ def _agent_decision_lifecycle_ok(decision: dict[str, Any]) -> bool:
     )
 
 
-def _validated_agent_decision_response(
-    payload: dict[str, Any], *, endpoint: str = "latest"
-) -> dict[str, Any]:
-    """Check an agent-decision response against the whole endpoint contract.
-
-    ``endpoint`` is ``"ensure"`` (the decision is null or OPEN), ``"answer"`` (the decision
-    is always present and ANSWERED) or ``"latest"`` (any status, or null). Nothing is
-    rewritten. Any body outside the contract raises :class:`AnalyticsClientError` with a
-    fixed message (the offending value is never echoed).
-    """
-    if not isinstance(payload, dict) or set(payload) != {"decision"}:
-        raise AnalyticsClientError(_MALFORMED_AGENT_DECISION_RESPONSE)
-    decision = payload["decision"]
-    if decision is None:
-        if endpoint == "answer":
-            raise AnalyticsClientError(_MALFORMED_AGENT_DECISION_RESPONSE)
-        return payload
+def _check_agent_decision(decision: Any, endpoint: str) -> None:
+    """Raise AnalyticsClientError unless ``decision`` satisfies the endpoint contract."""
     if not isinstance(decision, dict) or set(decision) != _AGENT_DECISION_KEYS:
         raise AnalyticsClientError(_MALFORMED_AGENT_DECISION_RESPONSE)
     try:
@@ -3691,6 +3860,26 @@ def _validated_agent_decision_response(
 
     if not ok:
         raise AnalyticsClientError(_MALFORMED_AGENT_DECISION_RESPONSE)
+
+
+def _validated_agent_decision_response(
+    payload: dict[str, Any], *, endpoint: str = "latest"
+) -> dict[str, Any]:
+    """Check an agent-decision response against the whole endpoint contract.
+
+    ``endpoint`` is ``"ensure"`` (the decision is null or OPEN), ``"answer"`` (the decision
+    is always present and ANSWERED) or ``"latest"`` (any status, or null). Nothing is
+    rewritten. Any body outside the contract raises :class:`AnalyticsClientError` with a
+    fixed message (the offending value is never echoed).
+    """
+    if not isinstance(payload, dict) or set(payload) != {"decision"}:
+        raise AnalyticsClientError(_MALFORMED_AGENT_DECISION_RESPONSE)
+    decision = payload["decision"]
+    if decision is None:
+        if endpoint == "answer":
+            raise AnalyticsClientError(_MALFORMED_AGENT_DECISION_RESPONSE)
+    else:
+        _check_agent_decision(decision, endpoint)
     return payload
 
 

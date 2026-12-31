@@ -10,6 +10,7 @@ import pytest
 
 from tests.unit.snapshot.conformance import CANARY, StoreConformance
 from tests.unit.snapshot.fakes import FakeAzureContainer, FakeGCSClient
+from tests.unit.snapshot.helpers import READ, WRITE
 from traigent.snapshot import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.backends import AzureBlobStore, GCSStore
 
@@ -25,6 +26,9 @@ class TestGCSStoreConformance(StoreConformance):
     def break_backend(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         store._client.fail_with = gcs_exceptions.InternalServerError(CANARY)
 
+    def make_absence_unclear(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        store._client.bucket_missing = True
+
     def test_locator_format(self) -> None:
         client = FakeGCSClient()
         assert GCSStore("my-bucket", "a/b/", client=client).locator() == (
@@ -34,7 +38,9 @@ class TestGCSStoreConformance(StoreConformance):
 
     def test_generation_match_zero_sent(self) -> None:
         client = FakeGCSClient()
-        GCSStore("my-bucket", "p", client=client).create_if_absent("blobs/x", b"1")
+        GCSStore("my-bucket", "p", client=client).create_if_absent(
+            "blobs/x", b"1", **WRITE
+        )
         call = client.upload_calls[0]
         assert call["if_generation_match"] == 0
         assert call["name"] == "p/blobs/x"
@@ -43,9 +49,9 @@ class TestGCSStoreConformance(StoreConformance):
     def test_412_reads_and_compares_never_overwrites(self) -> None:
         client = FakeGCSClient()
         store = GCSStore("my-bucket", client=client)
-        store.create_if_absent("blobs/x", b"one")
+        store.create_if_absent("blobs/x", b"one", **WRITE)
         with pytest.raises(SnapshotStoreError) as caught:
-            store.create_if_absent("blobs/x", b"two")
+            store.create_if_absent("blobs/x", b"two", **WRITE)
         assert caught.value.code is SnapshotErrorCode.CONFLICT
         assert client.objects["blobs/x"] == b"one"
 
@@ -69,8 +75,8 @@ class TestGCSStoreConformance(StoreConformance):
         store = GCSStore("my-bucket", client=client)
         client.fail_with = error
         for operation in (
-            lambda: store.read("blobs/x"),
-            lambda: store.create_if_absent("blobs/x", b"d"),
+            lambda: store.read("blobs/x", **READ),
+            lambda: store.create_if_absent("blobs/x", b"d", **WRITE),
         ):
             with pytest.raises(SnapshotStoreError) as caught:
                 operation()
@@ -81,7 +87,7 @@ class TestGCSStoreConformance(StoreConformance):
         store = GCSStore("my-bucket", client=client)
         client.fail_with = gcs_exceptions.NotFound("no bucket")
         with pytest.raises(SnapshotStoreError) as caught:
-            store.create_if_absent("blobs/x", b"d")
+            store.create_if_absent("blobs/x", b"d", **WRITE)
         assert caught.value.code is SnapshotErrorCode.NOT_FOUND
 
     @pytest.mark.parametrize(
@@ -137,6 +143,11 @@ class TestAzureBlobStoreConformance(StoreConformance):
     def break_backend(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         store._container.fail_with = azure_exceptions.ServiceResponseError(CANARY)
 
+    def make_absence_unclear(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        missing = azure_exceptions.ResourceNotFoundError("x")
+        missing.error_code = "ContainerNotFound"
+        store._container.fail_with = missing
+
     def test_locator_format(self) -> None:
         assert AzureBlobStore(FakeAzureContainer(), "a/b/").locator() == (
             "azblob://acct.blob.core.windows.net/cont/a/b"
@@ -147,7 +158,7 @@ class TestAzureBlobStoreConformance(StoreConformance):
 
     def test_overwrite_false_sent(self) -> None:
         container = FakeAzureContainer()
-        AzureBlobStore(container, "p").create_if_absent("blobs/x", b"1")
+        AzureBlobStore(container, "p").create_if_absent("blobs/x", b"1", **WRITE)
         call = container.upload_calls[0]
         assert call["overwrite"] is False and call["name"] == "p/blobs/x"
         assert call["timeout"] == 30
@@ -164,7 +175,7 @@ class TestAzureBlobStoreConformance(StoreConformance):
         assert SAS_MARKER not in repr(owned)
         container.fail_with = azure_exceptions.HttpResponseError(SAS_URL)
         with pytest.raises(SnapshotStoreError) as caught:
-            store.read("blobs/x")
+            store.read("blobs/x", **READ)
         text = "".join(
             traceback.format_exception(
                 type(caught.value), caught.value, caught.value.__traceback__
@@ -180,9 +191,9 @@ class TestAzureBlobStoreConformance(StoreConformance):
     def test_existing_blob_reads_and_compares(self) -> None:
         container = FakeAzureContainer()
         store = AzureBlobStore(container)
-        store.create_if_absent("blobs/x", b"one")
+        store.create_if_absent("blobs/x", b"one", **WRITE)
         with pytest.raises(SnapshotStoreError) as caught:
-            store.create_if_absent("blobs/x", b"two")
+            store.create_if_absent("blobs/x", b"two", **WRITE)
         assert caught.value.code is SnapshotErrorCode.CONFLICT
         assert container.objects["blobs/x"] == b"one"
 
@@ -191,7 +202,7 @@ class TestAzureBlobStoreConformance(StoreConformance):
         store = AzureBlobStore(container)
         container.fail_with = azure_exceptions.ClientAuthenticationError("x")
         with pytest.raises(SnapshotStoreError) as caught:
-            store.read("blobs/x")
+            store.read("blobs/x", **READ)
         assert caught.value.code is SnapshotErrorCode.AUTH
 
     def test_401_http_error_is_auth_and_500_is_unavailable(self) -> None:
@@ -206,7 +217,7 @@ class TestAzureBlobStoreConformance(StoreConformance):
             error.status_code = status
             container.fail_with = error
             with pytest.raises(SnapshotStoreError) as caught:
-                store.create_if_absent("blobs/x", b"d")
+                store.create_if_absent("blobs/x", b"d", **WRITE)
             assert caught.value.code is expected
 
     def test_missing_container_on_write_is_not_found(self) -> None:
@@ -214,7 +225,7 @@ class TestAzureBlobStoreConformance(StoreConformance):
         store = AzureBlobStore(container)
         container.fail_with = azure_exceptions.ResourceNotFoundError("x")
         with pytest.raises(SnapshotStoreError) as caught:
-            store.create_if_absent("blobs/x", b"d")
+            store.create_if_absent("blobs/x", b"d", **WRITE)
         assert caught.value.code is SnapshotErrorCode.NOT_FOUND
 
     @pytest.mark.parametrize(

@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Iterator
 from typing import Any, Literal, cast, overload
 from urllib import error, request
 from urllib.parse import quote, urlencode
 
+from traigent.cloud.key_project import (
+    PROJECT_REQUIRED_MESSAGE,
+    require_key_project,
+)
 from traigent.cloud.url_security import open_no_redirect
+from traigent.config.project import require_project_id
 from traigent.evaluation.config import EvaluationConfig
 from traigent.evaluation.dtos import (
     AnnotationQueueDTO,
@@ -39,14 +45,28 @@ from traigent.evaluation.target_filters import (
     TargetFilters,
     validate_target_filters,
 )
-from traigent.utils.env_config import raise_if_backend_offline
+from traigent.utils import optimization_only_egress as oo_egress
+from traigent.utils.bounded_read import loads_json_depth_safe, read_response_text
+from traigent.utils.env_config import (
+    is_backend_offline,
+    is_mock_llm,
+    raise_if_backend_offline,
+)
 from traigent.utils.exceptions import (
     AuthenticationError,
     ClientError,
+    ProjectRequiredError,
     TraigentConnectionError,
 )
 from traigent.utils.pagination import iter_pages
+from traigent.utils.url_segments import quote_path_segment
 from traigent.utils.wire_text import filter_wire_metadata
+
+_PROJECT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+# Measure, evaluator-definition and score writes, and single-evaluator reads, are
+# served under v1; list, run, queue and trace calls are served under v1beta.
+_V1 = "/api/v1"
+_V1BETA = "/api/v1beta"
 
 
 class EvaluationClient:
@@ -124,7 +144,11 @@ class EvaluationClient:
         )
 
     def get_evaluator(self, evaluator_id: str) -> EvaluatorDefinitionDTO:
-        payload = self._request_json("GET", f"/evaluators/{evaluator_id}")
+        payload = self._request_json(
+            "GET",
+            f"/evaluators/{quote_path_segment(evaluator_id, field='evaluator_id')}",
+            base=_V1,
+        )
         return EvaluatorDefinitionDTO.from_dict(
             self._unwrap_data(payload, "evaluator detail")
         )
@@ -159,6 +183,7 @@ class EvaluationClient:
                 "target_filters": validated_filters,
                 "is_active": is_active,
             },
+            base=_V1,
         )
         return EvaluatorDefinitionDTO.from_dict(
             self._unwrap_data(payload, "evaluator create")
@@ -182,7 +207,12 @@ class EvaluationClient:
             judge_config = payload["judge_config"]
             if isinstance(judge_config, JudgeConfigDTO):
                 payload["judge_config"] = judge_config.to_dict()
-        response = self._request_json("PATCH", f"/evaluators/{evaluator_id}", payload)
+        response = self._request_json(
+            "PATCH",
+            f"/evaluators/{quote_path_segment(evaluator_id, field='evaluator_id')}",
+            payload,
+            base=_V1,
+        )
         return EvaluatorDefinitionDTO.from_dict(
             self._unwrap_data(response, "evaluator update")
         )
@@ -203,8 +233,9 @@ class EvaluationClient:
             payload["override_judge_config"] = override_judge_config.to_dict()
         response = self._request_json(
             "POST",
-            f"/evaluators/{evaluator_id}/execute",
+            f"/evaluators/{quote_path_segment(evaluator_id, field='evaluator_id')}/execute",
             payload,
+            base=_V1,
         )
         return EvaluatorRunDTO.from_dict(
             self._unwrap_data(response, "evaluator execute")
@@ -230,8 +261,9 @@ class EvaluationClient:
             payload["target_type"] = target_type.value
         response = self._request_json(
             "POST",
-            f"/evaluators/{evaluator_id}/backfill",
+            f"/evaluators/{quote_path_segment(evaluator_id, field='evaluator_id')}/backfill",
             payload,
+            base=_V1,
         )
         return BackfillResultDTO.from_dict(
             self._unwrap_data(response, "evaluator backfill")
@@ -295,7 +327,9 @@ class EvaluationClient:
         )
 
     def get_evaluator_run(self, run_id: str) -> EvaluatorRunDTO:
-        payload = self._request_json("GET", f"/evaluator-runs/{run_id}")
+        payload = self._request_json(
+            "GET", f"/evaluator-runs/{quote_path_segment(run_id, field='run_id')}"
+        )
         return EvaluatorRunDTO.from_dict(
             self._unwrap_data(payload, "evaluator run detail")
         )
@@ -320,10 +354,13 @@ class EvaluationClient:
             payload["expected_output"] = expected_output
         if corrected_expected_output is not None:
             payload["corrected_expected_output"] = corrected_expected_output
+        require_project_id(
+            self.config.project_id, purpose="Previewing an example from a trace"
+        )
         response = self._request_json(
             "POST",
             "/observability/traces/"
-            f"{quote(trace_id, safe='')}/evaluation-dataset-example-candidate",
+            f"{quote_path_segment(trace_id, field='trace_id')}/evaluation-dataset-example-candidate",
             payload,
         )
         return EvaluationDatasetExampleCandidateDTO.from_dict(
@@ -350,10 +387,16 @@ class EvaluationClient:
             payload["expected_output"] = expected_output
         if corrected_expected_output is not None:
             payload["corrected_expected_output"] = corrected_expected_output
+        project_id = self.config.project_id
+        if not project_id:
+            raise ClientError(
+                "A project id is required to create an example from a trace; set "
+                "EvaluationConfig.project_id or the project environment variable"
+            )
         response = self._request_json(
             "POST",
             "/evaluation-datasets/"
-            f"{quote(evaluation_dataset_id, safe='')}/examples/from-trace",
+            f"{quote_path_segment(evaluation_dataset_id, field='evaluation_dataset_id')}/examples",
             payload,
         )
         return EvaluationDatasetExampleFromTraceDTO.from_dict(
@@ -372,7 +415,9 @@ class EvaluationClient:
                 override_judge_config = JudgeConfigDTO.from_dict(override_judge_config)
             payload["override_judge_config"] = override_judge_config.to_dict()
         response = self._request_json(
-            "POST", f"/evaluator-runs/{run_id}/retry", payload
+            "POST",
+            f"/evaluator-runs/{quote_path_segment(run_id, field='run_id')}/retry",
+            payload,
         )
         return EvaluatorRunDTO.from_dict(
             self._unwrap_data(response, "evaluator run retry")
@@ -417,7 +462,7 @@ class EvaluationClient:
             "correction_output": correction_output,
             "metadata": filter_wire_metadata(metadata),
         }
-        response = self._request_json("POST", "/scores", payload)
+        response = self._request_json("POST", "/scores", payload, base=_V1)
         return ScoreRecordDTO.from_dict(self._unwrap_data(response, "score create"))
 
     def list_scores(
@@ -484,14 +529,14 @@ class EvaluationClient:
         if isinstance(status, str):
             status = AnnotationQueueStatus(status)
         path = self._build_query_path(
-            "/annotation-queues",
+            self._project_path("/annotation-queues"),
             page=page,
             per_page=per_page,
             search=search,
             target_type=target_type.value if target_type else None,
             status=status.value if status else None,
         )
-        payload = self._request_json("GET", path)
+        payload = self._request_queue_json("GET", path)
         return AnnotationQueueListResponse.from_dict(
             self._unwrap_data(payload, "annotation queue list")
         )
@@ -524,7 +569,12 @@ class EvaluationClient:
         )
 
     def get_annotation_queue(self, queue_id: str) -> AnnotationQueueDTO:
-        payload = self._request_json("GET", f"/annotation-queues/{queue_id}")
+        payload = self._request_queue_json(
+            "GET",
+            self._project_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
+            ),
+        )
         return AnnotationQueueDTO.from_dict(
             self._unwrap_data(payload, "annotation queue detail")
         )
@@ -542,9 +592,9 @@ class EvaluationClient:
             target_type = EvaluationTargetType(target_type)
         if isinstance(status, str):
             status = AnnotationQueueStatus(status)
-        payload = self._request_json(
+        payload = self._request_queue_json(
             "POST",
-            "/annotation-queues",
+            self._project_path("/annotation-queues"),
             {
                 "name": name,
                 "description": description,
@@ -563,8 +613,12 @@ class EvaluationClient:
         payload = dict(fields)
         if "status" in payload and isinstance(payload["status"], AnnotationQueueStatus):
             payload["status"] = payload["status"].value
-        response = self._request_json(
-            "PATCH", f"/annotation-queues/{queue_id}", payload
+        response = self._request_queue_json(
+            "PATCH",
+            self._project_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
+            ),
+            payload,
         )
         return AnnotationQueueDTO.from_dict(
             self._unwrap_data(response, "annotation queue update")
@@ -587,9 +641,11 @@ class EvaluationClient:
         ]
         return AnnotationQueueItemCreateResultDTO.from_dict(
             self._unwrap_data(
-                self._request_json(
+                self._request_queue_json(
                     "POST",
-                    f"/annotation-queues/{queue_id}/items",
+                    self._project_path(
+                        f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items"
+                    ),
                     {
                         "targets": normalized_targets,
                         "assigned_user_id": assigned_user_id,
@@ -612,14 +668,16 @@ class EvaluationClient:
         if isinstance(status, str):
             status = AnnotationQueueItemStatus(status)
         path = self._build_query_path(
-            f"/annotation-queues/{queue_id}/items",
+            self._project_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/items"
+            ),
             page=page,
             per_page=per_page,
             status=status.value if status else None,
             assigned_user_id=assigned_user_id,
             target_id=target_id,
         )
-        payload = self._request_json("GET", path)
+        payload = self._request_queue_json("GET", path)
         return AnnotationQueueItemListResponse.from_dict(
             self._unwrap_data(payload, "annotation queue item list")
         )
@@ -662,25 +720,32 @@ class EvaluationClient:
         assigned_user_id: str | None = None,
     ) -> AnnotationQueueItemDTO | None:
         path = self._build_query_path(
-            f"/annotation-queues/{queue_id}/next",
+            self._project_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}/next"
+            ),
             assigned_user_id=assigned_user_id,
         )
-        payload = self._request_json("GET", path)
+        payload = self._request_queue_json("GET", path)
         data = self._unwrap_data(payload, "annotation queue next item", allow_none=True)
         if data is None:
             return None
         return AnnotationQueueItemDTO.from_dict(data)
 
     def update_annotation_queue_item(
-        self, item_id: str, **fields: Any
+        self, queue_id: str, item_id: str, **fields: Any
     ) -> AnnotationQueueItemDTO:
         payload = dict(fields)
         if "status" in payload and isinstance(
             payload["status"], AnnotationQueueItemStatus
         ):
             payload["status"] = payload["status"].value
-        response = self._request_json(
-            "PATCH", f"/annotation-queues/items/{item_id}", payload
+        response = self._request_queue_json(
+            "PATCH",
+            self._project_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
+                f"/items/{quote_path_segment(item_id, field='item_id')}"
+            ),
+            payload,
         )
         return AnnotationQueueItemDTO.from_dict(
             self._unwrap_data(response, "annotation queue item update")
@@ -688,14 +753,18 @@ class EvaluationClient:
 
     def complete_annotation_queue_item(
         self,
+        queue_id: str,
         item_id: str,
         *,
         scores: list[dict[str, Any]],
         note: str | None = None,
     ) -> AnnotationQueueItemCompleteResultDTO:
-        response = self._request_json(
+        response = self._request_queue_json(
             "POST",
-            f"/annotation-queues/items/{item_id}/complete",
+            self._project_path(
+                f"/annotation-queues/{quote_path_segment(queue_id, field='queue_id')}"
+                f"/items/{quote_path_segment(item_id, field='item_id')}/complete"
+            ),
             {
                 "scores": scores,
                 "note": note,
@@ -719,7 +788,11 @@ class EvaluationClient:
         measure_data: dict[str, Any],
     ) -> TypedMeasureDTO:
         return TypedMeasureDTO.from_dict(
-            self._request_measure_json("PUT", f"/{measure_id}", measure_data)
+            self._request_measure_json(
+                "PUT",
+                f"/{quote_path_segment(measure_id, field='measure_id')}",
+                measure_data,
+            )
         )
 
     def judge_config_from_benchmark_payload(
@@ -736,13 +809,79 @@ class EvaluationClient:
             judge_config = JudgeConfigDTO.from_dict(judge_config)
         return judge_config.to_benchmark_payload()
 
+    def _key_project_id(self) -> str:
+        """The project of the API key, for a typed measure with none configured.
+
+        Raises before any measure request when there is none. Nothing is asked in
+        offline, mock or optimization-only mode, or with a custom request sender.
+        """
+        headers = self.config.build_headers()
+        origin = self.config.backend_origin
+        if (
+            self._request_sender_override is not None
+            or is_backend_offline()
+            or is_mock_llm()
+            or oo_egress.is_active(
+                oo_egress.Policy(None, oo_egress.credential_scope(origin, headers))
+            )
+        ):
+            raise ProjectRequiredError(  # no-echo-ok: fixed constant
+                PROJECT_REQUIRED_MESSAGE
+            )
+        return require_key_project(origin, headers, self._open_request)
+
+    def _open_request(self, http_request: request.Request) -> Any:
+        return open_no_redirect(  # nosec B310 - no-redirect opener, configured origin
+            http_request, timeout=self.config.request_timeout
+        )
+
+    def _project_path(
+        self, path: str, project_id: str | None = None, *, base: str = _V1BETA
+    ) -> str:
+        """Return the project address of an evaluation-API path.
+
+        Every evaluator, score, measure and annotation-queue request goes through
+        this builder. The project is ``config.project_id`` (a typed measure may
+        pass the project of the API key). A missing project raises
+        ``ProjectRequiredError`` and a non-identifier one ``ValueError``, both
+        before any request is built, so nothing is sent.
+        """
+        project_id = require_project_id(
+            self.config.project_id if project_id is None else project_id,
+            purpose="Evaluation and score requests",
+        )
+        if not _PROJECT_ID_RE.fullmatch(project_id):
+            raise ValueError(
+                "This request needs a project id of 1 to 128 letters, digits, "
+                "'_' or '-', starting with a letter or digit: set "
+                "EvaluationConfig.project_id or the project environment variable."
+            )
+        return f"{base}/projects/{quote(project_id, safe='')}{path}"
+
+    def _request_queue_json(
+        self,
+        method: str,
+        full_path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Send a request to an already complete project address."""
+        if self._request_sender_override is not None:
+            return cast(
+                dict[str, Any],
+                self._request_sender_override(method, full_path, payload),
+            )
+        return self._request_json_sync(method, full_path, payload)
+
     def _request_measure_json(
         self,
         method: str,
         path: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        full_path = f"{self.config.measures_api_path}{path}"
+        project_id = self.config.project_id
+        if project_id is None:
+            project_id = self._key_project_id()
+        full_path = self._project_path(f"/measures{path}", project_id, base=_V1)
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any],
@@ -755,8 +894,10 @@ class EvaluationClient:
         method: str,
         path: str,
         payload: dict[str, Any] | None = None,
+        *,
+        base: str = _V1BETA,
     ) -> dict[str, Any]:
-        full_path = f"{self.config.api_path}{path}"
+        full_path = self._project_path(path, base=base)
         if self._request_sender_override is not None:
             return cast(
                 dict[str, Any],
@@ -791,8 +932,8 @@ class EvaluationClient:
                 http_request, timeout=self.config.request_timeout
             ) as response:
                 status_code = getattr(response, "status", 200)
-                body = response.read().decode("utf-8") if response else ""
-                parsed = json.loads(body) if body else {}
+                body = read_response_text(response) if response else ""
+                parsed = loads_json_depth_safe(body) if body else {}
                 if status_code >= 400:
                     raise ClientError(
                         f"Evaluation request failed with status {status_code}",
@@ -802,7 +943,11 @@ class EvaluationClient:
                 return parsed
         except error.HTTPError as exc:
             try:
-                body = exc.read().decode("utf-8") if exc.fp else ""
+                body = (
+                    read_response_text(exc, truncate=True, errors="replace")
+                    if exc.fp
+                    else ""
+                )
             finally:
                 exc.close()
             if exc.code in {401, 403}:

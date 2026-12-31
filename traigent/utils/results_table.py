@@ -22,7 +22,9 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from traigent.core import objective_directions
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.logging import get_logger
+from traigent.utils.metric_name_tokens import is_usd_cost_metric
 
 if TYPE_CHECKING:
     from traigent.core.result import OptimizationResult
@@ -107,6 +109,15 @@ class _Colors:
 _UNMEASURED_CELL = "unmeasured"
 
 
+def _display_config(trial: Any) -> dict[str, Any]:
+    """The trial's config as it may be printed: credentials masked."""
+    config = getattr(trial, "config", None)
+    if not isinstance(config, dict):
+        return {}
+    redacted = redact_mapping_for_log(config)
+    return redacted if isinstance(redacted, dict) else {}
+
+
 def _format_config_value(val: Any) -> str:
     if isinstance(val, bool):
         return "Yes" if val else "No"
@@ -165,7 +176,6 @@ def _render_metric_cell(metric: str, raw_value: Any, trial: Any = None) -> str:
 
 _SECONDS_METRICS = frozenset({"duration", "avg_response_time", "response_time"})
 _MS_METRICS = frozenset({"latency"})
-_RATIO_COST_MARKERS = ("_per_cost", "cost_efficiency", "cost_ratio", "per_dollar")
 
 
 def _metric_unit(metric: str) -> str:
@@ -177,7 +187,7 @@ def _metric_unit(metric: str) -> str:
     ``avg_response_time`` are seconds.
     """
     name = metric.lower()
-    if "cost" in name and not any(m in name for m in _RATIO_COST_MARKERS):
+    if is_usd_cost_metric(name):
         return "usd"
     if name in _MS_METRICS or name.endswith("_ms") or name.startswith("latency_"):
         return "ms"
@@ -675,7 +685,7 @@ def _table_column_widths(
     col_widths: dict[str, int] = {"#": 4}
     for param in param_names:
         max_len = max(
-            len(_format_config_value(getattr(t, "config", {}).get(param, "?")))
+            len(_format_config_value(_display_config(t).get(param, "?")))
             for t in trials
         )
         col_widths[param] = max(len(param), max_len) + 1
@@ -757,7 +767,7 @@ def _table_data_row(
     example_counts: list[tuple[int, int] | None],
 ) -> str:
     C = colors
-    config = getattr(trial, "config", {})
+    config = _display_config(trial)
     is_overall_best = index == best_trial_index and not all_failed
 
     prefix = f"{C.GREEN}★{C.RESET}" if is_overall_best else " "

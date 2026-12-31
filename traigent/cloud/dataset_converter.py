@@ -22,7 +22,10 @@ from typing import Any, cast
 from urllib.parse import urlparse
 
 from traigent.cloud.client import raise_if_cloud_egress_disabled
-from traigent.cloud.url_security import validate_always_blocked_cloud_url
+from traigent.cloud.url_security import (
+    path_has_traversal,
+    validate_always_blocked_cloud_url,
+)
 from traigent.config.backend_config import BackendConfig, is_strict_endpoint_mode
 from traigent.labels.transport_gate import gate_session
 from traigent.utils import optimization_only_egress as oo_egress
@@ -44,6 +47,10 @@ except ImportError:
 from traigent.core.session_types import safe_http_error_summary
 from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.security.redaction import is_credential_key_name
+from traigent.utils.bounded_read import (
+    async_json_from_response,
+    async_text_from_response,
+)
 from traigent.utils.exceptions import DatasetValidationError
 from traigent.utils.logging import get_logger
 from traigent.utils.secure_path import safe_write_text, sanitize_filename, validate_path
@@ -54,7 +61,7 @@ logger = get_logger(__name__)
 
 _SECURE_RANDOM = SystemRandom()
 
-_EXAMPLE_SET_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{3,128}$")
+_EXAMPLE_SET_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{3,128}\Z")
 _TAG_KEY_SANITIZE_PATTERN = re.compile(r"[^A-Za-z0-9_.-]+")
 _TAG_CONTROL_CHARS_PATTERN = re.compile(r"[\x00-\x1f\x7f]+")
 _METADATA_TAG_VALUE_TYPES = (str, int, float, bool)
@@ -162,7 +169,9 @@ class DatasetConverter:
 
         Args:
             backend_base_url: Backend API base URL. Defaults to the configured
-                cloud backend. Must use http(s) scheme without embedded
+                cloud backend (environment or stored credentials), falling
+                back to the vendor default when none is configured outside
+                strict-endpoint mode. Must use http(s) scheme without embedded
                 credentials, query parameters, or fragments.
             no_egress: Runtime policy flag that forbids backend transport.
         """
@@ -184,7 +193,11 @@ class DatasetConverter:
 
     @property
     def backend_base_url(self) -> str:
-        """Backend base URL; vendor default only outside strict-endpoint mode."""
+        """Backend base URL: the configured backend, else the vendor default.
+
+        The vendor default is used only outside strict-endpoint mode and only
+        when no backend is configured.
+        """
         if self._explicit_backend_base_url:
             return self._explicit_backend_base_url
         strict = is_strict_endpoint_mode()
@@ -195,18 +208,20 @@ class DatasetConverter:
             # and re-resolve (configured endpoint, or EndpointNotConfiguredError).
             self._resolved_backend_base_url = None
         if self._resolved_backend_base_url is None:
-            # Strict-endpoint mode resolves the configured backend (raising
-            # EndpointNotConfiguredError when none is set); otherwise the
-            # vendor default is kept.
-            default_url = (
-                BackendConfig.get_cloud_backend_url()
-                if strict
-                else BackendConfig.get_default_cloud_url_or_raise()
-            )
+            # Follow the configured backend (TRAIGENT_BACKEND_URL,
+            # TRAIGENT_API_URL, stored credentials) like every other SDK
+            # backend client. Strict-endpoint mode raises
+            # EndpointNotConfiguredError when none is set; otherwise the vendor
+            # default is the fallback when nothing is configured.
+            default_url = BackendConfig.get_cloud_backend_url()
             self._resolved_backend_base_url = self._validate_backend_base_url(
                 default_url
             )
-            self._resolved_from_vendor_default = not strict
+            # True only when the resolved value is the vendor default itself
+            # (never in strict mode, never for a differing configured URL).
+            self._resolved_from_vendor_default = (
+                not strict and default_url == BackendConfig.DEFAULT_PROD_URL
+            )
         return self._resolved_backend_base_url
 
     @backend_base_url.setter
@@ -244,11 +259,14 @@ class DatasetConverter:
         if not candidate:
             raise ValueError("backend_base_url cannot be empty")
 
-        parsed = urlparse(candidate)
+        try:
+            parsed = urlparse(candidate)
+            parsed.hostname  # noqa: B018 - may raise for a malformed authority
+            parsed.port  # noqa: B018 - may raise for a non-numeric port
+        except ValueError:
+            raise ValueError("backend_base_url could not be parsed") from None
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(
-                f"backend_base_url must include scheme and host, got '{backend_base_url}'"
-            )
+            raise ValueError("backend_base_url must include scheme and host")
 
         if parsed.username or parsed.password:
             raise ValueError("backend_base_url cannot include user credentials")
@@ -264,7 +282,7 @@ class DatasetConverter:
         if parsed.params:
             raise ValueError("backend_base_url cannot include parameters")
 
-        if parsed.path and ".." in Path(parsed.path).parts:
+        if parsed.path and path_has_traversal(parsed.path):
             raise ValueError("backend_base_url cannot contain path traversal segments")
 
         sanitized_path = parsed.path.rstrip("/")
@@ -1055,10 +1073,10 @@ class DatasetConverter:
 
         async with self._session.post(url, json=payload) as response:
             if response.status == 201:
-                result = await response.json()
+                result = await async_json_from_response(response)
                 return self._validate_example_set_id(result["example_set_id"])
             else:
-                error_text = await response.text()
+                error_text = await async_text_from_response(response, truncate=True)
                 raise Exception(
                     f"Failed to create example set: {safe_http_error_summary(response.status, error_text)}"
                 )
@@ -1114,9 +1132,9 @@ class DatasetConverter:
 
         async with self._session.post(url, data=data) as response:
             if response.status == 200:
-                return cast(dict[str, Any], await response.json())
+                return cast(dict[str, Any], await async_json_from_response(response))
             else:
-                error_text = await response.text()
+                error_text = await async_text_from_response(response, truncate=True)
                 raise Exception(
                     f"Failed to upload examples: {safe_http_error_summary(response.status, error_text)}"
                 )
@@ -1137,9 +1155,9 @@ class DatasetConverter:
 
         async with self._session.get(url) as response:
             if response.status == 200:
-                return cast(dict[str, Any], await response.json())
+                return cast(dict[str, Any], await async_json_from_response(response))
             else:
-                error_text = await response.text()
+                error_text = await async_text_from_response(response, truncate=True)
                 raise Exception(
                     f"Failed to fetch example set: {safe_http_error_summary(response.status, error_text)}"
                 )
@@ -1166,12 +1184,12 @@ class DatasetConverter:
             params = {"page": page, "per_page": _EXAMPLES_PAGE_SIZE}
             async with self._session.get(url, params=params) as response:
                 if response.status != 200:
-                    error_text = await response.text()
+                    error_text = await async_text_from_response(response, truncate=True)
                     raise Exception(
                         "Failed to fetch examples: "
                         f"{safe_http_error_summary(response.status, error_text)}"
                     )
-                result = await response.json()
+                result = await async_json_from_response(response)
             items, has_next = _parse_examples_page(result)
             examples.extend(items)
             if not has_next:

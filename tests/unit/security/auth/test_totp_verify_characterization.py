@@ -13,7 +13,7 @@ import pyotp  # noqa: E402
 from traigent.security.auth import totp as totp_module  # noqa: E402
 from traigent.security.auth.totp import TOTPAuthProvider  # noqa: E402
 
-SECRET = "JBSWY3DPEHPK3PXP"  # pragma: allowlist secret
+SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"  # pragma: allowlist secret
 
 
 class _RecordingLogger:
@@ -177,25 +177,27 @@ class TestWindowAndRecording:
         provider.verify_totp_code("123456", SECRET, "u", window=window)
         assert verify_calls == [("123456", expected)]
 
-    def test_expiry_set_ninety_seconds_ahead(self, provider, log, verify_calls):
+    def test_expiry_set_150_seconds_ahead(self, provider, log, verify_calls):
         before = datetime.now(UTC)
         provider.verify_totp_code("123456", SECRET, "u")
         after = datetime.now(UTC)
         expiry = provider._code_expiry["u"]
-        assert before + timedelta(seconds=90) <= expiry <= after + timedelta(seconds=90)
+        assert (
+            before + timedelta(seconds=150) <= expiry <= after + timedelta(seconds=150)
+        )
 
     def test_history_of_ten_is_kept(self, provider, log, verify_calls):
         provider._used_codes["u"] = {f"10000{i}" for i in range(9)}
         assert provider.verify_totp_code("123456", SECRET, "u") is True
         assert len(provider._used_codes["u"]) == 10
 
-    def test_history_over_ten_trimmed_to_five(self, provider, log, verify_calls):
-        old = {f"10000{i}" for i in range(10)}
+    def test_full_live_history_refuses_and_keeps_every_code(
+        self, provider, log, verify_calls
+    ):
+        old = {f"1000{i:02d}" for i in range(16)}
         provider._used_codes["u"] = set(old)
-        assert provider.verify_totp_code("123456", SECRET, "u") is True
-        kept = provider._used_codes["u"]
-        assert len(kept) == 5
-        assert kept <= old | {"123456"}
+        assert provider.verify_totp_code("123456", SECRET, "u") is False
+        assert provider._used_codes["u"] == old
 
 
 class TestExceptionBoundary:

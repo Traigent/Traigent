@@ -3,6 +3,7 @@
 import pytest
 
 from traigent.cloud.dtos import ExampleMeasure, MeasuresDict
+from traigent.wrapper.errors import ServerMisconfigurationError
 from traigent.wrapper.service import TraigentService
 
 BAD_NAMES = ["précision", "a٣", "temp\n", "score\n", "1abc", "a-b", ""]
@@ -40,10 +41,12 @@ def _service() -> TraigentService:
 
 @pytest.mark.parametrize("name", BAD_NAMES)
 def test_service_tvar_name_rejected(name: str) -> None:
-    with pytest.raises(ValueError, match="Invalid TVAR name"):
+    # The client text is constant; the reason is on the error's own detail.
+    with pytest.raises(ServerMisconfigurationError) as excinfo:
         _service()._normalize_tvars(
             {name: {"type": "float", "domain": {"range": [0.0, 1.0]}}}
         )
+    assert "Invalid TVAR name" in excinfo.value.detail
 
 
 @pytest.mark.parametrize("name", GOOD_NAMES)

@@ -1,4 +1,6 @@
-# Traigent
+# Traigent: auto-tune AI agents from Claude Code or Codex
+
+<!-- mcp-name: io.github.Traigent/traigent -->
 
 <p align="center">
   <a href="https://github.com/Traigent/Traigent/actions/workflows/tests.yml"><img src="https://github.com/Traigent/Traigent/actions/workflows/tests.yml/badge.svg" alt="CI"></a>
@@ -8,9 +10,7 @@
   <a href="https://github.com/Traigent/Traigent/blob/main/docs/getting-started/GETTING_STARTED.md"><img src="https://img.shields.io/badge/docs-getting%20started-brightgreen.svg" alt="Docs"></a>
 </p>
 
-**Traigent is an AI Agent infrastructure that allows companies to take AI agents out of the lab and deploy them at high scale with high confidence.**
-
-Our mission: **Anything you can measure, we can improve.** Whether it's accuracy, speed of response, cost, or any other business metric — we bring strong results that deliver real business value.
+Traigent is an open-source Python SDK for agent optimization. You declare which settings may vary (prompts, model, temperature, retrieval settings), give it your evaluation examples, and it runs the trials and reports accuracy for each configuration, plus cost and latency where they can be measured, so every choice comes with its evidence. You can drive it from your own code, or let Claude Code or Codex do it through the Traigent agent skills and the local MCP server.
 
 > **Runs multiple LLM trials** — run `python -m traigent.examples.quickstart` for a no-cost demo, or call `enable_mock_mode_for_quickstart()` from `traigent.testing` in local tutorial code. Set `TRAIGENT_RUN_COST_LIMIT=2.0` as a best-effort local guardrail and set hard caps with your LLM/cloud providers; actual billing is determined by those providers. The legacy `TRAIGENT_MOCK_LLM=true` env var remains for backwards compatibility and is disabled when `ENVIRONMENT=production`. See [Cost Management](#cost-management).
 
@@ -71,7 +71,7 @@ import traigent
 
 @traigent.optimize(
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4o"],
+        "model": ["gpt-5.4-mini", "gpt-5.2"],
         "temperature": [0.0, 0.7, 1.0],
     },
     objectives=["accuracy"],
@@ -85,6 +85,30 @@ def answer(question: str) -> str:
 
 ---
 
+## Use it from your coding agent
+
+Install the optional MCP extra and start the local stdio MCP server (it runs on your machine):
+
+```bash
+pip install "traigent[mcp]"
+traigent mcp serve
+```
+
+Then configure your coding agent to launch `traigent mcp serve` as a stdio MCP server. Optimization runs default to mock mode; real runs need `confirm=true` and a cost limit.
+
+Install the Traigent agent skills, then print a first prompt to paste into your agent (`claude`, `cursor`, `codex` and `copilot` are accepted):
+
+```bash
+npx skills add Traigent/traigent-skills --skill '*'
+traigent first-prompt --agent codex
+```
+
+`traigent onboard` detects your project and agent and prints or runs these setup steps.
+
+Tutorial: [Tune an AI agent from Claude Code or Codex](docs/guides/tune-an-agent-from-claude-code.md).
+
+Details: [Local MCP server](docs/features/mcp-server.md), [Onboarding and CLI](docs/features/onboarding.md), [Agent skill](docs/agent-skill.md).
+
 ## Using it in your own code
 
 Add `@traigent.optimize()` to any function that calls an LLM — no framework required:
@@ -95,7 +119,7 @@ import litellm                    # or openai, anthropic, requests …
 
 @traigent.optimize(
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4o"],
+        "model": ["gpt-5.4-mini", "gpt-5.2"],
         "temperature": [0.0, 0.7, 1.0],
     },
     objectives=["accuracy"],
@@ -125,6 +149,14 @@ Works with any LLM provider — [OpenAI](https://platform.openai.com/docs), [Ant
   <a href="https://github.com/Traigent/Traigent/blob/main/docs/agent-skill.md">Skill</a> &middot;
   <a href="https://github.com/Traigent/Traigent/blob/main/docs/walkthrough.md">Walkthrough</a>
 </p>
+
+---
+
+## Integrations
+
+Traigent ships integration modules for these providers and frameworks:
+
+[OpenAI](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/openai_plugin.py), [Azure OpenAI](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/azure_openai_plugin.py), [Anthropic](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/anthropic_plugin.py), [Gemini](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/gemini_plugin.py), [Mistral](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/mistral_plugin.py), [Cohere](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/cohere_plugin.py), [AWS Bedrock](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/bedrock_plugin.py), [Hugging Face](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/huggingface_plugin.py), [LiteLLM](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/litellm_plugin.py), [LangChain](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/langchain_plugin.py), [LlamaIndex](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/llms/llamaindex_plugin.py), [Pydantic AI](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/pydantic_ai/plugin.py), [DSPy](https://github.com/Traigent/Traigent/blob/main/traigent/integrations/dspy_adapter.py)
 
 ---
 
@@ -236,7 +268,7 @@ The default run uses Traigent's smart optimizer when portal credentials are avai
 ```python
 @traigent.optimize(
     configuration_space={
-        "model": ["gpt-4o-mini", "claude-haiku-4-5-20251001", "gemini-3.8-flash"],
+        "model": ["gpt-5.4-mini", "claude-haiku-4-5-20251001", "gemini-3.8-flash"],
         "temperature": [0.1, 0.5, 0.9],
     },
     objectives=["accuracy", "cost"],

@@ -24,9 +24,12 @@ Design rules enforced here:
 from __future__ import annotations
 
 import math
+import os
 import re
+import stat
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 from traigent.cloud.analytics_client import (
@@ -49,7 +52,9 @@ from traigent.cloud.analytics_client import (
     _project_observability_trace_slice,
     _validate_observability_trace_filters,
     normalize_decision_intent,
+    require_experiment_run_ref,
 )
+from traigent.utils.bounded_read import json_from_response
 from traigent.utils.logging import get_logger
 
 _AGENT_DECISION = "agent decision"
@@ -73,6 +78,7 @@ _TRACE_STATUS_FILTER_VALUES = frozenset(
 ANALYTICS_TOOL_NAMES: tuple[str, ...] = (
     "health_check",
     "auth_status",
+    "analytics_get_experiment_run_ref",
     "analytics_get_run_report",
     "analytics_get_project_overview",
     "analytics_compare_runs",
@@ -230,7 +236,7 @@ class _ToolInputError(ValueError):
 #
 # The Director tools accept no client-composed free text. Every field
 # validated below is an enum, an integer, or an identifier pattern.
-_DIRECTOR_INSTRUCTION_ID_PATTERN = re.compile(r"^di_[0-9a-f]{32}$")
+_DIRECTOR_INSTRUCTION_ID_PATTERN = re.compile(r"^di_[0-9a-f]{32}\Z")
 
 
 def _validate_workflow_kind(value: str) -> str:
@@ -557,7 +563,7 @@ def _response_payload(response: Any | None) -> Any:
     if response is None:
         return None
     try:
-        return response.json()
+        return json_from_response(response)
     except Exception:
         return None
 
@@ -930,11 +936,47 @@ async def auth_status_tool() -> dict[str, Any]:
     }
 
 
-async def analytics_get_run_report_tool(project_id: str, run_id: str) -> dict[str, Any]:
-    """Fetch the backend's full analytics report for one run."""
+def _require_run_ref(value: str | None) -> str:
+    try:
+        return require_experiment_run_ref(value)
+    except ValueError as exc:
+        # The message is the validator's fixed text; it never holds the value.
+        raise _ToolInputError(str(exc)) from exc  # no-echo-ok: fixed text
+
+
+async def analytics_get_experiment_run_ref_tool(
+    project_id: str, run_id: str
+) -> dict[str, Any]:
+    """Fetch a run's public experiment_run_ref from its run id."""
     try:
         pid = _require_identifier(project_id, field="project_id")
         rid = _require_identifier(run_id, field="run_id")
+    except _ToolInputError as exc:
+        return _failure(str(exc))
+
+    refusals: list[str] = []
+
+    async def _read(reader: Any) -> str:
+        try:
+            return cast(str, await reader.get_experiment_run_ref(pid, rid))
+        except AnalyticsClientError as exc:
+            # The client raises fixed texts only; none holds the run id.
+            refusals.append(str(exc))  # no-echo-ok: fixed text
+            raise
+
+    result = await _call_backend(_read, what="experiment run ref")
+    if refusals:
+        result["message"] = refusals[0]
+    return result
+
+
+async def analytics_get_run_report_tool(
+    project_id: str, experiment_run_ref: str
+) -> dict[str, Any]:
+    """Fetch the backend's full analytics report for one run."""
+    try:
+        pid = _require_identifier(project_id, field="project_id")
+        rid = _require_run_ref(experiment_run_ref)
     except _ToolInputError as exc:
         return _failure(str(exc))
     return await _call_backend(
@@ -975,13 +1017,13 @@ async def analytics_compare_runs_tool(
 
 async def analytics_get_run_decision_brief_tool(
     project_id: str,
-    run_id: str,
+    experiment_run_ref: str,
     intent: str = "iterate",
 ) -> dict[str, Any]:
     """Fetch the backend's decision brief (decision_payload v0) for a run."""
     try:
         pid = _require_identifier(project_id, field="project_id")
-        rid = _require_identifier(run_id, field="run_id")
+        rid = _require_run_ref(experiment_run_ref)
     except _ToolInputError as exc:
         return _failure(str(exc))
     try:
@@ -1120,6 +1162,75 @@ async def analytics_get_example_insights_tool(
     )
 
 
+CHART_DIR_ENV = "TRAIGENT_CHART_DIR"
+
+
+def _chart_output_root() -> str | None:
+    """Configured chart directory (resolved) or None (cwd); see the pinned form."""
+    pinned = _chart_output_root_pinned()
+    return None if pinned is None else pinned[0]
+
+
+def _chart_output_root_pinned() -> tuple[str, tuple[int, int]] | None:
+    """Configured chart directory plus its ``(st_dev, st_ino)``, or None (cwd).
+
+    The returned path is already resolved and its identity was checked against
+    the ``lstat`` that passed the ownership/mode checks, so the writer can
+    refuse a directory swapped in afterwards.
+
+    Created ``0700`` when absent. Refused when it is a symlink, not a
+    directory, uncreatable, or (existing) not owned by this user or
+    group/world-writable, matching the demo token cache. Messages name the
+    setting and the error class only.
+    """
+    configured = os.environ.get(CHART_DIR_ENV, "").strip()
+    if not configured:
+        return None
+    chart_dir = Path(configured).expanduser()
+    if chart_dir.is_symlink():
+        raise ChartDirError(
+            f"{CHART_DIR_ENV} must not be a symlink."
+        )  # no-echo-ok: own env var name only
+    try:
+        chart_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # lstat: never follow a link swapped in after the is_symlink() check.
+        info = chart_dir.lstat()
+    except OSError as exc:
+        raise ChartDirError(  # no-echo-ok: own env var name and exception class name only
+            f"{CHART_DIR_ENV} cannot be used ({type(exc).__name__}); point it at "
+            "a directory you can create or write."
+        ) from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise ChartDirError(
+            f"{CHART_DIR_ENV} must not be a symlink."
+        )  # no-echo-ok: own env var name only
+    if not stat.S_ISDIR(info.st_mode):
+        raise ChartDirError(
+            f"{CHART_DIR_ENV} is not a directory."
+        )  # no-echo-ok: own env var name only
+    if hasattr(os, "geteuid") and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
+        raise ChartDirError(  # no-echo-ok: own env var name only
+            f"{CHART_DIR_ENV} must be owned by you and not group/world-writable."
+        )
+    try:
+        real = chart_dir.resolve()
+        real_info = os.stat(real)
+    except OSError as exc:
+        raise ChartDirError(  # no-echo-ok: own env var name and exception class name only
+            f"{CHART_DIR_ENV} cannot be used ({type(exc).__name__}); point it at "
+            "a directory you can create or write."
+        ) from exc
+    if (real_info.st_dev, real_info.st_ino) != (info.st_dev, info.st_ino):
+        raise ChartDirError(
+            f"{CHART_DIR_ENV} changed while it was being checked."
+        )  # no-echo-ok: own env var name only
+    return str(real), (info.st_dev, info.st_ino)
+
+
+class ChartDirError(OSError):
+    """The configured chart directory is unusable."""
+
+
 def analytics_render_chart_tool(
     payload: dict[str, Any],
     kind: str,
@@ -1143,7 +1254,16 @@ def analytics_render_chart_tool(
     from traigent.analytics.render import ChartRenderError, render_chart
 
     try:
-        path = render_chart(payload, cast(Any, kind), output_path)
+        pinned = _chart_output_root_pinned()
+        path = render_chart(
+            payload,
+            cast(Any, kind),
+            output_path,
+            output_root=None if pinned is None else pinned[0],
+            output_root_id=None if pinned is None else pinned[1],
+        )
+    except ChartDirError as exc:
+        return _failure(str(exc), code="render_failed")
     except ChartRenderError as exc:
         return _failure(str(exc), code="render_failed")
     except Exception as exc:  # noqa: BLE001 - defensive; surface as structured failure
@@ -1212,6 +1332,8 @@ async def analytics_get_experiment_group_tool(
 async def analytics_list_experiment_group_configuration_runs_tool(
     project_id: str,
     group_id: str,
+    cursor: str | None = None,
+    limit: int = 20,
 ) -> dict[str, Any]:
     """List configuration runs for one experiment group/cohort.
 
@@ -1222,14 +1344,21 @@ async def analytics_list_experiment_group_configuration_runs_tool(
 
     This returns the "one aggregated multi-run table": one row per
     configuration-run with ``configuration`` + ``measures`` + source ids.
+    It returns one page of ``limit`` (1..100) rows; while ``has_more`` is true,
+    pass ``next_cursor`` back unchanged as ``cursor``.
     """
     try:
         pid = _require_identifier(project_id, field="project_id")
         gid = _require_identifier(group_id, field="group_id")
+        page_limit = _bounded_limit(limit, maximum=100)
+        if cursor is not None and (not isinstance(cursor, str) or not cursor):
+            raise _ToolInputError("cursor must be a non-empty string.")
     except _ToolInputError as exc:
         return _failure(str(exc))
     return await _call_backend(
-        lambda reader: reader.list_experiment_group_configuration_runs(gid, pid),
+        lambda reader: reader.list_experiment_group_configuration_runs(
+            gid, pid, cursor=cursor, limit=page_limit
+        ),
         what="experiment group configuration runs",
     )
 
@@ -2062,6 +2191,24 @@ def _validate_optional_project_id(value: str | None) -> str | None:
     return value
 
 
+def _resolve_decision_project_id(value: str | None) -> str:
+    """Project of a decision call: the argument or the project env var; required.
+
+    The decision routes carry the project in the path, so a missing project fails closed
+    here, before any request is made.
+    """
+    from traigent.config.project import read_optional_project_env
+
+    pid = _validate_optional_project_id(value)
+    if pid is None:
+        pid = _validate_optional_project_id(read_optional_project_env())
+    if pid is None:
+        raise _ToolInputError(
+            "project_id is required (argument or TRAIGENT_PROJECT_ID)."
+        )
+    return pid
+
+
 def _agent_decision_error_mapper(exc: BaseException, backend_url: str | None) -> Any:
     """Map a backend error to a closed failure; never falls back to a message-echoing path.
 
@@ -2153,7 +2300,7 @@ async def agent_decision_ensure_tool(
     """
     try:
         aid = _validate_agent_id(agent_id)
-        pid = _validate_optional_project_id(project_id)
+        pid = _resolve_decision_project_id(project_id)
     except _ToolInputError as exc:
         return _failure(str(exc))
     return await _agent_decision_read(
@@ -2172,7 +2319,7 @@ async def agent_decision_latest_tool(
     """
     try:
         aid = _validate_agent_id(agent_id)
-        pid = _validate_optional_project_id(project_id)
+        pid = _resolve_decision_project_id(project_id)
     except _ToolInputError as exc:
         return _failure(str(exc))
     return await _agent_decision_read(
@@ -2183,6 +2330,7 @@ async def agent_decision_latest_tool(
 
 
 async def agent_decision_answer_tool(
+    agent_id: str,
     decision_id: str,
     answer: str,
     options_version: str,
@@ -2193,12 +2341,14 @@ async def agent_decision_answer_tool(
 ) -> dict[str, Any]:
     """Post the human's closed answer to a decision.
 
+    ``agent_id`` is the agent the decision belongs to (it is part of the route).
     ``answer`` must be exactly the option the human chose. ``options_version``,
     ``policy_version`` and ``basis_digest`` are echoed from the decision. ``retry_nonce`` is
     generated when omitted and returned, so a retry of the same attempt can reuse it.
     """
     nonce = retry_nonce
     try:
+        aid = _validate_agent_id(agent_id)
         did = _require_identifier(decision_id, field="decision_id")
         if AGENT_DECISION_ID_RE.fullmatch(did) is None:
             raise _ToolInputError("decision_id is not a valid decision id.")
@@ -2222,12 +2372,13 @@ async def agent_decision_answer_tool(
             or AGENT_DECISION_NONCE_RE.fullmatch(nonce) is None
         ):
             raise _ToolInputError("retry_nonce is not a valid retry nonce.")
-        pid = _validate_optional_project_id(project_id)
+        pid = _resolve_decision_project_id(project_id)
     except _ToolInputError as exc:
         return _failure(str(exc))
     final_nonce = nonce
     result = await _call_backend(
         lambda reader: reader.agent_decision_answer(
+            aid,
             did,
             answer=answer,
             options_version=options_version,

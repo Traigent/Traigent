@@ -50,7 +50,7 @@ import os
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeGuard, TypeVar, cast
 
 if TYPE_CHECKING:
     from traigent.api.config_space import ConfigSpace
@@ -63,7 +63,7 @@ if TYPE_CHECKING:
 # failure. There are currently zero ``except ValidationError`` sites in this
 # module, so the shadowing is a latent trap for future code rather than a live
 # bug; the alias keeps the pydantic class reachable under an unambiguous name.
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool
 from pydantic import ValidationError as PydanticValidationError
 from pydantic import ValidationInfo, field_validator, model_validator
 
@@ -113,9 +113,11 @@ from traigent.core.optimized_function import (
 )
 from traigent.defaults import DEFAULT_MAX_TRIALS
 from traigent.evaluators.base import Dataset, EvaluationExample
+from traigent.security.redaction import redact_mapping_for_log
 from traigent.tvl.options import TVLOptions
 from traigent.tvl.promotion_gate import PromotionGate
 from traigent.tvl.spec_loader import TVLSpecArtifact, load_tvl_spec
+from traigent.utils.crew_declaration import validate_crew_declaration
 from traigent.utils.exceptions import (
     ConfigurationError,
     TraigentWarning,
@@ -123,6 +125,7 @@ from traigent.utils.exceptions import (
     ValidationError,
 )
 from traigent.utils.logging import get_logger
+from traigent.utils.numeric_validation import validate_positive_int
 from traigent.utils.validation import validate_max_trials_value
 
 _OFFLINE_MUST_BE_BOOL = "offline must be a bool"
@@ -185,6 +188,14 @@ class EvaluationOptions(BaseModel):
     #: anonymous scorers). A runtime ``optimize(surrogate_evaluator_name=...)``
     #: overrides this decorator value.
     surrogate_evaluator_name: str | None = None
+
+    @field_validator("eval_dataset", mode="before")
+    @classmethod
+    def _eval_dataset_path_to_str(cls, value: Any) -> Any:
+        """Accept ``pathlib.Path`` (any ``os.PathLike``) like a str path (#3199)."""
+        if isinstance(value, os.PathLike):
+            return os.fspath(value)
+        return value
 
     @field_validator("dataset_id", mode="before")
     @classmethod
@@ -297,7 +308,7 @@ class HybridAPIOptions(BaseModel):
     keep_alive: bool = True
     heartbeat_interval: float = Field(default=30.0, gt=0, allow_inf_nan=False)
     timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    auth_header: str | None = None
+    auth_header: str | None = Field(default=None, repr=False)
     auto_discover_tvars: bool = False
 
     @field_validator(
@@ -415,19 +426,36 @@ class ExecutionOptions(BaseModel):
             ``TRAIGENT_REQUIRE_RUN_ID`` for this run. An explicit ``True`` or
             ``False`` always overrides the environment variable, including
             explicit ``False`` against an environment set to ``true``.
-        snapshot_store: Opt-in G1 client evidence. A
-            :class:`~traigent.snapshot.SnapshotStore` in storage you own. When
-            set, the run captures the dataset, evaluator and config space into it
-            before any trial (S0, refused with
-            :class:`~traigent.utils.exceptions.SnapshotBindingError` if
-            incomplete or if the certificate service is not ready), and the
-            terminal best configuration after the run (S1). Only blinded
-            commitments are ever sent to Traigent, and only when you later bind.
-            ``None`` (default) changes nothing: no snapshot code is imported.
+        snapshot_store: Where execution snapshots go. ``None`` (default) is the
+            folder ``execution-snapshots`` under the local storage path (by default
+            ``~/.traigent/execution-snapshots``), unless the ``TRAIGENT_SNAPSHOTS``
+            environment variable or a turned-off ``TRAIGENT_LOG_EXAMPLE_CONTENT``
+            turns the default off. ``False`` turns
+            snapshots off for this function. A
+            :class:`~traigent.snapshot.SnapshotStore` in storage you own is
+            always used. The run captures its inputs, including dataset rows,
+            prompts and source, in clear text before the first trial and again
+            after the last one. The content stays in that storage; a run
+            connected to Traigent sends only each snapshot ID with its status
+            and reason codes (and, for a rerun, the parent run reference), and
+            an offline run sends nothing. A failed or incomplete capture never
+            blocks or fails the run: see ``result.snapshot_status`` and
+            ``result.snapshot_reasons``. Nothing is deleted automatically.
+        snapshot_uncommitted_files: ``True`` (default) stores the project files
+            a run loaded exactly as they are, committed or not, in the snapshot
+            store. ``False`` leaves out every file git does not track or that
+            differs from the commit; the snapshot is then partial.
+        snapshot_certificate: Also produce G1 client evidence from the
+            snapshots. Requires an explicit ``snapshot_store``. The run is then
+            refused with
+            :class:`~traigent.utils.exceptions.SnapshotBindingError` before any
+            trial if the dataset, evaluator or config space cannot be captured
+            or (online) the certificate service is not ready. Besides the start
+            snapshot's link (see ``snapshot_store``), only blinded commitments
+            are sent to Traigent, and only when you later bind.
         snapshot_g1_deadline_days: Optional co-sign deadline for the G1
             certificate, an integer from 1 to 30 days (the Backend default is 7
-            when unset). Meaningful only with ``snapshot_store``; setting it
-            without a store is refused.
+            when unset). Requires ``snapshot_certificate=True``.
     """
 
     model_config = ConfigDict(
@@ -470,7 +498,17 @@ class ExecutionOptions(BaseModel):
     example_timeout: float | None = None
     require_run_id: bool | None = None
     snapshot_store: Any = None
+    snapshot_certificate: StrictBool = False
+    snapshot_uncommitted_files: StrictBool = True
     snapshot_g1_deadline_days: int | None = None
+
+    @field_validator("max_total_examples", mode="before")
+    @classmethod
+    def _validate_max_total_examples(cls, value: Any) -> Any:
+        """Reject bool/NaN/inf/non-integral/non-positive before pydantic coerces."""
+        if value is None:
+            return None
+        return validate_positive_int("max_total_examples", value)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -572,14 +610,12 @@ class ExecutionOptions(BaseModel):
     @field_validator("snapshot_store")
     @classmethod
     def _validate_snapshot_store(cls, v: Any) -> Any:
-        if v is None:
-            return None
-        if not all(
-            callable(getattr(v, name, None))
-            for name in ("create_if_absent", "read", "locator")
-        ):
-            raise ValueError("snapshot_store must be a SnapshotStore")
-        return v
+        if v is None or v is False:
+            return v
+        # Imported late: only a run that is given a store needs the package.
+        from traigent.snapshot.store import require_store
+
+        return require_store(v)
 
     @field_validator("snapshot_g1_deadline_days", mode="before")
     @classmethod
@@ -593,9 +629,15 @@ class ExecutionOptions(BaseModel):
         return v
 
     @model_validator(mode="after")
-    def _validate_snapshot_g1_deadline_needs_store(self) -> ExecutionOptions:
-        if self.snapshot_g1_deadline_days is not None and self.snapshot_store is None:
-            raise ValueError("snapshot_g1_deadline_days requires snapshot_store")
+    def _validate_snapshot_certificate_options(self) -> ExecutionOptions:
+        if self.snapshot_certificate and (
+            self.snapshot_store is None or self.snapshot_store is False
+        ):
+            raise ValueError("snapshot_certificate requires snapshot_store")
+        if self.snapshot_g1_deadline_days is not None and not self.snapshot_certificate:
+            raise ValueError(
+                "snapshot_g1_deadline_days requires snapshot_certificate=True"
+            )
         return self
 
     @field_validator("offline")
@@ -1078,12 +1120,14 @@ def _warn_degenerate_configuration_space(
     func_name = getattr(func, "__name__", repr(func))
     # Sort by ``str`` so a non-string parameter name cannot raise here; that is
     # the validator's error to report, not this advisory warning's.
-    pinned = {
-        name: next(iter(values))
-        for name, values in sorted(
-            configuration_space.items(), key=lambda kv: str(kv[0])
-        )
-    }
+    pinned = redact_mapping_for_log(
+        {
+            name: next(iter(values))
+            for name, values in sorted(
+                configuration_space.items(), key=lambda kv: str(kv[0])
+            )
+        }
+    )
     message = (
         f"@traigent.optimize: the configuration_space for '{func_name}' pins every "
         f"tuned variable to a single value ({pinned}), so it enumerates exactly one "
@@ -1096,7 +1140,135 @@ def _warn_degenerate_configuration_space(
     logger.warning("%s", message)
 
 
+# A numeric knob whose whole span is under this fraction of its canonical
+# range (or, for knobs without a preset, of its own magnitude) offers no
+# distinguishable choice (#2025).
+_NEAR_IDENTICAL_SPAN_FRACTION = 0.01
+_NEAR_IDENTICAL_RELATIVE_FALLBACK = 0.001
+_NEAR_IDENTICAL_FLOAT_TOLERANCE = 1e-9
+
+
+def _plain_number(value: Any) -> TypeGuard[int | float]:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _canonical_span(name: Any) -> float | None:
+    """Span of the canonical preset range for knob *name*, if one exists."""
+    from traigent.config_generator.presets.range_presets import get_preset_range
+
+    if not isinstance(name, str):
+        return None
+    preset = get_preset_range(name)
+    kwargs = (preset or {}).get("kwargs") or {}
+    low, high = kwargs.get("low"), kwargs.get("high")
+    if (
+        preset
+        and preset.get("range_type") == "Range"
+        and _plain_number(low)
+        and _plain_number(high)
+        and high > low
+    ):
+        return float(high - low)
+    return None
+
+
+def _distinct_knob_values(values: Any) -> list[Any]:
+    distinct: list[Any] = []
+    for value in values:
+        if not any(
+            isinstance(value, bool) == isinstance(seen, bool) and value == seen
+            for seen in distinct
+        ):
+            distinct.append(value)
+    return distinct
+
+
+def _near_identical_gap_problem(name: Any, distinct: list[Any]) -> str | None:
+    """Describe the first pair of numeric values too close to separate trials."""
+    floats = sorted(float(v) for v in distinct)
+    canonical = _canonical_span(name)
+    for low, high in zip(floats, floats[1:], strict=False):
+        if canonical is not None:
+            floor = canonical * _NEAR_IDENTICAL_SPAN_FRACTION
+        else:
+            floor = max(abs(low), abs(high)) * _NEAR_IDENTICAL_RELATIVE_FALLBACK
+        # Tolerance absorbs float error (0.71 - 0.70 is 0.010000000000000009).
+        if high - low <= floor * (1 + _NEAR_IDENTICAL_FLOAT_TOLERANCE):
+            return (
+                f"'{name}' has values only {high - low:g} apart, a very "
+                f"narrow gap that may not separate the trials"
+            )
+    return None
+
+
+def _knob_variation_problems(name: Any, values: Any) -> list[str]:
+    """Closed-form descriptions of why a list knob cannot vary usefully."""
+    if not isinstance(values, (list, tuple)) or len(values) < 2:
+        return []
+    problems: list[str] = []
+    distinct = _distinct_knob_values(values)
+    if len(distinct) < len(values):
+        problems.append(
+            f"'{name}' lists {len(values)} values but only {len(distinct)} are "
+            f"distinct, so the space claims more configurations than it has"
+        )
+    if len(distinct) >= 2 and all(_plain_number(v) for v in distinct):
+        gap_problem = _near_identical_gap_problem(name, distinct)
+        if gap_problem is not None:
+            problems.append(gap_problem)
+    return problems
+
+
+def _warn_degenerate_knob_variation(
+    func: Callable[..., Any], configuration_space: Any
+) -> None:
+    """Warn about list knobs whose values cannot give a meaningful comparison (#2025).
+
+    Covers duplicate values within one knob and numeric values clustered inside
+    a negligible span (1% of the knob's canonical preset range, or 0.1% of the
+    magnitude when no preset exists). Advisory only; each message states what it
+    costs the user. Complements ``_warn_degenerate_configuration_space``.
+    """
+    if not isinstance(configuration_space, dict):
+        return
+    problems: list[str] = []
+    for name, values in sorted(configuration_space.items(), key=lambda kv: str(kv[0])):
+        try:
+            problems.extend(_knob_variation_problems(name, values))
+        except Exception:  # advisory only; never block decoration
+            logger.debug("knob variation check skipped for %r", name, exc_info=True)
+    if not problems:
+        return
+
+    import warnings
+
+    func_name = getattr(func, "__name__", repr(func))
+    message = (
+        f"@traigent.optimize: the configuration_space for '{func_name}' has "
+        f"knobs whose values may not differ enough to compare: "
+        + "; ".join(problems)
+        + ". "
+        "Trials built from such values may be indistinguishable; check that "
+        "each value is intended, remove duplicates, or widen the span."
+    )
+    warnings.warn(message, TraigentWarning, stacklevel=3)
+    logger.warning("%s", message)
+
+
 _DEFAULT_SENTINEL = object()
+
+
+class _AutoAlgorithmDefault(str):
+    """The ``algorithm`` default; identity distinguishes "not passed" from "auto"."""
+
+    __slots__ = ()
+
+
+_AUTO_ALGORITHM_DEFAULT = _AutoAlgorithmDefault("auto")
 _AUTO_DETECT_TVARS_MODES = frozenset({"off", "suggest", "apply"})
 
 _OPTIMIZE_DEFAULTS: dict[str, Any] = {
@@ -1108,6 +1280,7 @@ _OPTIMIZE_DEFAULTS: dict[str, Any] = {
     "run_title": None,
     "run_description": None,
     "content_less": None,
+    "upload_examples": None,
     "agent_ref": None,
     "environment": None,
     "default_config": None,
@@ -1115,7 +1288,6 @@ _OPTIMIZE_DEFAULTS: dict[str, Any] = {
     "constraints": None,
     "safety_constraints": None,
     "tvl_spec": None,
-    "tvl_environment": None,
     "tvl": None,
     "injection_mode": InjectionMode.CONTEXT,
     "config_param": None,
@@ -1318,7 +1490,6 @@ class LegacyOptimizeArgs:
         None  # SafetyConstraint | CompoundSafetyConstraint
     )
     tvl_spec: str | None = None
-    tvl_environment: str | None = None
     tvl: TVLOptions | dict[str, Any] | None = None
     injection_mode: str | InjectionMode | None = None
     config_param: str | None = None
@@ -1335,7 +1506,7 @@ class LegacyOptimizeArgs:
     hybrid_api_keep_alive: bool | None = None
     hybrid_api_heartbeat_interval: float | None = None
     hybrid_api_timeout: float | None = None
-    hybrid_api_auth_header: str | None = None
+    hybrid_api_auth_header: str | None = field(default=None, repr=False)
     hybrid_api_auto_discover_tvars: bool | None = None
     cloud_fallback_policy: str | None = None
     local_storage_path: str | None = None
@@ -1411,7 +1582,6 @@ class LegacyOptimizeArgs:
             ("constraints", self.constraints),
             ("safety_constraints", self.safety_constraints),
             ("tvl_spec", self.tvl_spec),
-            ("tvl_environment", self.tvl_environment),
             ("tvl", self.tvl),
             ("injection_mode", self.injection_mode),
             ("config_param", self.config_param),
@@ -1507,25 +1677,18 @@ def _resolve_option(
 
 def _resolve_tvl_options(
     tvl_spec_value: str | Path | None,
-    tvl_environment_value: str | None,
     tvl_bundle: TVLOptions | None,
 ) -> TVLOptions | None:
     if tvl_bundle is None and tvl_spec_value is None:
-        if tvl_environment_value:
-            raise TypeError(
-                "tvl_environment requires a tvl_spec or structured tvl options"
-            )
         return None
 
     if tvl_bundle is not None:
         bundle = tvl_bundle
         if tvl_spec_value and Path(bundle.spec_path) != Path(tvl_spec_value):
             raise TypeError("Conflicting tvl_spec definitions provided.")
-        if tvl_environment_value:
-            bundle = bundle.merged_with(environment=tvl_environment_value)
         return bundle
 
-    return TVLOptions(spec_path=str(tvl_spec_value), environment=tvl_environment_value)
+    return TVLOptions(spec_path=str(tvl_spec_value))
 
 
 def _apply_tvl_artifact(
@@ -1644,6 +1807,8 @@ def _build_settings_recorder(
                 source == "optimize parameter"
                 and default_value is not _DEFAULT_SENTINEL
                 and value == default_value
+                # An explicit algorithm="auto" is a real choice, not the default.
+                and not (key == "algorithm" and value is not _AUTO_ALGORITHM_DEFAULT)
             ):
                 return
             if existing_value != value:
@@ -1685,6 +1850,10 @@ def _normalize_runtime_override_aliases(
 
 def _validate_runtime_overrides(remaining_overrides: dict[str, Any]) -> None:
     """Validate that runtime overrides don't contain unknown keys."""
+    if remaining_overrides.get("plateau_window") is not None:
+        from traigent.core.stop_conditions import validate_plateau_window
+
+        validate_plateau_window(remaining_overrides["plateau_window"])
     unknown_keys = (
         set(remaining_overrides.keys())
         - _DIRECT_OPTION_KEYS
@@ -2367,8 +2536,7 @@ def _apply_tvl_options_if_present(
     if promotion_gate is not None:
         logger.debug("PromotionGate created from TVL spec promotion_policy")
 
-    env_suffix = f" (env={tvl_options.environment})" if tvl_options.environment else ""
-    logger.info("TVL spec %s applied%s", tvl_artifact.path, env_suffix)
+    logger.info("TVL spec applied")
 
     return (
         configuration_space,
@@ -2469,19 +2637,35 @@ def _normalize_config_space_and_defaults(
     return normalized_space, default_config, constraints
 
 
-def _constraints_for_satisfiability(constraints: list[Any] | None) -> list[Any]:
-    """Return structural constraints that the satisfiability checker can evaluate."""
+def _constraints_for_satisfiability(
+    constraints: list[Any] | None,
+    scope_var_names: dict[int, str] | None = None,
+) -> list[Any]:
+    """Return structural constraints that the satisfiability checker can evaluate.
+
+    Constraints that reference a parameter outside ``scope_var_names`` are left
+    out: with three-valued evaluation a missing parameter is unknown and never
+    passes, so they would read as unsatisfiable. They are reported as a
+    ``ConstraintScopeError`` when constraints are normalized, which is the
+    accurate diagnosis.
+    """
     if not constraints:
         return []
 
-    from traigent.api.constraints import BoolExpr, Constraint
+    from traigent.api.constraints import BoolExpr, Constraint, ConstraintScopeError
 
     satisfiability_constraints: list[Constraint] = []
     for constraint in constraints:
-        if isinstance(constraint, Constraint):
-            satisfiability_constraints.append(constraint)
-        elif isinstance(constraint, BoolExpr):
-            satisfiability_constraints.append(Constraint(expr=constraint))
+        if isinstance(constraint, BoolExpr):
+            constraint = Constraint(expr=constraint)
+        if not isinstance(constraint, Constraint):
+            continue
+        if scope_var_names:
+            try:
+                constraint._validate_scope(scope_var_names)
+            except ConstraintScopeError:
+                continue
+        satisfiability_constraints.append(constraint)
     return satisfiability_constraints
 
 
@@ -2489,9 +2673,12 @@ def _validate_constraint_satisfiability(
     raw_configuration_space: dict[str, Any] | ConfigSpace | None,
     inline_params: dict[str, Any],
     constraints: list[Any] | None,
+    scope_var_names: dict[int, str] | None = None,
 ) -> None:
     """Fail fast when structural constraints make a finite space impossible."""
-    satisfiability_constraints = _constraints_for_satisfiability(constraints)
+    satisfiability_constraints = _constraints_for_satisfiability(
+        constraints, scope_var_names
+    )
     if not satisfiability_constraints:
         return
 
@@ -2504,7 +2691,11 @@ def _validate_constraint_satisfiability(
             tvars.update(
                 ConfigSpace.from_decorator_args(inline_params=inline_params).tvars
             )
-        space = ConfigSpace(tvars=tvars, constraints=tuple(satisfiability_constraints))
+        space = ConfigSpace(
+            tvars=tvars,
+            constraints=tuple(satisfiability_constraints),
+            strict_names=False,
+        )
     else:
         space = ConfigSpace.from_decorator_args(
             configuration_space=raw_configuration_space,
@@ -2759,6 +2950,74 @@ def _strip_none_removed_aliases(
     return runtime_overrides, legacy
 
 
+def _validate_custom_evaluator_if_present(custom_evaluator: Any) -> None:
+    if custom_evaluator is not None:
+        _validate_custom_evaluator_signature(custom_evaluator)
+
+
+def _validate_surrogate_evaluator_if_present(surrogate_evaluator: Any) -> None:
+    if surrogate_evaluator is not None:
+        _validate_surrogate_evaluator_signature(surrogate_evaluator)
+
+
+def _algorithm_is_explicit(algorithm: Any, legacy_args: Any) -> bool:
+    return algorithm is not _AUTO_ALGORITHM_DEFAULT or (
+        legacy_args is not None and legacy_args.algorithm is not None
+    )
+
+
+def _execution_bundle_sets_algorithm(execution_bundle: Any) -> bool:
+    return (
+        execution_bundle is not None
+        and "algorithm" in execution_bundle.model_fields_set
+    )
+
+
+def _validated_max_total_examples(max_total_examples: Any) -> Any:
+    if max_total_examples is not None:
+        return validate_positive_int("max_total_examples", max_total_examples)
+    return max_total_examples
+
+
+def _prefer_flat_validated(
+    resolved: Any, flat_value: Any, flat_validated: dict[str, Any], key: str
+) -> Any:
+    """Keep a flat-validated value when bundle resolution left it untouched."""
+    if resolved is flat_value:
+        return flat_validated.get(key, resolved)
+    return resolved
+
+
+def _apply_tvl_budget_overrides(
+    combined_runtime_overrides: dict[str, Any],
+    *,
+    algorithm_value: str,
+    algorithm_explicit: bool,
+    max_trials_value: Any,
+    max_trials_explicit: bool,
+) -> tuple[str, Any, bool]:
+    """Apply a TVL spec's algorithm / trial budget unless the decorator set them."""
+    tvl_algorithm = combined_runtime_overrides.pop("algorithm", None)
+    tvl_max_trials = combined_runtime_overrides.pop("max_trials", None)
+    if tvl_algorithm is not None and not algorithm_explicit:
+        algorithm_value = validate_algorithm_name(tvl_algorithm)
+    if tvl_max_trials is not None and not max_trials_explicit:
+        _validate_max_trials(tvl_max_trials)
+        max_trials_value = tvl_max_trials
+        max_trials_explicit = True
+    return algorithm_value, max_trials_value, max_trials_explicit
+
+
+def _explicit_runtime_override_kwargs(
+    combined_runtime_overrides: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in combined_runtime_overrides.items()
+        if key != "parallel_config"
+    }
+
+
 def _passthrough_decorator(func: Any) -> Any:
     """No-op decorator that returns the function unchanged when Traigent is disabled.
 
@@ -2809,6 +3068,89 @@ def _collect_optimize_settings(
     )
     _validate_runtime_overrides(remaining_overrides)
     return combined_settings, remaining_overrides, inline_params
+
+
+def _validate_flat_bundle_options(
+    *,
+    eval_dataset: Any,
+    custom_evaluator: Any,
+    scoring_function: Any,
+    metric_functions: Any,
+    config_param: Any,
+    auto_override_frameworks: Any,
+    framework_targets: Any,
+    effectuation: Any,
+) -> dict[str, Any]:
+    """Run flat ``@optimize`` kwargs through the grouped-bundle models.
+
+    ``evaluation=`` / ``injection=`` bundles are validated by pydantic at
+    decoration time; the same options passed flat used to skip that and fail
+    later (or never). Validating the flat values with the very same models keeps
+    one source of truth, so both spellings reject a bad value identically and
+    the error names the argument (#2922).
+
+    Returns:
+        The model-validated value for every flat option that was given, keyed by
+        option name, so a flat value behaves exactly like its bundled form
+        (tuple dataset -> list, ``"no"`` -> ``False``). Options left ``None`` are
+        absent from the result.
+    """
+    # Materialise a one-shot iterable so validation does not consume it; a bare
+    # string is left alone so the model rejects it by name.
+    if framework_targets is not None and not isinstance(
+        framework_targets, (str, bytes, dict, list)
+    ):
+        try:
+            framework_targets = list(framework_targets)
+        except TypeError:
+            pass
+    evaluation_fields = {
+        name: value
+        for name, value in (
+            ("eval_dataset", eval_dataset),
+            ("custom_evaluator", custom_evaluator),
+            ("scoring_function", scoring_function),
+            ("metric_functions", metric_functions),
+        )
+        if value is not None
+    }
+    injection_fields = {
+        name: value
+        for name, value in (
+            ("config_param", config_param),
+            ("auto_override_frameworks", auto_override_frameworks),
+            ("framework_targets", framework_targets),
+            ("effectuation", effectuation),
+        )
+        if value is not None
+    }
+    validated: dict[str, Any] = {}
+    if evaluation_fields:
+        evaluation = EvaluationOptions.model_validate(evaluation_fields)
+        validated.update({k: getattr(evaluation, k) for k in evaluation_fields})
+    if injection_fields:
+        injection = InjectionOptions.model_validate(injection_fields)
+        validated.update({k: getattr(injection, k) for k in injection_fields})
+    return validated
+
+
+def _validate_default_config(default_config: Any) -> None:
+    """Fail at decoration when ``default_config`` is not a finite-valued dict."""
+    if default_config is None:
+        return
+    if not isinstance(default_config, dict):
+        raise TypeError(
+            f"default_config must be a dict or None, got {type(default_config).__name__}"
+        )
+    for key, value in default_config.items():
+        if not isinstance(key, str):
+            raise TypeError(
+                f"default_config keys must be strings, got {type(key).__name__}"
+            )
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(
+                f"default_config[{key!r}] cannot be NaN or Infinity (got {value})"
+            )
 
 
 def _validate_framework_targets(framework_targets: Any) -> None:
@@ -2899,7 +3241,9 @@ def _evaluation_bundle_extras(
     )
 
 
-def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any]:
+def _execution_bundle_extras(
+    execution_bundle: Any,
+) -> tuple[Any, Any, Any, Any, Any]:
     """Bundle-only execution options (no direct ``@optimize`` kwarg exists).
 
     No direct @optimize(require_run_id=...) kwarg exists (execution-bundle-only
@@ -2912,11 +3256,17 @@ def _execution_bundle_extras(execution_bundle: Any) -> tuple[Any, Any, Any]:
     TRAIGENT_REQUIRE_RUN_ID" downstream.
     """
     if execution_bundle is None:
-        return None, None, None
+        return None, None, None, None, None
     return (
         execution_bundle.require_run_id,
         execution_bundle.snapshot_store,
+        execution_bundle.snapshot_certificate
+        if "snapshot_certificate" in execution_bundle.model_fields_set
+        else None,
         execution_bundle.snapshot_g1_deadline_days,
+        execution_bundle.snapshot_uncommitted_files
+        if "snapshot_uncommitted_files" in execution_bundle.model_fields_set
+        else None,
     )
 
 
@@ -2952,13 +3302,20 @@ def _hybrid_api_kwargs(hybrid_api_options: Any) -> dict[str, Any]:
 
 
 def _snapshot_kwargs(
-    snapshot_store: Any, snapshot_g1_deadline_days: Any
+    snapshot_store: Any,
+    snapshot_certificate: bool | None,
+    snapshot_g1_deadline_days: Any,
+    snapshot_uncommitted_files: bool | None,
 ) -> dict[str, Any]:
-    if snapshot_store is None:
-        return {}
-    kwargs: dict[str, Any] = {"snapshot_store": snapshot_store}
+    kwargs: dict[str, Any] = {}
+    if snapshot_store is not None:
+        kwargs["snapshot_store"] = snapshot_store
+    if snapshot_certificate is not None:
+        kwargs["snapshot_certificate"] = snapshot_certificate
     if snapshot_g1_deadline_days is not None:
         kwargs["snapshot_g1_deadline_days"] = snapshot_g1_deadline_days
+    if snapshot_uncommitted_files is not None:
+        kwargs["snapshot_uncommitted_files"] = snapshot_uncommitted_files
     return kwargs
 
 
@@ -3032,15 +3389,32 @@ def _attach_optimized_function_extras(
             optimized_func._surrogate_evaluator_name = surrogate_evaluator_name
 
 
+def _validate_crew_declaration_args(crew: Any, role: Any, agents: Any) -> Any:
+    """Validate ``crew`` / ``role`` (both or neither, backend key rules, no ``agents=``).
+
+    Errors are fixed strings: the supplied keys are content and are never echoed.
+    """
+    declaration = validate_crew_declaration(crew, role)
+    if declaration is not None and agents:
+        raise ValueError(
+            "crew and role cannot be combined with agents=; declare the crew on "
+            "single-agent functions only."
+        )
+    return declaration
+
+
 def optimize(  # NOSONAR(S107)
     *,
     objectives: list[str] | ObjectiveSchema | None = None,
     configuration_space: dict[str, Any] | ConfigSpace | None = None,
     experiment_name: str | None = None,
     agent_name: str | None = None,
+    crew: str | None = None,
+    role: str | None = None,
     run_title: str | None = None,
     run_description: str | None = None,
     content_less: bool | None = None,
+    upload_examples: bool | None = None,
     agent_ref: str | None = None,
     environment: str | None = None,
     default_config: dict[str, Any] | None = None,
@@ -3048,14 +3422,13 @@ def optimize(  # NOSONAR(S107)
     constraints: list[Constraint | BoolExpr | Callable[..., Any]] | None = None,
     safety_constraints: list[SafetyConstraint | CompoundSafetyConstraint] | None = None,
     tvl_spec: str | Path | None = None,
-    tvl_environment: str | None = None,
     tvl: TVLOptions | dict[str, Any] | None = None,
     evaluation: EvaluationOptions | dict[str, Any] | None = None,
     injection: InjectionOptions | dict[str, Any] | None = None,
     effectuation: bool = False,
     execution: ExecutionOptions | dict[str, Any] | None = None,
     evaluator: ExternalServiceEvaluator | dict[str, Any] | None = None,
-    algorithm: str = "auto",
+    algorithm: str = _AUTO_ALGORITHM_DEFAULT,
     offline: bool = False,
     strategy_params: Mapping[str, Any] | None = None,
     smart_pruning: SmartPruningOptions | dict[str, Any] | None = None,
@@ -3117,6 +3490,17 @@ def optimize(  # NOSONAR(S107)
             the function name, objectives, and knobs. Note the derived default
             changes when knobs or objectives change, so set this explicitly to hold
             one history across a changing search space.
+        crew: Name of the crew this agent belongs to (1-128 characters from
+            ``A-Z a-z 0-9 _ -``). Declare it together with ``role``; either alone raises
+            ``ValueError``, as does an invalid key. Not allowed with ``agents=``. The crew
+            and role keys are sent only as session metadata ``crew_declaration`` when the
+            session is created; they are never written to spans, logs, telemetry or local
+            result files. The backend confirms the membership only when the portal already
+            agrees, otherwise it records a proposal for a portal editor. After a connected
+            run, ``func.crew_binding`` holds the closed result (``status`` in ``bound``,
+            ``pending_portal``, ``conflict``, ``disabled``, ``unknown``, plus ids, never
+            names). Offline runs and older backends report ``unknown``.
+        role: The role this agent plays in ``crew`` (1-128 characters). See ``crew``.
         run_title: Optional title for THIS run, stating what it is testing — e.g.
             ``"Check best router model"``. Free to differ on every run; it never
             affects agent identity, cohorting, scoring, or recommendations. Trimmed
@@ -3124,6 +3508,22 @@ def optimize(  # NOSONAR(S107)
         run_description: Optional description of what this run is testing and why —
             the hypothesis or intent, recorded before results are known. Trimmed to
             4000 characters. Like ``run_title`` it is a label only.
+        upload_examples: Store this run's examples with the server so the portal
+            can show them (default off; env ``TRAIGENT_UPLOAD_EXAMPLES``). Without
+            it the SDK does not upload the evaluation examples' texts (what a
+            connected run sends: docs/api-reference/telemetry.md). When
+            on, the start of a connected run sends each row's position, input and
+            expected output (nothing else: no ids, metadata or tags). A run capped
+            with ``max_examples`` still uploads the whole dataset, so the limits
+            and refusals below apply to all of its rows. Any place
+            that says off wins: ``False`` here, or a false environment value. It needs an explicit
+            ``EvaluationOptions(dataset_id=...)`` and is refused with
+            ``content_less``, privacy mode, ``optimization_only``, held-out test
+            rows, more than 1,000 rows, or a selection of a larger dataset. The run
+            starts only when the server confirms it stored every row (about 1 MiB
+            per request at most). A test set
+            you never declared as one cannot be recognised. A value that is not a
+            string is sent as JSON text (sorted keys, no spaces, UTF-8 not escaped).
         content_less: Opt in to content-less session create (default off; env
             ``TRAIGENT_CONTENT_LESS=1`` does the same process-wide). The session
             declares capability ``content_less_v1``, a closed ``environment`` and opaque
@@ -3176,7 +3576,6 @@ def optimize(  # NOSONAR(S107)
             tvl_spec: Path to a TVL spec. When provided (and ``tvl`` opts allow it)
                 the spec becomes the authoritative configuration space/objective
                 source.
-            tvl_environment: Named environment overlay from the spec.
             tvl: Structured ``TVLOptions`` (or dict) controlling how the spec is
                 applied (configuration/objectives/budgets/constraints).
 
@@ -3221,8 +3620,9 @@ def optimize(  # NOSONAR(S107)
             parallel_config: Consolidated parallel configuration (ParallelConfig
                 or dict). Preferred path for controlling concurrency.
             max_total_examples: Global sample budget across all trials.
-                Setting it explicitly also counts as consent to run trials
-                whose cost cannot be measured (see "Cost safeguards"), but it
+                In a local run, setting it explicitly also counts as consent
+                to run trials whose cost cannot be measured (see "Cost
+                safeguards"), but it
                 does not raise ``max_trials``. When passed to ``.optimize()``
                 it is kept on the function object for later calls.
             samples_include_pruned: Whether pruned trials count toward the sample budget.
@@ -3233,18 +3633,18 @@ def optimize(  # NOSONAR(S107)
                 for managed/cloud runs.
 
         Cost safeguards:
-            cost_limit: Maximum USD spending per optimization run. Defaults to
-                TRAIGENT_RUN_COST_LIMIT env var or $2.00. It cannot bound
-                spend it cannot see: when a trial's cost cannot be measured
-                (no LLM usage captured) and the run was not sized explicitly,
-                the run stops at a default safety limit of 10 trials
-                (TRAIGENT_FALLBACK_TRIAL_LIMIT) with warning
-                ``COST_UNMEASURED_TRIAL_LIMIT_REACHED``. Passing
-                ``max_trials`` explicitly (here or to ``.optimize()``) runs up
-                to that many trials instead, with warning
-                ``COST_UNMEASURED_TRIALS_RAN``; ``max_total_examples`` also
-                counts as consent but does not raise ``max_trials``.
-                ``max_trials=None`` does not count.
+            cost_limit: Planned maximum USD spend per optimization run (actual
+                spend can exceed it). Defaults to
+                TRAIGENT_RUN_COST_LIMIT env var or $2.00. Passing
+                ``cost_approved=True`` without a Python ``cost_limit`` uses
+                $2.00 even if TRAIGENT_RUN_COST_LIMIT is set (a nonempty
+                TRAIGENT_RUN_COST_LIMIT still makes the cap explicit). It
+                cannot bound spend it cannot see. If a trial's cost cannot
+                be measured, the run may fail (``OptimizationError`` caused by
+                ``CostTrackingRequiredError``) or stop early; see
+                docs/user-guide/cost_capture.md for when each applies. Explicit ``max_trials`` or ``max_total_examples`` can
+                change that early stop in a local run. ``max_trials=None`` does
+                not count.
                 The limit is enforced between trials, not inside one: a
                 single expensive trial can overshoot it by roughly that
                 trial's cost (plus in-flight parallel trials) before the next
@@ -3259,7 +3659,7 @@ def optimize(  # NOSONAR(S107)
                 instead of a single-call default. Defaults to 1.
             metric_limit: Soft cumulative stop for a named completed-trial metric.
                 Requires metric_name. Use for counters such as total tokens or
-                cumulative latency, not hard money-spend control.
+                cumulative latency, not spend control (use cost_limit for that).
             metric_name: Metric summed by metric_limit.
             semantic_saturation: Opt-in stop condition config matching
                 TraigentSchema
@@ -3411,8 +3811,11 @@ def optimize(  # NOSONAR(S107)
 
         return _passthrough_decorator
 
+    crew_declaration_value = _validate_crew_declaration_args(crew, role, agents)
+
     legacy_args = _parse_legacy_args(legacy)
     max_trials_explicit = _is_max_trials_explicit(runtime_overrides, legacy_args)
+    algorithm_explicit = _algorithm_is_explicit(algorithm, legacy_args)
 
     direct_inputs = {
         "objectives": objectives,
@@ -3422,6 +3825,7 @@ def optimize(  # NOSONAR(S107)
         "run_title": run_title,
         "run_description": run_description,
         "content_less": content_less,
+        "upload_examples": upload_examples,
         "agent_ref": agent_ref,
         "environment": environment,
         "default_config": default_config,
@@ -3429,7 +3833,6 @@ def optimize(  # NOSONAR(S107)
         "constraints": constraints,
         "safety_constraints": safety_constraints,
         "tvl_spec": tvl_spec,
-        "tvl_environment": tvl_environment,
         "tvl": tvl,
         "evaluation": evaluation,
         "injection": injection,
@@ -3463,6 +3866,7 @@ def optimize(  # NOSONAR(S107)
     objectives = combined_settings["objectives"]
     configuration_space = combined_settings["configuration_space"]
     default_config = combined_settings["default_config"]
+    _validate_default_config(default_config)
     constraints = combined_settings["constraints"]
     safety_constraints = combined_settings["safety_constraints"]
 
@@ -3492,6 +3896,7 @@ def optimize(  # NOSONAR(S107)
         raw_configuration_space,
         inline_params,
         constraints,
+        constraint_scope_var_names,
     )
 
     # Note: Constraint normalization is deferred until after TVL artifact application
@@ -3500,7 +3905,6 @@ def optimize(  # NOSONAR(S107)
     config_param = combined_settings["config_param"]
     auto_override_frameworks = combined_settings["auto_override_frameworks"]
     framework_targets = combined_settings["framework_targets"]
-    _validate_framework_targets(framework_targets)
     effectuation = combined_settings["effectuation"]
     algorithm_value = validate_algorithm_name(combined_settings["algorithm"])
     offline_value = _require_bool_offline(combined_settings["offline"])
@@ -3513,7 +3917,9 @@ def optimize(  # NOSONAR(S107)
     local_storage_path = combined_settings["local_storage_path"]
     minimal_logging = combined_settings["minimal_logging"]
     parallel_config = combined_settings["parallel_config"]
-    max_total_examples = combined_settings["max_total_examples"]
+    max_total_examples = _validated_max_total_examples(
+        combined_settings["max_total_examples"]
+    )
     samples_include_pruned = combined_settings["samples_include_pruned"]
     winner_stability_reps = _coerce_winner_stability_reps(
         combined_settings["winner_stability_reps"]
@@ -3523,8 +3929,28 @@ def optimize(  # NOSONAR(S107)
     custom_evaluator = combined_settings["custom_evaluator"]
     scoring_function = combined_settings["scoring_function"]
     metric_functions = combined_settings["metric_functions"]
+    flat_validated = _validate_flat_bundle_options(
+        eval_dataset=eval_dataset,
+        custom_evaluator=custom_evaluator,
+        scoring_function=scoring_function,
+        metric_functions=metric_functions,
+        config_param=config_param,
+        auto_override_frameworks=auto_override_frameworks,
+        framework_targets=framework_targets,
+        effectuation=effectuation,
+    )
+    eval_dataset = flat_validated.get("eval_dataset", eval_dataset)
+    custom_evaluator = flat_validated.get("custom_evaluator", custom_evaluator)
+    scoring_function = flat_validated.get("scoring_function", scoring_function)
+    metric_functions = flat_validated.get("metric_functions", metric_functions)
+    config_param = flat_validated.get("config_param", config_param)
+    framework_targets = flat_validated.get("framework_targets", framework_targets)
+    # The boolean flags are coerced only AFTER bundle resolution: coercing first
+    # would turn a flat "no" into the default False and let a conflicting
+    # injection= bundle win silently instead of raising the conflict error.
+    flat_auto_override = auto_override_frameworks
+    flat_effectuation = effectuation
     tvl_spec_value = combined_settings["tvl_spec"]
-    tvl_environment_value = combined_settings["tvl_environment"]
     # Multi-agent configuration
     agents_config = combined_settings["agents"]
     agent_prefixes_config = combined_settings["agent_prefixes"]
@@ -3592,6 +4018,8 @@ def optimize(  # NOSONAR(S107)
         combined_settings["execution"], ExecutionOptions, "execution"
     )
     tvl_bundle = _coerce_bundle(combined_settings["tvl"], TVLOptions, "tvl")
+    if _execution_bundle_sets_algorithm(execution_bundle):
+        algorithm_explicit = True
 
     # Resolve options from bundles
     eval_dataset, custom_evaluator, scoring_function, metric_functions = (
@@ -3606,8 +4034,7 @@ def optimize(  # NOSONAR(S107)
     )
 
     # Validate custom_evaluator signature early to catch interface mismatches
-    if custom_evaluator is not None:
-        _validate_custom_evaluator_signature(custom_evaluator)
+    _validate_custom_evaluator_if_present(custom_evaluator)
 
     # Optional surrogate (pre-screen) scorer from the evaluation bundle. Resolved
     # here (decorator source only) and validated early; stashed on the
@@ -3619,8 +4046,7 @@ def optimize(  # NOSONAR(S107)
         task_type,
         dataset_id,
     ) = _evaluation_bundle_extras(evaluation_bundle)
-    if surrogate_evaluator is not None:
-        _validate_surrogate_evaluator_signature(surrogate_evaluator)
+    _validate_surrogate_evaluator_if_present(surrogate_evaluator)
 
     (
         injection_mode,
@@ -3637,6 +4063,17 @@ def optimize(  # NOSONAR(S107)
         effectuation,
         defaults,
     )
+    auto_override_frameworks = _prefer_flat_validated(
+        auto_override_frameworks,
+        flat_auto_override,
+        flat_validated,
+        "auto_override_frameworks",
+    )
+    effectuation = _prefer_flat_validated(
+        effectuation, flat_effectuation, flat_validated, "effectuation"
+    )
+    # Validate the effective targets (flat or bundled) once, at decoration.
+    _validate_framework_targets(framework_targets)
 
     base_execution_options = ResolvedExecutionOptions(
         algorithm=algorithm_value,
@@ -3666,7 +4103,9 @@ def optimize(  # NOSONAR(S107)
         runtime_overrides, legacy_args, execution_bundle
     )
     parallel_config = resolved_execution.parallel_config
-    max_total_examples = resolved_execution.max_total_examples
+    max_total_examples = _validated_max_total_examples(
+        resolved_execution.max_total_examples
+    )
     samples_include_pruned = resolved_execution.samples_include_pruned
     smart_pruning_value = resolved_execution.smart_pruning
     winner_stability_reps_value = resolved_execution.winner_stability_reps
@@ -3680,9 +4119,13 @@ def optimize(  # NOSONAR(S107)
     # all the way through (G1 v1.0.1 (g), F2) -- collapsing both to ``False``
     # here would make an explicit ``False`` indistinguishable from "defer to
     # TRAIGENT_REQUIRE_RUN_ID" downstream.
-    require_run_id_value, snapshot_store_value, snapshot_g1_deadline_value = (
-        _execution_bundle_extras(execution_bundle)
-    )
+    (
+        require_run_id_value,
+        snapshot_store_value,
+        snapshot_certificate_value,
+        snapshot_g1_deadline_value,
+        snapshot_uncommitted_value,
+    ) = _execution_bundle_extras(execution_bundle)
     smart_pruning_config = _normalize_smart_pruning_options(smart_pruning_value)
     external_service_evaluator = _resolve_external_service_evaluator(
         evaluator_value,
@@ -3695,9 +4138,7 @@ def optimize(  # NOSONAR(S107)
     )
     hybrid_api_kwargs = _hybrid_api_kwargs(hybrid_api_options)
 
-    tvl_options = _resolve_tvl_options(
-        tvl_spec_value, tvl_environment_value, tvl_bundle
-    )
+    tvl_options = _resolve_tvl_options(tvl_spec_value, tvl_bundle)
     (
         configuration_space,
         objectives,
@@ -3716,6 +4157,18 @@ def optimize(  # NOSONAR(S107)
     )
     constraint_scope_var_names = _augment_constraint_scope_var_names(
         constraint_scope_var_names, configuration_space
+    )
+
+    # A TVL spec's exploration budget/strategy applies unless the decorator
+    # supplied an explicit value (explicit arguments win).
+    algorithm_value, max_trials_value, max_trials_explicit = (
+        _apply_tvl_budget_overrides(
+            combined_runtime_overrides,
+            algorithm_value=algorithm_value,
+            algorithm_explicit=algorithm_explicit,
+            max_trials_value=max_trials_value,
+            max_trials_explicit=max_trials_explicit,
+        )
     )
 
     if samples_include_pruned is None:
@@ -3754,7 +4207,14 @@ def optimize(  # NOSONAR(S107)
         "winner_stability_reps": winner_stability_reps_value,
         "example_timeout": example_timeout_value,
         "require_run_id": require_run_id_value,
-        **_snapshot_kwargs(snapshot_store_value, snapshot_g1_deadline_value),
+        # Only the default snapshot reads this: it stays off in privacy mode.
+        "privacy_requested": bool(legacy_execution_options.get("privacy_enabled")),
+        **_snapshot_kwargs(
+            snapshot_store_value,
+            snapshot_certificate_value,
+            snapshot_g1_deadline_value,
+            snapshot_uncommitted_value,
+        ),
         "smart_pruning": smart_pruning_config,
         "custom_evaluator": custom_evaluator,
         "scoring_function": scoring_function,
@@ -3787,6 +4247,7 @@ def optimize(  # NOSONAR(S107)
         "run_title": run_title_value,
         "run_description": run_description_value,
         "content_less": content_less_value,
+        "upload_examples": combined_settings["upload_examples"],
         # Warm-start: seed this run from a prior experiment's learned configs.
         "warm_start_from": warm_start_from_value,
         # Guided-generation defaults (consumed by optimize_with_guidance)
@@ -3881,6 +4342,7 @@ def optimize(  # NOSONAR(S107)
         # #2021: loudly warn if the space enumerates exactly one configuration
         # (every knob pinned), so the reported "best" is the only candidate.
         _warn_degenerate_configuration_space(func, resolved_configuration_space)
+        _warn_degenerate_knob_variation(func, resolved_configuration_space)  # #2025
 
         # Experiment name resolution (#1422).
         #
@@ -3927,12 +4389,10 @@ def optimize(  # NOSONAR(S107)
             experiment_name=experiment_name_value,
             _default_experiment_name=default_experiment_name,
             **optimized_function_kwargs,
-            **{
-                key: value
-                for key, value in combined_runtime_overrides.items()
-                if key != "parallel_config"
-            },
+            **_explicit_runtime_override_kwargs(combined_runtime_overrides),
         )
+        if crew_declaration_value is not None:
+            optimized_func.crew_declaration = crew_declaration_value
         _attach_optimized_function_extras(
             optimized_func,
             func,
