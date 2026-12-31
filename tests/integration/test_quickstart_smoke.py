@@ -198,8 +198,15 @@ def test_python_dash_m_runs_with_no_keys(
         "Quickstart showed scored trial rows but ended with the failed-trials "
         "summary:\n" + combined
     )
-    assert "Legend:" in combined and "Overall Best" in combined, (
-        "Expected the successful final summary legend. Got:\n" + combined
+    # #1690: the keyless demo is a plumbing check with no winner, so it
+    # completes with the plumbing completion line and never prints an
+    # "Overall Best" row (ProgressBarCallback(show_best=False)).
+    assert "Quickstart complete" in combined and "plumbing check passed" in combined, (
+        "Expected the plumbing-check completion line. Got:\n" + combined
+    )
+    assert "Overall Best" not in combined, (
+        "Plumbing-check run must not print an 'Overall Best' row (#1690). Got:\n"
+        + combined
     )
 
 
