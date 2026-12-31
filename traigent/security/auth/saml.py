@@ -91,7 +91,7 @@ class SAMLAuthProvider:
             auth.process_response()
 
             if not auth.is_authenticated():
-                # The library's error list can quote the assertion: not logged.
+                # The library's own error output is not logged.
                 logger.warning("SAML authentication failed")
                 return None
 

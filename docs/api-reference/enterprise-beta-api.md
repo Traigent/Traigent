@@ -149,12 +149,9 @@ Behavior:
 - artifacts are persisted through the provider-neutral artifact-store interface
 
 Response highlights:
-- `job_id`
-- `context.privacy_classification`
-- `privacy_mode`
-- `include_content`
-- `record_count`
-- `records`
+- `data.job.job_id`
+
+The manifest itself, with its `records`, is in the artifact, not in this response.
 
 ### GET `/export-jobs`
 Lists export jobs for the active project.
