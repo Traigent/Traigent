@@ -2088,10 +2088,10 @@ class TestBuildSessionAggregationPayload:
         mock_backend_client.submit_result.assert_not_called()
         assert payload is None
 
-    def test_aggregation_skipped_in_local_mode(
+    def test_aggregation_built_in_local_mode_when_tracked(
         self, mock_backend_client, mock_optimizer, objective_schema
     ):
-        """Local-only execution mode must skip building the payload."""
+        """A local execution mode with backend tracking still sends the rollup."""
         config = TraigentConfig()
         config.execution_mode = "local"
         manager = BackendSessionManager(
@@ -2105,6 +2105,9 @@ class TestBuildSessionAggregationPayload:
         )
 
         result = Mock(spec=OptimizationResult)
+        result.trials = []
+        result.duration = 1.0
+        result.success_rate = 1.0
         result.metadata = {
             "session_summary": {
                 "metrics": {"accuracy": 0.95},
@@ -2114,7 +2117,8 @@ class TestBuildSessionAggregationPayload:
 
         payload = manager.build_session_aggregation_payload(result, "test-session-id")
 
-        assert payload is None
+        assert payload is not None
+        assert payload["metrics"] == {"accuracy": 0.95}
 
     def test_privacy_enabled_omits_best_weighted_config(
         self, mock_backend_client, mock_optimizer, objective_schema

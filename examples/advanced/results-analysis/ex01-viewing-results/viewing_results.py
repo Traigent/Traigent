@@ -155,15 +155,9 @@ def _ensure_dataset():
 _ensure_dataset()
 
 
-def _output_text(output):
-    """Unwrap the usage envelope that ``traigent.with_usage`` adds in a trial."""
-    return output.get("text") if isinstance(output, dict) else output
-
-
 def _sentiment_accuracy(
     output: str | None, expected: str | None, llm_metrics=None
 ) -> float:
-    output = _output_text(output)
     if not output or not expected:
         return 0.0
     return 1.0 if output.strip().lower() == expected.strip().lower() else 0.0

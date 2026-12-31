@@ -8,6 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- Scoring and metric functions (including functions added with `register_metric` and the surrogate scorer) now receive the value you passed to `traigent.with_usage()`, not the `{"text": ..., "__traigent_meta__": ...}` wrapper. A scorer that reads `output["text"]` or `output["__traigent_meta__"]` has to use `output` and `llm_metrics` instead (#2870).
 - `CostTracker` no longer has `start_sync`, `stop_sync` or `manual_sync`, and `CostTrackingConfig` no longer has `enable_server_sync` or `sync_interval`: nothing was ever sent to a server. Positional arguments to `CostTrackingConfig` after `enable_client_tracking` now bind to different fields, so pass them by name. `CostTracker.get_statistics()` no longer returns `successful_syncs`, `failed_syncs`, `pending_sync_items` or `last_sync_time`.
 - `async with IntegrationManager(...)` raises `CloudServiceError` when initialization fails, instead of entering the block.
 - A snapshot store is now three members: `max_object_bytes`, `create_if_absent(key, data, *, deadline)` and `read(key, *, max_bytes, deadline)`. `read` returns `None` only when the object is surely absent. A store of your own has to be updated; the built-in stores already follow it, and `locator()` is optional.
@@ -26,6 +27,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A connected run with a local search algorithm such as `grid` or `random` now sends its session rollup when it finishes, so the portal has the winner check, the metrics rollup and the success rate. Offline and untracked runs still send nothing.
+- A connected `grid` or `random` run now chooses its best configuration the same way the default algorithm does, by the mean over repeats of a configuration, and its rollup carries the per-configuration counts. Offline and untracked runs select as before.
+- `traigent.with_usage(..., response_time_ms=...)` is now the recorded response time and latency; the SDK's own wall time no longer overwrites it. `execution_time_ms` is still the SDK's timing. A value that is not a finite, non-negative number is ignored.
+- The `latency` average now covers every measured row, using the reported time where there is one and the SDK's wall time otherwise, also when no per-example rows are kept.
 - A failed Nous model discovery or feedback scrub logs the error type only, not the error text.
 - An invalid ID token or an unexpected error in `authenticate_oidc`, and a failed credential-store load, log the error type only, not the error text, which can quote token fields or stored metadata. `verify_access_token` and the chained cause of the credential load error still carry the original error.
 - A retry of a partial `traigent sync` skips only the trials uploaded to the cloud session it resumes. A run left partial by 0.37.2 or earlier did not record that session, so its next sync uploads its trials again and the cloud run can show them twice.

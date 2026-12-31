@@ -1216,8 +1216,24 @@ def _build_usage_dict(
         else:
             usage[name] = valid
     if response_time_ms is not None:
-        usage["response_time_ms"] = float(response_time_ms)
+        _add_response_time(usage, response_time_ms)
     return usage
+
+
+def _add_response_time(usage: dict[str, Any], declared: Any) -> None:
+    """Keep a finite number; ignore anything else and leave latency to the SDK."""
+    if not isinstance(declared, (bool, str, bytes)):
+        try:
+            value = float(declared)
+        except (TypeError, ValueError, OverflowError):
+            value = math.nan
+        if math.isfinite(value):
+            usage["response_time_ms"] = value
+            return
+    logger.warning(
+        "with_usage(): ignoring invalid response_time_ms (expected a finite "
+        "number); the SDK's own timing is recorded"
+    )
 
 
 def _apply_cache_usage(meta: dict[str, Any], provider_usage: dict[str, Any]) -> None:
@@ -1342,8 +1358,10 @@ def with_usage(
         input_tokens: Number of input tokens consumed (informational, for UI display).
             If only one token count is provided, the other defaults to 0.
         output_tokens: Number of output tokens generated (informational, for UI display).
-        response_time_ms: Response time in milliseconds (optional, for latency tracking).
-            If only one token count is provided, the other defaults to 0.
+        response_time_ms: Response time in milliseconds (optional). A finite,
+            non-negative value (``0`` included) is recorded as the example's
+            latency instead of the SDK's own timing; ``execution_time_ms`` stays
+            the SDK's timing. Any other value is ignored.
         model_costs: Optional per-call/per-model cost breakdown for multi-model
             and multi-step agents (Traigent#1598) -- e.g. a cheap model that
             decomposes a query and a strong model that generates the answer,
@@ -1365,7 +1383,8 @@ def with_usage(
                     "total_cost": float,
                     "usage": {  # Optional
                         "input_tokens": int,
-                        "output_tokens": int
+                        "output_tokens": int,
+                        "response_time_ms": float
                     }
                 }
             }
@@ -1388,7 +1407,8 @@ def with_usage(
         - `total_cost` is REQUIRED because cost is not recalculated from tokens
         - Token counts are informational only (for UI display)
         - Cost is injected AFTER SDK's cost calculation, overriding any calculated value
-        - Custom metric functions receive the full dict output (including __traigent_meta__)
+        - Scoring and metric functions receive the value you passed as ``text``,
+          not the wrapper dict
         - `__traigent_meta__` is a reserved key. If your function output already contains
           this key for other purposes, it will be treated as usage metadata.
 

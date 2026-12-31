@@ -521,6 +521,8 @@ class ResponseMetrics:
     """Response time metrics for a single evaluation."""
 
     response_time_ms: float = 0.0
+    #: True when ``response_time_ms`` is the agent's own valid report.
+    response_time_reported: bool = False
     first_token_ms: float | None = None
     tokens_per_second: float | None = None
 

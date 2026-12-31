@@ -17,6 +17,11 @@ import threading
 import weakref
 from typing import Any
 
+#: ``ExampleResult.metadata`` key holding the latency the agent reported itself
+#: through ``with_usage(response_time_ms=...)``. ``execution_time`` stays the
+#: SDK's own wall time, so latency readers go through this key first.
+REPORTED_RESPONSE_TIME_METADATA = "_traigent_reported_response_time_ms"
+
 _LOCK = threading.Lock()
 # id(response) -> (weakref to response, latency in ms).
 _TIMES: dict[int, tuple[weakref.ref[Any], float]] = {}
@@ -74,3 +79,28 @@ def recorded_response_time_ms(response: Any) -> float | None:
     if entry is None or entry[0]() is not response:
         return None
     return entry[1]
+
+
+def reported_response_time_ms(example_result: Any) -> float | None:
+    """The latency the agent reported for this row, if it reported a valid one."""
+    if isinstance(example_result, dict):
+        metadata = example_result.get("metadata")
+    else:
+        metadata = getattr(example_result, "metadata", None)
+    if not isinstance(metadata, dict):
+        return None
+    reported = metadata.get(REPORTED_RESPONSE_TIME_METADATA)
+    if isinstance(reported, bool) or not isinstance(reported, (int, float)):
+        return None
+    return float(reported)
+
+
+def row_response_time_ms(example_result: Any) -> float | None:
+    """One row's latency: the agent's own report, else the timed wall time."""
+    reported = reported_response_time_ms(example_result)
+    if reported is not None:
+        return reported
+    execution_time = getattr(example_result, "execution_time", 0)
+    if execution_time > 0:
+        return float(execution_time) * 1000.0
+    return None

@@ -178,11 +178,6 @@ def _ensure_dataset():
 _ensure_dataset()
 
 
-def _output_text(output):
-    """Unwrap the usage envelope that ``traigent.with_usage`` adds in a trial."""
-    return output.get("text") if isinstance(output, dict) else output
-
-
 def _processed_accuracy(
     output: str | None, expected: str | None, llm_metrics=None
 ) -> float:
@@ -190,7 +185,6 @@ def _processed_accuracy(
 
     Counts as correct if the output contains 'process' or 'processed'.
     """
-    output = _output_text(output)
     if not output:
         return 0.0
     o = output.lower()
