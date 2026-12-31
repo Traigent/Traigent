@@ -322,9 +322,9 @@ The last line says why the history ends: the run started without a parent, the
 snapshot does not record one (made by an older version or outside a run, or
 `traigent-checkout.json` could not be used), or the parent is not in this store
 or could not be read. The run reference shown for a parent is the one the run
-started from it recorded or, when it recorded none, the one the parent's run
-records name, if they all name one. A note says when that reference and the ones
-in the parent's run records are not all the same.
+started from it recorded or, when it recorded none, the one named by the run
+records that name the snapshot shown, if they all name one. A note says when the
+references in those records and the recorded one are not all the same.
 
 Neither form asks Traigent or changes anything. To tell completeness, history
 reads the settings, Git and trials parts, up to 32 MiB in all; above that it
@@ -361,8 +361,8 @@ traigent snapshot-copy <run id or sha256:...> --to /data/snapshots-kept
    records link its two snapshots; in other stores it copies that snapshot only,
    so give the run ID there.
    `--with-parents` adds the parent snapshots, `--all` takes every readable run
-   of a local folder, and `--store` names the old store when it is not the
-   default folder.
+   of a local folder and the snapshots no run record names, and `--store` names
+   the old store when it is not the default folder.
 3. Go on **only if the command exited 0**: what you named is then in the new
    folder and was read back. Anything the command did not copy is lost when you
    delete the old folder, so read the list the command printed and its notes first. As

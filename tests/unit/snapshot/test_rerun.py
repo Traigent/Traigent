@@ -323,7 +323,8 @@ def test_inputs_say_that_carried_values_are_not_applied(tmp_path: Path) -> None:
     scorers = [line for line in missing if "inputs.evaluator_state" in line]
     assert len(agent) == 1 and len(scorers) == 1
     assert scorers[0].startswith("evaluator/")
-    assert "the snapshot holds values" in agent[0] + scorers[0]
+    assert "the snapshot holds values" in agent[0]
+    assert "the snapshot holds values" in scorers[0]
     assert "CANARY" not in "".join(missing)
 
 
@@ -339,6 +340,12 @@ def test_inputs_say_when_carried_values_come_from_an_edited_file(
     assert len(lines) == 1
     assert lines[0].startswith("the restored agent/bound_state.json (edited) holds")
     assert "CANARY" not in lines[0]
+    with pytest.warns(UserWarning) as caught:
+        inputs.decorator_kwargs()
+    (warning,) = caught
+    assert str(warning.message) == (
+        "these restored files were edited: agent/bound_state.json"
+    )
 
 
 def test_inputs_say_nothing_about_empty_carried_values(tmp_path: Path) -> None:

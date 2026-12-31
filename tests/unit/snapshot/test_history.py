@@ -702,10 +702,6 @@ def _half(store: Any, phase: str, text: str = "a") -> str:
     return only
 
 
-def _other(phase: str) -> str:
-    return "end" if phase == "start" else "start"
-
-
 def _select(store: Any, how: str, snapshot_id: str) -> tuple[list[str], dict[str, Any]]:
     """The targets and options that copy the run or snapshot in one ``how`` way."""
     if how == "parents":  # reached from a whole run restored from it
@@ -809,6 +805,18 @@ def test_a_long_list_of_possible_halves_is_cut_at_five(
     assert "cannot settle" not in done.output
 
 
+def test_all_does_not_advise_itself(tmp_path: Path, store: LocalDirStore) -> None:
+    _half(store, "start")
+    other = _publish(store, text="other")
+    parts = load_snapshot(store, other).manifest["parts"]
+    (_root(store) / blob_key(parts["dataset/examples.jsonl"]["sha256"])).unlink()
+
+    result = copy_snapshots(to=tmp_path / "new", store=store, all_runs=True)
+
+    _left(result, other)
+    assert not any("--all" in problem for problem in result.problems)
+
+
 def _spoil(store: LocalDirStore, snapshot_id: str, how: str) -> str:
     """Make a snapshot unreadable; what the copy calls it then."""
     name = snapshot_id.removeprefix("sha256:")
@@ -821,12 +829,13 @@ def _spoil(store: LocalDirStore, snapshot_id: str, how: str) -> str:
     elif how == "missing":
         manifest.unlink()
     else:  # a folder that is not named by an ID
-        manifest.parent.rename(manifest.parent.with_name("renamed"))
+        new_name = ".renamed" if how == "hidden" else "renamed"
+        manifest.parent.rename(manifest.parent.with_name(new_name))
         return "snapshots/entry that is not a folder of an ID"
     return f"snapshots/{name}"
 
 
-_SPOILED = ["corrupt", "unreadable", "missing", "stray"]
+_SPOILED = ["corrupt", "unreadable", "missing", "stray", "hidden"]
 
 
 @pytest.mark.parametrize("spoil", _SPOILED)
@@ -872,6 +881,8 @@ def test_a_leftover_of_the_copied_phase_is_not_the_other_half(
 ) -> None:
     only = _half(store, phase)
     _publish(store, end=phase == "end", text="loose")
+    for hidden in (".DS_Store", ".tmp-0"):  # hidden files are not stray
+        (_root(store) / "snapshots" / hidden).write_bytes(b"x")
     targets, options = _select(store, how, only)
 
     result = copy_snapshots(targets, to=tmp_path / "a", store=store, **options)

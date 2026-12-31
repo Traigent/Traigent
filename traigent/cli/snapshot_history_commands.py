@@ -184,7 +184,8 @@ def snapshot_log(target: str | None, store: str | None, limit: int | None) -> No
     "--all",
     "all_runs",
     is_flag=True,
-    help="Copy every readable run of a local folder.",
+    help="Copy every readable run of a local folder, and the snapshots no run "
+    "record names.",
 )
 def snapshot_copy(
     targets: tuple[str, ...],

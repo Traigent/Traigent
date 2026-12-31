@@ -147,7 +147,7 @@ class RestoredInputs:
             )
         if self.edited:
             warnings.warn(  # no-echo-ok: escaped part names
-                "these restored files were edited and are used as they are: "
+                "these restored files were edited: "
                 f"{', '.join(escape_text(path) for path in self.edited)}",
                 stacklevel=3,
             )

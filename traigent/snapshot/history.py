@@ -217,7 +217,11 @@ def _read_file(root: Path, key: str, most: int) -> bytes | None:
 
 
 def _entries(folder: Path, damaged: list[str]) -> list[str]:
-    """The hex-named folders in ``folder``; anything else there is damaged."""
+    """The hex-named folders in ``folder``; anything else there is damaged.
+
+    A name that starts with a dot is left alone, unless it is a folder in
+    ``snapshots/``: the store writes only hidden files, never hidden folders.
+    """
     try:
         if folder.is_symlink():
             damaged.append(folder.name)
@@ -236,7 +240,9 @@ def _entries(folder: Path, damaged: list[str]) -> list[str]:
                 good.append(entry.name)
             else:
                 damaged.append(f"{folder.name}/{entry.name}")
-        elif not entry.name.startswith("."):
+        elif not entry.name.startswith(".") or (
+            folder.name == "snapshots" and entry.is_dir()
+        ):
             damaged.append(f"{folder.name}/{_STRAY}")
     return good
 

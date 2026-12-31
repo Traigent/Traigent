@@ -79,8 +79,8 @@ _NAMED = 5
 class CopyResult:
     """What was copied and then read back from the new store.
 
-    ``complete`` means all that was asked for is there; otherwise ``problems``
-    says what is not.
+    ``complete`` means there are no ``problems``. It can be false although every
+    named target was copied, when part of a run may have been left behind.
     """
 
     snapshot_ids: tuple[str, ...]
@@ -265,7 +265,9 @@ def _first(names: Sequence[str]) -> str:
     return ", ".join(names[:_NAMED]) + (f" and {more} more" if more > 0 else "")
 
 
-def _check_whole(copy: _Copy, folder: _Folder, jobs: Sequence[_Job]) -> None:
+def _check_whole(
+    copy: _Copy, folder: _Folder, jobs: Sequence[_Job], all_runs: bool
+) -> None:
     """Once, after all jobs: was part of a run that is not whole left behind?
 
     For a copied job without records for both phases, everything in
@@ -305,7 +307,7 @@ def _check_whole(copy: _Copy, folder: _Folder, jobs: Sequence[_Job]) -> None:
         "not known to be whole; these may belong to the same run and were not "
         f"copied: {_first([*unreadable, *readable])}."
     )
-    if readable:
+    if readable and not all_runs:
         said += " Name the snapshots among them too, or use --all."
     if unreadable:
         said += (
@@ -439,7 +441,8 @@ def copy_snapshots(
     For a run ID: both phases and its index records. For a snapshot ID: that
     snapshot and, when ``store`` is a local folder, the rest of its run.
     ``with_parents`` adds the snapshots it was started from, and ``all_runs``
-    (a local folder only) takes every run that can be read.
+    (a local folder only) takes every run that can be read, and the snapshots no
+    run record names.
 
     Raises:
         ValueError: wrong usage; nothing was copied.
@@ -527,7 +530,7 @@ def copy_snapshots(
             else:
                 jobs.append(_local_job(folder, copy, name, parent) or _Job(name, ()))
     if folder is not None:
-        _check_whole(copy, folder, done)
+        _check_whole(copy, folder, done, all_runs)
     if server_only - both:
         copy.problems.append(_BY_SERVER_ID_ONLY)
     return CopyResult(
