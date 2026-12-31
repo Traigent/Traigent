@@ -27,18 +27,23 @@ def float_step_divides_span(low: float, high: float, step: float) -> bool:
     return abs(intervals - nearest) <= tolerance
 
 
-def _value_identity(value: Any) -> str:
-    """Identity of one domain value, matching the optimizers' tried-config hash.
+def _typed_text(value: Any) -> dict[str, str]:
+    """A value JSON cannot encode, as its type and text."""
 
-    ``BaseOptimizer._hash_config`` encodes a configuration with
-    ``json.dumps(..., sort_keys=True, default=str)``; encoding each value the
-    same way makes two list entries "the same value" exactly when they would
-    produce the same tried configuration. ``True`` and ``1`` (and ``1.0`` and
-    ``1``) therefore stay distinct, so the type handed to the user function is
-    never changed by deduplication.
+    return {f"{type(value).__module__}.{type(value).__qualname__}": str(value)}
+
+
+def value_identity(value: Any) -> str:
+    """Identity of a domain value or a whole configuration.
+
+    ``BaseOptimizer._hash_config`` uses it for tried configurations, so two list
+    entries are "the same value" exactly when they would produce the same tried
+    configuration. ``True``, ``1`` and ``1.0`` stay distinct, and so do a scalar
+    and its text (``numpy.int64(1)`` and ``"1"``), so the type handed to the user
+    function is never changed by deduplication.
     """
 
-    return json.dumps(value, sort_keys=True, default=str)
+    return json.dumps(value, sort_keys=True, default=_typed_text)
 
 
 def distinct_values(values: Iterable[Any]) -> tuple[Any, ...]:
@@ -47,7 +52,7 @@ def distinct_values(values: Iterable[Any]) -> tuple[Any, ...]:
     seen: set[str] = set()
     result: list[Any] = []
     for value in values:
-        key = _value_identity(value)
+        key = value_identity(value)
         if key in seen:
             continue
         seen.add(key)
@@ -223,24 +228,34 @@ def sample_stepped_int(rng: Any, low: int, high: int, step: int) -> int:
 
 
 def _bounded_sample(value: float, low: float, high: float) -> float:
-    """``value`` at 12 significant digits, clamped into ``[low, high]``.
+    """``value`` at 12 or more significant digits, clamped into ``[low, high]``.
 
     The digits are significant, not decimal places: rounding to 6 decimals
-    collapsed bounds below 1e-6 onto a coarse lattice (#3216).
+    collapsed bounds below 1e-6 onto a coarse lattice (#3216). A span that is
+    narrow next to its bounds needs more digits to leave a million steps in it;
+    from 17 digits on, the draw is kept as it is.
     """
 
-    return min(max(float(f"{value:.12g}"), low), high)
+    digits = 12
+    span = high - low
+    if span > 0:
+        magnitude = max(abs(low), abs(high))
+        digits = max(digits, math.ceil(math.log10(magnitude / span)) + 6)
+    if digits < 17:
+        value = float(f"{value:.{digits}g}")
+    return min(max(value, low), high)
 
 
-# Six decimals leave at least 10,000 distinct values on a span this wide.
-_SIX_DECIMALS_MIN_SPAN = 1e-2
+# Six decimals leave at least 10,000 distinct values on a span of 0.01. The margin
+# keeps a range written as 0.1 to 0.11 ordinary: its float span is just below 0.01.
+_SIX_DECIMALS_MIN_SPAN = 1e-2 * (1 - 1e-6)
 
 
 def uniform_within(rng: Any, low: float, high: float, digits: int = 6) -> float:
     """Uniform draw rounded for readability, never leaving ``[low, high]``.
 
     An ordinary span is rounded to ``digits`` decimals; the raw draw is kept
-    when rounding would push it outside the bounds. A narrow span keeps 12
+    when rounding would push it outside the bounds. A narrow span keeps
     significant digits instead, so that its samples stay distinct (#3216).
     """
 
@@ -249,6 +264,11 @@ def uniform_within(rng: Any, low: float, high: float, digits: int = 6) -> float:
         return _bounded_sample(raw, low, high)
     rounded = round(raw, digits)
     return float(rounded if low <= rounded <= high else raw)
+
+
+# Over a span this small next to its bounds, a log scale is a linear one: the
+# density at the two ends differs by less than one part in a million.
+_LOG_IS_LINEAR_BELOW = 1e-6
 
 
 def log_uniform_within(rng: Any, low: float, high: float) -> float:
@@ -260,6 +280,9 @@ def log_uniform_within(rng: Any, low: float, high: float) -> float:
 
     if low <= 0 or high <= 0:
         raise ValueError("log-scale range requires positive bounds")
+    if high - low < low * _LOG_IS_LINEAR_BELOW:
+        # The exponents of so narrow a span are too close to tell apart.
+        return _bounded_sample(rng.uniform(low, high), low, high)
     exponent = rng.uniform(math.log10(low), math.log10(high))
     return _bounded_sample(10.0**exponent, low, high)
 

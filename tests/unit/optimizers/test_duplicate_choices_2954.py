@@ -13,6 +13,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 import traigent
@@ -65,7 +66,18 @@ def test_random_cardinality_counts_distinct_values() -> None:
     assert opt.should_stop([]) is True
 
 
-def _run(algorithm: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+def test_a_scalar_and_its_text_are_different_values() -> None:
+    """``numpy.int64(1)`` prints as ``1`` but is not the string ``"1"``."""
+    values = discrete_values_for_config_param([np.int64(1), "1", np.int64(1)])
+    assert [type(v) for v in values] == [np.int64, str]
+
+
+def _run(
+    algorithm: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    values: list[Any] | None = None,
+) -> Any:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TRAIGENT_OFFLINE_MODE", "true")
     monkeypatch.setenv("TRAIGENT_MOCK_LLM", "true")
@@ -86,7 +98,7 @@ def _run(algorithm: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any
     @traigent.optimize(
         eval_dataset=Dataset([EvaluationExample({"text": "r"}, "ok")], name="dups"),
         objectives=["accuracy"],
-        configuration_space={"a": [1, 1, 2]},
+        configuration_space={"a": values or [1, 1, 2]},
         custom_evaluator=evaluator,
         injection_mode="parameter",
         offline=True,
@@ -107,4 +119,16 @@ def test_end_to_end_runs_two_trials_and_same_stop_reason(
 ) -> None:
     result = _run(algorithm, tmp_path, monkeypatch)
     assert sorted(t.config["a"] for t in result.trials) == [1, 2]
+    assert result.stop_reason == "optimizer"
+
+
+@pytest.mark.parametrize("algorithm", ["grid", "random"])
+def test_end_to_end_tries_a_scalar_and_its_text(
+    algorithm: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _run(algorithm, tmp_path, monkeypatch, [np.int64(1), "1"])
+    assert sorted(type(t.config["a"]).__name__ for t in result.trials) == [
+        "int64",
+        "str",
+    ]
     assert result.stop_reason == "optimizer"

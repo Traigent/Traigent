@@ -10,7 +10,10 @@ from typing import Any
 from traigent.api.types import TrialResult
 from traigent.config.types import TraigentConfig
 from traigent.core.objective_directions import resolve_objective_orientation
-from traigent.utils.discrete_domains import discrete_cardinality_for_config_param
+from traigent.utils.discrete_domains import (
+    discrete_cardinality_for_config_param,
+    value_identity,
+)
 from traigent.utils.logging import get_logger
 from traigent.utils.objectives import (
     coerce_finite_objective_score,
@@ -407,11 +410,8 @@ class BaseOptimizer(ABC):
         Returns:
             A string hash of the configuration
         """
-        import json
-
         # Sort keys for deterministic ordering
-        sorted_items = sorted(config.items())
-        return json.dumps(sorted_items, sort_keys=True, default=str)
+        return value_identity(sorted(config.items()))
 
     def register_tried_config(self, config: dict[str, Any]) -> bool:
         """Register a configuration as tried and check if it's new.
