@@ -232,10 +232,23 @@ def _bounded_sample(value: float, low: float, high: float) -> float:
     return min(max(float(f"{value:.12g}"), low), high)
 
 
-def uniform_within(rng: Any, low: float, high: float) -> float:
-    """Uniform draw at 12 significant digits, never leaving ``[low, high]``."""
+# Six decimals leave at least 10,000 distinct values on a span this wide.
+_SIX_DECIMALS_MIN_SPAN = 1e-2
 
-    return _bounded_sample(rng.uniform(low, high), low, high)
+
+def uniform_within(rng: Any, low: float, high: float, digits: int = 6) -> float:
+    """Uniform draw rounded for readability, never leaving ``[low, high]``.
+
+    An ordinary span is rounded to ``digits`` decimals; the raw draw is kept
+    when rounding would push it outside the bounds. A narrow span keeps 12
+    significant digits instead, so that its samples stay distinct (#3216).
+    """
+
+    raw = rng.uniform(low, high)
+    if high - low < _SIX_DECIMALS_MIN_SPAN:
+        return _bounded_sample(raw, low, high)
+    rounded = round(raw, digits)
+    return float(rounded if low <= rounded <= high else raw)
 
 
 def log_uniform_within(rng: Any, low: float, high: float) -> float:

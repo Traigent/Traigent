@@ -44,5 +44,11 @@ def test_values_keep_twelve_significant_digits() -> None:
     assert any(value != float(f"{value:.6g}") for value in values)
 
 
+def test_narrow_span_with_large_bounds_stays_distinct() -> None:
+    values = _samples({"type": "float", "low": 0.5, "high": 0.5001}, n=200)
+    assert all(0.5 <= value <= 0.5001 for value in values)
+    assert len(set(values)) == len(values)
+
+
 def test_degenerate_range_returns_its_bound() -> None:
     assert _samples({"type": "float", "low": 2.5e-8, "high": 2.5e-8}, n=1) == [2.5e-8]
