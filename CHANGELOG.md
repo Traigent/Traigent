@@ -85,6 +85,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Mock mode names the request arguments it ignores (#2798).** A LiteLLM call that passes `tools`, `tool_choice` or `response_format` without `mock_response=` still gets the canned text, and mock mode now logs one warning per argument.
 - **`traigent report-example-map` reads dataset rows like an optimization run does (#3056).** It accepts the same field names (`input_data`, `expected`, `answer`, `target`, `label`), does not require an expected output, and takes the first expected-output field when a row has several.
 - **Batch search collects every trial it submitted before it stops early (#3057).** `ParallelBatchOptimizer` used to drop results that were still running when patience ran out, so a better configuration could be lost. `convergence_info["early_stopped"]` is now true only when trials were left to run.
+- `traigent onboard` and its guide name the command they check for, `traigent mcp register`, when they skip MCP registration (#3139).
 
 ## [0.37.2] - 2026-12-28
 
