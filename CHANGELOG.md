@@ -84,6 +84,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`traigent results list` lists every readable result (#3131).** A result whose metadata is incomplete (for example `{}` or a null `success_rate`) shows `N/A` cells instead of stopping the list, and a missing success rate shows `N/A`, not `0.0%`. Results that cannot be read are counted and named (#3026).
 - **Mock mode names the request arguments it ignores (#2798).** A LiteLLM call that passes `tools`, `tool_choice` or `response_format` without `mock_response=` still gets the canned text, and mock mode now logs one warning per argument.
 - **`traigent report-example-map` reads dataset rows like an optimization run does (#3056).** It accepts the same field names (`input_data`, `expected`, `answer`, `target`, `label`), does not require an expected output, and takes the first expected-output field when a row has several.
+- **Batch search collects every trial it submitted before it stops early (#3057).** `ParallelBatchOptimizer` used to drop results that were still running when patience ran out, so a better configuration could be lost. `convergence_info["early_stopped"]` is now true only when trials were left to run.
 
 ## [0.37.2] - 2026-12-28
 

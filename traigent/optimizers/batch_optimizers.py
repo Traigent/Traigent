@@ -210,6 +210,7 @@ class ParallelBatchOptimizer(BaseOptimizer):
 
         # Early stopping tracking
         trials_without_improvement = 0
+        early_stopped = False
 
         # Create configuration candidates
         remaining_configs = list(self.base_optimizer.generate_candidates(max_trials))
@@ -262,17 +263,6 @@ class ParallelBatchOptimizer(BaseOptimizer):
                             )
                         )
 
-                        # Early stopping check
-                        if (
-                            self.batch_config.early_stopping_patience > 0
-                            and trials_without_improvement
-                            >= self.batch_config.early_stopping_patience
-                        ):
-                            logger.info(
-                                f"Early stopping after {trials_without_improvement} trials without improvement"
-                            )
-                            break
-
                     except Exception as e:
                         logger.error(  # no-echo-ok: local log; credentials masked
                             "Trial failed for config %s: %s",
@@ -292,12 +282,23 @@ class ParallelBatchOptimizer(BaseOptimizer):
                         )
                         completed_trials.append(failed_trial)
 
-                # Break if early stopping triggered
+                # Every result of a submitted batch is collected before patience is
+                # honoured: submitted work may already have cost money, and a later
+                # completion can still be the best config (#3057).
                 if (
                     self.batch_config.early_stopping_patience > 0
                     and trials_without_improvement
                     >= self.batch_config.early_stopping_patience
+                    and remaining_configs
+                    and len(completed_trials) < max_trials
                 ):
+                    early_stopped = True
+                    logger.info(
+                        "Early stopping: no improvement within the configured patience",
+                        extra={
+                            "trials_without_improvement": trials_without_improvement
+                        },
+                    )
                     break
 
         total_duration = time.time() - start_time
@@ -309,8 +310,7 @@ class ParallelBatchOptimizer(BaseOptimizer):
             duration=total_duration,
             convergence_info={
                 "parallel_workers": self.batch_config.max_parallel_trials,
-                "early_stopped": trials_without_improvement
-                >= self.batch_config.early_stopping_patience,
+                "early_stopped": early_stopped,
                 "total_trials": len(completed_trials),
             },
         )
