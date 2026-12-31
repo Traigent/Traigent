@@ -547,3 +547,43 @@ def test_https_and_loopback_go_on_to_the_credential(monkeypatch, base_url):
     error, read = _sends_to(monkeypatch, base_url)
 
     assert isinstance(error, LookupError) and read == ["backend"]
+
+
+@pytest.mark.parametrize("variable", ["HTTP_PROXY", "ALL_PROXY"])
+def test_the_loopback_post_skips_environment_proxies(portal, monkeypatch, variable):
+    state, url = portal
+    agent, _, published, score = _scored()
+    _connect(monkeypatch, url)
+    client = backend_client.get_backend_client(enable_fallback=False)
+    # Only the report's own POST is under test.
+    monkeypatch.setattr(
+        client,
+        "_get_sync_auth_headers",
+        lambda target="backend": {"X-API-Key": API_KEY},
+    )
+    proxied: list[str] = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            proxied.append(self.path)
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for name in ("NO_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv(variable, f"http://127.0.0.1:{server.server_address[1]}")
+    try:
+        record = _report(agent, published, score)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert proxied == []
+    assert len(_posts(state)) == 1 and record.state == "open"

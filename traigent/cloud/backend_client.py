@@ -3056,7 +3056,13 @@ class BackendIntegratedClient:
         )
 
     def _protected_request(
-        self, method: str, url: str, *, operation: str, **kwargs: Any
+        self,
+        method: str,
+        url: str,
+        *,
+        operation: str,
+        use_env_proxy: bool = True,
+        **kwargs: Any,
     ) -> Any:
         """One request of the content-less protected path, on a strict gated session.
 
@@ -3075,6 +3081,9 @@ class BackendIntegratedClient:
             raise CloudServiceError(REQUESTS_IS_UNAVAILABLE) from exc
 
         session = gate_session(requests.Session(), origins=[url], strict=True)
+        if not use_env_proxy:
+            # ``proxies=`` would leave ALL_PROXY in force.
+            session.trust_env = False
         try:
             self._raise_if_backend_egress_disabled(operation)
             response = session.request(
@@ -3211,7 +3220,13 @@ class BackendIntegratedClient:
             operation, explicit=oo_egress.policy_of(self, headers, url)
         )
         response = self._protected_request(
-            "POST", url, operation=operation, json=body, headers=headers
+            "POST",
+            url,
+            operation=operation,
+            json=body,
+            headers=headers,
+            # Plain http is loopback only here, so no environment proxy may see it.
+            use_env_proxy=url.startswith("https:"),
         )
         try:
             payload = json_from_response(response)

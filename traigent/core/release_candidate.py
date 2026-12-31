@@ -288,8 +288,9 @@ def report_decision(
         func: The ``@traigent.optimize`` function.
         published: What ``func.publish_best_config()`` returned.
         score: ``traigent.score_holdout(...)`` of the published run, from the
-            first opening of its holdout. The verdict is its gate's decision; without a gate (no ``gate_policy``) it is
-            ``no_decision`` with gate result ``no_gate_run``.
+            first opening of its holdout. The verdict is its gate's decision;
+            without a gate (no ``gate_policy``) it is ``no_decision`` with gate
+            result ``no_gate_run``.
         agent_ref: The agent's ``agentref_...`` reference. Needed only when
             neither a content-less run, ``@optimize(agent_ref=...)`` nor
             ``TRAIGENT_AGENT_REF`` provides it.

@@ -86,6 +86,9 @@ you score before you start another one.
 
 A score of a reopened holdout (`score.reopened`) is refused with
 `code="holdout_reopened"`: reserve new holdout rows to report a decision.
+This check looks at whether this score was the first scoring, as recorded in
+this machine's results folder; scoring the same rows elsewhere, or scoring again
+later, is not seen.
 
 The source digest is read when you report. If you edited the agent's module after
 optimizing, set `TRAIGENT_AGENT_CODE_VERSION` to the version you tested. A
@@ -93,7 +96,7 @@ readable value such as `v1.2.3` is hashed before it is sent; a git commit id or
 a sha256 digest is sent as it is.
 
 The server must be reached over `https`; plain `http` is accepted only for
-`localhost` and loopback addresses.
+`localhost`, `127.0.0.0/8` and `::1`.
 
 ## Sending it again
 
