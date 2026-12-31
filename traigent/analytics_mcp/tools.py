@@ -802,7 +802,6 @@ async def health_check_tool() -> dict[str, Any]:
     from traigent.config.backend_config import (
         BackendConfig,
         EndpointNotConfiguredError,
-        endpoint_missing_message,
     )
 
     httpx_ready = False
@@ -825,7 +824,11 @@ async def health_check_tool() -> dict[str, Any]:
     try:
         backend_url = _sanitize_url(BackendConfig.get_backend_url())
     except EndpointNotConfiguredError:
-        logger.warning(endpoint_missing_message("backend URL lookup"))
+        logger.warning(
+            "Skipping backend URL lookup: no Traigent backend endpoint is configured. "
+            "Set TRAIGENT_BACKEND_URL (or TRAIGENT_API_URL); strict-endpoint "
+            "(self-hosted) mode has no default."
+        )
         backend_url = None
         endpoint_not_configured = True
     return {

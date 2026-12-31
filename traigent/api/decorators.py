@@ -65,7 +65,7 @@ if TYPE_CHECKING:
 # bug; the alias keeps the pydantic class reachable under an unambiguous name.
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool
 from pydantic import ValidationError as PydanticValidationError
-from pydantic import ValidationInfo, field_validator, model_validator
+from pydantic import field_validator, model_validator
 
 from traigent.api.functions import _GLOBAL_CONFIG
 from traigent.api.parameter_ranges import (
@@ -319,12 +319,11 @@ class HybridAPIOptions(BaseModel):
         mode="before",
     )
     @classmethod
-    def _reject_bool_numeric(cls, v: Any, info: ValidationInfo) -> Any:
+    def _reject_bool_numeric(cls, v: Any) -> Any:
         # Pydantic lax mode accepts True as 1 and '5' as 5; both are typos here.
         if isinstance(v, (bool, str)):
-            raise ValueError(
-                f"{info.field_name} must be a number, got {type(v).__name__}"
-            )
+            # Pydantic puts the field name in front of this text.
+            raise ValueError("must be a number, not a bool or a string")
         return v
 
 

@@ -6217,11 +6217,12 @@ Remediation:
             )
 
         else:
-            raise ConfigurationError(
-                f"Invalid dataset type: {type(source).__name__}. eval_dataset must "
-                "be a Dataset, a JSONL file path, a list of JSONL paths, or a "
-                "list of inline example dicts."
+            error = ConfigurationError(
+                "Invalid dataset type: eval_dataset must be a Dataset, a JSONL "
+                "file path, a list of JSONL paths, or a list of inline example dicts."
             )
+            error.add_note(f"Received type: {type(source).__name__}")
+            raise error
 
     def _build_empty_result(self, algorithm: str) -> OptimizationResult:
         """Create a result representing a skipped optimization run."""

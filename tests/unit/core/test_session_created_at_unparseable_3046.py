@@ -38,7 +38,7 @@ def test_list_sessions_skips_and_counts_bad_created_at(tmp_path, caplog, bad):
     assert [s.session_id for s in sessions] == [good]
     assert storage.last_skipped_sessions == 1
     assert any(
-        "1 session" in r.getMessage()
+        "Skipped session records" in r.getMessage()
         for r in caplog.records
         if r.levelno >= logging.WARNING
     )

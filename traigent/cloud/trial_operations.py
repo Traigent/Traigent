@@ -1076,10 +1076,10 @@ class TrialOperations:
             # look like a clean submission (#3016).
             result_data.setdefault("metadata", {})["status_update_degraded"] = True
             logger.warning(
-                "⚠️ Config run status update failed for trial %s after the "
-                "trial result was submitted; the backend may still show its "
-                "previous status (degraded, not a full submission failure).",
-                trial_id,
+                "⚠️ Config run status update failed after the trial result was "
+                "submitted; the backend may still show the previous status "
+                "(degraded, not a full submission failure).",
+                extra={"trial_id": trial_id},
             )
 
         return True

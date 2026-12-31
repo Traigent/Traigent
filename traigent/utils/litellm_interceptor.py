@@ -539,12 +539,23 @@ def _warn_ignored_request_shape(kwargs: dict[str, Any]) -> None:
             if kwargs.get(name) is not None and name not in _WARNED_IGNORED_SHAPE
         ]
         _WARNED_IGNORED_SHAPE.update(new)
-    if new:
+    if "tools" in new:
         logger.warning(
-            "Traigent mock mode ignores %s on this litellm call and returns its "
+            "Traigent mock mode ignores tools on a litellm call and returns its "
             "canned text. Pass mock_response='<the reply you want>' to give the "
-            "call a structured reply. This is logged once per argument.",
-            ", ".join(new),
+            "call a structured reply. This is logged once."
+        )
+    if "tool_choice" in new:
+        logger.warning(
+            "Traigent mock mode ignores tool_choice on a litellm call and returns "
+            "its canned text. Pass mock_response='<the reply you want>' to give "
+            "the call a structured reply. This is logged once."
+        )
+    if "response_format" in new:
+        logger.warning(
+            "Traigent mock mode ignores response_format on a litellm call and "
+            "returns its canned text. Pass mock_response='<the reply you want>' "
+            "to give the call a structured reply. This is logged once."
         )
 
 

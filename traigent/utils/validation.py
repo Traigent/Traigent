@@ -225,14 +225,9 @@ def validate_max_trials_value(value: Any) -> None:
     if value is None:
         return
     if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-        raise TypeError(
-            f"max_trials must be a positive integer, got {_short_repr(value)} "
-            f"({type(value).__name__})"
-        )
+        raise TypeError("max_trials must be a positive integer")
     if value <= 0:
-        raise ValueError(
-            f"max_trials must be a positive integer, got {_short_repr(value)}"
-        )
+        raise ValueError("max_trials must be a positive integer")
 
 
 def validate_timeout_value(value: Any) -> None:
@@ -245,18 +240,13 @@ def validate_timeout_value(value: Any) -> None:
     if value is None:
         return
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        raise TypeError(
-            f"timeout must be a non-negative number of seconds, got {_short_repr(value)} "
-            f"({type(value).__name__})"
-        )
+        raise TypeError("timeout must be a non-negative number of seconds")
     try:
         finite = math.isfinite(value)
     except OverflowError:  # an int too large for a float
         finite = False
     if not finite or value < 0:
-        raise ValueError(
-            f"timeout must be non-negative and finite (seconds), got {_short_repr(value)}"
-        )
+        raise ValueError("timeout must be non-negative and finite (seconds)")
 
 
 class Validators:

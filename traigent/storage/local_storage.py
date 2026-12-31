@@ -1076,8 +1076,7 @@ class LocalStorageManager:
         self.last_skipped_sessions = skipped
         if skipped:
             logger.warning(
-                "Skipped %d session record(s) with a missing or unparseable created_at",
-                skipped,
+                "Skipped session records with a missing or unparseable created_at"
             )
 
         # Sort by creation time, newest first

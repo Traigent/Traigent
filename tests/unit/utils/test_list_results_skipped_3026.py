@@ -51,11 +51,11 @@ def test_corrupt_json_is_logged_and_counted(tmp_path, caplog):
         names = [r["name"] for r in pm.list_results()]
     assert names == ["good2", "good1"]
     assert pm.last_skipped_results == 2
-    messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert any("trunc" in m for m in messages)
-    assert any("notjson" in m for m in messages)
+    assert pm.last_skipped_result_names == ["notjson", "trunc"]
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert sorted(r.result_name for r in warnings) == ["notjson", "trunc"]
     # The directory is named, never the file contents.
-    assert not any("created_at" in m for m in messages)
+    assert not any("created_at" in str(vars(r)) for r in warnings)
 
 
 def test_clean_listing_reports_zero_skipped(tmp_path):
@@ -73,3 +73,4 @@ def test_cli_results_list_prints_unreadable_count(tmp_path):
     result = CliRunner().invoke(cli, ["results", "list", "--storage-dir", str(store)])
     assert result.exit_code == 0, result.output
     assert "1 result(s) unreadable" in result.output
+    assert "trunc" in result.output

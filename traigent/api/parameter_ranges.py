@@ -636,7 +636,7 @@ class IntRange(NumericConstraintBuilderMixin, ParameterRange):
             >>> k_large = IntRange.k_retrieval(max_k=20)  # [1, 20]
         """
         if max_k < 2:
-            raise ValueError(f"max_k must be at least 2, got {max_k}")
+            raise ValueError("max_k must be at least 2")
         return cls(1, max_k, default=min(3, max_k), name="k")
 
     @classmethod
@@ -682,7 +682,7 @@ class IntRange(NumericConstraintBuilderMixin, ParameterRange):
             >>> few_shot_limited = IntRange.few_shot_count(max_examples=5)  # [0, 5]
         """
         if max_examples < 1:
-            raise ValueError(f"max_examples must be at least 1, got {max_examples}")
+            raise ValueError("max_examples must be at least 1")
         return cls(0, max_examples, default=min(3, max_examples), name="few_shot_count")
 
     @classmethod

@@ -117,7 +117,7 @@ def composite_measures(
     # Unicode letters that MeasuresDict then rejects (#3006).
     if not isinstance(prefix, str) or not MEASURE_KEY_PATTERN.fullmatch(prefix):
         raise ValueError(
-            f"composite_measures prefix {prefix!r} must be an ASCII identifier "
+            "composite_measures prefix must be an ASCII identifier "
             r"(^[a-zA-Z_]\w*$) so emitted keys satisfy the MeasuresDict contract"
         )
 

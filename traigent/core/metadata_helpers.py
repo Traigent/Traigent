@@ -174,7 +174,7 @@ def _validate_metric_entry(key: str, value: Any, example_index: int) -> None:
     if not MEASURE_KEY_PATTERN.fullmatch(key):
         raise ValueError(
             f"Example {example_index}: Invalid metric key '{key}', "
-            f"must be an ASCII identifier (^[a-zA-Z_][a-zA-Z0-9_]*$)"
+            f"must be Python identifier (^[a-zA-Z_][a-zA-Z0-9_]*$)"
         )
     if value is not None and not isinstance(value, (int, float)):
         raise ValueError(

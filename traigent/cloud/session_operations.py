@@ -1036,11 +1036,11 @@ class SessionOperations:
                 # WARNING (#3016): the run continues on an ephemeral id with no
                 # local record. Type name only: the text can quote a full path.
                 logger.warning(
-                    "Local storage fallback failed (%s); continuing with an "
+                    "Local storage fallback failed; continuing with an "
                     "ephemeral session that is not persisted locally.",
-                    type(storage_e).__name__,
+                    extra={"error": type(storage_e).__name__},
                 )
-                logger.debug("Local storage fallback failure detail: %s", storage_e)
+                logger.debug("Local storage fallback failed: %s", storage_e)
 
         fallback_id = f"local_session_{uuid.uuid4()}"
         self.client._register_security_session(
@@ -1482,13 +1482,20 @@ class SessionOperations:
                 # WARNING (#3016): local status stays unsynced (#1344 symptom).
                 # Type name only: the text can quote a full local path.
                 logger.warning(
-                    "Could not persist %s status for session %s to local "
-                    "storage (%s); local listings may show it unfinished.",
+                    "Could not persist the final session status to local storage; "
+                    "local listings may show the session unfinished.",
+                    extra={
+                        "session_id": session_id,
+                        "status": local_status,
+                        "error": type(_ls_err).__name__,
+                    },
+                )
+                logger.debug(
+                    "Could not persist %s status for session %s to local storage: %s",
                     local_status,
                     session_id,
-                    type(_ls_err).__name__,
+                    _ls_err,
                 )
-                logger.debug("Local status persist failure detail: %s", _ls_err)
 
         # Revoke security session
         self.client._revoke_security_session(session_id)

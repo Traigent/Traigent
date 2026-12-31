@@ -1948,7 +1948,8 @@ def results_list(storage_dir: str | None) -> None:
     if persistence.last_skipped_results:
         console.print(
             f"[yellow]{persistence.last_skipped_results} result(s) unreadable "
-            f"in {persistence.base_dir} (see log warnings)[/yellow]"
+            f"in {escape(str(persistence.base_dir))}: "
+            f"{escape(', '.join(persistence.last_skipped_result_names))}[/yellow]"
         )
     local_results, local_storage_path = _list_local_session_results(storage_dir)
     all_results = _merge_result_infos(legacy_results, local_results)

@@ -84,11 +84,11 @@ def _extract_text_from_messages_response(body: Mapping[str, Any]) -> str:
     return "".join(pieces).strip()
 
 
-def _resolve_model_id(method: str, model_id: str | None, model: str | None) -> str:
+def _resolve_model_id(model_id: str | None, model: str | None) -> str:
     """Resolve ``model_id``/``model`` (alias); ``model_id`` wins when both given."""
     resolved = model_id if model_id is not None else model
     if resolved is None:
-        raise TypeError(f"BedrockChatClient.{method}() missing required model_id/model")
+        raise TypeError("BedrockChatClient call is missing required model_id/model")
     return resolved
 
 
@@ -448,7 +448,7 @@ class BedrockChatClient:
         `model_id` is used.
         Returns normalized `BedrockChatResponse` with text and raw payload.
         """
-        model_id = _resolve_model_id("invoke", model_id, model)
+        model_id = _resolve_model_id(model_id, model)
 
         if self._is_mock_enabled():
             return self._mock_response(model_id)
@@ -539,7 +539,7 @@ class BedrockChatClient:
 
         `model` is accepted as an alias for `model_id` (see `invoke`).
         """
-        model_id = _resolve_model_id("invoke_stream", model_id, model)
+        model_id = _resolve_model_id(model_id, model)
         if self._is_mock_enabled():
             response = self._mock_response(model_id)
             if response.text:
@@ -595,7 +595,7 @@ class BedrockChatClient:
         `model` is accepted as an alias for `model_id` (see `invoke`).
         Returns normalized `BedrockChatResponse` with text and raw payload.
         """
-        model_id = _resolve_model_id("ainvoke", model_id, model)
+        model_id = _resolve_model_id(model_id, model)
         if self._is_mock_enabled():
             from traigent.integrations.utils.mock_adapter import MockAdapter
 
@@ -706,7 +706,7 @@ class BedrockChatClient:
         whether or not the optional ``aioboto3`` package is installed (#2810).
         `model` is accepted as an alias for `model_id` (see `invoke`).
         """
-        model_id = _resolve_model_id("ainvoke_stream", model_id, model)
+        model_id = _resolve_model_id(model_id, model)
         # Try aioboto3 for true async streaming, unless mock mode is on: the
         # native path would open a provider client instead of returning mock
         # output, and which one runs would depend on an optional install.

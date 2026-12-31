@@ -517,6 +517,7 @@ class PersistenceManager:
         mkdir_private(self.base_dir, parents=False)
         # Entries the last ``list_results()`` call could not read (#3026).
         self.last_skipped_results = 0
+        self.last_skipped_result_names: list[str] = []
 
     def _resolve_path(self, path: Path, must_exist: bool = False) -> Path:
         return cast(Path, validate_path(path, self.base_dir, must_exist=must_exist))
@@ -1082,13 +1083,13 @@ class PersistenceManager:
             carry a second copy of every result's metadata, metrics and
             best_config).
 
-        A result whose metadata cannot be read is skipped with a WARNING naming
-        its directory (never its contents) and counted in
-        ``last_skipped_results`` so callers can say how many were unreadable.
+        A result whose metadata cannot be read is skipped with a WARNING, counted
+        in ``last_skipped_results`` and named (its directory, never its contents)
+        in ``last_skipped_result_names``.
         """
         self._recover_displaced()
         results = []
-        skipped = 0
+        skipped: list[str] = []
 
         for result_dir in self.base_dir.iterdir():
             if result_dir.is_dir() and not result_dir.name.startswith(_STAGING_PREFIX):
@@ -1098,17 +1099,20 @@ class PersistenceManager:
                 try:
                     metadata = self._read_listing_metadata(result_dir)
                 except (ValueError, OSError) as exc:
-                    skipped += 1
+                    skipped.append(result_dir.name)
                     logger.warning(
-                        "Skipping unreadable optimization result %r (%s)",
-                        result_dir.name,
-                        type(exc).__name__,
+                        "Skipping an unreadable optimization result",
+                        extra={
+                            "result_name": result_dir.name,
+                            "error": type(exc).__name__,
+                        },
                     )
                     continue
                 if metadata is not None:
                     results.append(metadata)
 
-        self.last_skipped_results = skipped
+        self.last_skipped_results = len(skipped)
+        self.last_skipped_result_names = sorted(skipped)
         # Sort by creation time, newest first
         results.sort(key=result_created_at, reverse=True)
         return results

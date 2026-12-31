@@ -39,7 +39,9 @@ def register_discovery(
     with _registry_lock:
         key = provider.lower()
         if key in _discovery_registry:
-            logger.info(f"Replacing model discovery registered for {provider}")
+            logger.info(
+                "Replacing a registered model discovery", extra={"provider": key}
+            )
         _discovery_registry[key] = discovery_class
         # A cached instance of the replaced class must not keep being served (#3158).
         _discovery_instances.pop(key, None)

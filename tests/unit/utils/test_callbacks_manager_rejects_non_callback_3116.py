@@ -23,14 +23,29 @@ class _Good(OptimizationCallback):
 
 
 def test_manager_rejects_non_callback_at_registration() -> None:
-    with pytest.raises(TypeError, match="NoneType"):
+    with pytest.raises(TypeError, match="no lifecycle hook") as none_error:
         CallbackManager([None])  # type: ignore[list-item]
+    assert none_error.value.__notes__ == ["Received type: NoneType"]
     mgr = CallbackManager([_Good()])
-    with pytest.raises(TypeError, match="object"):
+    with pytest.raises(TypeError, match="no lifecycle hook") as object_error:
         mgr.add_callback(object())  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="function"):
+    assert object_error.value.__notes__ == ["Received type: object"]
+    with pytest.raises(TypeError, match="no lifecycle hook") as function_error:
         mgr.add_callback(lambda *a: None)  # type: ignore[arg-type]
+    assert function_error.value.__notes__ == ["Received type: function"]
     assert len(mgr.callbacks) == 1
+
+
+def test_manager_still_accepts_a_partial_callback() -> None:
+    """A callback with some hooks is skipped per missing hook, not rejected."""
+
+    class _Partial:
+        def on_trial_complete(self, trial, progress):
+            pass
+
+    mgr = CallbackManager([_Partial()])  # type: ignore[list-item]
+    mgr.on_optimization_start({}, ["a"], "g")
+    assert mgr.get_failure_summary()["total_failures"] == 0
 
 
 def test_manager_accepts_valid_callback() -> None:

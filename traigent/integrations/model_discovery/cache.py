@@ -329,8 +329,9 @@ class ModelCache:
                     and _is_finite_number(entry.ttl_seconds)
                 ):
                     logger.warning(
-                        f"Ignoring cache file for {key}: non-finite or "
-                        "non-numeric timestamp/ttl"
+                        "Ignoring a model cache file with a non-finite or "
+                        "non-numeric timestamp/ttl",
+                        extra={"cache_key": key},
                     )
                     return None
                 # The file's ttl is untrusted: bound it by the larger of the

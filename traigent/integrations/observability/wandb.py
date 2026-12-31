@@ -69,7 +69,9 @@ def _write_run_artifact(
     to write. Any other missing run dir is an error (``OSError``).
     """
     if getattr(run, "disabled", False) is True:
-        logger.debug("W&B run is disabled; skipping artifact %s", filename)
+        logger.debug(
+            "W&B run is disabled; skipping an artifact", extra={"artifact": filename}
+        )
         return None
     run_dir = str(Path(run.dir))
     path = str(Path(run_dir) / filename)
@@ -183,9 +185,7 @@ class TraigentWandBTracker:
                 wandb.save(path, base_path=base, policy="now")
         except Exception as exc:  # noqa: BLE001
             logger.warning(
-                "Failed to save configuration space artifact: %s",
-                exc,
-                exc_info=False,
+                "Failed to save configuration space artifact: %s", exc, exc_info=False
             )
 
         logger.info(f"Started W&B run: {run.id}")
@@ -299,9 +299,7 @@ class TraigentWandBTracker:
                 wandb.save(trial_file, base_path=run_dir, policy="now")
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
-                    "Failed to save trial artifact to W&B: %s",
-                    exc,
-                    exc_info=False,
+                    "Failed to save trial artifact to W&B: %s", exc, exc_info=False
                 )
 
     @staticmethod
@@ -446,9 +444,8 @@ class TraigentWandBTracker:
                 wandb.save(path, base_path=base, policy="now")
         except (OSError, TypeError, ValueError) as exc:  # noqa: BLE001
             logger.warning(
-                "Failed to write optimization result artifact: %s",
-                exc,
-                exc_info=False,
+                "Failed to write the optimization result artifact",
+                extra={"error": type(exc).__name__},
             )
 
         # Log dataset if provided

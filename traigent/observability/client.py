@@ -4834,16 +4834,12 @@ class ObservabilityClient:
             return None
         # numbers.Real accepts numpy scalars and Fraction; bool is excluded.
         if isinstance(timeout, bool) or not isinstance(timeout, numbers.Real):
-            raise ValueError(
-                f"timeout must be a number of seconds or None, got {timeout!r}"
-            )
+            raise ValueError("timeout must be a number of seconds or None")
         if isinstance(timeout, numbers.Integral) and timeout > threading.TIMEOUT_MAX:
             timeout = threading.TIMEOUT_MAX  # huge ints overflow float()
         timeout = float(timeout)
         if math.isnan(timeout) or timeout < 0:
-            raise ValueError(
-                f"timeout must be a non-negative number of seconds, got {timeout!r}"
-            )
+            raise ValueError("timeout must be a non-negative number of seconds")
         if math.isinf(timeout):
             return None  # "wait forever" is the unbounded path
         # Keep within what threading.Lock.acquire(timeout=...) accepts.

@@ -41,7 +41,7 @@ async def test_status_update_failure_warns_and_marks_metadata(caplog):
     assert result is True
     assert result_data["metadata"]["status_update_degraded"] is True
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert any("trial_1" in r.getMessage() for r in warnings)
+    assert any(getattr(r, "trial_id", None) == "trial_1" for r in warnings)
 
 
 @pytest.mark.asyncio
@@ -73,10 +73,9 @@ def test_local_fallback_storage_failure_warns(caplog):
     assert session_id.startswith("local_session_")
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warnings) == 1
-    message = warnings[0].getMessage()
-    assert "OSError" in message
+    assert warnings[0].error == "OSError"
     # The exception text can quote a full local path: never log it at WARNING.
-    assert "/secret/path" not in message
+    assert "/secret/path" not in str(vars(warnings[0]))
 
 
 @pytest.mark.asyncio
@@ -95,6 +94,6 @@ async def test_terminal_status_persist_failure_warns(caplog):
         await ops.finalize_session("session_1", include_full_history=True)
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warnings) == 1
-    message = warnings[0].getMessage()
-    assert "session_1" in message and "OSError" in message
-    assert "/secret/path" not in message
+    assert warnings[0].session_id == "session_1"
+    assert warnings[0].error == "OSError"
+    assert "/secret/path" not in str(vars(warnings[0]))

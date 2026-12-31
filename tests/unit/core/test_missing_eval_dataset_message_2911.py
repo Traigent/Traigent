@@ -34,7 +34,7 @@ def test_wrong_type_names_received_type_and_accepted_forms() -> None:
     with pytest.raises(ConfigurationError) as exc:
         _fn(12345)._load_dataset()
     msg = str(exc.value)
-    assert "int" in msg
+    assert exc.value.__notes__ == ["Received type: int"]
     assert "JSONL" in msg
 
 

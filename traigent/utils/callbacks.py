@@ -709,8 +709,8 @@ class LoggingCallback(OptimizationCallback):
             or _canonical_logging_level(log_level) not in _LOGGING_CALLBACK_LEVELS
         ):
             raise ValueError(
-                f"log_level must be one of {', '.join(_LOGGING_CALLBACK_LEVELS)} "
-                f"(case-insensitive); got {log_level!r}"
+                "log_level must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL "
+                "(case-insensitive)"
             )
         self.logger = logger
         self.log_level = log_level
@@ -1434,10 +1434,12 @@ class CallbackManager:
         if not any(
             callable(getattr(callback, hook, None)) for hook in cls._LIFECYCLE_HOOKS
         ):
-            raise TypeError(
-                "callbacks must be OptimizationCallback instances; got "
-                f"{type(callback).__name__}, which has no lifecycle hook"
+            error = TypeError(
+                "callbacks must be OptimizationCallback instances; "
+                "an entry has no lifecycle hook"
             )
+            error.add_note(f"Received type: {type(callback).__name__}")
+            raise error
 
     def add_callback(self, callback: OptimizationCallback) -> None:
         """Add a callback."""

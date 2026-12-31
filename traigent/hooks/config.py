@@ -96,6 +96,15 @@ def _first_set(*values: Any) -> Any:
     return None
 
 
+def _is_unset_or_finite(value: Any) -> bool:
+    """True for ``None`` or a finite real number that is not a bool."""
+    return value is None or (
+        isinstance(value, numbers.Real)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
 @dataclass
 class CostConstraints:
     """Cost-related constraints for agent configurations."""
@@ -105,18 +114,18 @@ class CostConstraints:
     warn_threshold_pct: float = 0.8  # Warn at this % of budget
 
     def __post_init__(self) -> None:
-        for name in ("max_cost_per_query", "max_monthly_budget", "warn_threshold_pct"):
-            value = getattr(self, name)
-            if value is None:
-                continue
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, numbers.Real)
-                or not math.isfinite(value)
-            ):
-                raise ValueError(
-                    f"constraints.cost.{name} must be a finite number, got {value!r}"
-                )
+        if not _is_unset_or_finite(self.max_cost_per_query):
+            raise ValueError(
+                "constraints.cost.max_cost_per_query must be a finite number"
+            )
+        if not _is_unset_or_finite(self.max_monthly_budget):
+            raise ValueError(
+                "constraints.cost.max_monthly_budget must be a finite number"
+            )
+        if not _is_unset_or_finite(self.warn_threshold_pct):
+            raise ValueError(
+                "constraints.cost.warn_threshold_pct must be a finite number"
+            )
 
 
 @dataclass
