@@ -85,7 +85,7 @@ def _published_version(
         raise _missing("the published result has no version number.")
     environment = published.get("environment")
     if environment not in ENVIRONMENTS:
-        raise _missing(
+        raise _missing(  # no-echo-ok: fixed environment words
             "the published result's environment is not one of "
             f"{', '.join(sorted(ENVIRONMENTS))}."
         )
@@ -317,5 +317,5 @@ def report_decision(
     client = get_backend_client(enable_fallback=False)
     status, payload = client.report_release_candidate_sync(ref, body)
     if status != 201:
-        raise _refusal(status, payload)
+        raise _refusal(status, payload)  # no-echo-ok: status and closed code
     return _stored_record(payload, body)
