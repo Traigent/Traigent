@@ -408,6 +408,26 @@ class TestIntegrationManager:
         )
 
     @pytest.mark.asyncio
+    async def test_context_manager_raises_when_initialization_fails(
+        self, integration_config
+    ):
+        with patch(
+            "traigent.cloud.integration_manager.get_production_mcp_client"
+        ) as get_mcp:
+            mcp_client = get_mcp.return_value
+            mcp_client.disconnect = AsyncMock()
+            with patch(
+                "traigent.cloud.integration_manager.get_backend_client",
+                side_effect=RuntimeError("boom"),
+            ):
+                manager = IntegrationManager(integration_config)
+                with pytest.raises(CloudServiceError, match="initialization failed"):
+                    async with manager:
+                        pytest.fail("the body must not run")
+
+        mcp_client.disconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_integration_manager_initialization(self, integration_config):
         """Test integration manager initialization."""
         with patch(

@@ -27,20 +27,16 @@ class TestCostTrackingConfig:
         """Test default configuration values."""
         config = CostTrackingConfig()
         assert config.enable_client_tracking is True
-        assert config.enable_server_sync is True
         assert config.cache_costs_locally is True
-        assert config.sync_interval == 60.0
         assert config.billing_tier == BillingTier.STANDARD
 
     def test_custom_config(self):
         """Test custom configuration values."""
         config = CostTrackingConfig(
             enable_client_tracking=False,
-            sync_interval=120.0,
             billing_tier=BillingTier.PREMIUM,
         )
         assert config.enable_client_tracking is False
-        assert config.sync_interval == 120.0
         assert config.billing_tier == BillingTier.PREMIUM
 
 
@@ -121,7 +117,6 @@ class TestCostTracker:
     def cost_tracker(self):
         """Create a cost tracker instance for testing."""
         config = CostTrackingConfig(
-            enable_server_sync=False,  # Disable for testing
             cache_costs_locally=False,  # Disable for testing
         )
         return CostTracker(config)
@@ -338,17 +333,13 @@ class TestCostTrackerAsync:
     """Test async functionality of CostTracker."""
 
     @pytest.fixture
-    def cost_tracker_with_sync(self):
-        """Create a cost tracker with sync enabled for testing."""
-        config = CostTrackingConfig(
-            enable_server_sync=True,
-            cache_costs_locally=True,
-            sync_interval=1,  # Short interval for testing
-        )
+    def cost_tracker_with_cache(self):
+        """Create a cost tracker with local caching enabled for testing."""
+        config = CostTrackingConfig(cache_costs_locally=True)
         return CostTracker(config)
 
     @pytest.mark.asyncio
-    async def test_cache_cost_item(self, cost_tracker_with_sync):
+    async def test_cache_cost_item(self, cost_tracker_with_cache):
         """Test caching cost items."""
         cost_item = CostItem(
             item_id="test-123",
@@ -360,15 +351,15 @@ class TestCostTrackerAsync:
         )
 
         # Mock the cache operation
-        with patch.object(cost_tracker_with_sync, "_cache_cost_item") as mock_cache:
+        with patch.object(cost_tracker_with_cache, "_cache_cost_item") as mock_cache:
             mock_cache.return_value = asyncio.create_task(asyncio.sleep(0))
 
-            cost_tracker_with_sync._add_cost_item(cost_item)
+            cost_tracker_with_cache._add_cost_item(cost_item)
 
             # Give async task time to complete
             await asyncio.sleep(0.1)
             # Verify cost item was added to the tracker
-            assert cost_item in cost_tracker_with_sync._cost_items
+            assert cost_item in cost_tracker_with_cache._cost_items
 
     @pytest.mark.asyncio
     async def test_cache_cost_item_writes_and_appends_local_cache(self, tmp_path):
@@ -376,7 +367,6 @@ class TestCostTrackerAsync:
         cache_path = tmp_path / "costs" / "cache.json"
         tracker = CostTracker(
             CostTrackingConfig(
-                enable_server_sync=False,
                 cache_costs_locally=True,
                 cost_cache_file=str(cache_path),
             )
@@ -408,9 +398,7 @@ class TestCostTrackerAsync:
     @pytest.mark.asyncio
     async def test_register_background_task_discards_cancelled_task(self):
         """Cancelled tasks should be dropped from the tracker set."""
-        tracker = CostTracker(
-            CostTrackingConfig(enable_server_sync=False, cache_costs_locally=False)
-        )
+        tracker = CostTracker(CostTrackingConfig(cache_costs_locally=False))
 
         async def wait_forever() -> None:
             await asyncio.sleep(3600)
@@ -425,57 +413,6 @@ class TestCostTrackerAsync:
         await asyncio.sleep(0)
         assert task not in tracker._background_tasks
 
-    @pytest.mark.asyncio
-    async def test_stop_sync_suppresses_cancelled_sync_task(self):
-        """Stopping sync should suppress the cancellation we initiated."""
-        tracker = CostTracker(
-            CostTrackingConfig(enable_server_sync=True, cache_costs_locally=False)
-        )
-
-        async def wait_forever() -> None:
-            await asyncio.sleep(3600)
-
-        tracker._sync_task = asyncio.create_task(wait_forever())
-
-        await tracker.stop_sync()
-
-        assert tracker._sync_task.cancelled()
-
-    @pytest.mark.asyncio
-    async def test_sync_loop_reraises_cancelled_error(self):
-        """Cancelled sync loops should propagate cancellation."""
-        tracker = CostTracker(
-            CostTrackingConfig(
-                enable_server_sync=True,
-                cache_costs_locally=False,
-                sync_interval=1.0,
-            )
-        )
-
-        with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
-            with pytest.raises(asyncio.CancelledError):
-                await tracker._sync_loop()
-
-    @pytest.mark.asyncio
-    async def test_manual_sync_fails_closed_without_server_transport(self):
-        """Manual sync must not clear pending items without a real transport."""
-        tracker = CostTracker(
-            CostTrackingConfig(enable_server_sync=True, cache_costs_locally=False)
-        )
-        tracker.track_custom_cost(
-            session_id="session-123",
-            category=CostCategory.COMPUTE,
-            description="compute",
-            cost=0.1,
-        )
-
-        success = await tracker.manual_sync()
-
-        assert success is False
-        assert len(tracker._pending_sync_items) == 1
-        assert tracker._stats["failed_syncs"] == 1
-        assert tracker._stats["successful_syncs"] == 0
-
 
 class TestCostTrackerIntegration:
     """Integration tests for CostTracker."""
@@ -484,7 +421,6 @@ class TestCostTrackerIntegration:
     async def test_full_workflow(self):
         """Test a complete cost tracking workflow."""
         config = CostTrackingConfig(
-            enable_server_sync=False,
             cache_costs_locally=False,  # Disable for testing
         )
         tracker = CostTracker(config)
@@ -533,3 +469,13 @@ class TestCostTrackerIntegration:
         assert (
             metrics.api_calls >= 2
         )  # Only optimization and inference increment API calls
+
+
+def test_cost_tracker_offers_no_server_sync():
+    """No transport exists, so nothing may look like it starts a sync."""
+    tracker = CostTracker()
+
+    for name in ("start_sync", "stop_sync", "manual_sync", "_send_costs_to_server"):
+        assert not hasattr(tracker, name), name
+    assert not hasattr(CostTrackingConfig(), "enable_server_sync")
+    assert "pending_sync_items" not in tracker.get_statistics()

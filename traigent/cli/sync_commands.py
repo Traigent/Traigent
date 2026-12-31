@@ -39,6 +39,11 @@ def _emit_session_warnings(result: dict[str, Any]) -> None:
             "Experiment finalization skipped: cloud experiment"
             f"{status_detail}; offline sync did not advance it to COMPLETED"
         )
+    if result.get("finalization_status") == "status_unknown":
+        warnings.append(
+            "Experiment status unknown: the finalize reply did not state it; "
+            "check the portal before treating this run as COMPLETED"
+        )
     for warning in warnings:
         click.echo(f"   ⚠️  {warning}")
 

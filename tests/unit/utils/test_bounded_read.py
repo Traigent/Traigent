@@ -1574,12 +1574,17 @@ def test_closing_response_releases_connection_for_reuse() -> None:
 def test_sync_finalize_success_reuses_one_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The finalize 2xx branch never reads the body; it must still free the connection."""
+    """The finalize 2xx branch reads the typed reply and frees the connection."""
+    import json
+
     import requests
 
+    from tests.unit.cloud.test_sync_manager import typed_finalize_reply
     from traigent.cloud import sync_manager as sm
 
-    url, ports, server = _keepalive_server(b'{"ok": true}' + b" " * 4096)
+    url, ports, server = _keepalive_server(
+        json.dumps(typed_finalize_reply("s1")).encode() + b" " * 4096
+    )
     manager = object.__new__(sm.SyncManager)
     manager.base_url = url
     manager._request_timeout = 5
