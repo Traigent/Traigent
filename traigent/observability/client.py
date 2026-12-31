@@ -3679,10 +3679,12 @@ class ObservabilityClient:
                 gated_correction_output = redact_sensitive_data(
                     gated_correction_output, redact_credential_keys=True
                 )
-            except Exception:
-                logger.exception(
-                    "Feedback correction_output secret scrubbing failed; "
+            except Exception as exc:
+                # The message can quote the caller's mapping: type only.
+                logger.error(  # no-echo-ok: exception class name only
+                    "Feedback correction_output secret scrubbing failed (%s); "
                     "withholding it rather than sending it unscrubbed.",
+                    type(exc).__name__,
                 )
                 gated_correction_output = None
         return gated_correction_output

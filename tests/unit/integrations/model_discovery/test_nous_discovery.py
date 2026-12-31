@@ -17,12 +17,14 @@ from __future__ import annotations
 import json
 import logging
 import types
+from unittest.mock import MagicMock
 
 import pytest
 
 from traigent.config.provider_support import load_models_yaml
 from traigent.integrations.llms import nous_auth
 from traigent.integrations.llms.nous_auth import NOUS_BASE_URL
+from traigent.integrations.model_discovery import base as discovery_base
 from traigent.integrations.model_discovery import nous_discovery
 from traigent.integrations.model_discovery.cache import ModelCache, reset_global_cache
 from traigent.integrations.model_discovery.nous_discovery import NousDiscovery
@@ -520,3 +522,51 @@ def test_prepared_fetch_uses_the_endpoint_snapshot_of_its_cache_key(monkeypatch)
     assert used["base_url"] == "https://a.test/v1"
     key_b, _ = discovery._prepare_model_fetch()
     assert key_a != key_b
+
+
+@pytest.mark.parametrize("path", ["identity", "sdk"])
+def test_discovery_failure_log_names_the_error_type_only(monkeypatch, path):
+    """The provider's error text can carry its response body: never log it."""
+    marker = "harmless-marker-7f3a"
+    logger = MagicMock()
+    monkeypatch.setattr(nous_discovery, "logger", logger)
+    monkeypatch.setattr(nous_discovery, "has_nous_credentials", lambda: True)
+    monkeypatch.setattr(nous_discovery, "get_nous_api_key", lambda: "token")
+    discovery = _fresh_discovery()
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(discovery, "_fetch_models_with_bearer", _boom)
+
+    with pytest.raises(RuntimeError):
+        if path == "identity":
+            discovery._fetch_models_from_identity(("static", "token"))
+        else:
+            discovery._fetch_models_from_sdk()
+
+    assert logger.warning.call_count == 1
+    assert marker not in str(logger.method_calls)
+    assert "RuntimeError" in str(logger.method_calls)
+
+
+def test_list_models_never_logs_the_provider_error_text(monkeypatch):
+    """The re-raised error reaches the shared discovery fallback: type only."""
+    marker = "harmless-marker-7f3a"
+    loggers = [MagicMock(), MagicMock()]
+    monkeypatch.setattr(nous_discovery, "logger", loggers[0])
+    monkeypatch.setattr(discovery_base, "logger", loggers[1])
+    monkeypatch.setenv("NOUS_API_KEY", "static-discovery-token")
+    discovery = _fresh_discovery()
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError(marker)
+
+    monkeypatch.setattr(discovery, "_fetch_models_with_bearer", _boom)
+
+    assert discovery.list_models(force_refresh=True) == _YAML_NOUS_MODELS
+
+    for logger in loggers:
+        assert logger.method_calls
+        assert marker not in str(logger.method_calls)
+        assert "RuntimeError" in str(logger.method_calls)

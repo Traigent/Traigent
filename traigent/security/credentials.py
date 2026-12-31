@@ -633,8 +633,11 @@ class EnhancedCredentialStore:
             logger.info(f"Loaded {len(self._credentials)} secure credentials")
 
         except Exception as e:
-            logger.error(f"Failed to load credentials: {e}")
-            self._security_event("load_failed", {"error": str(e)})
+            # Parse errors can quote decrypted metadata: report the type only.
+            logger.error(  # no-echo-ok: exception class name only
+                "Failed to load credentials (%s)", type(e).__name__
+            )
+            self._security_event("load_failed", {"error": type(e).__name__})
             raise SecurityError("Cannot load credentials") from e
 
     def _save_secure_credentials(self) -> None:
