@@ -71,6 +71,8 @@ _BY_SERVER_ID_ONLY = (
 
 _PHASES = ("start", "end")
 _MAX_RECORD_BYTES = 4096
+#: The most snapshot IDs a problem names.
+_NAMED = 5
 
 
 @dataclass(frozen=True)
@@ -103,8 +105,8 @@ class _Job:
     server_only: tuple[str, ...] = ()
     #: Said when its snapshot is copied.
     note: str | None = None
-    #: Snapshots no run record names that may be the phase with no record, and
-    #: what to say if one of them is not copied too.
+    #: Snapshots that may be the rest of its run, and what to say of those that
+    #: are not copied too.
     other_half: tuple[str, ...] = ()
     if_left: str = ""
 
@@ -142,7 +144,7 @@ class _Copy:
         self.copied: dict[str, tuple[str, str | None]] = {}
         self.failed: set[str] = set()
         self.records: set[str] = set()
-        #: Runs whose other phase may be a snapshot no run record names.
+        #: Jobs with a snapshot that may be left behind.
         self.halves: list[_Job] = []
         self.problems: list[str] = []
         self.notes: list[str] = []
@@ -243,9 +245,17 @@ class _Copy:
     def judge_halves(self) -> None:
         """A possible other half left behind is a problem; else the note stands."""
         for job in self.halves:
-            if not self.copied.keys() >= set(job.other_half):
-                self.problem(job.name, job.if_left)
-            elif all(i in self.copied for i in job.snapshot_ids):
+            left = [i for i in job.other_half if i not in self.copied]
+            if left and any(i in self.copied for i in job.snapshot_ids):
+                ids = ", ".join(left[:_NAMED])
+                if len(left) > _NAMED:
+                    ids += f" and {len(left) - _NAMED} more"
+                self.problem(
+                    job.name,
+                    f"{job.if_left}: {ids}. Copying them too, or --all, settles it; "
+                    "a damaged or unfinished one cannot be copied",
+                )
+            elif job.note and all(i in self.copied for i in job.snapshot_ids):
                 self.notes.append(f"{job.name}: {job.note}")
 
 
@@ -259,6 +269,41 @@ def _one_phase(phases: set[str], unindexed: bool = False) -> str | None:
     return note
 
 
+def _other_half(
+    folder: _Folder, phases: set[str], snapshot_id: str | None = None
+) -> tuple[tuple[str, ...], str]:
+    """The snapshots that may be the rest of what is copied, and what to say.
+
+    For a run with a record for one of ``phases`` only: the unnamed snapshots of
+    the other phase and those whose phase cannot be read. For ``snapshot_id``,
+    which no record names: the runs recorded for the other phase only.
+    """
+    if len(phases) == 1:
+        found = [
+            i for i in folder.unindexed() if folder.manifests[i].phase not in phases
+        ]
+        has = min(phases)
+        lacks = _PHASES[1 - _PHASES.index(has)]
+        return tuple(sorted([*found, *folder.unknown])), (
+            f"only its {has} snapshot has a run record, and its {lacks} snapshot "
+            "may be one of these, which were not copied"
+        )
+    if phases or snapshot_id not in folder.manifests:
+        return (), ""
+    has = folder.manifests[snapshot_id].phase
+    lacks = _PHASES[1 - _PHASES.index(has)]
+    found = [
+        i
+        for run in folder.runs
+        if {r.phase for r in run.records} == {lacks}
+        for i in run.snapshots()
+    ]
+    return tuple(sorted(found)), (
+        f"no run record names it, and it may be the {has} snapshot of a run "
+        f"recorded for its {lacks} snapshot only, which was not copied"
+    )
+
+
 def _job_of_run(copy: _Copy, name: str, run: _Run, folder: _Folder) -> _Job:
     if run.conflicting:
         copy.problem(name, _DISAGREE)
@@ -266,20 +311,7 @@ def _job_of_run(copy: _Copy, name: str, run: _Run, folder: _Folder) -> _Job:
         (_record_key(r.folder, r.phase), r.snapshot_id, r.data) for r in run.records
     )
     phases = {r.phase for r in run.records}
-    other_half: tuple[str, ...] = ()
-    if_left = ""
-    if len(phases) == 1:
-        # A snapshot of the recorded phase cannot be the phase that is missing.
-        other_half = tuple(
-            i for i in folder.unindexed() if folder.manifests[i].phase not in phases
-        )
-        has = min(phases)
-        lacks = _PHASES[1 - _PHASES.index(has)]
-        if_left = (
-            f"only its {has} snapshot has a run record, and a snapshot that no run "
-            f"record names may be its {lacks} snapshot; name each such snapshot "
-            "too (`traigent snapshot-log` lists them)"
-        )
+    other_half, if_left = _other_half(folder, phases)
     note = _one_phase(phases, bool(other_half))
     return _Job(
         name,
@@ -289,6 +321,14 @@ def _job_of_run(copy: _Copy, name: str, run: _Run, folder: _Folder) -> _Job:
         other_half=other_half,
         if_left=if_left,
     )
+
+
+def _job_of_snapshot(
+    folder: _Folder, name: str, snapshot_id: str, note: str | None
+) -> _Job:
+    """A snapshot that no run record names, copied alone."""
+    other_half, if_left = _other_half(folder, set(), snapshot_id)
+    return _Job(name, (snapshot_id,), note=note, other_half=other_half, if_left=if_left)
 
 
 def _index_damaged(folder: _Folder) -> bool:
@@ -313,8 +353,8 @@ def _local_job(folder: _Folder, copy: _Copy, name: str, target: str) -> _Job | N
         if run is None:
             if _index_damaged(folder):
                 copy.problem(name, _MAY_BE_HALF)
-                return _Job(name, (target,))
-            return _Job(name, (target,), note=_NO_RECORD)
+                return _job_of_snapshot(folder, name, target, None)
+            return _job_of_snapshot(folder, name, target, _NO_RECORD)
     else:
         wanted = run_folder(target)
         run = next((r for r in folder.runs if wanted in r.folders), None)
@@ -466,6 +506,12 @@ def copy_snapshots(
         for label in folder.damaged:
             if label != STRAY_RUN_ENTRY:
                 copy.problem(label, "damaged, not copied")
+        for snapshot_id in sorted(folder.empty):
+            copy.problem(
+                f"snapshots/{snapshot_id.removeprefix('sha256:')}",
+                "a snapshot folder with no manifest, not copied (an interrupted "
+                "write can leave one)",
+            )
     if folder is None and any(is_valid_digest(t) for t in targets):
         notes.append(
             "Only the snapshot itself is copied for a snapshot ID: run records "

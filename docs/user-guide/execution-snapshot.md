@@ -322,7 +322,8 @@ The last line says why the history ends: the run started without a parent, the
 snapshot does not record one (made by an older version or outside a run, or
 `traigent-checkout.json` could not be used), or the parent is not in this store
 or could not be read. The run reference shown for a parent is the one the run
-started from it recorded; a note says when the local run records disagree.
+started from it recorded or, when it recorded none, the one the local run records
+name. A note says when the recorded references disagree.
 
 Neither form asks Traigent or changes anything. To tell completeness, history
 reads the settings, Git and trials parts, up to 32 MiB in all; above that it
@@ -394,12 +395,20 @@ elsewhere to snapshots you did not copy stop working, and so do saved
 first, then the manifest, then the run records, and reads all of it back, so run
 it again after an interruption. It exits 0 when everything asked for was copied
 and read back, 3 when only part of it was, 1 when nothing was and 2 on wrong
-usage. Damaged run records, and records that disagree, make it exit 3. So does a
-run with a record for only one of its two snapshots when a snapshot that no run
-record names may be the other one and is not copied too. A snapshot that no run
-record names is copied alone, and the command says so. In Python:
+usage. Damaged run records, and records that disagree, make it exit 3. A
+snapshot that no run record names is copied alone, and the command says so. In
+Python:
 `copy_snapshots(targets, to=new_store, store=old_store)`; go on only if
 `result.complete`.
+
+From a local folder, exit 3 also means that part of a run **may** be left
+behind: a run with a record for only one of its two snapshots, or a snapshot that
+no run record names beside such a run, when what could be the other half was not
+copied too. That includes a snapshot folder whose manifest is damaged or missing
+(an interrupted write can leave one). The command names the snapshot IDs, the
+first five and how many more. It cannot tell for certain: an unrelated snapshot
+can cause it, and copying that one too (or `--all`) settles it. A damaged or
+unfinished one cannot be copied: look at it before you delete the old folder.
 
 **Do not use lifecycle or expiry rules on a bucket that holds snapshots.** Equal
 content is stored once and shared between snapshots, so an old object can belong
@@ -947,8 +956,7 @@ the ones you changed. `inputs` also holds `best_config`, `declared_assets` (for
 
 `agent_state` and `evaluator_state` are the values your agent and scorers carried
 besides their source: closure cells, partial arguments, defaults and attributes.
-The two calls do not apply them, so an agent built differently reruns without an
-error. When a snapshot holds any, `inputs.missing` says so (for a scorer, which
+The two calls do not apply them and do not check for a mismatch. When a snapshot holds any, `inputs.missing` says so (for a scorer, which
 one): compare them with your own.
 
 When `inputs.gaps` is not empty (for example the scorer was not captured, so it

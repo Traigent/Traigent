@@ -38,8 +38,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A successful OIDC or SAML login no longer writes the username to the log.
 - A SAML login that is refused logs a fixed text. An error during a SAML login is logged and raised with the name of the exception class, not the SAML library's error text.
 - `traigent snapshot-copy` of a run with a record for only one of its snapshots is now incomplete (exit 3) when the old folder holds a snapshot that no run record names and that may be the other one, unless that snapshot is copied too.
+- `traigent snapshot-copy` from a local folder is now incomplete (exit 3) when part of a run may be left behind: a run with a record for only one of its snapshots, or a snapshot that no run record names beside such a run, when what could be the other half (also a damaged or unfinished snapshot) is not copied too. It names the snapshot IDs. This is uncertainty: an unrelated snapshot can cause it, and copying it too (or `--all`) settles it.
 - `load_inputs` now lists in `missing` that the agent or a scorer carried values (closure cells, partial arguments, defaults, attributes) that a rerun does not apply.
-- `traigent snapshot-log` shows the run reference a run recorded for its parent, and says when the local run records disagree, instead of picking one of them.
+- `traigent snapshot-log` shows the run reference a run recorded for its parent, else the one the local run records name, and says when the recorded references disagree instead of picking one.
 - The guide and the restored `README.md` now say that a dataset row holding a dictionary whose only key is `__tuple__` or `__dict__` has to be read with `load_inputs`.
 - `traigent snapshot-log` no longer blames only an older version when a snapshot records no parent: an unusable `traigent-checkout.json` gives the same result.
 - A connected run with a local search algorithm such as `grid` or `random` now sends its session rollup when it finishes, so the portal has the winner check, the metrics rollup and the success rate. Offline and untracked runs still send nothing.

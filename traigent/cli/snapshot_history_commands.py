@@ -235,6 +235,6 @@ def snapshot_copy(
         return
     click.echo("Not everything was copied:", err=True)
     for problem in result.problems:
-        click.echo(f"  {escape_text(problem)}", err=True)
+        click.echo(f"  {escape_text(problem, limit=1000)}", err=True)
     code = EXIT_CANNOT_TELL if result.snapshot_ids else 1
     raise click.exceptions.Exit(code)  # no-echo-ok: a constant exit code
