@@ -1,7 +1,7 @@
 """Run snapshot links: what a connected run sends, when, and that it never hurts.
 
 The run is real (decorator, orchestrator, session manager, request method). Only
-the session calls and ``requests.post`` are fakes; no socket is opened.
+the session calls and ``requests.Session.post`` are fakes; no socket is opened.
 """
 
 from __future__ import annotations
@@ -171,7 +171,7 @@ class _Backend:
             "create_backend_client",
             staticmethod(lambda _config: client),
         )
-        monkeypatch.setattr(requests, "post", _post)
+        monkeypatch.setattr(requests.Session, "post", staticmethod(_post))
 
     @property
     def bodies(self) -> list[dict[str, Any]]:
@@ -640,7 +640,7 @@ def test_the_client_projects_the_link_when_opted_in(
         return _Response(200, _envelope(kwargs["json"]))
 
     monkeypatch.setattr(AuthManager, "_validate_api_key_with_backend", _accept)
-    monkeypatch.setattr(requests, "post", _post)
+    monkeypatch.setattr(requests.Session, "post", staticmethod(_post))
     client = BackendIntegratedClient(api_key=_KEY, optimization_only=True)
     extra = {**_LINK, "note": _CHECKOUT_CANARY}
     assert client.record_run_snapshot_link(_PROJECT, _RUN_REF, extra) == "recorded"
@@ -1051,7 +1051,7 @@ def _client(
         return response
 
     monkeypatch.setattr(AuthManager, "_validate_api_key_with_backend", _accept)
-    monkeypatch.setattr(requests, "post", _post)
+    monkeypatch.setattr(requests.Session, "post", staticmethod(_post))
     return BackendIntegratedClient(api_key=_KEY, **options), sent
 
 

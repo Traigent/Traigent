@@ -50,7 +50,7 @@ def _client(
     monkeypatch.delenv("TRAIGENT_OFFLINE", raising=False)
     monkeypatch.delenv("TRAIGENT_OFFLINE_MODE", raising=False)
     monkeypatch.setattr(AuthManager, "_validate_api_key_with_backend", _accept)
-    monkeypatch.setattr(requests, "post", _post)
+    monkeypatch.setattr(requests.Session, "post", staticmethod(_post))
     return BackendIntegratedClient(api_key=_KEY, **options), sent
 
 

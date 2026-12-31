@@ -44,6 +44,7 @@ from traigent.identity.agent_build import (
     is_bytecode_cache,
     loaded_module_digest,
     loaded_outside_files,
+    read_budget,
     sdk_version,
     survey_agent_sources,
 )
@@ -759,10 +760,11 @@ def _capture_unstored_code(
     if project_root is not None:
         unseen.update(loaded_outside_files(project_root))
     modules: dict[str, str | None] = {}
+    budget = read_budget()
     for name, path in sorted(unseen.items()):
         if path.resolve() in stored_paths:
             continue
-        modules[name] = loaded_module_digest(name, path)
+        modules[name] = loaded_module_digest(name, path, budget)
     scorers: list[Any] = []
     if evaluator is not None:
         scorers = [evaluator.custom_evaluator, evaluator.scoring_function]

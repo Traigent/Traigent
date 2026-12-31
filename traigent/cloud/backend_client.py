@@ -3668,7 +3668,7 @@ class BackendIntegratedClient:
         """
         self._raise_if_backend_egress_disabled(_OP_FETCH_CONTENT_IDENTITY_KEYS)
         try:
-            import requests
+            from traigent.utils.deadline_session import deadline_session
         except ImportError as exc:  # pragma: no cover - requests is required
             raise CloudServiceError(REQUESTS_IS_UNAVAILABLE) from exc
 
@@ -3677,22 +3677,25 @@ class BackendIntegratedClient:
             raise PurposeKeyGrantFetchError(None, "invalid_backend_url")
         headers = self._get_sync_auth_headers(target="backend")
         headers["Cache-Control"] = "no-store"
+        connect, read = min(self.timeout, 5.0), min(self.timeout, 10.0)
         # Redirects are refused: requests would forward X-API-Key to the new
-        # host and accept key material from it. A (connect, read) timeout pair
-        # bounds a stalled Backend; the body is a few hundred bytes, so the
-        # read limit effectively bounds the whole answer.
-        self._raise_if_backend_egress_disabled(_OP_FETCH_CONTENT_IDENTITY_KEYS)
-        preflight_requests("POST", url)
-        response = requests.post(  # nosec B113 - timeout is provided
-            self._backend_url_for_send(url, _OP_FETCH_CONTENT_IDENTITY_KEYS),
-            headers=headers,
-            timeout=(min(self.timeout, 5.0), min(self.timeout, 10.0)),
-            allow_redirects=False,
-            stream=True,  # body is read through the response cap
-        )
-        observe_requests_response(response)
+        # host and accept key material from it. The (connect, read) timeout pair
+        # bounds each wait and their sum bounds the whole exchange.
         try:
-            prebuffer_requests_response(response, truncate=response.status_code >= 400)
+            with deadline_session(time.monotonic() + connect + read) as session:
+                self._raise_if_backend_egress_disabled(_OP_FETCH_CONTENT_IDENTITY_KEYS)
+                preflight_requests("POST", url)
+                response = session.post(  # nosec B113 - timeout is provided
+                    self._backend_url_for_send(url, _OP_FETCH_CONTENT_IDENTITY_KEYS),
+                    headers=headers,
+                    timeout=(connect, read),
+                    allow_redirects=False,
+                    stream=True,  # body is read through the response cap
+                )
+                observe_requests_response(response)
+                prebuffer_requests_response(
+                    response, truncate=response.status_code >= 400
+                )
         except ResponseTooLargeError:
             # An oversize success body is an unreadable grant, never echoed.
             raise PurposeKeyGrantFetchError(  # no-echo-ok: HTTP status and fixed code only, no body
@@ -3857,6 +3860,8 @@ class BackendIntegratedClient:
         """
         import requests
 
+        from traigent.utils.deadline_session import deadline_session
+
         deadline = time.monotonic() + SNAPSHOT_LINK_TOTAL_SECONDS
         self._raise_if_backend_egress_disabled(_OP_RECORD_SNAPSHOT_LINK)
         link = oo_egress.project_run_snapshot_link(body)
@@ -3872,42 +3877,50 @@ class BackendIntegratedClient:
             if remaining <= 0:
                 raise CloudServiceError("link time limit reached")
             body_json = freeze_json_body(link)
+            seconds = min(_SNAPSHOT_LINK_TIMEOUT_SECONDS, remaining)
             try:
-                preflight_requests("POST", url, json=body_json)
-                response = requests.post(  # nosec B113 - timeout is provided
-                    # Egress is checked again for every attempt, after preflight.
-                    self._backend_url_for_send(url, _OP_RECORD_SNAPSHOT_LINK),
-                    json=body_json,
-                    headers=headers,
-                    timeout=min(_SNAPSHOT_LINK_TIMEOUT_SECONDS, remaining),
-                    allow_redirects=False,
-                    stream=True,  # body is read through the response cap
-                )
-            except (CloudEgressBlockedError, TransportGateRefusal):
-                raise  # refused before anything left
-            except (
-                requests.exceptions.ConnectionError,
-                requests.exceptions.Timeout,
-                requests.exceptions.ChunkedEncodingError,
-                ConnectionError,
-                TimeoutError,
-            ) as exc:
-                maybe_stored = True
+                # ``seconds`` bounds the whole attempt, the answer's body too.
+                with deadline_session(time.monotonic() + seconds) as session:
+                    try:
+                        preflight_requests("POST", url, json=body_json)
+                        response = session.post(  # nosec B113 - timeout is provided
+                            # Egress is checked again for every attempt, after preflight.
+                            self._backend_url_for_send(url, _OP_RECORD_SNAPSHOT_LINK),
+                            json=body_json,
+                            headers=headers,
+                            timeout=seconds,
+                            allow_redirects=False,
+                            stream=True,  # body is read through the response cap
+                        )
+                    except (CloudEgressBlockedError, TransportGateRefusal):
+                        raise  # refused before anything left
+                    except (
+                        requests.exceptions.ConnectionError,
+                        requests.exceptions.Timeout,
+                        requests.exceptions.ChunkedEncodingError,
+                        ConnectionError,
+                        TimeoutError,
+                    ) as exc:
+                        maybe_stored = True
+                        raise _SyncBackendTransientError(  # no-echo-ok: fixed, sanitized text
+                            transport_failed_message(_OP_RECORD_SNAPSHOT_LINK, exc)
+                        ) from None
+                    except Exception:
+                        maybe_stored = True  # the request may have left
+                        raise
+                    status = response.status_code
+                    if note_answer is not None:
+                        note_answer(int(status))
+                    # A gateway answering for the service may follow a stored write.
+                    maybe_stored = maybe_stored or status in {200, 502, 504}
+                    _buffer_streamed_body(
+                        response, _OP_RECORD_SNAPSHOT_LINK, retry_chunked=True
+                    )
+                    observe_requests_response(response)
+            except requests.exceptions.ReadTimeout as exc:  # out of time
                 raise _SyncBackendTransientError(  # no-echo-ok: fixed, sanitized text
                     transport_failed_message(_OP_RECORD_SNAPSHOT_LINK, exc)
                 ) from None
-            except Exception:
-                maybe_stored = True  # the request may have left
-                raise
-            status = response.status_code
-            if note_answer is not None:
-                note_answer(int(status))
-            # A gateway answering for the service may follow a stored write.
-            maybe_stored = maybe_stored or status in {200, 502, 504}
-            _buffer_streamed_body(
-                response, _OP_RECORD_SNAPSHOT_LINK, retry_chunked=True
-            )
-            observe_requests_response(response)
             _raise_for_unusable_link_answer(response, link)
             return response
 
@@ -3928,10 +3941,13 @@ class BackendIntegratedClient:
 
         Returns ``(a request left, status, record_state)``: status ``None`` is a
         transport error and ``record_state`` is set only by a readable success.
-        No redirects and nothing sent after ``timeout``. Raises only when nothing
+        No redirects, and ``timeout`` bounds the whole request: nothing is sent
+        after it and the connection is shut down at it. Raises only when nothing
         was sent.
         """
         import requests
+
+        from traigent.utils.deadline_session import deadline_session
 
         deadline = time.monotonic() + timeout
         self._raise_if_backend_egress_disabled(_OP_COMPLETE_IDENTITY_RECORD)
@@ -3943,17 +3959,18 @@ class BackendIntegratedClient:
             headers["X-Project-Id"] = self.project_id.strip()
         try:
             preflight_requests("POST", url, headers=headers)
-            response = requests.post(  # nosec B113 - timeout is provided
-                # Egress is checked again after preflight.
-                self._backend_url_for_send(url, _OP_COMPLETE_IDENTITY_RECORD),
-                headers=headers,
-                # Read last: nothing is sent once the time is used up.
-                timeout=_time_left(deadline),
-                allow_redirects=False,
-                stream=True,  # body is read through the response cap
-            )
-            status = int(response.status_code)
-            prebuffer_requests_response(response, truncate=status >= 400)
+            with deadline_session(deadline) as session:
+                response = session.post(  # nosec B113 - timeout is provided
+                    # Egress is checked again after preflight.
+                    self._backend_url_for_send(url, _OP_COMPLETE_IDENTITY_RECORD),
+                    headers=headers,
+                    # Read last: nothing is sent once the time is used up.
+                    timeout=_time_left(deadline),
+                    allow_redirects=False,
+                    stream=True,  # body is read through the response cap
+                )
+                status = int(response.status_code)
+                prebuffer_requests_response(response, truncate=status >= 400)
         except _NoTimeLeft:
             return False, None, None
         except (CloudEgressBlockedError, TransportGateRefusal):

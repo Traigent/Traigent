@@ -40,6 +40,7 @@ values.
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import importlib.machinery
@@ -55,6 +56,7 @@ import sysconfig
 import textwrap
 import threading
 import types
+import zipfile
 import zipimport
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -67,6 +69,7 @@ from traigent.identity.content_identity import (
     compute_agent_build_digest,
 )
 from traigent.utils import fp2
+from traigent.utils.bounded_read import ReadBudget
 from traigent.utils.logging import get_logger
 from traigent.utils.static_read import is_class, is_routine, static_attr, static_target
 
@@ -96,6 +99,8 @@ __all__ = [
     "is_bytecode_cache",
     "innermost_callable",
     "loaded_module_digest",
+    "read_budget",
+    "file_digest",
     "loaded_outside_files",
 ]
 
@@ -104,6 +109,13 @@ _ASSET_NAME_RE = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
 _SHA256_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _MAX_ASSETS_PER_CATEGORY = 256
+#: The most read from one file, to digest it. It is the snapshot's part limit: a
+#: larger file could not be stored either.
+MAX_FILE_READ_BYTES = 256 * 1024 * 1024
+#: The most read from the files of one digest. Every digest has a budget of its
+#: own, and source read through ``inspect`` is not counted. It is the default
+#: total limit of a checkout.
+MAX_BUILD_READ_BYTES = 512 * 1024 * 1024
 _DECLARED_ASSETS_ATTR = "__traigent_agent_assets__"
 _DECLARED_CONTENT_ATTR = "__traigent_agent_asset_content__"
 _CONTENT_CATEGORIES = ("prompts", "tool_definitions")
@@ -795,14 +807,23 @@ def _is_standard_zip(archive: str) -> bool:
     return os.path.basename(archive) == version and _is_below(archive, prefixes)
 
 
-def loaded_module_digest(name: str, path: Path) -> str | None:
+def read_budget() -> ReadBudget:
+    """The read limits for the files of one digest."""
+    return ReadBudget(MAX_FILE_READ_BYTES, MAX_BUILD_READ_BYTES)
+
+
+def loaded_module_digest(
+    name: str, path: Path, budget: ReadBudget | None = None
+) -> str | None:
     """The digest of a module :func:`loaded_outside_files` listed.
 
     A module inside a zip file is read with the interpreter's own zip importer.
-    No other loader is called, as it is the user's code: ``None`` then.
+    No other loader is called, as it is the user's code: ``None`` then. Also
+    ``None`` for a module larger than ``budget`` allows.
     """
+    budget = budget or read_budget()
     try:
-        return _file_digest(path)
+        return file_digest(path, budget)
     except OSError:
         pass
     module = sys.modules.get(name)
@@ -816,11 +837,28 @@ def loaded_module_digest(name: str, path: Path) -> str | None:
     ):
         return None
     try:
-        # The class's method: an instance may carry one of its own.
-        data = zipimport.zipimporter.get_data(loader, filename)
+        archive = loader.archive
+        member = filename.removeprefix(archive + os.sep).replace(os.sep, "/")
+        return _zip_member_digest(archive, member, budget)
     except Exception:  # a damaged archive fails in several ways
         return None
-    return _SHA256_PREFIX + hashlib.sha256(data).hexdigest()
+
+
+def _zip_member_digest(archive: str, member: str, budget: ReadBudget) -> str | None:
+    """The digest of a zip member's decompressed bytes, read in pieces."""
+    with zipfile.ZipFile(archive) as opened:
+        info = copy.copy(opened.getinfo(member))
+        # The only two kinds the interpreter imports from.
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            return None
+        # The size the archive declares may be false, and the interpreter does
+        # not go by it: read what is really there, up to the limit.
+        info.file_size = budget.per_file + 1
+        digest = hashlib.sha256()
+        with opened.open(info) as handle:
+            for chunk in budget.chunks(handle):
+                digest.update(chunk)
+    return _SHA256_PREFIX + digest.hexdigest()
 
 
 def installed_package_modules(function: Any) -> dict[str, Path]:
@@ -869,7 +907,9 @@ def installed_package_modules(function: Any) -> dict[str, Path]:
     return dict(sorted(found.items()))
 
 
-def _bytecode_matches(cached: Any, source: str, info: os.stat_result) -> bool:
+def _bytecode_matches(
+    cached: Any, source: str, info: os.stat_result, budget: ReadBudget
+) -> bool:
     """Whether the module's bytecode file was made from the source as it is now."""
     if not isinstance(cached, str):
         return False
@@ -879,7 +919,9 @@ def _bytecode_matches(cached: Any, source: str, info: os.stat_result) -> bool:
         if len(header) != 16 or header[:4] != importlib.util.MAGIC_NUMBER:
             return False
         if int.from_bytes(header[4:8], "little") & 1:  # made from a source hash
-            return header[8:] == importlib.util.source_hash(Path(source).read_bytes())
+            with open(source, "rb") as handle:
+                data = b"".join(budget.chunks(handle, info.st_size))
+            return header[8:] == importlib.util.source_hash(data)
     except (OSError, ValueError):
         return False
     mtime = int.from_bytes(header[8:12], "little")
@@ -898,6 +940,7 @@ def changed_since_import(files: set[Path]) -> set[Path]:
     """
     directories: dict[str, str] = {}
     changed: set[Path] = set()
+    budget = read_budget()
     for module in sys.modules.copy().values():
         filename = getattr(module, "__file__", None)
         if not isinstance(filename, str) or not filename.endswith(".py"):
@@ -911,7 +954,7 @@ def changed_since_import(files: set[Path]) -> set[Path]:
         except (OSError, RuntimeError, ValueError):
             continue
         if info.st_mtime > IMPORTED_AT and not _bytecode_matches(
-            getattr(module, "__cached__", None), resolved, info
+            getattr(module, "__cached__", None), resolved, info, budget
         ):
             changed.add(path)
     return changed
@@ -933,17 +976,25 @@ def _scanned_project_files(
     return files
 
 
-def _file_digest(path: Path) -> str:
-    """The digest of a file, read in blocks."""
+def file_digest(path: Path, budget: ReadBudget) -> str:
+    """The digest of a whole file, read in blocks.
+
+    Raises ``OSError`` for a file that cannot be read or is over ``budget``.
+    """
+    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        return _SHA256_PREFIX + hashlib.file_digest(handle, "sha256").hexdigest()
+        for chunk in budget.chunks(handle, os.fstat(handle.fileno()).st_size):
+            digest.update(chunk)
+    return _SHA256_PREFIX + digest.hexdigest()
 
 
 def _enumerate_helper_modules(
     project_root: Path,
     scans: ProjectScans | None = None,
+    budget: ReadBudget | None = None,
 ) -> tuple[dict[str, str], set[str], list[str]]:
     """``(name -> digest, enumerated relative paths, gaps)`` for project modules."""
+    budget = budget or read_budget()
     files = _scanned_project_files(project_root, scans)
     gaps: list[str] = []
     digests: dict[str, str] = {}
@@ -955,7 +1006,7 @@ def _enumerate_helper_modules(
             gaps.append("helper_module_name_not_representable")
             continue
         try:
-            digests[name] = _file_digest(files[name])
+            digests[name] = file_digest(files[name], budget)
         except OSError:
             gaps.append("helper_module_unreadable")
     return digests, set(files), gaps
@@ -973,14 +1024,34 @@ def dependency_lock_file(project_root: Path) -> Path | None:
     return None
 
 
-def _dependency_lock_digest(project_root: Path) -> str | None:
+def _has_lockfile(project_root: Path) -> bool:
+    """Whether anything is under a lockfile's name, readable or not."""
+    for name in _LOCK_FILES:
+        try:
+            os.lstat(project_root / name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:  # silent-ok: there may be one; the digest says it is not
+            return True
+        return True
+    return False
+
+
+def _dependency_lock_digest(
+    project_root: Path,
+    budget: ReadBudget | None = None,
+    gaps: list[str] | None = None,
+) -> str | None:
+    """The digest of the lockfile; a gap when there is one and it has none."""
     candidate = dependency_lock_file(project_root)
-    if candidate is None:
-        return None
-    try:
-        return _file_digest(candidate)
-    except OSError:
-        return None
+    if candidate is not None:
+        try:
+            return file_digest(candidate, budget or read_budget())
+        except OSError:  # silent-ok: said as a gap below
+            pass
+    if gaps is not None and _has_lockfile(project_root):
+        gaps.append("dependency_lock_unreadable")
+    return None
 
 
 def project_relative_name(path: Path) -> str | None:
@@ -1071,6 +1142,7 @@ def _helper_modules_of(
     project_root: Path | None,
     gaps: list[str],
     scans: ProjectScans | None,
+    budget: ReadBudget,
 ) -> tuple[dict[str, str], set[str]]:
     """``(helper modules, names they cover)``, declared or SDK-enumerated."""
     if "helper_modules" in declared:
@@ -1083,7 +1155,7 @@ def _helper_modules_of(
     # inside the project, as .py files; it cannot prove it saw every
     # helper, so it never supports a complete claim (M2 review).
     helper_modules, covered, helper_gaps = _enumerate_helper_modules(
-        project_root, scans
+        project_root, scans, budget
     )
     gaps.extend(helper_gaps)
     gaps.append("helper_modules_not_declared")
@@ -1135,7 +1207,10 @@ def collect_agent_build_base(
         return None
 
     declared = _declared_assets_of(func)
-    helper_modules, covered = _helper_modules_of(declared, project_root, gaps, scans)
+    budget = read_budget()
+    helper_modules, covered = _helper_modules_of(
+        declared, project_root, gaps, scans, budget
+    )
     if dirty_paths - covered:
         gaps.append("dirty_files_outside_manifest")
 
@@ -1146,7 +1221,9 @@ def collect_agent_build_base(
         gaps.append("coverage_not_declared_complete")
 
     dependency_lock = (
-        _dependency_lock_digest(project_root) if project_root is not None else None
+        _dependency_lock_digest(project_root, budget, gaps)
+        if project_root is not None
+        else None
     )
     return AgentBuildBase(
         agent_id=agent_id,
