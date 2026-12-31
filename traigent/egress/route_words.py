@@ -162,6 +162,7 @@ ROUTE_WORDS: frozenset[str] = frozenset(
         "readiness",
         "recommendations",
         "refresh",
+        "release-candidates",
         "report",
         "report-result",
         "repos",

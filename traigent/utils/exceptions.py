@@ -781,5 +781,21 @@ class HoldoutRecordError(HoldoutError):
     """The local record of holdout openings could not be read or written."""
 
 
+class ReleaseCandidateError(TraigentError):
+    """A gate decision could not be reported as a release candidate.
+
+    ``code`` is the server's closed refusal code, or ``None`` when the refusal was
+    local or the answer carried none. Messages never carry server text.
+    """
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ReleaseCandidateConflictError(ReleaseCandidateError):
+    """This best-config version already has a different release candidate."""
+
+
 class HoldoutEvaluationError(HoldoutError):
     """Scoring failed after the holdout was recorded as opened."""

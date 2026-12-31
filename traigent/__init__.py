@@ -347,6 +347,14 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "HoldoutConfigScore": ("traigent.core.holdout", "HoldoutConfigScore"),
     "PairedCounts": ("traigent.core.holdout", "PairedCounts"),
     "HoldoutGate": ("traigent.core.holdout", "HoldoutGate"),
+    # Release candidates
+    "report_decision": ("traigent.core.release_candidate", "report_decision"),
+    "ReleaseCandidate": ("traigent.core.release_candidate", "ReleaseCandidate"),
+    "ReleaseCandidateError": ("traigent.utils.exceptions", "ReleaseCandidateError"),
+    "ReleaseCandidateConflictError": (
+        "traigent.utils.exceptions",
+        "ReleaseCandidateConflictError",
+    ),
     "HoldoutError": ("traigent.utils.exceptions", "HoldoutError"),
     "HoldoutLeakageError": ("traigent.utils.exceptions", "HoldoutLeakageError"),
     "HoldoutAlreadyOpenedError": (
@@ -718,6 +726,11 @@ __all__ = [
     "HoldoutConfigScore",
     "PairedCounts",
     "HoldoutGate",
+    # Release candidates
+    "report_decision",
+    "ReleaseCandidate",
+    "ReleaseCandidateError",
+    "ReleaseCandidateConflictError",
     "HoldoutError",
     "HoldoutLeakageError",
     "HoldoutAlreadyOpenedError",

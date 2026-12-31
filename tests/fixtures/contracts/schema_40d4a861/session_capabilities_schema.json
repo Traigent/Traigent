@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/optimization/session_capabilities_schema.json",
+  "title": "SessionCapabilities",
+  "definitions": {
+    "SessionCapability": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "content_less_v1"
+      ]
+    },
+    "SessionCapabilityList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/SessionCapability"
+      },
+      "uniqueItems": true,
+      "maxItems": 8
+    },
+    "SessionEnvironment": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "production",
+        "staging",
+        "development",
+        "test",
+        "default"
+      ]
+    },
+    "OptimizationRefusalCode": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "client_upgrade_required",
+        "backend_upgrade_required",
+        "session_shape_legacy"
+      ]
+    }
+  }
+}

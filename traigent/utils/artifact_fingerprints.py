@@ -463,6 +463,22 @@ def compute_config_space_fingerprint(configuration_space: Any) -> str | None:
         return None
 
 
+def config_space_digest(configuration_space: Any) -> str | None:
+    """Bare sha256 hex of a configuration space, stable across processes.
+
+    None for an empty space or one holding anything but plain JSON data (whose
+    text form could differ from one process to the next).
+    """
+    if not configuration_space:
+        return None
+    try:
+        json.dumps(configuration_space, allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+    fingerprint = compute_config_space_fingerprint(configuration_space)
+    return None if fingerprint is None else fingerprint.rsplit(":", 1)[-1]
+
+
 def build_artifact_fingerprints(
     *,
     dataset: Any = None,

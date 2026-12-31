@@ -131,3 +131,5 @@ in the local file.
 The record is a local file keyed by the exact set of holdout inputs. It is a
 guard against accidents, not against someone who deletes it, points
 `TRAIGENT_RESULTS_FOLDER` elsewhere, or scores a changed set of rows.
+
+To record the decision in the portal, see [Report the final-test decision](report-decision.md).
