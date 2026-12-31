@@ -91,8 +91,8 @@ class SAMLAuthProvider:
             auth.process_response()
 
             if not auth.is_authenticated():
-                errors = auth.get_errors()
-                logger.warning(f"SAML authentication failed: {errors}")
+                # The library's error list can quote the assertion: not logged.
+                logger.warning("SAML authentication failed")
                 return None
 
             attributes = auth.get_attributes()
@@ -130,12 +130,16 @@ class SAMLAuthProvider:
                 },
             )
 
-            logger.info(f"SAML authentication successful for user: {user.username}")
+            logger.info("SAML authentication successful")
             return user
 
         except Exception as e:
-            logger.error(f"SAML authentication error: {e}")
-            raise AuthenticationError(f"SAML authentication failed: {e}") from None
+            logger.error(  # no-echo-ok: exception class name only
+                "SAML authentication error (%s)", type(e).__name__
+            )
+            raise AuthenticationError(  # no-echo-ok: exception class name only
+                f"SAML authentication failed ({type(e).__name__})"
+            ) from None
 
     def create_login_request(self, request: dict[str, Any]) -> str:
         """Create SAML login request URL."""

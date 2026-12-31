@@ -34,7 +34,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- A successful OIDC login no longer writes the username to the log.
+- A successful OIDC or SAML login no longer writes the username to the log.
+- A failed SAML login logs and raises the exception class only, not the SAML library's error text.
 - A connected run with a local search algorithm such as `grid` or `random` now sends its session rollup when it finishes, so the portal has the winner check, the metrics rollup and the success rate. Offline and untracked runs still send nothing.
 - A connected `grid` or `random` run now chooses its best configuration the same way the default algorithm does, by the mean over repeats of a configuration, and its rollup carries the per-configuration counts. Offline and untracked runs select as before.
 - `traigent.with_usage(..., response_time_ms=...)` is now the recorded response time and latency; the SDK's own wall time no longer overwrites it. `execution_time_ms` is still the SDK's timing. A value that is not a finite, non-negative number is ignored.
