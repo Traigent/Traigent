@@ -84,6 +84,7 @@ from traigent.utils.crew_declaration import (
 from traigent.utils.discrete_domains import (
     discrete_cardinality_for_config_param,
     discrete_values_for_config_param,
+    distinct_values,
     range_definition,
 )
 from traigent.utils.env_config import is_backend_offline
@@ -391,9 +392,9 @@ def _discrete_grid_size(configuration_space: dict[str, Any]) -> int | None:
 
 
 def _legacy_grid_points(definition: Any) -> Any:
-    """``definition`` as its list of grid points; unchanged when it has no list."""
+    """``definition`` as its distinct grid points; unchanged when it has no list."""
     if isinstance(definition, list):
-        return definition
+        return list(distinct_values(definition))
     count = discrete_cardinality_for_config_param(definition)
     if count is None or count > _LEGACY_MAX_AXIS_POINTS:  # never materialize more
         return definition

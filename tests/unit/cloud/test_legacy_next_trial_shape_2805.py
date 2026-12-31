@@ -187,3 +187,23 @@ async def test_carryable_legacy_run_still_retries_once() -> None:
     )
     assert result == ("sid", "exp", "run")
     assert post.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.backend_online
+async def test_legacy_payload_sends_each_grid_point_once() -> None:
+    """The size check counts distinct values, so the payload must hold only those.
+
+    The service runs one trial per listed value: a repeat would exceed the
+    ``max_trials`` that the check just approved.
+    """
+    result, post = await _create_with_typed_400(
+        {"model": ["a", "a", "b"], "temperature": [0.1]}, max_trials=2
+    )
+    assert result == ("sid", "exp", "run")
+    legacy_payload = next(
+        value
+        for value in (*post.await_args.args, *post.await_args.kwargs.values())
+        if isinstance(value, dict) and "search_space" in value
+    )
+    assert legacy_payload["search_space"] == {"model": ["a", "b"], "temperature": [0.1]}
