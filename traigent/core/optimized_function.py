@@ -172,6 +172,7 @@ from traigent.utils.validation import (
     validate_config_space,
     validate_dataset_path,
     validate_max_trials_value,
+    validate_metric_names,
     validate_objectives,
     validate_timeout_value,
 )
@@ -3013,6 +3014,7 @@ class OptimizedFunction[**P, R]:
         snapshot_run = self._new_snapshot_run()
         try:
             validate_objectives(self.objectives)
+            validate_metric_names(self.objectives, self.metric_functions)
             # When cost is an objective, a model with no price must not be
             # recorded as free: the optimizer would rank it cheapest. Make
             # runtime cost accounting strict for this run unless the user set
@@ -3338,6 +3340,7 @@ class OptimizedFunction[**P, R]:
 
         primary_metric, orientation, band = self._comparison_primary_objective()
         validate_objectives(self.objectives)
+        validate_metric_names(self.objectives, self.metric_functions)
         self._refuse_exclusive_framework_names(space)
 
         # ONE acquisition of the wrapper's exclusive slot for the whole

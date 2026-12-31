@@ -172,10 +172,12 @@ def _validate_metrics_field(measure: dict[str, Any], example_index: int) -> dict
 def _validate_metric_entry(key: str, value: Any, example_index: int) -> None:
     """Validate a single metric key-value pair."""
     if not MEASURE_KEY_PATTERN.fullmatch(key):
-        raise ValueError(
-            f"Example {example_index}: Invalid metric key '{key}', "
-            f"must be Python identifier (^[a-zA-Z_][a-zA-Z0-9_]*$)"
+        error = ValueError(
+            "Invalid metric key: metric names may contain only ASCII letters, digits "
+            "and underscores and may not start with a digit, for example exact_match"
         )
+        error.add_note(f"Example {example_index}")
+        raise error
     if value is not None and not isinstance(value, (int, float)):
         raise ValueError(
             f"Example {example_index}: Metric '{key}' has invalid type "

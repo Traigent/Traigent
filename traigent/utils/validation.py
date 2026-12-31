@@ -20,7 +20,7 @@ import math
 import numbers
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -37,6 +37,35 @@ logger = get_logger(__name__)
 # ``\w`` to ASCII so Unicode word characters are rejected. Lives in this
 # cloud-free module so core can import it without loading traigent.cloud.
 MEASURE_KEY_PATTERN = re.compile(r"^[a-zA-Z_]\w*\Z", re.ASCII)
+
+
+def validate_metric_names(
+    objectives: Iterable[Any], metric_functions: Mapping[Any, Any] | None
+) -> None:
+    """Refuse declared metric and objective names that no run can record.
+
+    Called before the first trial, on local, connected, hybrid and resumed runs
+    alike. A connected run cannot submit such a name and ``traigent sync`` leaves
+    it out, so an offline run follows the same rule (#2965).
+
+    Raises:
+        ConfigurationError: A note gives the list and the position, never the name.
+    """
+    for kind, names in (
+        ("metric_functions key", list(metric_functions or ())),
+        ("objective name", list(objectives)),
+    ):
+        for position, name in enumerate(names, start=1):
+            if not isinstance(name, str) or not MEASURE_KEY_PATTERN.fullmatch(name):
+                error = ConfigurationError(
+                    "A metric_functions key or an objective name cannot be "
+                    "recorded: these names may contain only ASCII letters, digits "
+                    "and underscores and may not start with a digit, for example "
+                    "exact_match. Rename it; no trial was started."
+                )
+                error.add_note(f"It is {kind} #{position} of {len(names)}.")
+                raise error
+
 
 # Dataset content validation inspects EVERY row (issue #2022): a sample must
 # never be mistakable for a guarantee. Only the number of individually
