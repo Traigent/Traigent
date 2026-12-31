@@ -20,6 +20,7 @@ from unittest.mock import ANY, Mock, patch
 import pytest
 import requests
 
+from tests.unit.cloud.test_sync_manager import typed_finalize_reply
 from traigent.cloud.sync_manager import SyncManager, sanitize_backend_name
 from traigent.config.backend_config import BackendConfig
 from traigent.config.types import TraigentConfig
@@ -442,7 +443,7 @@ class TestSyncManager:
                     backend_response(payload={"id": f"result-{i}"}),
                 )
             ],
-            backend_response(payload={}),
+            backend_response(payload=typed_finalize_reply("sess-id")),
         ]
 
         result = self.sync_manager.sync_session_to_cloud(
@@ -493,7 +494,7 @@ class TestSyncManager:
                     backend_response(payload={"id": f"result-{i}"}),
                 )
             ],
-            backend_response(payload={}),
+            backend_response(payload=typed_finalize_reply("sess-id")),
         ]
 
         result = self.sync_manager.sync_session_to_cloud(
@@ -526,7 +527,7 @@ class TestSyncManager:
                         payload={"suggestion": {"trial_id": "bt-1"}},
                     ),
                     backend_response(payload={"id": "result-id"}),
-                    backend_response(payload={}),
+                    backend_response(payload=typed_finalize_reply("sess-id")),
                 ]
             )
             result = self.sync_manager.sync_session_to_cloud(session_id, dry_run=False)
@@ -576,6 +577,7 @@ class TestSyncManager:
         finalize_payload = calls[3].kwargs["json"]
         assert finalize_payload == {
             "reason": "offline_sync_finalization",
+            "optimization_outcome": "completed",
             "experiment_run_id": "experiment-run-id",
         }
 
@@ -661,7 +663,7 @@ class TestSyncManager:
                 )
             if url.endswith("/sessions"):
                 return create_session_response()
-            return backend_response(payload={})
+            return backend_response(payload=typed_finalize_reply(url.split("/")[-2]))
 
         mock_post.side_effect = route
 
@@ -700,7 +702,7 @@ class TestSyncManager:
                 if json.get("function_name") == "failed_function":
                     return backend_response(status_code=400, text="Bad Request")
                 return create_session_response()
-            return backend_response(payload={})
+            return backend_response(payload=typed_finalize_reply(url.split("/")[-2]))
 
         mock_post.side_effect = route
 
@@ -939,7 +941,9 @@ class TestSyncManager:
     def test_sync_finalize_session_success(self):
         """_sync_finalize_session POSTs to /finalize with a timeout and classifies."""
         with patch.object(self.sync_manager.session, "post") as mock_post:
-            mock_post.return_value = backend_response(payload={})
+            mock_post.return_value = backend_response(
+                payload=typed_finalize_reply("sess-id")
+            )
 
             result = self.sync_manager._sync_finalize_session(
                 "sess-id", "experiment-run-id"
@@ -951,6 +955,7 @@ class TestSyncManager:
             f"{self.sync_manager.base_url}/sessions/sess-id/finalize",
             json={
                 "reason": "offline_sync_finalization",
+                "optimization_outcome": "completed",
                 "experiment_run_id": "experiment-run-id",
             },
             timeout=self.sync_manager._request_timeout,

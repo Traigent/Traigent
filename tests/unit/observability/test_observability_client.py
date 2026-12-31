@@ -3894,6 +3894,40 @@ def test_observability_client_withholds_non_serializable_feedback_correction_out
     client.close()
 
 
+def test_feedback_scrub_failure_log_names_the_error_type_only(monkeypatch):
+    """Scrubbing a caller's mapping can raise with its content: never log it."""
+    marker = "harmless-marker-7f3a"
+    client_module = importlib.import_module("traigent.observability.client")
+    client = ObservabilityClient(
+        ObservabilityConfig(
+            backend_origin="http://localhost:5000",
+            api_key="test-key",  # pragma: allowlist secret
+        ),
+        sender=lambda traces: None,
+    )
+    messages: list[str] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            messages.append(logging.Formatter().format(record))
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError(marker)
+
+    handler = _Capture()
+    client_module.logger.addHandler(handler)
+    monkeypatch.setattr(client_module, "redact_sensitive_data", _boom)
+    try:
+        assert client._gate_correction_output({"answer": "x"}, "record") is None
+    finally:
+        client_module.logger.removeHandler(handler)
+        client.close()
+
+    assert len(messages) == 1
+    assert marker not in messages[0]
+    assert "RuntimeError" in messages[0]
+
+
 def test_observability_client_surfaces_collaboration_error_paths():
     def missing_trace_request_sender(method: str, path: str, payload: dict | None):
         raise ClientError(
