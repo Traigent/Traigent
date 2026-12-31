@@ -1114,6 +1114,19 @@ class BackendSessionManager:
         config = getattr(self, "_traigent_config", None)
         return bool(config is not None and backend_egress_disabled(config))
 
+    def tracks_runs(self) -> bool:
+        """Whether the backend records this run's trials.
+
+        False when egress is disabled, there is no backend client, or backend
+        tracking was disabled (no key, or no session could be created). The
+        search algorithm does not enter into it.
+        """
+        return bool(
+            not self._egress_disabled()
+            and self._backend_client
+            and self._backend_tracking_enabled
+        )
+
     def finalize_egress_allowed(self) -> bool:
         """Whether the one terminal finalize of a created session may be sent.
 
@@ -3984,18 +3997,17 @@ class BackendSessionManager:
                 omitted when it is ``None`` or does not survive.
 
         Returns:
-            The allowlisted rollup dict, or ``None`` under the same skip
-            conditions the old submit path used: egress disabled, no backend
-            client, no session id, local/offline mode, backend tracking
-            disabled, or no ``session_summary`` to build from.
+            The allowlisted rollup dict, or ``None`` when the run is not
+            tracked by the backend (egress disabled, no backend client, no
+            session id, session already completed remotely, backend tracking
+            disabled) or there is no ``session_summary`` to build from. The
+            search algorithm does not matter: a connected ``grid`` or
+            ``random`` run has a local execution mode and is still tracked.
         """
         if (
-            self._egress_disabled()
-            or not self._backend_client
+            not self.tracks_runs()
             or session_id is None
             or self._remote_session_completed(session_id)
-            or self._traigent_config.is_local_mode()
-            or not self._backend_tracking_enabled
         ):
             return None
 

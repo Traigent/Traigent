@@ -101,10 +101,6 @@ def _normalize(text: str) -> str:
 
 def exact_match(output: str, expected: str) -> float:
     """1.0 if normalised output contains the normalised expected answer."""
-    # Inside a trial, traigent.with_usage wraps the answer in a {"text": ...}
-    # envelope; unwrap it before scoring.
-    if isinstance(output, dict):
-        output = output.get("text") or ""
     return 1.0 if _normalize(expected) in _normalize(output) else 0.0
 
 

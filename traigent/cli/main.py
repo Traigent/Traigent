@@ -28,6 +28,7 @@ from traigent.cli.hooks_commands import hooks
 from traigent.cli.local_commands import register_local_commands
 from traigent.cli.regression_commands import register_regression_commands
 from traigent.cli.snapshot_diff_command import snapshot_diff
+from traigent.cli.snapshot_history_commands import snapshot_copy, snapshot_log
 from traigent.cli.sync_commands import register_sync_command
 from traigent.cli.validation_types import ValidationResult
 from traigent.config.types import accepted_algorithm_values
@@ -3253,6 +3254,8 @@ cli.add_command(auth)
 cli.add_command(certify)
 cli.add_command(checkout)
 cli.add_command(snapshot_diff)
+cli.add_command(snapshot_log)
+cli.add_command(snapshot_copy)
 cli.add_command(hooks)
 from traigent.cli.detect_tvars_command import detect_tvars  # noqa: E402
 

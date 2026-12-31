@@ -8,6 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- Scoring and metric functions (including functions added with `register_metric` and the surrogate scorer) now receive the value you passed to `traigent.with_usage()`, not the `{"text": ..., "__traigent_meta__": ...}` wrapper. A scorer that reads `output["text"]` or `output["__traigent_meta__"]` has to use `output` and `llm_metrics` instead (#2870).
 - `CostTracker` no longer has `start_sync`, `stop_sync` or `manual_sync`, and `CostTrackingConfig` no longer has `enable_server_sync` or `sync_interval`: nothing was ever sent to a server. Positional arguments to `CostTrackingConfig` after `enable_client_tracking` now bind to different fields, so pass them by name. `CostTracker.get_statistics()` no longer returns `successful_syncs`, `failed_syncs`, `pending_sync_items` or `last_sync_time`.
 - `async with IntegrationManager(...)` raises `CloudServiceError` when initialization fails, instead of entering the block.
 - A snapshot store is now three members: `max_object_bytes`, `create_if_absent(key, data, *, deadline)` and `read(key, *, max_bytes, deadline)`. `read` returns `None` only when the object is surely absent. A store of your own has to be updated; the built-in stores already follow it, and `locator()` is optional.
@@ -25,14 +26,24 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A connected run that declares content identity now asks the server to complete the run's identity record after it ends normally. `result.metadata["identity_record_state"]` says `complete`, `draft` or `unknown`. The step never fails a run and takes at most 45 seconds. A trial's content identity now names the trial ID it is submitted under.
 - Bring your own storage: a store object is accepted wherever a built-in address was, and `traigent.snapshot.conformance` ships the tests a store has to pass.
 - Each capture phase has a limit of 300 seconds (`traigent.snapshot.CAPTURE_PHASE_SECONDS`); when it passes, the run goes on and the result shows the snapshot as `unavailable` or `partial`.
+- A run started in a restored folder records in its own snapshots which snapshot it was started from, also offline. `traigent snapshot-log <run or snapshot ID>` shows a run and the ones before it.
+- `traigent snapshot-log` without an ID lists the recent runs of a local snapshot folder, with their sizes.
+- `traigent snapshot-copy` copies whole runs into another folder or storage and never deletes anything. The guide shows how to use it to free up space.
 
 ### Fixed
 
+- A connected run with a local search algorithm such as `grid` or `random` now sends its session rollup when it finishes, so the portal has the winner check, the metrics rollup and the success rate. Offline and untracked runs still send nothing.
+- A connected `grid` or `random` run now chooses its best configuration the same way the default algorithm does, by the mean over repeats of a configuration, and its rollup carries the per-configuration counts. Offline and untracked runs select as before.
+- `traigent.with_usage(..., response_time_ms=...)` is now the recorded response time and latency; the SDK's own wall time no longer overwrites it. `execution_time_ms` is still the SDK's timing. A value that is not a finite, non-negative number is ignored.
+- The `latency` average now covers every measured row, using the reported time where there is one and the SDK's wall time otherwise, also when no per-example rows are kept.
 - A failed Nous model discovery or feedback scrub logs the error type only, not the error text.
 - An invalid ID token or an unexpected error in `authenticate_oidc`, and a failed credential-store load, log the error type only, not the error text, which can quote token fields or stored metadata. `verify_access_token` and the chained cause of the credential load error still carry the original error.
 - A retry of a partial `traigent sync` skips only the trials uploaded to the cloud session it resumes. A run left partial by 0.37.2 or earlier did not record that session, so its next sync uploads its trials again and the cloud run can show them twice.
 - `traigent sync` states the `completed` outcome when it finalizes a run, and stores it as `synced` only when the reply confirms it: a `completed` status, or a typed-session reply for the same session. Any other reply leaves the run `partial`, to be tried again by the next sync and kept by `--clean`. It says so when the cloud run is recorded with another outcome.
 - `traigent sync` no longer says the budget was reached whenever no further trial is offered; it gives the reason the server sent.
+- A restored connected run that used grid or random search no longer needs `accept_gaps=True` only because it was connected.
+- Each agent or evaluator digest accepts at most 256 MiB of file content per file and 512 MiB in all for hashing; for a zip file, its unpacked members count. File headers, the archive directory and source read through `inspect` are not counted. A larger file counts as unreadable, and its digest is never taken from a part of it. A lockfile that cannot be read leaves the agent's coverage partial.
+- The requests that link a snapshot and complete a run's identity record have a time limit, also when the server answers very slowly. The run stops waiting at the time limit; a background worker may still finish later.
 - The end snapshot is kept, and found by run ID, when the capture at the start failed.
 - A part over the store's size limit is recorded as `TOO_LARGE` instead of losing the whole snapshot, and an oversized value is refused before an encoded copy of it is built.
 - `verify_snapshot` counts a stored Git diff as present.

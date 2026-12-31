@@ -254,13 +254,27 @@ def _gaps(manifest: dict[str, Any], parts: dict[str, bytes]) -> list[str]:
     return found
 
 
+def _searched_here(settings: dict[str, Any]) -> bool:
+    """Whether a ``hybrid`` run was searched and evaluated on your machine.
+
+    A connected run is ``hybrid`` also when the SDK runs ``grid`` or ``random``
+    itself. ``algorithm_ran`` says what ran (``None``: the service chose). A start
+    snapshot has no such entry; then the algorithm asked for decides, because the
+    SDK never hands ``grid`` or ``random`` to the service. ``hybrid_api`` is not
+    covered: there an external service evaluates.
+    """
+    mode = settings.get("options", {}).get("execution_mode")
+    ran = settings.get("algorithm_ran", settings.get("algorithm"))
+    return mode == "hybrid" and ran in ("grid", "random")
+
+
 def _settings_gaps(settings: dict[str, Any]) -> list[str]:
     """What the arguments handed out cannot repeat of the run's settings."""
     if not settings:
         return []
     found = []
     mode = settings.get("options", {}).get("execution_mode")
-    if mode not in (None, "local"):
+    if mode not in (None, "local") and not _searched_here(settings):
         found.append("execution mode: the run's was not local")
     if (
         not settings.get("max_trials_explicit")
@@ -310,16 +324,18 @@ def _limit_gaps(stored: Any) -> list[str]:
 def _rows(data: bytes) -> Any:
     from traigent.evaluators.base import Dataset, EvaluationExample
 
-    rows = [decode_value(loads_stored_json(line)) for line in data.split(b"\n") if line]
-    return Dataset(
-        [
-            EvaluationExample(
-                row["input"], row.get("expected"), dict(row.get("metadata") or {})
-            )
-            for row in rows
-        ],
-        name="restored",
-    )
+    examples = []
+    for line in data.split(b"\n"):
+        if not line:
+            continue
+        row = decode_value(loads_stored_json(line))
+        example = EvaluationExample(
+            row["input"], row.get("expected"), dict(row.get("metadata") or {})
+        )
+        if "id" in row:  # an ``id`` attribute your own code set on the example
+            vars(example)["id"] = row["id"]
+        examples.append(example)
+    return Dataset(examples, name="restored")
 
 
 def _objectives(stored: list[Any]) -> Any:
@@ -448,7 +464,13 @@ def load_inputs(folder: str | os.PathLike[str] = ".") -> RestoredInputs:
     if settings and settings.get("algorithm_ran", "") is None:
         missing.append("the algorithm that ran is not known; the one asked for is used")
     if settings and settings.get("random_seed") is None:
-        missing.append("a random seed: the run had none")
+        ran = settings.get("algorithm_ran") or settings.get("algorithm")
+        missing.append(
+            "a random seed: the run had none, so this random search may choose "
+            "other configurations"
+            if ran == "random"
+            else "a random seed: the run had none"
+        )
     if settings.get("limits"):
         missing.append(
             "environment limits of the run (see settings['limits']); set the same "

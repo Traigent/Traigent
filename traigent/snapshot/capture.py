@@ -44,6 +44,7 @@ from traigent.identity.agent_build import (
     is_bytecode_cache,
     loaded_module_digest,
     loaded_outside_files,
+    read_budget,
     sdk_version,
     survey_agent_sources,
 )
@@ -759,10 +760,11 @@ def _capture_unstored_code(
     if project_root is not None:
         unseen.update(loaded_outside_files(project_root))
     modules: dict[str, str | None] = {}
+    budget = read_budget()
     for name, path in sorted(unseen.items()):
         if path.resolve() in stored_paths:
             continue
-        modules[name] = loaded_module_digest(name, path)
+        modules[name] = loaded_module_digest(name, path, budget)
     scorers: list[Any] = []
     if evaluator is not None:
         scorers = [evaluator.custom_evaluator, evaluator.scoring_function]
@@ -1328,6 +1330,7 @@ def build_execution_snapshot(
     winner_expected: bool = False,
     clock: Callable[[], datetime] = _now,
     max_part_bytes: int | None = None,
+    lineage: Mapping[str, str | None] | None = None,
 ) -> ExecutionSnapshot:
     """Capture a snapshot of the given inputs, entirely locally.
 
@@ -1351,6 +1354,10 @@ def build_execution_snapshot(
     ``capture_dirty_diff`` is opt in: the diff of uncommitted changes can
     contain anything changed in the working tree. It cannot be combined with
     ``capture_uncommitted_files=False``.
+
+    ``lineage`` says what the run was restored from
+    (``parent_snapshot_id`` and ``parent_run_ref``, both ``None`` for nothing);
+    without it the snapshot records nothing about a parent.
 
     ``max_part_bytes`` is the largest object your store accepts
     (``store.max_object_bytes``): a larger part is recorded as ``TOO_LARGE``
@@ -1439,6 +1446,8 @@ def build_execution_snapshot(
         },
         "snapshot_coverage": {"agent": coverage, "agent_gaps": list(gaps)},
     }
+    if lineage is not None:
+        manifest["lineage"] = dict(lineage)
     return ExecutionSnapshot(
         canonical_manifest_bytes(manifest),
         {path: data for path, (data, _) in parts.present.items()},

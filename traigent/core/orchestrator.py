@@ -7827,7 +7827,13 @@ class OptimizationOrchestrator:
             # strict mode is certificate-driven and never reads it.
             primary_objective=primary_objective,
             config_space_keys=set(getattr(self.optimizer, "config_space", {}).keys()),
-            aggregate_configs=not self.traigent_config.is_local_mode(),
+            # Repeats of a configuration are ranked by their mean, and the
+            # per-configuration rollup is built, for every tracked run; the
+            # search algorithm (which sets the local mode) is not the question.
+            aggregate_configs=(
+                not self.traigent_config.is_local_mode()
+                or self.backend_session_manager.tracks_runs()
+            ),
             tie_breakers=self._tie_breakers or None,
             band_target=self._band_target,
             objective_order=self.optimizer.objectives,

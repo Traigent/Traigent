@@ -54,7 +54,6 @@ How each field is built for the evaluator the run actually uses:
 from __future__ import annotations
 
 import functools
-import hashlib
 import inspect
 import re
 from collections.abc import Iterable, Mapping
@@ -248,6 +247,7 @@ def _source(obj: Any) -> str | None:
 
 def _helper_digests(code: Mapping[str, Any]) -> dict[str, str] | None:
     digests: dict[str, str] = {}
+    budget = _ab.read_budget()
     for obj in code.values():
         target = obj if inspect.isclass(obj) else _ab.innermost_callable(obj)
         try:
@@ -263,7 +263,7 @@ def _helper_digests(code: Mapping[str, Any]) -> dict[str, str] | None:
         if name is None:
             return None
         try:
-            digests[name] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+            digests[name] = _ab.file_digest(path, budget)
         except OSError:
             return None
     return digests

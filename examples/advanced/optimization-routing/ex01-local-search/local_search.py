@@ -155,16 +155,10 @@ def _ensure_dataset() -> str:
 _ensure_dataset()
 
 
-def _output_text(output):
-    """Unwrap the usage envelope that ``traigent.with_usage`` adds in a trial."""
-    return output.get("text") if isinstance(output, dict) else output
-
-
 def _greeting_accuracy(
     output: str | None, expected: str | None, llm_metrics=None
 ) -> float:
     """Custom accuracy: count as correct if output contains 'hello'."""
-    output = _output_text(output)
     if not output:
         return 0.0
     return 1.0 if "hello" in output.lower() else 0.0

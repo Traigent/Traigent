@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -17,18 +18,28 @@ from click.testing import CliRunner
 import traigent
 from tests.unit.snapshot import helpers
 from tests.unit.snapshot.helpers import WRITE
+from tests.unit.snapshot.test_run_links import _Backend
 from traigent.cli.main import cli
 from traigent.core import run_snapshot_links
 from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.identity.agent_build import declare_agent_assets
-from traigent.snapshot import load_snapshot, lookup_run
+from traigent.snapshot import (
+    build_execution_snapshot,
+    load_snapshot,
+    lookup_run,
+    publish_snapshot,
+)
 from traigent.snapshot.backends import LocalDirStore
+from traigent.snapshot.capture import serialize_example
 from traigent.snapshot.checkout import checkout_snapshot
 from traigent.snapshot.diff import _compare_part, _folder_shift, compare_snapshots
-from traigent.snapshot.inputs import InputsError, load_inputs
+from traigent.snapshot.inputs import InputsError, _rows, _settings_gaps, load_inputs
+from traigent.snapshot.lineage import read_checkout_parent
 from traigent.snapshot.manifest import canonical_manifest_bytes, digest_of
+from traigent.snapshot.run_capture import run_settings
 from traigent.snapshot.runs import record_run_snapshot
 from traigent.snapshot.store import blob_key, manifest_key
+from traigent.snapshot.values import encode_value
 
 _AGENT = """\
 import traigent
@@ -166,22 +177,26 @@ result = traigent.optimize(
 print("OUT", json.dumps([result.optimization_id,
     [[t.config, t.metrics["accuracy"]] for t in result.trials]]))
 """
-_SECOND = """\
-import json, sys
-import traigent
-from traigent.snapshot.inputs import load_inputs
+_GUIDE = Path(__file__).parents[3] / "docs/user-guide/execution-snapshot.md"
 
-inputs = load_inputs(".")
-assert inputs.edited == ()
-sys.path.insert(0, sys.argv[1])
-from rerun_agent import run
-from rerun_scorer import scorer
 
-optimized = traigent.optimize(scoring_function=scorer, **inputs.decorator_kwargs())(run)
-result = optimized.optimize_sync(**inputs.optimize_kwargs())
+def _guide_block(heading: str) -> str:
+    """The Python block under ``heading`` of the guide."""
+    section = _GUIDE.read_text(encoding="utf-8").split(f"\n{heading}\n")[1]
+    return section.split("```python\n")[1].split("```")[0]
+
+
+def _guide_rerun() -> str:
+    """The guide's "Rerun a restored run" script, run as written."""
+    return (
+        "import sys, json\nsys.path.insert(0, sys.argv[1])\n"
+        + _guide_block("### Rerun a restored run")
+        + """
+assert inputs.edited == () and inputs.gaps == ()
 print("OUT", json.dumps([result.optimization_id,
     [[t.config, t.metrics["accuracy"]] for t in result.trials]]))
 """
+    )
 
 
 def _python(script: str, *args: str, cwd: Path) -> list[Any]:
@@ -219,7 +234,13 @@ def test_restore_by_run_id_offline_and_rerun_gives_the_same_trials(
     assert done.exit_code == 0 or done.exit_code == 3, done.output
     assert "run index of your storage was used" in done.output
 
-    other_id, second = _python(_SECOND, str(tmp_path / "project"), cwd=restored)
+    project = tmp_path / "project"
+    shutil.copy(project / "rerun_agent.py", project / "my_agent.py")
+    shutil.copy(project / "rerun_scorer.py", project / "my_scorer.py")
+    with (project / "my_agent.py").open("a", encoding="utf-8") as code:
+        code.write("agent = run\n")
+
+    other_id, second = _python(_guide_rerun(), str(project), cwd=restored)
 
     assert other_id != run_id
     assert second == first
@@ -269,6 +290,18 @@ def test_inputs_are_python_values_with_their_types(restored: Path) -> None:
     assert inputs.settings["options"]["cost_approved"] is True
     assert "cost_approved" not in inputs.optimize_kwargs()
     assert any("cost approval" in line for line in inputs.missing)
+
+
+def test_restored_rows_are_the_rows_that_were_captured() -> None:
+    plain = EvaluationExample({"text": "a", "pair": (1, 2)}, "1", {"example_id": "x"})
+    named = EvaluationExample({"text": "b"}, None, {"id": "kept in metadata"})
+    vars(named)["id"] = "row-7"  # not a field: set by the caller's own code
+    rows = [serialize_example(example) for example in (plain, named)]
+    stored = b"".join(json.dumps(encode_value(row)).encode() + b"\n" for row in rows)
+
+    restored = _rows(stored)
+
+    assert [serialize_example(example) for example in restored.examples] == rows
 
 
 def test_loading_runs_and_imports_nothing_from_the_folder(restored: Path) -> None:
@@ -359,6 +392,96 @@ def test_the_readme_shows_how_to_load(restored: Path) -> None:
 
     assert "load_inputs(" in text and "optimize_kwargs()" in text
     assert "Algorithm that ran: `random`" in text
+
+
+def test_a_connected_random_run_is_rerun_without_accepting_gaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TRAIGENT_OFFLINE_MODE")
+    monkeypatch.delenv("TRAIGENT_OFFLINE", raising=False)
+    monkeypatch.delenv("TRAIGENT_REQUIRE_CLOUD", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    def no_network(*_args: Any) -> None:
+        raise AssertionError("real network access")
+
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    backend = _Backend(monkeypatch)
+    store = LocalDirStore(tmp_path / "store")
+    agent_module, scorer_module = _project(tmp_path, "project")
+    agent = agent_module.run
+
+    def run(**kwargs: Any) -> Any:
+        decorate = traigent.optimize(
+            scoring_function=scorer_module.scorer,
+            execution={"snapshot_store": store},
+            **kwargs.pop("decorator"),
+        )
+        return decorate(agent).optimize_sync(**kwargs)
+
+    first = run(
+        decorator={
+            "eval_dataset": Dataset([EvaluationExample(i, o) for i, o in _ROWS]),
+            "objectives": ["accuracy"],
+            "configuration_space": _SPACE,
+        },
+        algorithm="random",
+        random_seed=11,
+        max_trials=4,
+        parallel_config={"example_concurrency": 2},
+    )
+    checkout_snapshot(
+        first.optimization_id, store=store.locator(), to=tmp_path / "restored"
+    )
+    inputs = load_inputs(tmp_path / "restored")
+
+    # What a connected run of a local search records.
+    assert inputs.settings["options"]["execution_mode"] == "hybrid"
+    assert inputs.settings["options"]["offline"] is False
+    assert inputs.settings["algorithm_ran"] == "random"
+    assert inputs.gaps == ()
+    kwargs = inputs.optimize_kwargs()
+    assert (kwargs["algorithm"], kwargs["random_seed"], kwargs["max_trials"]) == (
+        "random",
+        11,
+        4,
+    )
+    assert kwargs["parallel_config"] == inputs.settings["parallel"]
+    assert kwargs["parallel_config"]["example_concurrency"] == 2
+
+    again = run(decorator=inputs.decorator_kwargs(), **kwargs)
+
+    assert [t.config for t in again.trials] == [t.config for t in first.trials]
+    assert len({json.dumps(t.config) for t in first.trials}) == 4
+    assert backend.events.count("create") == 2  # both runs were connected
+    refs = (first.snapshot_ref, again.snapshot_ref)
+    assert _diff(store, *(ref.manifest_digest for ref in refs))["settings"] == "same"
+
+
+@pytest.mark.parametrize(
+    ("settings", "gap"),
+    [
+        ({"mode": "hybrid", "algorithm_ran": "random"}, False),
+        ({"mode": "hybrid", "algorithm_ran": "grid"}, False),
+        # An external service evaluates, whatever searched.
+        ({"mode": "hybrid_api", "algorithm_ran": "random"}, True),
+        # The service chose, also when a local search was asked for.
+        ({"mode": "hybrid", "algorithm": "random", "algorithm_ran": None}, True),
+        # A start snapshot: the algorithm asked for decides.
+        ({"mode": "hybrid", "algorithm": "grid"}, False),
+        ({"mode": "hybrid", "algorithm": "auto"}, True),
+        ({"mode": "hybrid_api", "algorithm": "grid"}, True),
+    ],
+)
+def test_only_a_run_searched_elsewhere_is_an_execution_mode_gap(
+    settings: dict[str, Any], gap: bool
+) -> None:
+    stored = {k: v for k, v in settings.items() if k != "mode"}
+    stored["options"] = {"execution_mode": settings["mode"]}
+    stored["max_trials_explicit"] = True
+
+    expected = ["execution mode: the run's was not local"] if gap else []
+    assert _settings_gaps(stored) == expected
 
 
 def test_an_unavailable_scorer_is_refused_and_named(tmp_path: Path) -> None:
@@ -688,7 +811,11 @@ def test_the_readme_commands_give_an_unchanged_rerun_without_the_repository(
     # A connected rerun started here sends the parent with its start link.
     monkeypatch.chdir(code)
     link = (end.snapshot_id, "complete", ())
-    assert run_snapshot_links._body("start", link)["parent_run_ref"] == parent
+    found = read_checkout_parent()
+    assert found["parent_run_ref"] == parent
+    assert found["parent_snapshot_id"] == end.snapshot_id
+    body = run_snapshot_links._body("start", link, found["parent_run_ref"])
+    assert body["parent_run_ref"] == parent
     assert helpers.git(code, "ls-files", "traigent-checkout.json").strip()
     _change_one_line_and_check(code, store, first)
 
@@ -897,8 +1024,48 @@ def test_an_unknown_winner_is_a_result_and_unknown_examples_are_not(
     assert "trials: cannot tell" in run(no_examples, no_examples).output
 
 
+def test_the_guide_reads_a_store_with_its_own_client(tmp_path: Path) -> None:
+    store = LocalDirStore(tmp_path / "store")
+    modules = _project(tmp_path, "project")
+    first, second = _optimize(store, modules), _optimize(store, modules)
+    block = _guide_block("### Reading a store you built with your own client")
+    compile(block, "guide", "exec")
+    # Run from the first use of the store, with a local one in place of S3.
+    names: dict[str, Any] = {
+        "store": store,
+        "run_id": first.optimization_id,
+        "other_run_id": second.optimization_id,
+    }
+    imports, usage = block.split("client = boto3.client(")
+    usage = usage[usage.index("checkout_snapshot(") :].replace(
+        'to="restored"', f"to={str(tmp_path / 'restored')!r}"
+    )
+    exec(imports.replace("import boto3", "") + usage, names)  # noqa: S102 - our docs
+
+    assert (tmp_path / "restored" / "traigent-checkout.json").is_file()
+    assert names["group"].status in {"same", "differs", "cannot tell"}
+
+
 def test_the_guide_commands_take_the_dataset_along() -> None:
-    guide = Path(__file__).parents[3] / "docs/user-guide/execution-snapshot.md"
+    guide = _GUIDE
     block = guide.read_text(encoding="utf-8").split("mkdir ../rerun &&")[1]
     block = block.split("```")[0]
     assert "cp dataset/examples.jsonl ../rerun/restored-dataset/" in block
+
+
+@pytest.mark.parametrize("algorithm, warned", [("random", True), ("grid", False)])
+def test_an_unseeded_random_search_says_it_may_choose_others(
+    tmp_path: Path, algorithm: str, warned: bool
+) -> None:
+    store = LocalDirStore(tmp_path / "store")
+    snapshot = build_execution_snapshot(
+        settings=run_settings({"algorithm": algorithm}),
+        capture_git_metadata=False,
+    )
+    ref = publish_snapshot(store, snapshot, deadline=float("inf")).manifest_digest
+    checkout_snapshot(ref, store=store, to=tmp_path / "restored")
+
+    missing = load_inputs(tmp_path / "restored").missing
+
+    assert any("a random seed" in line for line in missing)
+    assert any("may choose other configurations" in line for line in missing) is warned

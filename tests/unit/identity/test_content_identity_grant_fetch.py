@@ -22,12 +22,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from tests.shared.mocks.optimizers import MockOptimizer
+from traigent.api.functions import with_usage
 from traigent.cloud.backend_client import (
     BackendIntegratedClient,
     PurposeKeyGrantFetchError,
 )
 from traigent.cloud.client import CloudEgressBlockedError
-from traigent.api.functions import with_usage
 from traigent.config.types import TraigentConfig, content_identity_enabled
 from traigent.core.metadata_helpers import build_backend_metadata
 from traigent.core.orchestrator import OptimizationOrchestrator
@@ -94,7 +94,7 @@ def _client(*, for_offline_run: bool = False) -> BackendIntegratedClient:
     if for_offline_run:
         # The end-to-end runs stay OFFLINE (their session create must never
         # reach a real Backend); only this client's grant request is let past
-        # the egress guard, and its transport (requests.post) is mocked.
+        # the egress guard, and its transport (requests.Session.post) is mocked.
         client._raise_if_backend_egress_disabled = (  # type: ignore[method-assign]
             lambda operation: None
         )
@@ -216,7 +216,7 @@ def test_gate_is_closed_in_privacy_mode() -> None:
 
 
 @pytest.mark.backend_online
-@patch("requests.post")
+@patch("requests.Session.post")
 def test_client_posts_to_the_purpose_keys_route(mock_post: Any) -> None:
     mock_post.return_value = _response(200, GRANT)
     grant = _client().fetch_content_identity_grant_sync()
@@ -229,7 +229,7 @@ def test_client_posts_to_the_purpose_keys_route(mock_post: Any) -> None:
 
 
 @pytest.mark.backend_online
-@patch("requests.post")
+@patch("requests.Session.post")
 def test_client_refuses_redirects_and_bounds_the_wait(mock_post: Any) -> None:
     # A redirect would carry X-API-Key to another host and accept key material
     # from it; requests follows redirects unless told not to.
@@ -244,7 +244,7 @@ def test_client_refuses_redirects_and_bounds_the_wait(mock_post: Any) -> None:
 
 @pytest.mark.backend_online
 @pytest.mark.parametrize("status", [301, 302, 307, 308])
-@patch("requests.post")
+@patch("requests.Session.post")
 def test_client_treats_a_redirect_as_a_failed_fetch(
     mock_post: Any, status: int
 ) -> None:
@@ -268,7 +268,7 @@ def test_client_treats_a_redirect_as_a_failed_fetch(
         (503, "content_identity_keys_unavailable"),
     ],
 )
-@patch("requests.post")
+@patch("requests.Session.post")
 def test_client_raises_a_content_free_error_per_status(
     mock_post: Any, status: int, code: str
 ) -> None:
@@ -281,7 +281,7 @@ def test_client_raises_a_content_free_error_per_status(
 
 
 @pytest.mark.backend_online
-@patch("requests.post")
+@patch("requests.Session.post")
 def test_client_rejects_a_non_object_body(mock_post: Any) -> None:
     mock_post.return_value = _response(200, bad_json=True)
     with pytest.raises(PurposeKeyGrantFetchError):
@@ -295,7 +295,10 @@ def test_client_refuses_when_egress_is_disabled() -> None:
     client = BackendIntegratedClient(
         api_key=FAKE_TRAIGENT_API_KEY, base_url="https://api.test", no_egress=True
     )
-    with patch("requests.post") as mock_post, pytest.raises(CloudEgressBlockedError):
+    with (
+        patch("requests.Session.post") as mock_post,
+        pytest.raises(CloudEgressBlockedError),
+    ):
         client.fetch_content_identity_grant_sync()
     mock_post.assert_not_called()
 
@@ -455,7 +458,7 @@ async def _run(
 
 @pytest.mark.asyncio
 async def test_switch_off_makes_no_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    with patch("requests.post") as mock_post:
+    with patch("requests.Session.post") as mock_post:
         captured, result = await _run(
             monkeypatch,
             content_identity=False,
@@ -471,7 +474,9 @@ async def test_switch_on_fetches_once_and_sends_the_grant_kid(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    with patch("requests.post", return_value=_response(200, dict(GRANT))) as post:
+    with patch(
+        "requests.Session.post", return_value=_response(200, dict(GRANT))
+    ) as post:
         captured, result = await _run(
             monkeypatch,
             content_identity=True,
@@ -521,7 +526,7 @@ async def test_switch_on_fetches_once_and_sends_the_grant_kid(
 async def test_failed_fetch_runs_without_content_identity(
     monkeypatch: pytest.MonkeyPatch, response: Any
 ) -> None:
-    with patch("requests.post", return_value=response):
+    with patch("requests.Session.post", return_value=response):
         captured, result = await _run(
             monkeypatch,
             content_identity=True,
@@ -561,7 +566,7 @@ def _comparable(captured: dict[str, Any], result: Any) -> Any:
 async def test_failed_fetch_payloads_equal_the_switch_off_payloads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with patch("requests.post") as off_post:
+    with patch("requests.Session.post") as off_post:
         off = await _run(
             monkeypatch,
             content_identity=False,
@@ -569,7 +574,8 @@ async def test_failed_fetch_payloads_equal_the_switch_off_payloads(
         )
     off_post.assert_not_called()
     with patch(
-        "requests.post", return_value=_error(503, "content_identity_keys_unavailable")
+        "requests.Session.post",
+        return_value=_error(503, "content_identity_keys_unavailable"),
     ) as on_post:
         failed = await _run(
             monkeypatch,
@@ -586,7 +592,9 @@ async def test_network_error_runs_without_content_identity(
 ) -> None:
     import requests
 
-    with patch("requests.post", side_effect=requests.exceptions.ConnectionError()):
+    with patch(
+        "requests.Session.post", side_effect=requests.exceptions.ConnectionError()
+    ):
         captured, result = await _run(
             monkeypatch,
             content_identity=True,
@@ -602,7 +610,7 @@ async def test_user_installed_keys_take_precedence(
 ) -> None:
     user_keys = ContentIdentityKeys.from_grant(GRANT)
     set_content_identity_keys(user_keys)
-    with patch("requests.post") as mock_post:
+    with patch("requests.Session.post") as mock_post:
         captured, _ = await _run(
             monkeypatch,
             content_identity=True,

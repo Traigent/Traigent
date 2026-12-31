@@ -1263,6 +1263,7 @@ def test_sync_backend_writes_recheck_around_preflight(
     response = SimpleNamespace(status_code=200, headers={}, json=lambda: {"data": spec})
     send = Mock(return_value=response)
     monkeypatch.setattr(requests, "post", send)
+    monkeypatch.setattr(requests.Session, "post", send)
     monkeypatch.setattr(requests, "request", send)
     real_preflight = backend_client.preflight_requests
 
@@ -2564,7 +2565,7 @@ def test_snapshot_link_rechecks_before_each_post(monkeypatch, flag, point):
 
     post = Mock(side_effect=post_response)
     monkeypatch.setattr(backend_client, "preflight_requests", before_send)
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests.Session, "post", post)
     monkeypatch.setattr("time.sleep", lambda _: None)
     body = {
         "phase": "end",
@@ -2687,7 +2688,7 @@ def test_identity_completion_rechecks_before_its_post(monkeypatch, flag, point):
     )
     post = Mock(return_value=response)
     monkeypatch.setattr(backend_client, "preflight_requests", before_send)
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests.Session, "post", post)
 
     def send():
         return client.request_identity_completion("session", 10.0)

@@ -34,6 +34,7 @@ from traigent.utils.outcome_signals import (
     _example_field,
     build_example_signals,
 )
+from traigent.utils.response_timing import reported_response_time_ms
 from traigent.utils.wire_text import (
     filter_summary_stats_metadata,
     filter_surrogate_evaluator,
@@ -615,12 +616,17 @@ def _add_execution_time_metrics(
     ``response_time`` seconds key remains for one compatibility window.
     """
     execution_time = _example_field(example_result, "execution_time")
+    reported_ms = reported_response_time_ms(example_result)
+    if reported_ms is not None:
+        metrics_dict["response_time_ms"] = reported_ms
     if execution_time is None or not isinstance(execution_time, (int, float)):
         return
 
     execution_time_seconds = float(execution_time)
     metrics_dict.setdefault("execution_time_ms", execution_time_seconds * 1000.0)
-    metrics_dict["response_time"] = execution_time_seconds
+    metrics_dict["response_time"] = (
+        execution_time_seconds if reported_ms is None else reported_ms / 1000.0
+    )
 
 
 def _is_measure_metric_value(value: Any) -> bool:

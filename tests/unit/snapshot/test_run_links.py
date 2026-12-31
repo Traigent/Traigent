@@ -1,7 +1,7 @@
 """Run snapshot links: what a connected run sends, when, and that it never hurts.
 
 The run is real (decorator, orchestrator, session manager, request method). Only
-the session calls and ``requests.post`` are fakes; no socket is opened.
+the session calls and ``requests.Session.post`` are fakes; no socket is opened.
 """
 
 from __future__ import annotations
@@ -33,10 +33,10 @@ from traigent.config.types import TraigentConfig
 from traigent.core import run_snapshot_links
 from traigent.core.backend_session_manager import BackendSessionManager
 from traigent.core.orchestrator import OptimizationOrchestrator
-from traigent.core.run_snapshot_links import CHECKOUT_FILE, read_parent_run_ref
 from traigent.evaluators.base import Dataset, EvaluationExample
 from traigent.snapshot import load_snapshot, lookup_run, publish_snapshot
 from traigent.snapshot.backends import LocalDirStore
+from traigent.snapshot.lineage import CHECKOUT_FILE, read_checkout_parent
 from traigent.snapshot.run_capture import (
     REASON_CODES,
     RunInputs,
@@ -171,7 +171,7 @@ class _Backend:
             "create_backend_client",
             staticmethod(lambda _config: client),
         )
-        monkeypatch.setattr(requests, "post", _post)
+        monkeypatch.setattr(requests.Session, "post", staticmethod(_post))
 
     @property
     def bodies(self) -> list[dict[str, Any]]:
@@ -504,7 +504,7 @@ def test_malformed_checkout_files_are_ignored_silently(
 ) -> None:
     (tmp_path / CHECKOUT_FILE).write_text(content)
     with caplog.at_level(logging.DEBUG):
-        assert read_parent_run_ref() is None
+        assert read_checkout_parent() is None  # unusable: nothing is claimed
     assert _CHECKOUT_CANARY not in caplog.text
 
 
@@ -515,19 +515,28 @@ def test_checkout_file_must_be_a_regular_file_in_this_directory(
     real.mkdir()
     target = _checkout(real)
     (tmp_path / CHECKOUT_FILE).symlink_to(target)
-    assert read_parent_run_ref() is None
+    assert read_checkout_parent() is None
     (tmp_path / CHECKOUT_FILE).unlink()
     (tmp_path / CHECKOUT_FILE).mkdir()
-    assert read_parent_run_ref() is None
+    assert read_checkout_parent() is None
 
     child = real / "child"  # no upward search
     child.mkdir()
     monkeypatch.chdir(child)
-    assert read_parent_run_ref() is None
+    assert read_checkout_parent() == {
+        "parent_snapshot_id": None,
+        "parent_run_ref": None,
+    }
     monkeypatch.chdir(real)
-    assert read_parent_run_ref() == _PARENT_REF
-    _checkout(real, parent=None)
-    assert read_parent_run_ref() is None
+    assert read_checkout_parent() == {
+        "parent_snapshot_id": _DIGEST,
+        "parent_run_ref": _PARENT_REF,
+    }
+    _checkout(real, parent=None)  # restored offline: only the snapshot is known
+    assert read_checkout_parent() == {
+        "parent_snapshot_id": _DIGEST,
+        "parent_run_ref": None,
+    }
 
 
 # ---- nothing is sent
@@ -640,7 +649,7 @@ def test_the_client_projects_the_link_when_opted_in(
         return _Response(200, _envelope(kwargs["json"]))
 
     monkeypatch.setattr(AuthManager, "_validate_api_key_with_backend", _accept)
-    monkeypatch.setattr(requests, "post", _post)
+    monkeypatch.setattr(requests.Session, "post", staticmethod(_post))
     client = BackendIntegratedClient(api_key=_KEY, optimization_only=True)
     extra = {**_LINK, "note": _CHECKOUT_CANARY}
     assert client.record_run_snapshot_link(_PROJECT, _RUN_REF, extra) == "recorded"
@@ -1051,7 +1060,7 @@ def _client(
         return response
 
     monkeypatch.setattr(AuthManager, "_validate_api_key_with_backend", _accept)
-    monkeypatch.setattr(requests, "post", _post)
+    monkeypatch.setattr(requests.Session, "post", staticmethod(_post))
     return BackendIntegratedClient(api_key=_KEY, **options), sent
 
 

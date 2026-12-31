@@ -48,7 +48,7 @@ from traigent.core.trial_result_factory import (
     build_success_result,
 )
 from traigent.core.types import TrialResult, TrialStatus
-from traigent.evaluators.base import Dataset
+from traigent.evaluators.base import Dataset, _unwrap_usage_envelope
 from traigent.optimizers.grid import GridSearchOptimizer
 from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.error_handler import APIKeyError
@@ -261,7 +261,7 @@ async def apply_surrogate_scoring(
         try:
             raw = await _invoke_surrogate(
                 surrogate,
-                output,
+                _unwrap_usage_envelope(output),
                 getattr(example_result, "expected_output", None),
                 example_result,
             )
