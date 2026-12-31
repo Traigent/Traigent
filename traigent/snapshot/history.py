@@ -185,10 +185,8 @@ class _Folder:
     damaged: list[str]
     #: The record folders (hashed run IDs) with a damaged record.
     damaged_folders: set[str]
-    #: Snapshots whose manifest cannot be read, so their phase is not known, and
-    #: those of them with no manifest at all. No record that parses names them.
-    unknown: frozenset[str] = frozenset()
-    empty: frozenset[str] = frozenset()
+    #: The folders in ``snapshots/`` with no manifest, labelled as ``damaged``.
+    empty: list[str] = field(default_factory=list)
 
     def run_of(self, snapshot_id: str) -> _Run | None:
         for run in self.runs:
@@ -244,7 +242,7 @@ def _entries(folder: Path, damaged: list[str]) -> list[str]:
 
 
 def _scan_manifests(
-    root: Path, damaged: list[str], empty: set[str]
+    root: Path, damaged: list[str], empty: list[str]
 ) -> dict[str, _Manifest]:
     found = {}
     for name in _entries(root / "snapshots", damaged):
@@ -254,7 +252,7 @@ def _scan_manifests(
                 root, f"snapshots/{name}/manifest.json", MAX_MANIFEST_BYTES
             )
             if data is None:  # a manifest is written last: nothing is stored yet
-                empty.add(snapshot_id)
+                empty.append(f"snapshots/{name}")
                 continue
             if digest_of(data) != snapshot_id:
                 raise ValueError("digest")
@@ -278,10 +276,7 @@ def _scan_manifests(
 
 
 def _scan_records(
-    root: Path,
-    manifests: Mapping[str, _Manifest],
-    damaged: list[str],
-    named: set[str],
+    root: Path, manifests: Mapping[str, _Manifest], damaged: list[str]
 ) -> tuple[list[_Record], set[str]]:
     records: list[_Record] = []
     bad: set[str] = set()
@@ -293,7 +288,6 @@ def _scan_records(
                 if data is None:
                     continue
                 snapshot_id, reasons, server, under = _parse(data, phase)
-                named.add(snapshot_id)
                 manifest = manifests.get(snapshot_id)
                 if manifest is None or manifest.phase != phase:
                     raise ValueError("snapshot")
@@ -379,24 +373,10 @@ def scan_folder(root: Path) -> _Folder:
     """Read the manifests and run records below ``root``; no part is read."""
     root = root.resolve()
     damaged: list[str] = []
-    empty: set[str] = set()
-    named: set[str] = set()
+    empty: list[str] = []
     manifests = _scan_manifests(root, damaged, empty)
-    records, bad = _scan_records(root, manifests, damaged, named)
-    unreadable = {
-        f"sha256:{label.removeprefix('snapshots/')}"
-        for label in damaged
-        if label.startswith("snapshots/")
-        and _HEX_RE.fullmatch(label.removeprefix("snapshots/"))
-    }
-    return _Folder(
-        manifests,
-        _group(records, bad),
-        damaged,
-        bad,
-        frozenset(unreadable | empty) - named,
-        frozenset(empty - named),
-    )
+    records, bad = _scan_records(root, manifests, damaged)
+    return _Folder(manifests, _group(records, bad), damaged, bad, empty)
 
 
 def local_folder(store: SnapshotStore | str | None) -> Path | None:

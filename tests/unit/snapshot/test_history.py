@@ -706,42 +706,91 @@ def _other(phase: str) -> str:
     return "end" if phase == "start" else "start"
 
 
-def _left(result: Any, *snapshot_ids: str) -> None:
-    """Incomplete, and the text names what may be missing."""
+def _select(store: Any, how: str, snapshot_id: str) -> tuple[list[str], dict[str, Any]]:
+    """The targets and options that copy the run or snapshot in one ``how`` way."""
+    if how == "parents":  # reached from a whole run restored from it
+        child = _child_of(store, snapshot_id, None)
+        _record(store, "child", "end", child)
+        _record(store, "child", "start", _publish(store, end=False, text="child"))
+        return [child], {"with_parents": True}
+    if how == "all":
+        return [], {"all_runs": True}
+    named = {"local id": "one", "server id": _SERVER, "snapshot": snapshot_id}
+    return [named[how]], {}
+
+
+_HOWS = ["local id", "server id", "snapshot", "parents"]
+
+
+def _left(result: Any, *names: str) -> None:
+    """Incomplete, and one message names what may be missing."""
     assert not result.complete
-    assert any(
-        "may be" in problem and all(i in problem for i in snapshot_ids)
-        for problem in result.problems
-    ), result.problems
+    said = [p for p in result.problems if "not known to be whole" in p]
+    assert len(said) == 1, result.problems
+    assert all(name.removeprefix("sha256:") in said[0] for name in names), said
 
 
-@pytest.mark.parametrize("how", ["local id", "server id", "snapshot", "parents"])
+@pytest.mark.parametrize("how", _HOWS)
 @pytest.mark.parametrize("phase", ["start", "end"])
-def test_a_half_copy_that_leaves_a_possible_other_half_is_incomplete(
+def test_a_half_run_beside_a_possible_other_half_is_incomplete(
     tmp_path: Path, store: LocalDirStore, phase: str, how: str
 ) -> None:
     only = _half(store, phase)
     others = [
         _publish(store, end=phase == "start", text=f"loose {n}") for n in range(2)
     ]
-    child = _child_of(store, only, None)  # a whole run restored from the half one
-    _record(store, "child", "end", child)
-    _record(store, "child", "start", _publish(store, end=False, text="child"))
-    target = {"local id": "one", "server id": _SERVER, "snapshot": only}.get(how, child)
-    parents = how == "parents"
+    targets, options = _select(store, how, only)
 
-    def copy(extra: list[str], to: str) -> Any:
-        return copy_snapshots(
-            [target, *extra], to=tmp_path / to, store=store, with_parents=parents
-        )
+    def copy(asked: list[str], to: str) -> Any:
+        return copy_snapshots(asked, to=tmp_path / to, store=store, **options)
 
-    _left(copy([], "a"), *others)
-    _left(copy(others[:1], "b"), others[1])
-    assert others[0] not in "".join(copy(others[:1], "c").problems).split(": ", 1)[1]
-    both = copy(others, "d")
-    assert both.complete, both.problems
-    every = copy_snapshots(to=tmp_path / "e", store=store, all_runs=True)
+    _left(copy(targets, "a"), *others)
+    one_left = copy([*targets, others[0]], "b")
+    _left(one_left, others[1])
+    assert others[0] not in one_left.problems[0].split("not copied: ")[1]
+    for number, asked in enumerate(([*targets, *others], [*others, *targets])):
+        both = copy(asked, f"c{number}")
+        assert both.complete, both.problems
+    every = copy_snapshots(to=tmp_path / "d", store=store, all_runs=True)
     assert every.complete, every.problems
+
+
+@pytest.mark.parametrize("how", ["snapshot", "parents"])
+@pytest.mark.parametrize("phase", ["start", "end"])
+def test_two_snapshots_without_records_may_be_halves_of_one_run(
+    tmp_path: Path, store: LocalDirStore, phase: str, how: str
+) -> None:
+    first = _publish(store, end=phase == "end")
+    second = _publish(store, end=phase == "start", text="second")
+    targets, options = _select(store, how, first)
+
+    def copy(asked: list[str], to: str) -> Any:
+        return copy_snapshots(asked, to=tmp_path / to, store=store, **options)
+
+    _left(copy(targets, "a"), second)
+    for number, asked in enumerate(([*targets, second], [second, *targets])):
+        both = copy(asked, f"b{number}")
+        assert both.complete, both.problems
+    every = copy_snapshots(to=tmp_path / "c", store=store, all_runs=True)
+    assert every.complete, every.problems
+
+
+@pytest.mark.parametrize("how", ["snapshot", "parents"])
+@pytest.mark.parametrize("phase", ["start", "end"])
+def test_a_snapshot_without_records_may_be_the_half_of_a_recorded_run(
+    tmp_path: Path, store: LocalDirStore, phase: str, how: str
+) -> None:
+    half = _half(store, phase)
+    loose = _publish(store, end=phase == "start", text="loose")
+    targets, options = _select(store, how, loose)
+
+    def copy(asked: list[str], to: str) -> Any:
+        return copy_snapshots(asked, to=tmp_path / to, store=store, **options)
+
+    _left(copy(targets, "a"), half)
+    for number, asked in enumerate(([*targets, "one"], ["one", *targets])):
+        both = copy(asked, f"b{number}")
+        assert both.complete, both.problems
 
 
 def test_a_long_list_of_possible_halves_is_cut_at_five(
@@ -749,55 +798,86 @@ def test_a_long_list_of_possible_halves_is_cut_at_five(
 ) -> None:
     _half(store, "start")
     others = sorted(_publish(store, text=f"loose {n}") for n in range(7))
+    args = ["--store", store.locator(), "--to", str(tmp_path / "a")]
 
-    done = _cli(
-        "snapshot-copy",
-        "one",
-        "--store",
-        store.locator(),
-        "--to",
-        str(tmp_path / "a"),
-    )
+    done = _cli("snapshot-copy", "one", *args)
 
     assert done.exit_code == 3, done.output
     assert all(i in done.output for i in others[:5])
     assert "and 2 more" in done.output and others[5] not in done.output
-    assert "--all" in done.output
+    assert "or use --all" in done.output
+    assert "cannot settle" not in done.output
 
 
-def _spoil(store: LocalDirStore, snapshot_id: str, how: str) -> None:
+def _spoil(store: LocalDirStore, snapshot_id: str, how: str) -> str:
+    """Make a snapshot unreadable; what the copy calls it then."""
+    name = snapshot_id.removeprefix("sha256:")
     manifest = _root(store) / manifest_key(snapshot_id)
     if how == "corrupt":
         manifest.write_bytes(b"{}")
     elif how == "unreadable":  # not a regular file, so nobody can read it
         manifest.unlink()
         manifest.mkdir()
-    else:
+    elif how == "missing":
         manifest.unlink()
+    else:  # a folder that is not named by an ID
+        manifest.parent.rename(manifest.parent.with_name("renamed"))
+        return "snapshots/entry that is not a folder of an ID"
+    return f"snapshots/{name}"
 
 
-@pytest.mark.parametrize("how", ["corrupt", "unreadable", "missing"])
-@pytest.mark.parametrize("asked", ["local id", "server id", "snapshot", "all"])
-def test_a_snapshot_whose_manifest_cannot_be_read_may_be_the_other_half(
-    tmp_path: Path, store: LocalDirStore, how: str, asked: str
+_SPOILED = ["corrupt", "unreadable", "missing", "stray"]
+
+
+@pytest.mark.parametrize("spoil", _SPOILED)
+@pytest.mark.parametrize(
+    ("recorded", "how"),
+    [(True, how) for how in [*_HOWS, "all"]]
+    + [(False, how) for how in ["snapshot", "parents", "all"]],
+)
+def test_what_cannot_be_read_may_be_the_other_half(
+    tmp_path: Path, store: LocalDirStore, recorded: bool, how: str, spoil: str
 ) -> None:
-    only = _half(store, "start")
-    lost = _publish(store, text="lost")
-    _spoil(store, lost, how)
-    targets = {"local id": ["one"], "server id": [_SERVER], "snapshot": [only]}
+    only = _half(store, "start") if recorded else _publish(store, end=False)
+    label = _spoil(store, _publish(store, text="lost"), spoil)
+    targets, options = _select(store, how, only)
 
-    result = copy_snapshots(
-        targets.get(asked, []),
-        to=tmp_path / "new",
-        store=store,
-        all_runs=asked == "all",
-    )
+    result = copy_snapshots(targets, to=tmp_path / "new", store=store, **options)
 
-    assert result.snapshot_ids == (only,)
-    _left(result, lost)
-    if asked == "all":
-        name = lost.removeprefix("sha256:")
-        assert any(p.startswith(f"snapshots/{name}: ") for p in result.problems)
+    assert only in result.snapshot_ids
+    _left(result, label)
+    assert any("Copying cannot settle" in problem for problem in result.problems)
+    assert "renamed" not in "".join(result.problems)
+
+
+@pytest.mark.parametrize("how", _HOWS)
+def test_a_whole_run_is_complete_beside_unrelated_leftovers(
+    tmp_path: Path, store: LocalDirStore, how: str
+) -> None:
+    start, _ = _run(store, "one", server=_SERVER)
+    _publish(store, text="loose")
+    for spoil in _SPOILED:
+        _spoil(store, _publish(store, text=spoil), spoil)
+    targets, options = _select(store, how, start)
+
+    result = copy_snapshots(targets, to=tmp_path / "new", store=store, **options)
+
+    assert result.complete, result.problems
+
+
+@pytest.mark.parametrize("how", _HOWS)
+@pytest.mark.parametrize("phase", ["start", "end"])
+def test_a_leftover_of_the_copied_phase_is_not_the_other_half(
+    tmp_path: Path, store: LocalDirStore, phase: str, how: str
+) -> None:
+    only = _half(store, phase)
+    _publish(store, end=phase == "end", text="loose")
+    targets, options = _select(store, how, only)
+
+    result = copy_snapshots(targets, to=tmp_path / "a", store=store, **options)
+
+    assert result.complete, result.problems
+    assert any(f"only its {phase} snapshot" in note for note in result.notes)
 
 
 def test_all_says_a_folder_with_no_manifest_is_not_copied(
@@ -805,69 +885,14 @@ def test_all_says_a_folder_with_no_manifest_is_not_copied(
 ) -> None:
     _run(store, "one")
     lost = _publish(store, text="lost")
-    _spoil(store, lost, "missing")
+    label = _spoil(store, lost, "missing")
 
     result = copy_snapshots(to=tmp_path / "new", store=store, all_runs=True)
 
     assert result.problems == (
-        f"snapshots/{lost.removeprefix('sha256:')}: a snapshot folder with no "
-        "manifest, not copied (an interrupted write can leave one)",
+        f"{label}: a snapshot folder with no manifest, not copied (an interrupted "
+        "write can leave one)",
     )
-    named = copy_snapshots(["one"], to=tmp_path / "b", store=store)
-    assert named.complete  # both halves are recorded
-
-
-@pytest.mark.parametrize("how", ["snapshot", "parents"])
-@pytest.mark.parametrize("phase", ["start", "end"])
-def test_an_unnamed_snapshot_may_be_the_half_of_a_recorded_run(
-    tmp_path: Path, store: LocalDirStore, phase: str, how: str
-) -> None:
-    half = _half(store, phase)
-    loose = _publish(store, end=phase == "start", text="loose")
-    parents = how == "parents"
-    child = _child_of(store, loose, None) if parents else loose
-    target = child
-    if parents:
-        _record(store, "child", "end", child)
-        _record(store, "child", "start", _publish(store, end=False, text="child"))
-
-    result = copy_snapshots(
-        [target], to=tmp_path / "a", store=store, with_parents=parents
-    )
-
-    assert loose in result.snapshot_ids and half not in result.snapshot_ids
-    _left(result, half)
-    both = copy_snapshots(
-        [target, "one"], to=tmp_path / "b", store=store, with_parents=parents
-    )
-    assert both.complete, both.problems
-
-
-def test_an_unnamed_snapshot_beside_a_run_of_its_phase_is_complete(
-    tmp_path: Path, store: LocalDirStore
-) -> None:
-    _half(store, "end")
-    loose = _publish(store, text="loose")
-
-    result = copy_snapshots([loose], to=tmp_path / "a", store=store)
-
-    assert result.complete
-    assert result.notes == (
-        f"{loose}: no run record names it; only this snapshot was copied",
-    )
-
-
-@pytest.mark.parametrize("phase", ["start", "end"])
-def test_an_unnamed_snapshot_of_the_recorded_phase_is_not_the_other_one(
-    tmp_path: Path, store: LocalDirStore, phase: str
-) -> None:
-    _half(store, phase)
-    _publish(store, end=phase == "end", text="loose")
-
-    result = copy_snapshots(["one"], to=tmp_path / "a", store=store)
-
-    assert result.complete
-    assert result.notes == (f"target 1: only its {phase} snapshot has a run record",)
 
 
 # ---- the run reference of a parent

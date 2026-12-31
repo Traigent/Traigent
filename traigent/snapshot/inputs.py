@@ -451,15 +451,21 @@ def load_inputs(folder: str | os.PathLike[str] = ".") -> RestoredInputs:
         "your code: import your agent and scorer yourself, after reviewing the "
         "copies under agent/source/ and evaluator/"
     )
+
+    def held_in(path: str) -> str:
+        if path in edited:
+            return f"the restored {escape_text(path)} (edited) holds"
+        return "the snapshot holds"
+
     if state:
         missing.append(
-            "values the agent carried besides its source (such as closure cells, "
-            "defaults or attributes) are not applied: compare inputs.agent_state "
-            "with your own"
+            f"{held_in(capture.BOUND_STATE_PATH)} values for the agent besides its "
+            "source (such as closure cells, defaults or attributes) that are not "
+            "applied: compare inputs.agent_state with your own"
         )
     missing.extend(
-        f"{escape_text(path)}: values this scorer carried besides its source are "
-        "not applied: compare inputs.evaluator_state with your own"
+        f"{escape_text(path)}: {held_in(path)} values for this scorer besides its "
+        "source that are not applied: compare inputs.evaluator_state with your own"
         for path, held_values in evaluator_state.items()
         if held_values
     )

@@ -323,7 +323,22 @@ def test_inputs_say_that_carried_values_are_not_applied(tmp_path: Path) -> None:
     scorers = [line for line in missing if "inputs.evaluator_state" in line]
     assert len(agent) == 1 and len(scorers) == 1
     assert scorers[0].startswith("evaluator/")
+    assert "the snapshot holds values" in agent[0] + scorers[0]
     assert "CANARY" not in "".join(missing)
+
+
+def test_inputs_say_when_carried_values_come_from_an_edited_file(
+    restored: Path,
+) -> None:
+    path = restored / "agent" / "bound_state.json"
+    path.write_text('{"closure": {"prefix": "EDITEDCANARY"}}', encoding="utf-8")
+
+    inputs = load_inputs(restored)
+
+    lines = [line for line in inputs.missing if "inputs.agent_state" in line]
+    assert len(lines) == 1
+    assert lines[0].startswith("the restored agent/bound_state.json (edited) holds")
+    assert "CANARY" not in lines[0]
 
 
 def test_inputs_say_nothing_about_empty_carried_values(tmp_path: Path) -> None:

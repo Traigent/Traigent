@@ -322,8 +322,9 @@ The last line says why the history ends: the run started without a parent, the
 snapshot does not record one (made by an older version or outside a run, or
 `traigent-checkout.json` could not be used), or the parent is not in this store
 or could not be read. The run reference shown for a parent is the one the run
-started from it recorded or, when it recorded none, the one the local run records
-name. A note says when the recorded references disagree.
+started from it recorded or, when it recorded none, the one the parent's run
+records name, if they all name one. A note says when that reference and the ones
+in the parent's run records are not all the same.
 
 Neither form asks Traigent or changes anything. To tell completeness, history
 reads the settings, Git and trials parts, up to 32 MiB in all; above that it
@@ -356,8 +357,9 @@ traigent snapshot-copy <run id or sha256:...> --to /data/snapshots-kept
 1. Stop every run that writes to the old folder. A run that is still going
    would split its snapshots between the two, or lose them.
 2. Copy. A run ID copies both of its snapshots and its run records. A snapshot
-   ID copies its whole run too when the old store is a local folder; in other
-   stores it copies that snapshot only, so give the run ID there.
+   ID copies its whole run too when the old store is a local folder and run
+   records link its two snapshots; in other stores it copies that snapshot only,
+   so give the run ID there.
    `--with-parents` adds the parent snapshots, `--all` takes every readable run
    of a local folder, and `--store` names the old store when it is not the
    default folder.
@@ -373,7 +375,8 @@ so it can show a run whose content is missing.
 
 When you select runs by ID, other runs are not copied, and neither are
 snapshots that no run record names, unless you name them. `--with-parents` also
-copies the parent snapshots, and from a local folder each parent's whole run.
+copies the parent snapshots, and from a local folder each parent's whole run
+when run records link it.
 What the command did not copy is lost when you delete the old folder.
 
 Copying by a server run ID from a store that cannot be listed (a bucket, for
@@ -402,13 +405,15 @@ Python:
 `result.complete`.
 
 From a local folder, exit 3 also means that part of a run **may** be left
-behind: a run with a record for only one of its two snapshots, or a snapshot that
-no run record names beside such a run, when what could be the other half was not
-copied too. That includes a snapshot folder whose manifest is damaged or missing
-(an interrupted write can leave one). The command names the snapshot IDs, the
-first five and how many more. It cannot tell for certain: an unrelated snapshot
-can cause it, and copying that one too (or `--all`) settles it. A damaged or
-unfinished one cannot be copied: look at it before you delete the old folder.
+behind. What was copied is known to be whole when its run has records for both
+its start and end snapshot. When it is not, everything in the old folder's
+`snapshots/` that no whole run explains could be the other half: a snapshot that
+was not copied, a damaged or unfinished one (an interrupted write can leave one),
+or a stray entry. Only a readable snapshot of the same phase is ruled out. The
+command names the first five and how many more. It cannot tell for certain: an
+unrelated snapshot can cause it. Name the readable ones too, or use `--all`.
+Copying cannot settle the damaged, unfinished or stray ones: keep the old folder
+until you have checked them.
 
 **Do not use lifecycle or expiry rules on a bucket that holds snapshots.** Equal
 content is stored once and shared between snapshots, so an old object can belong
