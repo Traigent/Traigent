@@ -117,8 +117,17 @@ class TestCacheHonoursTokenExpiry:
         decode.return_value = _claims(NOW + 100)
         provider.authenticate_oidc(TOKEN)
         clock.now = NOW + 200
-        decode.return_value = _claims(NOW + 1000)
-        assert provider.authenticate_oidc("other.token.value") is not None
+        decode.return_value = {**_claims(NOW + 1000), "sub": "user-2"}
+
+        other = provider.authenticate_oidc("other.token.value")
+
+        # Verified on its own claims, not answered from the stale entry, which
+        # is left alone and still refused.
+        assert other is not None and other.user_id == "user-2"
+        assert decode.call_count == 2
+        assert TOKEN_HASH in provider._token_cache
+        with pytest.raises(AuthenticationError):
+            provider.authenticate_oidc(TOKEN)
 
 
 class TestCacheUsesIntegerExpiryCutoff:
