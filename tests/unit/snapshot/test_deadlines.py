@@ -125,18 +125,20 @@ def test_a_run_goes_on_when_the_store_is_stuck(
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
-def test_a_local_name_that_blocks_on_open_is_given_up(tmp_path: Path) -> None:
+def test_a_local_name_that_blocks_on_open_is_refused_at_once(tmp_path: Path) -> None:
     store = LocalDirStore(tmp_path)
     pipe = tmp_path / "snapshots" / _DIGEST[7:] / "manifest.json"
     pipe.parent.mkdir(parents=True)
     os.mkfifo(pipe)
-    # A writer that opens the pipe lets the blocked reader go.
+    # A writer that opens the pipe lets a blocked reader go.
     unblock = threading.Timer(_STUCK, lambda: pipe.write_bytes(b""))
     unblock.start()
+    started = time.monotonic()
     try:
-        _refused_in_time(
-            lambda: verify_snapshot(store, _DIGEST, deadline=time.monotonic() + _SHORT)
-        )
+        with pytest.raises(SnapshotStoreError) as caught:
+            verify_snapshot(store, _DIGEST, deadline=time.monotonic() + _STUCK)
+        assert caught.value.code is SnapshotErrorCode.UNSAFE_DESTINATION
+        assert time.monotonic() - started < _STUCK / 2
     finally:
         unblock.cancel()
         os.close(os.open(pipe, os.O_RDWR | os.O_NONBLOCK))

@@ -21,6 +21,7 @@ from typing import Any
 
 from traigent.snapshot import capture
 from traigent.snapshot.completeness import INPUT_CHANGED
+from traigent.snapshot.lineage import CHECKOUT_FILE
 from traigent.snapshot.manifest import (
     ExecutionSnapshot,
     UnavailableReason,
@@ -50,7 +51,6 @@ __all__ = [
 ]
 
 README_FILE = "README.md"
-CHECKOUT_FILE = "traigent-checkout.json"
 CHECKOUT_FORMAT = "tco1"
 #: The snapshot's manifest as stored: the digests of the files as restored.
 MANIFEST_FILE = "traigent-manifest.json"
@@ -515,8 +515,9 @@ def _no_repository_step(snapshot: ExecutionSnapshot) -> list[str]:
         f"From this folder:\n\n{block}\n"
         + (
             "\nThe dataset is then in `../rerun/restored-dataset/`, which git "
-            "ignores: point your script at it, or load it from this folder with "
-            "`load_inputs`.\n"
+            "ignores. It is in Traigent's own format, so do not rename it over "
+            "your original data file. Load it from this folder with `load_inputs`; "
+            "point your script at it only when your rows are plain JSON.\n"
             if capture.DATASET_PATH in snapshot.parts
             else ""
         )

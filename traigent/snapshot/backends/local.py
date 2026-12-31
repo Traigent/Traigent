@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import uuid
 from pathlib import Path
+from typing import BinaryIO
 
 from traigent.snapshot.errors import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.store import (
@@ -45,6 +47,48 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
+def resolve_object(root: Path, key: str) -> Path:
+    """Where the object ``key`` below the resolved ``root`` really is.
+
+    Refused when links lead out of ``root``, or round.
+    """
+    validate_key(key)
+    try:
+        path = (root / key).resolve()
+    except RuntimeError:  # links that lead round
+        raise _error(
+            SnapshotErrorCode.UNSAFE_DESTINATION
+        ) from None  # no-echo-ok: closed code
+    if not path.is_relative_to(root):
+        raise _error(SnapshotErrorCode.UNSAFE_DESTINATION)  # no-echo-ok: closed code
+    return path
+
+
+def open_object(path: Path) -> BinaryIO:
+    """Open a resolved object path: a regular file, no link, never waiting.
+
+    A named pipe or a device would otherwise hold the caller in ``open``.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not nofollow and path.is_symlink():  # Windows has no such flag
+        raise _error(SnapshotErrorCode.UNSAFE_DESTINATION)  # no-echo-ok: closed code
+    flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
+    except OSError as error:
+        # Windows says "access denied" for a folder.
+        folder = isinstance(error, PermissionError) and path.is_dir()
+        if error.errno != errno.ELOOP and not folder:
+            raise
+        raise _error(
+            SnapshotErrorCode.UNSAFE_DESTINATION
+        ) from None  # no-echo-ok: closed code
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise _error(SnapshotErrorCode.UNSAFE_DESTINATION)  # no-echo-ok: closed code
+    return os.fdopen(fd, "rb")
+
+
 class LocalDirStore:
     """Stores objects as files under ``root``.
 
@@ -52,6 +96,10 @@ class LocalDirStore:
     to its final name (``os.link`` never replaces an existing file), the temp
     name is unlinked and the directory fsynced. The final name therefore only
     ever holds complete bytes, and a concurrent writer cannot clobber it.
+
+    ``root`` may be a link, and so may an object, as long as it leads to a
+    regular file below ``root``. Anything else under an object's name (a link
+    that leaves ``root``, a named pipe, a device, a folder) is refused.
     """
 
     max_object_bytes: int | None = None
@@ -77,17 +125,13 @@ class LocalDirStore:
         return f"file://{root}"
 
     def _path(self, key: str) -> Path:
-        validate_key(key)
-        path = (self._root / key).resolve()
-        if not path.is_relative_to(self._root):
-            raise _error(SnapshotErrorCode.UNSAFE_DESTINATION)
-        return path
+        return resolve_object(self._root, key)
 
     def read(self, key: str, *, max_bytes: int, deadline: float) -> bytes | None:
         path = self._path(key)
         seconds_left(deadline)
         try:
-            with path.open("rb") as handle:
+            with open_object(path) as handle:
                 return read_stream(handle, max_bytes, deadline)
         except (FileNotFoundError, NotADirectoryError):
             # Without the folder this cannot tell whether the object exists.
@@ -107,6 +151,14 @@ class LocalDirStore:
         dest = self._path(key)
         seconds_left(deadline)
         try:
+            if (self._root / key).is_symlink():
+                # Only compared: writing through a link would write another key.
+                try:
+                    return self._compare(dest, bytes(data))
+                except FileNotFoundError:
+                    raise _error(
+                        SnapshotErrorCode.UNSAFE_DESTINATION
+                    ) from None  # no-echo-ok: closed code
             # mkdir(parents=True) would give the parents the umask's mode.
             _private_mkdir(dest.parent)
             return self._create(dest, bytes(data))
@@ -118,7 +170,7 @@ class LocalDirStore:
             raise _error(SnapshotErrorCode.BACKEND_UNAVAILABLE) from None
 
     def _compare(self, dest: Path, data: bytes) -> CreateResult:
-        with dest.open("rb") as handle:
+        with open_object(dest) as handle:
             held = handle.read(len(data) + 1)
         if held == data:
             return CreateResult.EXISTED_IDENTICAL

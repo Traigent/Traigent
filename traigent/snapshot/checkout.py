@@ -52,7 +52,12 @@ from traigent.snapshot.restore import (
     write_folder,
 )
 from traigent.snapshot.run_capture import snapshot_status
-from traigent.snapshot.runs import SERVER_RUN_RE, RunEntry, read_phases
+from traigent.snapshot.runs import (
+    RUN_ID_RE,
+    SERVER_RUN_RE,
+    RunEntry,
+    read_phases,
+)
 from traigent.snapshot.store import (
     Reader,
     SnapshotStore,
@@ -81,9 +86,6 @@ DEFAULT_MAX_PARTS = 1000
 DEFAULT_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 _PHASES = ("start", "end")
 _RUN_REF_RE = re.compile(r"experiment_run_[0-9a-f]{32}")
-#: ``result.optimization_id`` or ``result.experiment_run_id``. It is only hashed
-#: for the index, and never printed.
-_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
 
 _INDEX_CAN_CHANGE = "Anyone who can write to the storage can change that index."
 
@@ -395,7 +397,7 @@ def _check_target_name(target: str, phase: str | None) -> bool:
         raise CheckoutError("a snapshot ID is sha256: and 64 lowercase hex characters")
     if by_id and phase is not None:
         raise CheckoutError("a phase applies to a run, not to a snapshot ID")
-    if not by_id and _RUN_ID_RE.fullmatch(target) is None:
+    if not by_id and RUN_ID_RE.fullmatch(target) is None:
         raise CheckoutError("give a snapshot ID, a run reference or a run id")
     if phase not in (None, *_PHASES):
         raise CheckoutError("the phase is 'start' or 'end'")

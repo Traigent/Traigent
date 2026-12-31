@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import traceback
 from pathlib import Path
@@ -205,9 +206,10 @@ def test_local_store_errors_hide_paths(
     def boom(*_a: Any, **_k: Any) -> Any:
         raise OSError(f"cannot open {root}/x")
 
-    monkeypatch.setattr(Path, "open", boom)
+    monkeypatch.setattr(os, "open", boom)
     with pytest.raises(SnapshotStoreError) as caught:
         store.read("blobs/x", **READ)
+    assert caught.value.code is SnapshotErrorCode.BACKEND_UNAVAILABLE
     text = "".join(
         traceback.format_exception(
             type(caught.value), caught.value, caught.value.__traceback__

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 from pathlib import Path
@@ -14,6 +15,7 @@ from tests.unit.snapshot.fakes import FakeS3Client, client_error
 from tests.unit.snapshot.helpers import READ, WRITE
 from traigent.snapshot import SnapshotErrorCode, SnapshotStoreError
 from traigent.snapshot.backends import LocalDirStore, S3Store
+from traigent.snapshot.store import CreateResult
 
 
 class TestLocalDirStoreConformance(StoreConformance):
@@ -24,7 +26,7 @@ class TestLocalDirStoreConformance(StoreConformance):
         def boom(*_args: Any, **_kwargs: Any) -> Any:
             raise OSError(CANARY)
 
-        monkeypatch.setattr(Path, "open", boom)
+        monkeypatch.setattr(os, "open", boom)
         monkeypatch.setattr(Path, "mkdir", boom)
 
     def make_absence_unclear(self, store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,6 +56,96 @@ class TestLocalDirStoreConformance(StoreConformance):
         with pytest.raises(SnapshotStoreError):
             store.create_if_absent("blobs/a", b"data", **WRITE)
         assert store.read("blobs/a", **READ) is None
+
+    @pytest.mark.parametrize("kind", ["link out", "fifo", "folder"])
+    def test_an_object_that_is_not_its_own_file_is_refused(
+        self, tmp_path: Path, kind: str
+    ) -> None:
+        if kind == "fifo" and not hasattr(os, "mkfifo"):
+            pytest.skip("needs named pipes")
+        store = LocalDirStore(tmp_path / "s")
+        store.create_if_absent("blobs/real", b"data", **WRITE)
+        name = tmp_path / "s" / "blobs" / "a"
+        if kind == "link out":
+            (tmp_path / "outside").write_bytes(b"data")
+            name.symlink_to(tmp_path / "outside")
+        elif kind == "fifo":
+            os.mkfifo(name)
+        else:
+            name.mkdir()
+        for call in (
+            lambda: store.read("blobs/a", **READ),
+            lambda: store.create_if_absent("blobs/a", b"data", **WRITE),
+        ):
+            with pytest.raises(SnapshotStoreError) as caught:
+                call()
+            assert caught.value.code is SnapshotErrorCode.UNSAFE_DESTINATION
+
+    def test_a_link_to_a_file_below_the_root_works(self, tmp_path: Path) -> None:
+        store = LocalDirStore(tmp_path / "s")
+        store.create_if_absent("blobs/real", b"data", **WRITE)
+        (tmp_path / "s" / "blobs" / "a").symlink_to("real")
+        assert store.read("blobs/a", **READ) == b"data"
+        assert (
+            store.create_if_absent("blobs/a", b"data", **WRITE)
+            is CreateResult.EXISTED_IDENTICAL
+        )
+        with pytest.raises(SnapshotStoreError) as caught:
+            store.create_if_absent("blobs/a", b"other", **WRITE)
+        assert caught.value.code is SnapshotErrorCode.CONFLICT
+
+    @pytest.mark.parametrize("target", ["b", "no-folder/b"])
+    def test_create_never_follows_a_link_to_nothing(
+        self, tmp_path: Path, target: str
+    ) -> None:
+        store = LocalDirStore(tmp_path / "s")
+        (tmp_path / "s" / "blobs").mkdir()
+        (tmp_path / "s" / "blobs" / "a").symlink_to(target)
+        with pytest.raises(SnapshotStoreError) as caught:
+            store.create_if_absent("blobs/a", b"data", **WRITE)
+        assert caught.value.code is SnapshotErrorCode.UNSAFE_DESTINATION
+        assert [p.name for p in (tmp_path / "s" / "blobs").iterdir()] == ["a"]
+
+    def test_create_writes_the_path_it_checked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = LocalDirStore(tmp_path / "s")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        real, calls = Path.resolve, []
+
+        def moved(path: Path, strict: bool = False) -> Path:
+            calls.append(path)
+            if len(calls) == 1:
+                return real(path, strict)
+            return outside if path.name == "blobs" else outside / path.name
+
+        monkeypatch.setattr(Path, "resolve", moved)
+        store.create_if_absent("blobs/a", b"data", **WRITE)
+        assert not list(outside.iterdir())
+        assert (tmp_path / "s" / "blobs" / "a").read_bytes() == b"data"
+
+    def test_a_folder_is_refused_where_opening_one_is_denied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """As on Windows."""
+        store = LocalDirStore(tmp_path / "s")
+        (tmp_path / "s" / "blobs" / "a").mkdir(parents=True)
+
+        def denied(*_args: Any, **_kwargs: Any) -> Any:
+            raise PermissionError(errno.EACCES, "denied")
+
+        monkeypatch.setattr(os, "open", denied)
+        with pytest.raises(SnapshotStoreError) as caught:
+            store.read("blobs/a", **READ)
+        assert caught.value.code is SnapshotErrorCode.UNSAFE_DESTINATION
+
+    def test_a_linked_root_works(self, tmp_path: Path) -> None:
+        (tmp_path / "real").mkdir()
+        (tmp_path / "alias").symlink_to(tmp_path / "real", target_is_directory=True)
+        store = LocalDirStore(tmp_path / "alias")
+        store.create_if_absent("blobs/a", b"data", **WRITE)
+        assert store.read("blobs/a", **READ) == b"data"
 
     def test_symlink_escape_refused(self, tmp_path: Path) -> None:
         outside = tmp_path / "outside"

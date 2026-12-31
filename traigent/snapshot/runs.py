@@ -18,6 +18,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from traigent.snapshot.completeness import (
     REASON_CODES,
@@ -43,6 +44,7 @@ from traigent.snapshot.store import (
 from traigent.utils.bounded_read import loads_json_depth_safe
 
 __all__ = [
+    "RUN_ID_RE",
     "SERVER_RUN_RE",
     "RunEntries",
     "RunEntry",
@@ -55,6 +57,9 @@ SERVER_RUN_RE = re.compile(
     r"experiment_run_[0-9a-f]{32}"
     r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 )
+
+#: A run ID as a user may give it; only hashed for the index, never printed.
+RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
 
 _FORMAT = "tri1"
 _PHASES = ("start", "end")
@@ -100,7 +105,7 @@ class RunEntries:
 def _key(run_id: str, phase: str) -> str:
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("run_id must be a non-empty string")
-    return f"runs/{hashlib.sha256(run_id.encode('utf-8')).hexdigest()}/{phase}.json"
+    return f"runs/{run_folder(run_id)}/{phase}.json"
 
 
 def _encode(record: Mapping[str, object]) -> bytes:
@@ -163,6 +168,23 @@ def _parse(data: bytes, phase: str) -> tuple[str, tuple[str, ...], str | None, b
     return record["snapshot_id"], tuple(reasons), server, under
 
 
+def manifest_phase(manifest: Mapping[str, Any]) -> str:
+    """The phase a snapshot was taken in: before the trials, or after them."""
+    trials = manifest["parts"].get(_TRIALS, {})
+    return "start" if trials.get("reason") == "NOT_REQUESTED" else "end"
+
+
+def run_folder(run_id: str) -> str:
+    """The folder of the records of ``run_id``, below ``runs/``."""
+    return hashlib.sha256(run_id.encode("utf-8")).hexdigest()
+
+
+def record_belongs(folder: str, server_run_id: str | None, under: bool) -> bool:
+    """Whether a record says truly whether it is stored under its server run ID."""
+    held = server_run_id is not None and run_folder(server_run_id) == folder
+    return under == held
+
+
 def _damaged(code: SnapshotErrorCode, part: str) -> SnapshotStoreError:
     return SnapshotStoreError(code, part=part)
 
@@ -205,8 +227,7 @@ def _phase(
         manifest = parse_manifest(data)
     except SnapshotStoreError as error:
         return None, error
-    trials = manifest["parts"].get(_TRIALS, {})
-    if (trials.get("reason") == "NOT_REQUESTED") != (phase == "start"):
+    if manifest_phase(manifest) != phase:
         return None, record
     # The union: a record can never hide what the manifest lists as missing.
     reasons = tuple(sorted({*recorded, *snapshot_reasons(manifest, {})}))

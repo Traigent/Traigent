@@ -1330,6 +1330,7 @@ def build_execution_snapshot(
     winner_expected: bool = False,
     clock: Callable[[], datetime] = _now,
     max_part_bytes: int | None = None,
+    lineage: Mapping[str, str | None] | None = None,
 ) -> ExecutionSnapshot:
     """Capture a snapshot of the given inputs, entirely locally.
 
@@ -1353,6 +1354,10 @@ def build_execution_snapshot(
     ``capture_dirty_diff`` is opt in: the diff of uncommitted changes can
     contain anything changed in the working tree. It cannot be combined with
     ``capture_uncommitted_files=False``.
+
+    ``lineage`` says what the run was restored from
+    (``parent_snapshot_id`` and ``parent_run_ref``, both ``None`` for nothing);
+    without it the snapshot records nothing about a parent.
 
     ``max_part_bytes`` is the largest object your store accepts
     (``store.max_object_bytes``): a larger part is recorded as ``TOO_LARGE``
@@ -1441,6 +1446,8 @@ def build_execution_snapshot(
         },
         "snapshot_coverage": {"agent": coverage, "agent_gaps": list(gaps)},
     }
+    if lineage is not None:
+        manifest["lineage"] = dict(lineage)
     return ExecutionSnapshot(
         canonical_manifest_bytes(manifest),
         {path: data for path, (data, _) in parts.present.items()},

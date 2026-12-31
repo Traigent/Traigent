@@ -24,6 +24,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A connected run that declares content identity now asks the server to complete the run's identity record after it ends normally. `result.metadata["identity_record_state"]` says `complete`, `draft` or `unknown`. The step never fails a run and takes at most 45 seconds. A trial's content identity now names the trial ID it is submitted under.
 - Bring your own storage: a store object is accepted wherever a built-in address was, and `traigent.snapshot.conformance` ships the tests a store has to pass.
 - Each capture phase has a limit of 300 seconds (`traigent.snapshot.CAPTURE_PHASE_SECONDS`); when it passes, the run goes on and the result shows the snapshot as `unavailable` or `partial`.
+- A run started in a restored folder records in its own snapshots which snapshot it was started from, also offline. `traigent snapshot-log <run or snapshot ID>` shows a run and the ones before it.
+- `traigent snapshot-log` without an ID lists the recent runs of a local snapshot folder, with their sizes.
+- `traigent snapshot-copy` copies whole runs into another folder or storage and never deletes anything. The guide shows how to use it to free up space.
 
 ### Fixed
 
@@ -36,6 +39,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A retry of a partial `traigent sync` skips only the trials uploaded to the cloud session it resumes. A run left partial by 0.37.2 or earlier did not record that session, so its next sync uploads its trials again and the cloud run can show them twice.
 - `traigent sync` states the `completed` outcome when it finalizes a run, and stores it as `synced` only when the reply confirms it: a `completed` status, or a typed-session reply for the same session. Any other reply leaves the run `partial`, to be tried again by the next sync and kept by `--clean`. It says so when the cloud run is recorded with another outcome.
 - `traigent sync` no longer says the budget was reached whenever no further trial is offered; it gives the reason the server sent.
+- A restored connected run that used grid or random search no longer needs `accept_gaps=True` only because it was connected.
 - Each agent or evaluator digest accepts at most 256 MiB of file content per file and 512 MiB in all for hashing; for a zip file, its unpacked members count. File headers, the archive directory and source read through `inspect` are not counted. A larger file counts as unreadable, and its digest is never taken from a part of it. A lockfile that cannot be read leaves the agent's coverage partial.
 - The requests that link a snapshot and complete a run's identity record have a time limit, also when the server answers very slowly. The run stops waiting at the time limit; a background worker may still finish later.
 - The end snapshot is kept, and found by run ID, when the capture at the start failed.

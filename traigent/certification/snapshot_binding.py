@@ -128,6 +128,11 @@ class SnapshotRun:
     _start_indexed: bool = field(default=True, repr=False)
     sends_end_link: ClassVar[bool] = False
 
+    @property
+    def parent_run_ref(self) -> str | None:
+        """The run this one was restored from, as the S0 snapshot records it."""
+        return None if self._inputs is None else self._inputs.parent_run_ref
+
     def index_start(self, run_id: str, server_run_id: Any = None) -> None:
         """Index the S0 snapshot under the run's ID and its server ID."""
         self._server_run_id = usable_server_run_id(server_run_id)
