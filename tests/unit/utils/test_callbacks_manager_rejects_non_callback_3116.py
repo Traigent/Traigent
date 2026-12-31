@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+import traigent
 from traigent.utils.callbacks import CallbackManager, OptimizationCallback
 
 
@@ -53,3 +54,21 @@ def test_manager_accepts_valid_callback() -> None:
     mgr.add_callback(_Good())
     mgr.on_optimization_start({}, ["a"], "g")
     assert mgr.get_failure_summary()["total_failures"] == 0
+
+
+def test_a_run_refuses_a_callback_with_only_some_hooks() -> None:
+    """Only ``CallbackManager`` accepts a partial callback; the changelog says so."""
+
+    class Partial:
+        def on_trial_complete(self, *args, **kwargs):
+            """The only hook."""
+
+    CallbackManager([Partial()])
+    agent = traigent.optimize(
+        eval_dataset=[{"input": {"q": "a"}, "output": "x"}],
+        objectives=["accuracy"],
+        configuration_space={"x": [1]},
+        offline=True,
+    )(lambda q: "x")
+    with pytest.raises(TypeError, match="lacks"):
+        agent.optimize_sync(callbacks=[Partial()])
