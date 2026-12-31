@@ -299,7 +299,7 @@ class OIDCAuthProvider:
                 },
             )
 
-            logger.info(f"OIDC authentication successful for user: {user.username}")
+            logger.info("OIDC authentication successful")
             return user
 
         except jwt.ExpiredSignatureError:

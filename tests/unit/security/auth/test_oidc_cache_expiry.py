@@ -141,6 +141,22 @@ class TestCacheUsesIntegerExpiryCutoff:
 MARKER = "harmless-marker-7f3a"
 
 
+def test_successful_login_does_not_log_the_username(
+    provider, clock, decode, monkeypatch
+):
+    decode.return_value = {**_claims(NOW + 100), "preferred_username": MARKER}
+    logger = MagicMock()
+    monkeypatch.setattr(oidc_module, "logger", logger)
+
+    user = provider.authenticate_oidc(TOKEN)
+
+    assert user is not None and user.username == MARKER
+    assert logger.info.called, "the success is still logged"
+    # A plain flag, so a failure does not print the log records.
+    leaked = MARKER in str(logger.method_calls)
+    assert not leaked, "the username reached the log"
+
+
 @pytest.mark.parametrize("error_name", ["InvalidTokenError", "RuntimeError"])
 def test_token_error_text_is_not_logged_or_raised(
     provider, clock, decode, monkeypatch, error_name
