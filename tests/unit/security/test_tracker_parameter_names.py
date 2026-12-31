@@ -73,7 +73,7 @@ def test_wandb_parameter_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     tracker = wandb_integration.TraigentWandBTracker.__new__(
         wandb_integration.TraigentWandBTracker
     )
-    tracker.current_run = object()
+    tracker.current_run = SimpleNamespace(dir=str(tmp_path))
 
     tracker.log_trial(trial, 1)
 

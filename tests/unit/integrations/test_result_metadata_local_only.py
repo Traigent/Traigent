@@ -9,6 +9,7 @@ carries a report, with no per-sink filtering involved.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
 
@@ -57,15 +58,15 @@ async def test_wandb_completion_carries_no_report(monkeypatch, tmp_path) -> None
     m = MagicMock(name="wandb")
     saved: dict = {}
 
-    def _save(path):
+    def _save(path, **_kwargs):
         with open(path) as f:
-            saved[path] = f.read()
+            saved[Path(path).name] = f.read()
 
     m.save.side_effect = _save
     monkeypatch.setattr(wb_mod, "wandb", m)
     monkeypatch.chdir(tmp_path)
     tracker = object.__new__(TraigentWandBTracker)
-    tracker.current_run = NS(id="rid")
+    tracker.current_run = NS(id="rid", dir=str(tmp_path))
 
     tracker.log_optimization_result(result)
 
