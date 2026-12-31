@@ -31,6 +31,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A retry of a partial `traigent sync` skips only the trials uploaded to the cloud session it resumes. A run left partial by 0.37.2 or earlier did not record that session, so its next sync uploads its trials again and the cloud run can show them twice.
 - `traigent sync` states the `completed` outcome when it finalizes a run, and stores it as `synced` only when the reply confirms it: a `completed` status, or a typed-session reply for the same session. Any other reply leaves the run `partial`, to be tried again by the next sync and kept by `--clean`. It says so when the cloud run is recorded with another outcome.
 - `traigent sync` no longer says the budget was reached whenever no further trial is offered; it gives the reason the server sent.
+- Each agent or evaluator digest accepts at most 256 MiB of file content per file and 512 MiB in all for hashing; for a zip file, its unpacked members count. File headers, the archive directory and source read through `inspect` are not counted. A larger file counts as unreadable, and its digest is never taken from a part of it. A lockfile that cannot be read leaves the agent's coverage partial.
+- The requests that link a snapshot and complete a run's identity record have a time limit, also when the server answers very slowly. The run stops waiting at the time limit; a background worker may still finish later.
 - The end snapshot is kept, and found by run ID, when the capture at the start failed.
 - A part over the store's size limit is recorded as `TOO_LARGE` instead of losing the whole snapshot, and an oversized value is refused before an encoded copy of it is built.
 - `verify_snapshot` counts a stored Git diff as present.

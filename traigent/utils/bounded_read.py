@@ -25,6 +25,8 @@ from traigent.utils.exceptions import ClientError, ConfigurationError
 
 __all__ = [
     "DEFAULT_MAX_RESPONSE_BYTES",
+    "FileTooLargeError",
+    "ReadBudget",
     "MAX_RESPONSE_BYTES_ENV",
     "ACCEPT_ENCODING",
     "ResponseDepthError",
@@ -127,6 +129,37 @@ def _too_large(limit: int) -> ResponseTooLargeError:
         f"(set {MAX_RESPONSE_BYTES_ENV} to change it)",
         details={"max_bytes": limit},
     )
+
+
+class FileTooLargeError(OSError):
+    """A local file, or all files together, held more than may be read.
+
+    An ``OSError``, so a caller treats it as it treats an unreadable file.
+    """
+
+
+class ReadBudget:
+    """How many bytes may be read: from one file, and from all files together."""
+
+    def __init__(self, per_file: int, total: int) -> None:
+        self.per_file = per_file
+        self.left = total
+
+    def chunks(self, stream: Any, size: int = 0) -> Iterator[bytes]:
+        """Yield ``stream`` in pieces; raise rather than pass either limit.
+
+        ``size``, when known, refuses a large file before any of it is read.
+        Never ends early: a caller that gets to the end has the whole stream.
+        """
+        if size > min(self.per_file, self.left):
+            raise FileTooLargeError("file is larger than may be read")
+        read = 0
+        while chunk := stream.read(65536):
+            read += len(chunk)
+            self.left -= len(chunk)
+            if read > self.per_file or self.left < 0:
+                raise FileTooLargeError("file is larger than may be read")
+            yield chunk
 
 
 def read_response_bytes(

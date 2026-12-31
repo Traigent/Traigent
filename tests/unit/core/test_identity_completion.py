@@ -1,7 +1,7 @@
 """Run identity completion: when a run asks for it, how it retries, how it never hurts.
 
 The run tests use the real decorator, orchestrator, session manager and request
-method; only the session calls and ``requests.post`` are fakes. No socket is opened.
+method; only the session calls and ``requests.Session.post`` are fakes. No socket is opened.
 """
 
 from __future__ import annotations
@@ -186,7 +186,7 @@ class _Backend:
             "create_backend_client",
             staticmethod(lambda _config: client),
         )
-        monkeypatch.setattr(requests, "post", _post)
+        monkeypatch.setattr(requests.Session, "post", staticmethod(_post))
 
 
 def _agent(
