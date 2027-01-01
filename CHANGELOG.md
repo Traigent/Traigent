@@ -68,7 +68,7 @@ This is the published build of 0.37.3. Version 0.37.3 was tagged but never publi
 
 ### Known limits
 
-- `litellm` 1.116 reports a cost of zero for `github_copilot` GPT-5 models. Earlier versions used the price of the base model. Traigent shows the cost that `litellm` reports.
+- With `litellm` 1.116, the cost is zero for `github_copilot/gpt-5`, `gpt-5.1`, `gpt-5.1-codex-max` and `gpt-5.2`; the other `github_copilot` GPT-5 models that `litellm` lists have a price. With `litellm` 1.114.1, these four had the base model's price when `litellm` had no GitHub Copilot sign-in, and zero in a test that simulated one. Traigent shows the cost that `litellm` reports.
 
 ## [0.37.3] - 2027-01-01
 
