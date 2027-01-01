@@ -122,6 +122,12 @@ def test_a_value_whose_comparison_fails_is_kept() -> None:
     assert discrete_cardinality_for_config_param([_BadEq(), _BadEq()]) == 2
 
 
+def test_a_list_that_contains_itself_is_kept() -> None:
+    loop: list[Any] = [1]
+    loop.append(loop)
+    assert discrete_cardinality_for_config_param([loop, 2, loop]) == 2
+
+
 def test_equal_floats_of_two_types_are_one_configuration() -> None:
     """Random search must try every value it counts."""
     space = {"a": [1.0, np.float64(1.0), 2.0]}

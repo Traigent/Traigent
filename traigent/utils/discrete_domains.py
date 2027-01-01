@@ -67,7 +67,7 @@ def distinct_values(values: Iterable[Any]) -> tuple[Any, ...]:
     for value in values:
         try:
             key = value_identity(value)
-        except TypeError:  # a dict whose keys JSON cannot encode or sort
+        except (TypeError, ValueError):  # odd dict keys, or it contains itself
             key = str(value)
         earlier = seen.setdefault(key, [])
         if any(_is_repeat(value, other) for other in earlier):
