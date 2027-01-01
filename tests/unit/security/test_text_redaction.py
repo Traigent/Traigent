@@ -568,7 +568,9 @@ class TestGluedPropertyValue:
 class TestJoinedEmailAddresses:
     @pytest.mark.parametrize("joiner", ["%2C", "+", "-", ".", "%", "%3B", ",", " "])
     def test_every_joined_address_is_masked(self, joiner: str) -> None:
-        text = joiner.join(["alice@example.com", "bob@example.org", "carol@example.net"])
+        text = joiner.join(
+            ["alice@example.com", "bob@example.org", "carol@example.net"]
+        )
         redacted = redact_sensitive_text(f"to={text} end")
         for name in ("alice", "bob", "carol"):
             assert name not in redacted
