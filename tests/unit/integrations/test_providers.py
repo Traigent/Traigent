@@ -96,7 +96,7 @@ class TestGetModelsForTier:
             mock_discovery.return_value = None
             models = get_models_for_tier(provider="openai", tier="quality")
 
-        assert "gpt-4o" in models
+        assert "gpt-5.6-terra" in models
 
     def test_fallback_models_for_anthropic(self) -> None:
         """Fallback should return known Anthropic models."""

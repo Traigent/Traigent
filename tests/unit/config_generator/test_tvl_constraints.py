@@ -34,7 +34,7 @@ _TVARS = (
     TVarSpec(
         name="model",
         range_type="Choices",
-        range_kwargs={"values": ["gpt-4o", "gpt-4o-mini"]},
+        range_kwargs={"values": ["gpt-5.6-terra", "gpt-5.6-luna"]},
     ),
     TVarSpec(
         name="max_tokens",
@@ -85,7 +85,7 @@ def _accepts(artifact, config: dict) -> bool:
 _BASE = {
     "temperature": 0.7,
     "top_p": 0.9,
-    "model": "gpt-4o-mini",
+    "model": "gpt-5.6-luna",
     "max_tokens": 512,
     "chunk_size": 500,
     "chunk_overlap": 50,
@@ -96,8 +96,11 @@ _BASE = {
     ("fragment", "violation"),
     [
         ("top_p.lte(0.2)", {"temperature": 1.8, "top_p": 0.1}),
-        ("model.is_in(['gpt-4o', 'gpt-4.1'])", {"model": "gpt-4o", "temperature": 1.5}),
-        ("max_tokens.lte(2048)", {"model": "gpt-4o-mini", "max_tokens": 4000}),
+        (
+            "model.is_in(['gpt-5.6-terra', 'gpt-5.6-sol'])",
+            {"model": "gpt-5.6-terra", "temperature": 1.5},
+        ),
+        ("max_tokens.lte(2048)", {"model": "gpt-5.6-luna", "max_tokens": 4000}),
         ("chunk_overlap", {"chunk_size": 200, "chunk_overlap": 300}),
     ],
 )
@@ -113,9 +116,9 @@ def test_each_known_template_loads_and_rejects_violations(
 
 
 def test_implication_not_triggered_is_allowed(tmp_path: Path) -> None:
-    artifact = _load(_result(_template("gpt-4.1-mini")), tmp_path)
+    artifact = _load(_result(_template("gpt-5.6-luna")), tmp_path)
     # guard model absent -> consequent not required
-    assert _accepts(artifact, {**_BASE, "model": "gpt-4o", "max_tokens": 4000})
+    assert _accepts(artifact, {**_BASE, "model": "gpt-5.6-terra", "max_tokens": 4000})
 
 
 def test_full_generated_spec_round_trip(tmp_path: Path) -> None:
@@ -133,7 +136,7 @@ def test_full_generated_spec_round_trip(tmp_path: Path) -> None:
 
 
 def test_unknown_shape_warns_value_free_and_is_skipped(tmp_path: Path) -> None:
-    secret = "sk-very-secret-value"
+    secret = "sk-very-secret-value"  # pragma: allowlist secret
     unknown = StructuralConstraintSpec(
         description="custom",
         constraint_code=f"custom_check(temperature, '{secret}')",
@@ -197,12 +200,12 @@ def test_tuple_constraint_never_accepts_list_where_tuple_required(
 ) -> None:
     tuple_constraint = StructuralConstraintSpec(
         description="pair",
-        constraint_code="lambda config: config['model'] == ('gpt-4o', 'gpt-4o-mini')",
+        constraint_code="lambda config: config['model'] == ('gpt-5.6-terra', 'gpt-5.6-luna')",
     )
     artifact = _load(_result(tuple_constraint), tmp_path)
     assert len(artifact.constraints) == 1
-    assert _accepts(artifact, {**_BASE, "model": ("gpt-4o", "gpt-4o-mini")})
-    assert not _accepts(artifact, {**_BASE, "model": ["gpt-4o", "gpt-4o-mini"]})
+    assert _accepts(artifact, {**_BASE, "model": ("gpt-5.6-terra", "gpt-5.6-luna")})
+    assert not _accepts(artifact, {**_BASE, "model": ["gpt-5.6-terra", "gpt-5.6-luna"]})
 
 
 @pytest.mark.parametrize(

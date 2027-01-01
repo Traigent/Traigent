@@ -14,7 +14,7 @@ Example:
     ...     objectives=["accuracy", "cost"],
     ...     temperature=Range(0.0, 2.0),
     ...     max_tokens=IntRange(100, 4096),
-    ...     model=Choices(["gpt-4o-mini", "gpt-4o"]),
+    ...     model=Choices(["gpt-5.6-luna", "gpt-5.6-terra"]),
     ... )
     ... def my_function(query: str) -> str:
     ...     return process_query(query)
@@ -22,7 +22,7 @@ Example:
     >>> # Legacy syntax still works
     >>> @traigent.optimize(
     ...     configuration_space={
-    ...         "model": ["gpt-4o-mini", "gpt-4o"],
+    ...         "model": ["gpt-5.6-luna", "gpt-5.6-terra"],
     ...         "temperature": (0.0, 1.0)
     ...     }
     ... )

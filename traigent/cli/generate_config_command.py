@@ -43,7 +43,7 @@ def _require_finite_budget(
 )
 @click.option(
     "--model",
-    default="gpt-4o-mini",
+    default="gpt-5.6-luna",
     show_default=True,
     help="LLM model for enrichment mode.",
 )

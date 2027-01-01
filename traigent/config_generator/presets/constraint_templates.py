@@ -94,7 +94,7 @@ def _build_model_temperature(
         description=template.description,
         constraint_code=(
             "# Use conservative temperature for expensive models\n"
-            "implies(model.is_in(['gpt-4o', 'gpt-4.1']), temperature.lte(1.0))"
+            "implies(model.is_in(['gpt-5.6-terra', 'gpt-5.6-sol']), temperature.lte(1.0))"
         ),
         requires_tvars=tuple(sorted(template.requires_tvars)),
         source="template",
@@ -112,7 +112,7 @@ def _build_model_max_tokens(
         description=template.description,
         constraint_code=(
             "# Ensure mini models aren't given too many tokens\n"
-            "implies(model.is_in(['gpt-4o-mini', 'gpt-4.1-mini']), max_tokens.lte(2048))"
+            "implies(model.is_in(['gpt-5.6-luna']), max_tokens.lte(2048))"
         ),
         requires_tvars=tuple(sorted(template.requires_tvars)),
         source="template",

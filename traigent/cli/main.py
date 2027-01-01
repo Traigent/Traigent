@@ -2682,7 +2682,7 @@ def examples() -> None:
         @traigent.optimize(
             eval_dataset="evals.jsonl",
             configuration_space={
-                "model": ["gpt-4o-mini", "GPT-4o"],
+                "model": ["gpt-5.6-luna", "gpt-5.6-terra"],
                 "temperature": [0.0, 0.5, 1.0]
             }
         )
@@ -2701,7 +2701,7 @@ def examples() -> None:
             eval_dataset="evals.jsonl",
             objectives=["accuracy", "cost", "latency"],
             configuration_space={
-                "model": ["gpt-4o-mini", "GPT-4o"],
+                "model": ["gpt-5.6-luna", "gpt-5.6-terra"],
                 "max_tokens": (100, 2000)
             }
         )
@@ -2727,14 +2727,13 @@ enable_openai_optimization()
     eval_dataset="data/qa_dataset.jsonl",
     objectives=["accuracy", "cost"],
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4o"],
-        "temperature": [0.0, 0.5, 1.0]
+        "model": ["gpt-5.6-luna", "gpt-5.6-terra"]
     }
 )
 def chat_agent(query: str) -> str:
     import openai
     response = openai.chat.completions.create(
-        model="gpt-4o-mini",
+        model="gpt-5.6-luna",
         messages=[{"role": "user", "content": query}]
     )
     return response.choices[0].message.content
@@ -2789,7 +2788,7 @@ DATASET = "data/qa_samples.jsonl"
     eval_dataset=DATASET,
     objectives=["accuracy"],
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4o"],
+        "model": ["gpt-5.6-luna", "gpt-5.6-terra"],
         "temperature": [0.1, 0.5, 0.9],  # Use list for grid/random search
         "max_tokens": [100, 250, 500]
     }
@@ -2797,7 +2796,7 @@ DATASET = "data/qa_samples.jsonl"
 def my_function(question: str, **config) -> str:
     """Your function to optimize."""
     # Replace with your actual logic
-    model = config.get("model", "gpt-4o-mini")
+    model = config.get("model", "gpt-5.6-luna")
     temperature = config.get("temperature", 0.7)
     max_tokens = config.get("max_tokens", 150)
 
@@ -2852,7 +2851,7 @@ custom_objectives = ObjectiveSchema.from_objectives([
     eval_dataset=DATASET,
     objectives=custom_objectives,
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4o"],
+        "model": ["gpt-5.6-luna", "gpt-5.6-terra"],
         "temperature": [0.1, 0.5, 0.9],  # Use list for grid/random search
         "max_tokens": [100, 250, 500]
     }
@@ -2865,7 +2864,7 @@ def multi_objective_function(question: str, **config) -> str:
     - cost: token usage costs
     """
     # Your LLM call here - Traigent tracks metrics automatically
-    model = config.get("model", "gpt-4o-mini")
+    model = config.get("model", "gpt-5.6-luna")
     return f"Answer to '{question}' using {model}"
 
 
@@ -2918,9 +2917,7 @@ DATASET = "data/qa_samples.jsonl"
     eval_dataset=DATASET,
     objectives=["accuracy", "cost"],
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4o"],
-        "temperature": [0.0, 0.5, 1.0],
-        "max_tokens": [100, 250, 500]
+        "model": ["gpt-5.6-luna", "gpt-5.6-terra"],
     }
 )
 def langchain_agent(question: str) -> str:
@@ -2930,9 +2927,7 @@ def langchain_agent(question: str) -> str:
     injects optimized values during trials.
     """
     llm = ChatOpenAI(
-        model="gpt-4o-mini",  # Traigent will override
-        temperature=0.7,      # Traigent will override
-        max_tokens=150        # Traigent will override
+        model="gpt-5.6-luna",  # Traigent will override
     )
     response = llm.invoke(f"Question: {question}\\nAnswer:")
     return response.content
@@ -2983,9 +2978,7 @@ DATASET = "data/qa_samples.jsonl"
     eval_dataset=DATASET,
     objectives=["accuracy", "cost"],
     configuration_space={
-        "model": ["gpt-4o-mini", "gpt-4o"],
-        "temperature": [0.0, 0.5, 1.0],
-        "max_tokens": [100, 250, 500]
+        "model": ["gpt-5.6-luna", "gpt-5.6-terra"],
     },
     max_trials=15
 )
@@ -2995,13 +2988,11 @@ def chat_agent(question: str) -> str:
     client = OpenAI()
 
     response = client.chat.completions.create(
-        model="gpt-4o-mini",  # Traigent will override this
+        model="gpt-5.6-luna",  # Traigent will override this
         messages=[
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": question}
         ],
-        temperature=0.7,  # Traigent will override this
-        max_tokens=150    # Traigent will override this
     )
     return response.choices[0].message.content
 

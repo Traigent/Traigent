@@ -168,14 +168,14 @@ def _get_fallback_models(provider: str | None, tier: str) -> list[str]:
         List of fallback model names
     """
     fallbacks = {
-        ("openai", "fast"): ["gpt-4o-mini"],
-        ("openai", "balanced"): ["gpt-4o-mini", "gpt-4o"],
-        ("openai", "quality"): ["gpt-4o"],
+        ("openai", "fast"): ["gpt-5.6-luna"],
+        ("openai", "balanced"): ["gpt-5.6-luna", "gpt-5.6-terra"],
+        ("openai", "quality"): ["gpt-5.6-terra"],
         ("anthropic", "fast"): ["claude-haiku-4-5-20251001"],
         ("anthropic", "balanced"): ["claude-sonnet-4-6"],
         ("anthropic", "quality"): ["claude-opus-4-8"],
-        (None, "fast"): ["gpt-4o-mini"],
-        (None, "balanced"): ["gpt-4o-mini", "gpt-4o"],
-        (None, "quality"): ["gpt-4o", "claude-sonnet-4-6"],
+        (None, "fast"): ["gpt-5.6-luna"],
+        (None, "balanced"): ["gpt-5.6-luna", "gpt-5.6-terra"],
+        (None, "quality"): ["gpt-5.6-terra", "claude-sonnet-4-6"],
     }
-    return fallbacks.get((provider, tier), ["gpt-4o-mini"])
+    return fallbacks.get((provider, tier), ["gpt-5.6-luna"])

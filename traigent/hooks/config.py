@@ -355,8 +355,8 @@ constraints:
 
   # Model constraints
   allowed_models:
-    - gpt-4o-mini
-    - gpt-4o
+    - gpt-5.6-luna
+    - gpt-5.6-terra
     - claude-haiku-4-5-20251001
     - claude-sonnet-4-6
   blocked_models:

@@ -10,7 +10,13 @@ import yaml
 from click.testing import CliRunner
 
 from traigent.cli.hooks_commands import hooks
-from traigent.hooks.config import create_default_config, find_unknown_config_keys
+from traigent.core.constants import DEFAULT_MODEL
+from traigent.hooks.config import (
+    create_default_config,
+    find_unknown_config_keys,
+    load_hooks_config,
+)
+from traigent.hooks.validator import AgentInfo, AgentValidator
 
 UNREAD = ["min_accuracy", "max_latency_ms", "max_monthly_budget", "environments"]
 
@@ -23,6 +29,24 @@ def test_init_template_has_no_unread_keys(tmp_path: Path) -> None:
     assert "traigent-performance" not in text
     assert "traigent-config-check" not in text
     assert find_unknown_config_keys(yaml.safe_load(text)) == []
+
+
+def test_init_template_allows_the_default_model(tmp_path: Path) -> None:
+    path = create_default_config(tmp_path / "traigent.yml")
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert DEFAULT_MODEL in data["constraints"]["allowed_models"]
+
+
+def test_init_template_accepts_an_agent_on_the_default_model(tmp_path: Path) -> None:
+    config = load_hooks_config(create_default_config(tmp_path / "traigent.yml"))
+    validator = AgentValidator(config)
+
+    def codes(model: str) -> set[str]:
+        agent = AgentInfo("f", "f.py", {"model": [model]}, ["accuracy"], [])
+        return {i.code for i in validator.validate_agent(agent).issues}
+
+    assert codes(DEFAULT_MODEL) == set()
+    assert codes("no-such-model-xyz") == {"MODEL_NOT_ALLOWED", "COST_UNKNOWN"}
 
 
 def test_unknown_keys_with_did_you_mean() -> None:

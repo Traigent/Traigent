@@ -635,14 +635,17 @@ def test_moderation_and_assistants_with_custom_api_base_are_blocked(
         litellm.moderation(
             input="x", model="openai/omni-moderation-latest", api_key=key, api_base=base
         )
-    with pytest.raises(li.MockModeBypassError):
-        litellm.get_assistants(custom_llm_provider="openai", api_key=key, api_base=base)
-    with pytest.raises(li.MockModeBypassError):
-        asyncio.run(
-            litellm.aget_assistants(
+    if hasattr(litellm, "get_assistants"):  # removed in litellm 1.116
+        with pytest.raises(li.MockModeBypassError):
+            litellm.get_assistants(
                 custom_llm_provider="openai", api_key=key, api_base=base
             )
-        )
+        with pytest.raises(li.MockModeBypassError):
+            asyncio.run(
+                litellm.aget_assistants(
+                    custom_llm_provider="openai", api_key=key, api_base=base
+                )
+            )
     with pytest.raises(li.MockModeBypassError):
         litellm.cancel_batch(
             "b", custom_llm_provider="openai", api_key=key, api_base=base
@@ -670,7 +673,9 @@ def test_every_listed_unwrapped_provider_call_is_guarded() -> None:
 
     li.patch_litellm_for_metadata_capture()
     present = [n for n in li._UNWRAPPED_PROVIDER_CALLS if hasattr(litellm, n)]
-    assert len(present) >= 20, "installed litellm lost most listed functions"
+    missing = set(li._UNWRAPPED_PROVIDER_CALLS) - set(present)
+    # litellm 1.116 removed the whole Assistants API; nothing else may be gone.
+    assert missing in (set(), _ASSISTANTS_API_CALLS), missing
     unguarded = [
         n
         for n in present
@@ -770,6 +775,16 @@ def test_adapter_completion_is_blocked_not_mocked(
     with pytest.raises(li.MockModeBypassError, match="it is not mocked"):
         litellm.adapter_completion(adapter_id="t")
 
+
+_ASSISTANTS_API_CALLS = frozenset(
+    {
+        "get_assistants", "aget_assistants", "create_assistants",
+        "acreate_assistants", "delete_assistant", "adelete_assistant",
+        "create_thread", "acreate_thread", "get_thread", "aget_thread",
+        "add_message", "a_add_message", "get_messages", "aget_messages",
+        "run_thread", "arun_thread", "run_thread_stream", "arun_thread_stream",
+    }
+)  # fmt: skip
 
 # Written out independently of ``UNWRAPPED_PROVIDER_CALLS`` (which the summary is
 # built from), so dropping or renaming an entry there fails this test.
