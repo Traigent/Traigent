@@ -117,8 +117,17 @@ class TestCacheHonoursTokenExpiry:
         decode.return_value = _claims(NOW + 100)
         provider.authenticate_oidc(TOKEN)
         clock.now = NOW + 200
-        decode.return_value = _claims(NOW + 1000)
-        assert provider.authenticate_oidc("other.token.value") is not None
+        decode.return_value = {**_claims(NOW + 1000), "sub": "user-2"}
+
+        other = provider.authenticate_oidc("other.token.value")
+
+        # Verified on its own claims, not answered from the stale entry, which
+        # is left alone and still refused.
+        assert other is not None and other.user_id == "user-2"
+        assert decode.call_count == 2
+        assert TOKEN_HASH in provider._token_cache
+        with pytest.raises(AuthenticationError):
+            provider.authenticate_oidc(TOKEN)
 
 
 class TestCacheUsesIntegerExpiryCutoff:
@@ -139,6 +148,22 @@ class TestCacheUsesIntegerExpiryCutoff:
 
 
 MARKER = "harmless-marker-7f3a"
+
+
+def test_successful_login_does_not_log_the_username(
+    provider, clock, decode, monkeypatch
+):
+    decode.return_value = {**_claims(NOW + 100), "preferred_username": MARKER}
+    logger = MagicMock()
+    monkeypatch.setattr(oidc_module, "logger", logger)
+
+    user = provider.authenticate_oidc(TOKEN)
+
+    assert user is not None and user.username == MARKER
+    assert logger.info.called, "the success is still logged"
+    # A plain flag, so a failure does not print the log records.
+    leaked = MARKER in str(logger.method_calls)
+    assert not leaked, "the username reached the log"
 
 
 @pytest.mark.parametrize("error_name", ["InvalidTokenError", "RuntimeError"])
