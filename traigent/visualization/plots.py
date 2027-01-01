@@ -633,7 +633,7 @@ class PlotGenerator:
             save_plots: Whether to save plot files. When False, the plots are
                 rendered as text and no files are written.
             output_dir: Directory for saved plot files; overrides the generator's
-                output_dir for this report.
+                output_dir for this report. The directory must exist.
 
         Returns:
             Comprehensive report with embedded plots

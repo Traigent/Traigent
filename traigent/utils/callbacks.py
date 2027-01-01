@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..security.redaction import redact_mapping_for_log
+from ..utils.discrete_domains import distinct_values
 from ..utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -1029,7 +1030,7 @@ class SimpleProgressCallback(OptimizationCallback):
             total_configs = 1
             for _, values in config_space.items():
                 if isinstance(values, list):
-                    total_configs *= len(values)
+                    total_configs *= len(distinct_values(values))
             self.total_trials = total_configs
 
         self._output(
@@ -1580,7 +1581,7 @@ class DetailedProgressCallback(OptimizationCallback):
         total = 1
         for _param, values in config_space.items():
             if isinstance(values, list):
-                total *= len(values)
+                total *= len(distinct_values(values))
         if total <= 0:
             logger.warning(
                 "Calculated configuration combinations is zero; detailed progress "

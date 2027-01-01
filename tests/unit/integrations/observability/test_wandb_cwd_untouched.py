@@ -135,3 +135,10 @@ def test_artifacts_are_written_to_run_dir_not_cwd(project_dir) -> None:
     # Uploaded immediately under the requested name, relative to the run dir.
     assert all(kw.get("policy") == "now" for kw in fake.save_kwargs)
     assert all(kw.get("base_path") == str(fake.run_dir) for kw in fake.save_kwargs)
+
+
+def test_unencodable_artifact_leaves_no_cut_file(tmp_path) -> None:
+    run = SimpleNamespace(dir=str(tmp_path), disabled=False)
+    with pytest.raises(TypeError):
+        wandb_module._write_run_artifact(run, "a.json", {"a": 1, "b": object()})
+    assert list(tmp_path.iterdir()) == []

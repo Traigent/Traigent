@@ -432,7 +432,9 @@ class BedrockChatClient:
         return response
 
     @staticmethod
-    def _mock_response(model_id: str, apply_delay: bool = True) -> BedrockChatResponse:
+    def _mock_response(
+        model_id: str, apply_delay: bool = True, capture: bool = True
+    ) -> BedrockChatResponse:
         from traigent.integrations.utils.mock_adapter import MockAdapter
         from traigent.utils.langchain_interceptor import capture_langchain_response
 
@@ -447,7 +449,8 @@ class BedrockChatClient:
             response_time_ms=0.0,
             model=model_id,
         )
-        capture_langchain_response(response)
+        if capture:
+            capture_langchain_response(response)
         return response
 
     def _ensure_client(self):  # pragma: no cover - network client guard
@@ -568,6 +571,7 @@ class BedrockChatClient:
         temperature: float = 0.5,
         top_p: float | None = None,
         extra_params: Mapping[str, Any] | None = None,
+        _capture: bool = True,
     ) -> Generator[str, None, BedrockChatResponse]:  # pragma: no cover - streaming path
         """Stream chat invocation; yields text chunks and returns final response.
 
@@ -575,7 +579,7 @@ class BedrockChatClient:
         """
         model_id = _resolve_model_id(model_id, model)
         if self._is_mock_enabled():
-            response = self._mock_response(model_id)
+            response = self._mock_response(model_id, capture=_capture)
             if response.text:
                 yield response.text
             return response
@@ -610,6 +614,7 @@ class BedrockChatClient:
             ),
             model_id=model_id,
             start_time=start_time,
+            capture=_capture,
         )
 
     async def ainvoke(
@@ -773,21 +778,31 @@ class BedrockChatClient:
                 start_time=start_time,
             )
         except ImportError:
+            start_time = time.perf_counter()
             loop = asyncio.get_running_loop()
 
-            def _collect_chunks() -> list[str]:
-                return list(
-                    self.invoke_stream(
-                        model_id=model_id,
-                        messages=messages,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        top_p=top_p,
-                        extra_params=extra_params,
-                    )
+            def _collect_stream() -> tuple[list[str], BedrockChatResponse]:
+                chunks: list[str] = []
+                stream = self.invoke_stream(
+                    model_id=model_id,
+                    messages=messages,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    extra_params=extra_params,
+                    _capture=False,
                 )
+                while True:
+                    try:
+                        chunks.append(next(stream))
+                    except StopIteration as stop:
+                        return chunks, stop.value
 
-            chunks = await loop.run_in_executor(None, _collect_chunks)
+            # Record the response here, not in the worker thread: the thread
+            # does not see this trial's capture scope, so its tokens and cost
+            # would be lost. Record before yielding: the call is already paid.
+            chunks, response = await loop.run_in_executor(None, _collect_stream)
+            self._capture_response(response, model_id=model_id, start_time=start_time)
             for chunk in chunks:
                 yield chunk
 

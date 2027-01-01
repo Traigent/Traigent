@@ -75,8 +75,10 @@ def _write_run_artifact(
         return None
     run_dir = str(Path(run.dir))
     path = str(Path(run_dir) / filename)
+    # Serialize first: a value JSON cannot encode must not leave a cut file.
+    text = json.dumps(payload, indent=2)
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
+        f.write(text)
     return path, run_dir
 
 

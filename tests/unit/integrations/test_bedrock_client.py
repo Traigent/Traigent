@@ -26,7 +26,9 @@ from traigent.integrations.bedrock_client import (
     _require_boto3,
 )
 from traigent.utils.langchain_interceptor import (
+    capture_scope,
     clear_captured_responses,
+    get_all_captured_responses,
     get_captured_response,
 )
 
@@ -1365,6 +1367,28 @@ class TestStreamingParsesAnthropicEvents:
         client = BedrockChatClient(client=_mock_stream_client(*events))
 
         assert list(client.invoke_stream(model_id=self.MODEL, messages="hi")) == ["x"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stop_early", [False, True])
+    async def test_ainvoke_stream_fallback_records_usage_for_the_trial(
+        self, monkeypatch: pytest.MonkeyPatch, stop_early: bool
+    ) -> None:
+        """Without aioboto3 the worker thread must not lose the trial's usage."""
+        monkeypatch.setitem(__import__("sys").modules, "aioboto3", None)
+        client = BedrockChatClient(
+            client=_mock_stream_client(*_anthropic_stream_events())
+        )
+
+        with capture_scope():
+            stream = client.ainvoke_stream(model_id=self.MODEL, messages="hi")
+            if stop_early:
+                assert await anext(stream) == "Hello"
+                await stream.aclose()
+            else:
+                assert [c async for c in stream] == ["Hello", " world"]
+            captured = get_all_captured_responses()
+
+        assert [r.usage for r in captured] == [{"input_tokens": 12, "output_tokens": 7}]
 
     @pytest.mark.asyncio
     async def test_ainvoke_stream_native_path_matches_sync(

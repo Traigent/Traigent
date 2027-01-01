@@ -98,11 +98,14 @@ def _first_set(*values: Any) -> Any:
 
 def _is_unset_or_finite(value: Any) -> bool:
     """True for ``None`` or a finite real number that is not a bool."""
-    return value is None or (
-        isinstance(value, numbers.Real)
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
+    if value is None:
+        return True
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer too large for a float
+        return False
 
 
 @dataclass

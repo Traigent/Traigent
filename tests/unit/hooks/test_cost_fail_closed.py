@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from traigent.cli.hooks_commands import hooks
@@ -94,3 +95,10 @@ def test_cli_validate_exit_code_honours_fail_on_warning(
             hooks, ["validate", "a.py", "-c", str(cfgfile), "--exit-code"]
         )
     assert res.exit_code == 1, res.output
+
+
+def test_cost_cap_too_large_for_a_float_names_the_field() -> None:
+    with pytest.raises(ValueError, match="max_cost_per_query must be a finite number"):
+        HooksConfig.from_dict(
+            {"constraints": {"cost": {"max_cost_per_query": 10**400}}}
+        )
