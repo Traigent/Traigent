@@ -1493,3 +1493,63 @@ def test_cut_stream_does_not_pass_a_cost_limit(tmp_path, monkeypatch) -> None:
     with pytest.raises(OptimizationError, match="Cost limit"):
         agent.optimize_sync(progress_bar=False)
     assert len(calls) == 1
+
+
+def _stream_with_cached_tokens(place: str, counts: dict) -> list[dict]:
+    """A complete stream that reports ``counts`` in one of its usage blocks."""
+    events = _anthropic_stream_events()
+    block = {
+        "start": events[0]["message"]["usage"],
+        "final-usage": events[-2]["usage"],
+        "metrics": events[-1]["amazon-bedrock-invocationMetrics"],
+    }[place]
+    block.update(counts)
+    return events
+
+
+@pytest.mark.parametrize(
+    ("place", "counts"),
+    [
+        ("start", {"cache_read_input_tokens": 200_000}),
+        ("start", {"cache_creation_input_tokens": 200_000}),
+        ("start", {"cache_creation": {"ephemeral_1h_input_tokens": 200_000}}),
+        ("start", {"cache_read_input_tokens": float("nan")}),
+        ("final-usage", {"cache_read_input_tokens": 200_000}),
+        ("final-usage", {"cache_creation_input_tokens": 200_000}),
+        ("metrics", {"cacheReadInputTokenCount": 200_000}),
+        ("metrics", {"cacheWriteInputTokenCount": 200_000}),
+    ],
+)
+def test_stream_with_cached_tokens_has_unknown_usage(place: str, counts: dict) -> None:
+    """Cached tokens are billed but are not part of the reported input count."""
+    final = _run_stream(_stream_with_cached_tokens(place, counts))
+
+    assert final.text == "Hello world"
+    assert final.usage is None
+    assert get_captured_response().usage is None
+
+
+def test_stream_with_zero_cached_tokens_keeps_its_usage() -> None:
+    events = _stream_with_cached_tokens(
+        "start",
+        {
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 0},
+        },
+    )
+
+    assert _run_stream(events).usage == {"input_tokens": 12, "output_tokens": 7}
+
+
+def test_stream_with_cached_tokens_does_not_pass_a_cost_limit(
+    tmp_path, monkeypatch
+) -> None:
+    from traigent.utils.exceptions import OptimizationError
+
+    events = _stream_with_cached_tokens("start", {"cache_read_input_tokens": 200_000})
+    agent, calls = _optimize_over_stream(events, tmp_path, monkeypatch)
+
+    with pytest.raises(OptimizationError, match="Cost limit"):
+        agent.optimize_sync(progress_bar=False)
+    assert len(calls) == 1

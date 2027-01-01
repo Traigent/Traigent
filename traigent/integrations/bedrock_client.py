@@ -92,6 +92,27 @@ def _resolve_model_id(model_id: str | None, model: str | None) -> str:
     return resolved
 
 
+# Cached prompt tokens, as named in Anthropic usage and in Bedrock's metrics block.
+_CACHED_TOKEN_KEYS = (
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "cacheReadInputTokenCount",
+    "cacheWriteInputTokenCount",
+)
+
+
+def _reports_cached_tokens(usage: Mapping[str, Any]) -> bool:
+    """True when ``usage`` has a cached-token count that is not zero.
+
+    An invalid count is not known to be zero, so it counts as reported.
+    """
+    counts = [usage.get(key) for key in _CACHED_TOKEN_KEYS]
+    by_lifetime = usage.get("cache_creation")
+    if isinstance(by_lifetime, Mapping):
+        counts.extend(by_lifetime.values())
+    return any(raw is not None and validate_token_count(raw) != 0 for raw in counts)
+
+
 class _StreamState:
     """Accumulate text and token usage from one model's stream events.
 
@@ -104,13 +125,16 @@ class _StreamState:
 
     ``usage`` is reported only when both final counts are known. The output
     count in ``message_start`` is a placeholder, so a stream that ends before
-    its final usage event has unknown usage, not a nearly free call.
+    its final usage event has unknown usage, not a nearly free call. The same
+    holds for a stream with cached prompt tokens: they are billed but are not
+    part of the input count, and this state does not price them.
     """
 
     def __init__(self, model_id: str | None) -> None:
         self._model_id = model_id
         self.text_parts: list[str] = []
         self._usage: dict[str, int] = {}
+        self._has_cached_tokens = False
 
     def feed(self, data: Any) -> str:
         """Consume one decoded event; return the text piece it carries ('' if none)."""
@@ -142,6 +166,8 @@ class _StreamState:
     ) -> None:
         if not isinstance(usage, Mapping):
             return
+        if _reports_cached_tokens(usage):
+            self._has_cached_tokens = True
         for key, source in (("input_tokens", input_key), ("output_tokens", output_key)):
             raw = usage.get(source)
             if raw is None:
@@ -161,7 +187,9 @@ class _StreamState:
     @property
     def usage(self) -> dict[str, int] | None:
         complete = {"input_tokens", "output_tokens"} <= self._usage.keys()
-        return dict(self._usage) if complete else None
+        if not complete or self._has_cached_tokens:
+            return None
+        return dict(self._usage)
 
 
 def _decode_stream_event(event: Any) -> Any | None:
