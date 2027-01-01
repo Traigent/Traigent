@@ -6,6 +6,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.37.4] - 2027-01-01
+
+This is the published build of 0.37.3. Version 0.37.3 was tagged but never published to PyPI, because four of its tests did not support `litellm` 1.116. The library code is the same; read the 0.37.3 notes below before upgrading.
+
+### Fixed
+
+- The tests now run with `litellm` 1.116, which removed its Assistants API, as well as with the older supported versions.
+
+### Known limits
+
+- `litellm` 1.116 reports a cost of zero for `github_copilot` GPT-5 models. Earlier versions used the price of the base model. Traigent shows the cost that `litellm` reports.
+
 ## [0.37.3] - 2027-01-01
 
 ### Changed
