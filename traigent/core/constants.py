@@ -51,8 +51,7 @@ EPSILON = 1e-10
 # =============================================================================
 
 # Default LLM model for optimization
-# revisit 2027-01-14: DEFAULT_MODEL gpt-4o-mini is scheduled for shutdown
-DEFAULT_MODEL = "gpt-4o-mini"
+DEFAULT_MODEL = "gpt-5.6-luna"
 
 # Default prompt style for optimization
 DEFAULT_PROMPT_STYLE = "direct"
@@ -268,10 +267,10 @@ def get_model_config(model_name: str) -> dict[str, Any]:
 
     # Model-specific overrides
     model_overrides = {
-        "gpt-4o": {
-            "max_tokens": TEACH_MAX_TOKENS  # GPT-4o can handle longer responses
+        "gpt-5.6-terra": {
+            "max_tokens": TEACH_MAX_TOKENS  # the larger tier gets longer responses
         },
-        "gpt-4o-mini": {"max_tokens": DEFAULT_MAX_TOKENS},
+        "gpt-5.6-luna": {"max_tokens": DEFAULT_MAX_TOKENS},
     }
 
     if model_name in model_overrides:

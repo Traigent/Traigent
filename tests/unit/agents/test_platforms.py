@@ -804,3 +804,18 @@ class TestOpenAIModelAllowList:
             OpenAIAgentExecutor(
                 platform_config={"api_key": "k"}
             )._validate_platform_spec(self._spec(model))
+
+
+def test_openai_generation_params_fit_the_model() -> None:
+    from traigent.agents.platforms import _openai_generation_params
+    from traigent.core.constants import DEFAULT_MODEL
+
+    assert _openai_generation_params(DEFAULT_MODEL, 0.7, 100) == {
+        "temperature": 0.7,
+        "max_completion_tokens": 100,
+        "reasoning_effort": "none",
+    }
+    assert _openai_generation_params("claude-sonnet-4-6", 0.7, 100) == {
+        "temperature": 0.7,
+        "max_tokens": 100,
+    }

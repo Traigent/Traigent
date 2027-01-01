@@ -45,7 +45,7 @@ class TestLLMConstants:
     def test_default_model_defined(self):
         """Test DEFAULT_MODEL is defined."""
         assert hasattr(constants, "DEFAULT_MODEL")
-        assert constants.DEFAULT_MODEL == "gpt-4o-mini"
+        assert constants.DEFAULT_MODEL == "gpt-5.6-luna"
         assert isinstance(constants.DEFAULT_MODEL, str)
 
     def test_default_prompt_style_defined(self):
@@ -300,7 +300,7 @@ class TestEdgeCases:
         """Test that critical constants have their documented values and types."""
         expected = {
             "DEFAULT_TIMEOUT": (60.0, float),
-            "DEFAULT_MODEL": ("gpt-4o-mini", str),
+            "DEFAULT_MODEL": ("gpt-5.6-luna", str),
             "MAX_RETRIES": (3, int),
             "EPSILON": (1e-10, float),
         }

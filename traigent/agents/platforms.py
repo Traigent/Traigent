@@ -65,6 +65,24 @@ def _openai_supported_models() -> list[str]:
 
 logger = get_logger(__name__)
 
+
+def _openai_generation_params(
+    model: str, temperature: float, max_tokens: int
+) -> dict[str, Any]:
+    """Generation settings in the form the model's API accepts.
+
+    gpt-5.6 models refuse ``max_tokens``, and refuse a custom ``temperature``
+    unless reasoning is off.
+    """
+    if model.removeprefix("openai/").startswith("gpt-5.6"):
+        return {
+            "temperature": temperature,
+            "max_completion_tokens": max_tokens,
+            "reasoning_effort": "none",
+        }
+    return {"temperature": temperature, "max_tokens": max_tokens}
+
+
 # Common model alias fixes
 # (o4-mini -> gpt-5.6-terra was removed: o4-mini is retired 2026-10-23 and is
 # now rejected by validation via traigent.config.retired_models.)
@@ -141,10 +159,12 @@ class LangChainAgentExecutor(AgentExecutor):
         model_name = config.get("model", DEFAULT_MODEL)
         temperature = config.get("temperature", 0.7)
         max_tokens = int(config.get("max_tokens", 1000))
+        params = _openai_generation_params(str(model_name), temperature, max_tokens)
+        if "max_tokens" in params:
+            params["model_kwargs"] = {"max_tokens": params.pop("max_tokens")}
         llm_kwargs = {
             ("model" if modern_lc else "model_name"): model_name,
-            "temperature": temperature,
-            "model_kwargs": {"max_tokens": max_tokens},
+            **params,
             **self._extract_llm_kwargs(config),
         }
         llm = chat_openai_cls(**llm_kwargs)
@@ -266,6 +286,8 @@ class LangChainAgentExecutor(AgentExecutor):
 
         # Validate model
         valid_models = [
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
             "gpt-4o-mini",
             "GPT-4o",
             "gpt-5.6-sol",
@@ -525,6 +547,9 @@ class OpenAIAgentExecutor(AgentExecutor):
         # Prepare messages based on agent configuration
         messages = self._prepare_messages(agent_spec, prompt, input_data)
 
+        api_params = _openai_generation_params(model, temperature, max_tokens)
+        api_params.update(self._extract_api_kwargs(config))
+
         try:
             # Make API call (prefer v1 client)
             if (
@@ -535,9 +560,7 @@ class OpenAIAgentExecutor(AgentExecutor):
                 response = await client.chat.completions.create(
                     model=model,
                     messages=cast(Any, messages),
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    **self._extract_api_kwargs(config),
+                    **api_params,
                 )
             else:
                 import openai
@@ -545,9 +568,7 @@ class OpenAIAgentExecutor(AgentExecutor):
                 response = await cast(Any, openai).ChatCompletion.acreate(
                     model=model,
                     messages=cast(Any, messages),
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    **self._extract_api_kwargs(config),
+                    **api_params,
                 )
 
             # Extract response
@@ -661,6 +682,8 @@ class OpenAIAgentExecutor(AgentExecutor):
 
         # Check model (deduplicated list; unknowns produce warnings only)
         valid_models = {
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
             "gpt-4o-mini",
             "gpt-4o-mini-16k",
             "GPT-4o",

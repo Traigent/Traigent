@@ -30,7 +30,7 @@ def generate_config(
     *,
     function_name: str | None = None,
     enrich: bool = False,
-    model: str = "gpt-4o-mini",
+    model: str = "gpt-5.6-luna",
     budget_usd: float = 0.10,
     subsystems: frozenset[str] | None = None,
 ) -> AutoConfigResult:
