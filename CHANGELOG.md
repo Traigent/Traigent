@@ -6,6 +6,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.37.3] - 2027-01-XX
+
+### Changed
+
+- Default and preset OpenAI models are now `gpt-5.6-luna` (low cost) and `gpt-5.6-terra` (higher tier), because OpenAI shuts down `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini` in its API on 14 January 2027. This changes the default of `generate_config` / `traigent generate-config --model`, the agent executors, the model presets and the `traigent` example templates. Runs that name a model explicitly are not changed. `gpt-5.6` models refuse `max_tokens` and the frequency and presence penalties, and refuse a custom `temperature` or `top_p` unless `reasoning_effort="none"`. For these models Traigent sends a tuned token limit as `max_completion_tokens` and, with a tuned `temperature` or `top_p`, sets `reasoning_effort="none"`. If your own reasoning setting, or a non-zero tuned penalty, makes a tuned value impossible, the call raises `ConfigurationError`. A reasoning effort in the trial configuration is sent. A zero penalty, and `top_p=1` while reasoning, are left out because they are the API defaults.
+
 ## [0.37.2] - 2026-12-28
 
 This is the published build of 0.37.1. Version 0.37.1 was tagged but never published to PyPI, because two of its tests did not support the newest `mcp` and `pyotp` releases. The library code is the same; read the 0.37.1 notes below before upgrading.
