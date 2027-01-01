@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from traigent.hooks.config import HooksConfig, load_hooks_config
-from traigent.utils.cost_calculator import ESTIMATION_MODEL_PRICING, MODEL_NAME_ALIASES
+from traigent.utils.cost_calculator import (
+    ESTIMATION_MODEL_PRICING,
+    MODEL_NAME_ALIASES,
+    UnknownModelError,
+    cost_from_tokens,
+)
 from traigent.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -360,7 +365,8 @@ class AgentValidator:
         Exact match first, then a dated snapshot of the same model id
         (``gpt-4o-mini-2024-07-18`` -> ``gpt-4o-mini``,
         ``claude-haiku-4-5-20260101`` -> ``claude-haiku-4-5``). Family aliases
-        and other-generation ids never match by prefix, so an unknown model is
+        and other-generation ids never match by prefix. A model outside the
+        static table is priced by the SDK's resolver, and an unknown model is
         reported as unpriced rather than mis-priced.
         """
         name = model.lower()
@@ -375,7 +381,19 @@ class AgentValidator:
                 and (best is None or len(known) > len(best))
             ):
                 best = known
-        return MODEL_COST_PER_1K[best] if best is not None else None
+        if best is not None:
+            return MODEL_COST_PER_1K[best]
+
+        # The static table lags current-generation models. Fall back to the
+        # resolver the pre-run cost check uses; a zero price stays unpriced.
+        try:
+            input_per_1k, _ = cost_from_tokens(1000, 0, model, strict=True)
+            _, output_per_1k = cost_from_tokens(0, 1000, model, strict=True)
+        except (ImportError, RuntimeError, UnknownModelError):
+            return None
+        if input_per_1k + output_per_1k <= 0:
+            return None
+        return (input_per_1k + output_per_1k) / 2
 
     def _unpriced_models(self, agent: AgentInfo) -> list[str]:
         """Models in the agent config that have no known price."""

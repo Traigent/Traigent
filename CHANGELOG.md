@@ -35,6 +35,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `traigent hooks init` now writes a file that allows `gpt-5.6-luna`, the default model, and `gpt-5.6-terra`. It listed `gpt-4o-mini` and `gpt-4o`, which OpenAI shuts down on 14 January 2027, so validation rejected the default model. The hooks' cost check now also uses the SDK's own price lookup, so it accepts current models that it reported as having no known price. A model without a price is still rejected. A `traigent.yml` you already have is not changed.
 - A successful OIDC or SAML login no longer writes the username to the log.
 - A SAML login that is refused logs a fixed text. An error during a SAML login is logged and raised with the name of the exception class, not the SAML library's error text.
 - A connected run with a local search algorithm such as `grid` or `random` now sends its session rollup when it finishes, so the portal has the winner check, the metrics rollup and the success rate. Offline and untracked runs still send nothing.
