@@ -804,3 +804,87 @@ class TestOpenAIModelAllowList:
             OpenAIAgentExecutor(
                 platform_config={"api_key": "k"}
             )._validate_platform_spec(self._spec(model))
+
+
+def test_openai_generation_params_fit_the_model() -> None:
+    from traigent.agents.platforms import _openai_generation_params
+    from traigent.core.constants import DEFAULT_MODEL
+
+    assert _openai_generation_params(DEFAULT_MODEL, 0.7, 100) == {
+        "temperature": 0.7,
+        "max_completion_tokens": 100,
+        "reasoning_effort": "none",
+    }
+    assert _openai_generation_params("claude-sonnet-4-6", 0.7, 100) == {
+        "temperature": 0.7,
+        "max_tokens": 100,
+    }
+
+
+@pytest.mark.parametrize(
+    "model, expected",
+    [
+        (
+            "gpt-5.6-luna",
+            {
+                "temperature": 0.7,
+                "max_completion_tokens": 100,
+                "reasoning_effort": "none",
+                "top_p": 0.5,
+            },
+        ),
+        (
+            "gpt-4o-mini",
+            {
+                "temperature": 0.7,
+                "max_tokens": 100,
+                "top_p": 0.5,
+                "presence_penalty": 0.4,
+            },
+        ),
+    ],
+)
+def test_openai_generation_params_with_extra_settings(model, expected) -> None:
+    from traigent.agents.platforms import _openai_generation_params
+    from traigent.utils.exceptions import ConfigurationError
+
+    extra = {"top_p": 0.5}
+    if "presence_penalty" in expected:
+        extra["presence_penalty"] = 0.4
+    else:
+        with pytest.raises(ConfigurationError):
+            _openai_generation_params(model, 0.7, 100, {"presence_penalty": 0.4})
+        with pytest.raises(ConfigurationError):
+            _openai_generation_params(model, 0.7, 100, tuned_effort="high")
+
+    assert _openai_generation_params(model, 0.7, 100, extra) == expected
+
+
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        pytest.param(
+            {"reasoning_effort": "high"},
+            {"reasoning_effort": "high", "max_completion_tokens": 1000},
+            id="effort-without-temperature",
+        ),
+        pytest.param(
+            {"reasoning_effort": "high", "temperature": 1},
+            {
+                "reasoning_effort": "high",
+                "temperature": 1,
+                "max_completion_tokens": 1000,
+            },
+            id="effort-with-default-temperature-value",
+        ),
+    ],
+)
+def test_langchain_executor_sends_the_configured_effort(config, expected) -> None:
+    sent: dict = {}
+    executor = LangChainAgentExecutor(platform_config={})
+
+    executor._build_langchain_llm(
+        lambda **kwargs: sent.update(kwargs), True, {"model": "gpt-5.6-luna", **config}
+    )
+
+    assert sent == {"model": "gpt-5.6-luna", **expected}

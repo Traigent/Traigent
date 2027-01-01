@@ -112,7 +112,7 @@ class TestLiteLLMBackend:
 
     def test_default_model(self) -> None:
         backend = LiteLLMBackend()
-        assert backend._model == "gpt-4o-mini"
+        assert backend._model == "gpt-5.6-luna"
 
     def test_cost_tracking_is_thread_safe(self) -> None:
         """Concurrent completions should preserve call and cost accounting."""
@@ -142,7 +142,7 @@ class TestLiteLLMBackend:
             for thread in threads:
                 thread.join()
 
-        expected_cost = 2 * ((100 * 0.00000015) + (50 * 0.0000006))
+        expected_cost = 2 * ((100 * 0.0000002) + (50 * 0.0000012))
         assert backend.calls_made == 2
         assert backend.total_cost_usd == pytest.approx(expected_cost)
 
@@ -274,3 +274,22 @@ class TestBudgetBound2928Delta:
         with patch("litellm.completion", return_value=_response(5, 5)) as completion:
             backend.complete("p", max_tokens=1)
         assert completion.call_args.kwargs["num_retries"] == 0
+
+
+def test_default_model_call_is_accepted_by_litellm() -> None:
+    """The default model refuses temperature=0 unless reasoning is turned off."""
+    import litellm
+
+    usage = MagicMock(prompt_tokens=10, completion_tokens=5)
+    response = MagicMock(usage=usage)
+    with patch("litellm.completion", return_value=response) as completion:
+        LiteLLMBackend(budget_usd=1.0).complete("prompt")
+
+    sent = completion.call_args.kwargs
+    litellm.get_optional_params(
+        model=sent["model"],
+        custom_llm_provider="openai",
+        temperature=sent["temperature"],
+        max_tokens=sent["max_tokens"],
+        reasoning_effort=sent["reasoning_effort"],
+    )

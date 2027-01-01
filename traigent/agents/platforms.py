@@ -21,6 +21,7 @@ from traigent.core.constants import DEFAULT_MODEL
 from traigent.utils.env_config import is_strict_cost_accounting
 from traigent.utils.exceptions import AgentExecutionError
 from traigent.utils.logging import get_logger
+from traigent.utils.openai_params import adapt_openai_params, is_gpt_5_6
 from traigent.utils.validation import CoreValidators, validate_or_raise
 
 # Cloud auth imports - required at runtime for credential management
@@ -64,6 +65,24 @@ def _openai_supported_models() -> list[str]:
 
 
 logger = get_logger(__name__)
+
+
+def _openai_generation_params(
+    model: str,
+    temperature: float,
+    max_tokens: int,
+    extra: dict[str, Any] | None = None,
+    tuned_effort: Any = None,
+    default_temperature: bool = False,
+) -> dict[str, Any]:
+    """Generation settings in the form the model's API accepts."""
+    params = {"temperature": temperature, "max_tokens": max_tokens, **(extra or {})}
+    # Our own fallback temperature must not stand in the way of a configured effort.
+    if default_temperature and tuned_effort not in (None, "none"):
+        if is_gpt_5_6(model):
+            del params["temperature"]
+    return adapt_openai_params(params, model, params.keys(), tuned_effort=tuned_effort)
+
 
 # Common model alias fixes
 # (o4-mini -> gpt-5.6-terra was removed: o4-mini is retired 2026-10-23 and is
@@ -141,11 +160,19 @@ class LangChainAgentExecutor(AgentExecutor):
         model_name = config.get("model", DEFAULT_MODEL)
         temperature = config.get("temperature", 0.7)
         max_tokens = int(config.get("max_tokens", 1000))
+        params = _openai_generation_params(
+            str(model_name),
+            temperature,
+            max_tokens,
+            self._extract_llm_kwargs(config),
+            config.get("reasoning_effort"),
+            "temperature" not in config,
+        )
+        if "max_tokens" in params:
+            params["model_kwargs"] = {"max_tokens": params.pop("max_tokens")}
         llm_kwargs = {
             ("model" if modern_lc else "model_name"): model_name,
-            "temperature": temperature,
-            "model_kwargs": {"max_tokens": max_tokens},
-            **self._extract_llm_kwargs(config),
+            **params,
         }
         llm = chat_openai_cls(**llm_kwargs)
         return llm, model_name
@@ -266,6 +293,8 @@ class LangChainAgentExecutor(AgentExecutor):
 
         # Validate model
         valid_models = [
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
             "gpt-4o-mini",
             "GPT-4o",
             "gpt-5.6-sol",
@@ -525,6 +554,15 @@ class OpenAIAgentExecutor(AgentExecutor):
         # Prepare messages based on agent configuration
         messages = self._prepare_messages(agent_spec, prompt, input_data)
 
+        api_params = _openai_generation_params(
+            model,
+            temperature,
+            max_tokens,
+            self._extract_api_kwargs(config),
+            config.get("reasoning_effort"),
+            "temperature" not in config,
+        )
+
         try:
             # Make API call (prefer v1 client)
             if (
@@ -535,9 +573,7 @@ class OpenAIAgentExecutor(AgentExecutor):
                 response = await client.chat.completions.create(
                     model=model,
                     messages=cast(Any, messages),
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    **self._extract_api_kwargs(config),
+                    **api_params,
                 )
             else:
                 import openai
@@ -545,9 +581,7 @@ class OpenAIAgentExecutor(AgentExecutor):
                 response = await cast(Any, openai).ChatCompletion.acreate(
                     model=model,
                     messages=cast(Any, messages),
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    **self._extract_api_kwargs(config),
+                    **api_params,
                 )
 
             # Extract response
@@ -661,6 +695,8 @@ class OpenAIAgentExecutor(AgentExecutor):
 
         # Check model (deduplicated list; unknowns produce warnings only)
         valid_models = {
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
             "gpt-4o-mini",
             "gpt-4o-mini-16k",
             "GPT-4o",

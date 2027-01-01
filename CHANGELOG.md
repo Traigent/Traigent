@@ -6,6 +6,21 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.37.3] - 2027-01-01
+
+### Changed
+
+- Default and preset OpenAI models are now `gpt-5.6-luna` (low cost) and `gpt-5.6-terra` (higher tier), because OpenAI shuts down `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini` in its API on 14 January 2027. This changes the default of `generate_config` / `traigent generate-config --model`, the agent executors, the model presets and the `traigent` example templates. **If your own code or configuration names one of these four models, change it before that date; Traigent does not replace it.**
+- `gpt-5.6` models refuse `max_tokens` and non-zero frequency and presence penalties, and refuse a custom `temperature` or `top_p` unless `reasoning_effort="none"`. Traigent fits settings to these models only in calls it changes itself: with `auto_override_frameworks=True` (off by default), in the agent executors and in the config generator. A call you make yourself is sent as you wrote it, so use `max_completion_tokens`, and `reasoning_effort="none"` next to a custom `temperature` or `top_p`.
+  - A tuned token limit is sent as `max_completion_tokens`. With a tuned `temperature` or `top_p`, `reasoning_effort="none"` is set, which turns reasoning off.
+  - When a trial selects a `gpt-5.6` model, the token limit, `temperature`, `top_p` and penalties already written in your call are fitted in the same way. This also applies to a `ChatOpenAI` object built inside a trial, and the fitted settings stay on that object: build it again in each trial.
+  - A reasoning effort in the trial configuration is sent unless your call already has a reasoning setting; yours is kept.
+  - If your own reasoning setting, or a non-zero penalty in the call, makes a tuned value impossible, the call raises `ConfigurationError`. A zero penalty, and `top_p=1` while reasoning, are left out because they are the API defaults.
+
+### Known limits
+
+- Settings are not fitted to `gpt-6` models, and a penalty set on a `ChatOpenAI` object before the trial is sent unchanged.
+
 ## [0.37.2] - 2026-12-28
 
 This is the published build of 0.37.1. Version 0.37.1 was tagged but never published to PyPI, because two of its tests did not support the newest `mcp` and `pyotp` releases. The library code is the same; read the 0.37.1 notes below before upgrading.

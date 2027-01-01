@@ -1115,7 +1115,7 @@ Generated: {datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")}
                         "resource_type": "compute",
                         "type": "model_downgrade",
                         "priority": "high",
-                        "action": "Consider using gpt-4o-mini or claude-haiku-4-5-20251001",
+                        "action": "Consider using gpt-5.6-luna or claude-haiku-4-5-20251001",
                         "potential_savings": "50-90%",
                         "impact": "Minimal accuracy loss for most tasks",
                         "confidence": 0.85,
@@ -1548,7 +1548,7 @@ Generated: {datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")}
                     "recommended_model": (
                         "claude-haiku-4-5-20251001"
                         if allocation < 50
-                        else "gpt-4o-mini"
+                        else "gpt-5.6-luna"
                     ),
                     "expected_performance": 0.85,
                 }

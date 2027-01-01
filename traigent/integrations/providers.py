@@ -11,7 +11,7 @@ Example usage:
 
     # Get models for a specific tier
     models = get_models_for_tier(provider="openai", tier="balanced")
-    # Returns: ["gpt-4o-mini", "gpt-4o"]
+    # Returns: ["gpt-5.6-luna", "gpt-5.6-terra"]
 
     # Use with Choices
     model_choices = Choices(
@@ -22,7 +22,7 @@ Example usage:
 
 Environment variables:
     TRAIGENT_MODELS_{PROVIDER}_{TIER}: Comma-separated list of models
-    Example: TRAIGENT_MODELS_OPENAI_FAST="gpt-4o-mini,gpt-4o"
+    Example: TRAIGENT_MODELS_OPENAI_FAST="gpt-5.6-luna,gpt-5.6-terra"
 
 Traceability: CONC-TunedVariable FUNC-TVLSPEC
 """
@@ -74,9 +74,9 @@ Tier = Literal["fast", "balanced", "quality"]
 # These are used only when env vars and API discovery both fail
 _FALLBACK_MODELS: dict[tuple[str | None, str], list[str]] = {
     # OpenAI tiers
-    ("openai", "fast"): ["gpt-4o-mini"],
-    ("openai", "balanced"): ["gpt-4o-mini", "gpt-4o"],
-    ("openai", "quality"): ["gpt-4o"],
+    ("openai", "fast"): ["gpt-5.6-luna"],
+    ("openai", "balanced"): ["gpt-5.6-luna", "gpt-5.6-terra"],
+    ("openai", "quality"): ["gpt-5.6-terra"],
     # Anthropic tiers (current Claude 4 family; see model_discovery/anthropic_discovery.py
     # and config/models.yaml for the shipped snapshot — kept in sync with the
     # SDK's own defaults, parameter_ranges.Choices.model; #1936)
@@ -110,9 +110,9 @@ _FALLBACK_MODELS: dict[tuple[str | None, str], list[str]] = {
     ("nous", "balanced"): ["NousResearch/Hermes-3-Llama-3.1-70B"],
     ("nous", "quality"): ["NousResearch/Hermes-3-Llama-3.1-405B"],
     # Default (unknown provider)
-    (None, "fast"): ["gpt-4o-mini"],
-    (None, "balanced"): ["gpt-4o-mini", "gpt-4o"],
-    (None, "quality"): ["gpt-4o"],
+    (None, "fast"): ["gpt-5.6-luna"],
+    (None, "balanced"): ["gpt-5.6-luna", "gpt-5.6-terra"],
+    (None, "quality"): ["gpt-5.6-terra"],
 }
 
 # Model tier classification based on capabilities/cost.
@@ -126,11 +126,11 @@ _FALLBACK_MODELS: dict[tuple[str | None, str], list[str]] = {
 _MODEL_TIERS: dict[str, dict[str, list[str]]] = {
     "openai": {
         # gpt-3.5-turbo shuts down 2026-10-23 (#2650).
-        "fast": ["gpt-4o-mini"],
-        "balanced": ["gpt-4o-mini", "gpt-4o"],
+        "fast": ["gpt-5.6-luna"],
+        "balanced": ["gpt-5.6-luna", "gpt-5.6-terra"],
         # o1-preview/o1-mini are retired (#1932, #1936);
         # gpt-5.2 is the current OpenAI flagship in _KNOWN_MODELS.
-        "quality": ["gpt-4o", "gpt-5.2"],
+        "quality": ["gpt-5.6-terra", "gpt-5.2"],
     },
     # Current Claude 4 family (see model_discovery/anthropic_discovery.py and
     # config/models.yaml for the shipped snapshot); previously pinned to
@@ -218,9 +218,9 @@ def get_models_for_tier(
     Example:
         ```python
         # Check env var first
-        os.environ["TRAIGENT_MODELS_OPENAI_FAST"] = "gpt-4o-mini,gpt-4o"
+        os.environ["TRAIGENT_MODELS_OPENAI_FAST"] = "gpt-5.6-luna,gpt-5.6-terra"
         models = get_models_for_tier(provider="openai", tier="fast")
-        # Returns: ["gpt-4o-mini", "gpt-4o"]
+        # Returns: ["gpt-5.6-luna", "gpt-5.6-terra"]
         ```
     """
     # 1. Check environment variable
@@ -252,7 +252,7 @@ def get_models_for_tier(
     # Provider-aware ultimate fallback: never return an OpenAI model for a non-OpenAI provider
     if provider is None or provider_key == "openai":
         logger.warning(f"No models found for {provider}/{tier}, using default")
-        return _FALLBACK_MODELS.get((None, tier), ["gpt-4o-mini"])
+        return _FALLBACK_MODELS.get((None, tier), ["gpt-5.6-luna"])
 
     logger.warning(
         f"No models found for {provider}/{tier}. "
