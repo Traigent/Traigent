@@ -12,6 +12,7 @@ from traigent.utils.exceptions import ConfigurationError
 
 _SAMPLING_PARAMS = ("temperature", "top_p")
 _PENALTY_PARAMS = ("frequency_penalty", "presence_penalty")
+_MODEL_PARAMS = ("model", "model_name")
 _GPT_5_6 = re.compile(r"gpt-5\.6([-:].*)?")
 
 
@@ -54,6 +55,9 @@ def adapt_openai_params(
     A zero penalty, and ``top_p=1`` while reasoning, are left out: each is the
     API default, so the call behaves as if it had been sent.
 
+    When Traigent chose the model, the caller wrote the other settings for a
+    different one, so they are fitted in the same way as tuned values.
+
     Args:
         params: Arguments about to be sent.
         model: Model the call is for.
@@ -73,12 +77,24 @@ def adapt_openai_params(
     if not is_gpt_5_6(model) or not (applied or tuned_effort is not None):
         return adapted
 
+    client_sampling = False
+    if applied.intersection(_MODEL_PARAMS):
+        fitted = {*_PENALTY_PARAMS, *_SAMPLING_PARAMS}
+        if "max_completion_tokens" not in adapted:
+            fitted.add("max_tokens")
+        applied |= {key for key in fitted if adapted.get(key) is not None}
+        client_sampling = any(
+            isinstance(getattr(client, key, None), (int, float))
+            for key in _SAMPLING_PARAMS
+        )
+
     for key in _PENALTY_PARAMS:
         if key in applied:
             if adapted[key]:
                 raise ConfigurationError(
                     "gpt-5.6 models accept no frequency or presence penalty. Remove "
-                    "the penalties from the configuration space for these models."
+                    "the penalties from the configuration space, or from the call, "
+                    "for these models."
                 )
             del adapted[key]  # zero is the API default
 
@@ -113,13 +129,13 @@ def adapt_openai_params(
                     "gpt-5.6 models accept a tuned temperature or top_p only with "
                     "reasoning_effort='none', and another reasoning setting is in "
                     "place. Set it to 'none' or remove temperature and top_p from "
-                    "the configuration space."
+                    "the configuration space and the call."
                 )
         if "top_p" in sampling:
             del adapted["top_p"]  # 1 is the API default, refused while reasoning
         return adapted
 
-    turned_off = bool(sampling) and not written
+    turned_off = bool(sampling or client_sampling) and not written
     if turned_off:
         adapted["reasoning_effort"] = "none"
     # The caller's own limit would fail the call Traigent just made reasoning-free.

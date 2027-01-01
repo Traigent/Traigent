@@ -330,6 +330,86 @@ def test_gpt_5_6_request_details(override, caller, tuned, expected) -> None:
     assert _settings(sent[0]) == expected
 
 
+@pytest.mark.parametrize(
+    "caller, expected",
+    [
+        pytest.param({"max_tokens": 9}, {"max_completion_tokens": 9}, id="token-limit"),
+        pytest.param(
+            {"max_completion_tokens": 9}, {"max_completion_tokens": 9}, id="new-limit"
+        ),
+        pytest.param(
+            {"temperature": 0, "max_tokens": 9},
+            {"temperature": 0, "max_completion_tokens": 9, "reasoning_effort": "none"},
+            id="temperature",
+        ),
+        pytest.param(
+            {"temperature": 0, "reasoning_effort": "none"},
+            {"temperature": 0, "reasoning_effort": "none"},
+            id="caller-turned-reasoning-off",
+        ),
+        pytest.param({"presence_penalty": 0}, {}, id="zero-penalty"),
+    ],
+)
+def test_callers_settings_fit_a_model_traigent_chose(
+    override, caller, expected
+) -> None:
+    sent = _sdk_call(override, OLD, caller, {"model": NEW})
+
+    assert sent[0]["model"] == NEW
+    assert _settings(sent[0]) == expected
+
+
+def test_callers_settings_are_kept_when_traigent_chose_an_older_model(override) -> None:
+    caller = {"temperature": 0, "max_tokens": 9, "presence_penalty": 0.5}
+
+    sent = _sdk_call(override, NEW, caller, {"model": OLD})
+
+    assert _settings(sent[0]) == caller
+
+
+def test_callers_penalty_is_refused_for_a_model_traigent_chose(override) -> None:
+    with pytest.raises(ConfigurationError):
+        _sdk_call(override, OLD, {"presence_penalty": 0.5}, {"model": NEW})
+
+
+@pytest.mark.parametrize("built_in_trial", [True, False], ids=["built", "invoked"])
+def test_langchain_settings_fit_a_model_traigent_chose(
+    override, built_in_trial
+) -> None:
+    chat_openai = pytest.importorskip("langchain_openai").ChatOpenAI
+    sent: list[dict[str, Any]] = []
+    http_client = _transport(sent)
+    config, space = _trial({"model": NEW})
+
+    def build():
+        return chat_openai(
+            model=OLD,
+            temperature=0.5,
+            max_tokens=9,
+            api_key="k",
+            base_url=BASE_URL,
+            http_client=http_client,
+        )
+
+    llm = None if built_in_trial else build()
+    with override.override_context(["langchain_openai.ChatOpenAI"]), config, space:
+        (llm or build()).invoke("hi")
+
+    assert sent[0]["model"] == NEW
+    assert _settings(sent[0]) == {
+        "temperature": 0.5,
+        "max_completion_tokens": 9,
+        "reasoning_effort": "none",
+    }
+
+
+@pytest.mark.parametrize("plugin", [OpenAIPlugin, LiteLLMPlugin])
+def test_plugin_converts_the_callers_limit_for_a_model_it_set(plugin) -> None:
+    result = plugin().apply_overrides({"max_tokens": 9}, {"model": NEW})
+
+    assert result == {"model": NEW, "max_completion_tokens": 9}
+
+
 @pytest.mark.parametrize("caller_value", [0.2, 0.9], ids=["equal", "different"])
 def test_resilient_override_marks_every_value_it_sets(override, caller_value) -> None:
     override._override_active.enabled = True
