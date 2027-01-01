@@ -6,7 +6,8 @@ import json
 import logging
 import time
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import jwt
 import pytest
@@ -1132,54 +1133,54 @@ class TestTokenRefresh:
 
         assert manager._refresh_task is None
 
-    @pytest.mark.asyncio
-    async def test_schedule_token_refresh_with_datetime_expiry(self):
-        """Test _schedule_token_refresh handles datetime expires_at."""
+    @staticmethod
+    async def _run_scheduled_refresh(monkeypatch, expires_at, now):
+        """Schedule a refresh at a fixed ``now``; return what it waited and ran."""
         manager = AuthManager()
-        from datetime import datetime, timedelta
+        monkeypatch.setattr(
+            "traigent.cloud.token_manager.time", SimpleNamespace(time=lambda: now)
+        )
+        sleep = AsyncMock()
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        refresh = AsyncMock()
+        monkeypatch.setattr(manager._token_manager, "refresh_access_token", refresh)
 
-        future_time = datetime.now() + timedelta(hours=1)
-        credentials = AuthCredentials(
-            mode=AuthMode.JWT_TOKEN,
-            jwt_token="test_jwt_" + "t" * 50,
-            expires_at=future_time,
+        manager._schedule_token_refresh(
+            AuthCredentials(
+                mode=AuthMode.JWT_TOKEN,
+                jwt_token="test_jwt_" + "t" * 50,
+                expires_at=expires_at,
+            )
+        )
+        assert manager._refresh_task is not None
+        await manager._refresh_task
+
+        threshold = manager._token_manager.config.token_refresh_threshold
+        return sleep, refresh, threshold
+
+    @pytest.mark.asyncio
+    async def test_schedule_token_refresh_with_datetime_expiry(self, monkeypatch):
+        """A datetime expiry is refreshed one threshold before it."""
+        now = 1_800_000_000.0
+
+        sleep, refresh, threshold = await self._run_scheduled_refresh(
+            monkeypatch, datetime.fromtimestamp(now + 3600), now
         )
 
-        manager._schedule_token_refresh(credentials)
-
-        # Task should be scheduled
-        assert manager._refresh_task is not None
-
-        # Cleanup: cancel the task
-        manager._refresh_task.cancel()
-        try:
-            await manager._refresh_task
-        except asyncio.CancelledError:
-            pass
+        sleep.assert_awaited_once_with(3600 - threshold)
+        refresh.assert_awaited_once_with()
 
     @pytest.mark.asyncio
-    async def test_schedule_token_refresh_with_float_expiry(self):
-        """Test _schedule_token_refresh handles float expires_at (timestamp)."""
-        manager = AuthManager()
-        import time
+    async def test_schedule_token_refresh_with_float_expiry(self, monkeypatch):
+        """A timestamp expiry is refreshed one threshold before it."""
+        now = 1_800_000_000.0
 
-        future_ts = time.time() + 3600  # 1 hour from now
-        credentials = AuthCredentials(
-            mode=AuthMode.JWT_TOKEN,
-            jwt_token="test_jwt_" + "t" * 50,
-            expires_at=future_ts,
+        sleep, refresh, threshold = await self._run_scheduled_refresh(
+            monkeypatch, now + 3600, now
         )
 
-        manager._schedule_token_refresh(credentials)
-
-        assert manager._refresh_task is not None
-
-        # Cleanup
-        manager._refresh_task.cancel()
-        try:
-            await manager._refresh_task
-        except asyncio.CancelledError:
-            pass
+        sleep.assert_awaited_once_with(3600 - threshold)
+        refresh.assert_awaited_once_with()
 
     @pytest.mark.asyncio
     async def test_schedule_token_refresh_cancels_existing(self):

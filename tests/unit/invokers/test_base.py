@@ -11,10 +11,12 @@ Tests cover:
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from traigent.invokers.base import BaseInvoker, InvocationResult
+from traigent.invokers.local import LocalInvoker
 
 
 class MockInvoker(BaseInvoker):
@@ -455,16 +457,29 @@ class TestInvokerInterface:
         assert invoker.invoke_call_count == 3
 
     @pytest.mark.asyncio
-    async def test_concurrent_invocations(self):
+    async def test_concurrent_invocations(self, monkeypatch):
         """Test concurrent invocations with same invoker."""
-        invoker = MockInvoker(execution_delay=0.05)
+        invoker = MockInvoker()
+        # Set on the instance: the constructor ignores this as a keyword.
+        invoker.execution_delay = 0.05
+
+        # Count how many invocations are inside their delay at the same time.
+        real_sleep = asyncio.sleep
+        running = peak = 0
+
+        async def counted_sleep(delay):
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await real_sleep(0)
+            running -= 1
+
+        monkeypatch.setattr(asyncio, "sleep", counted_sleep)
 
         # Start multiple concurrent invocations
         tasks = [invoker.invoke(mock_sync_function, i, i + 1) for i in range(5)]
 
-        start_time = time.time()
         results = await asyncio.gather(*tasks)
-        elapsed = time.time() - start_time
 
         # All should complete successfully
         assert len(results) == 5
@@ -472,9 +487,9 @@ class TestInvokerInterface:
             assert result.is_successful is True
             assert result.result == i + (i + 1)  # i + (i+1)
 
-        # Should complete concurrently (not sequentially)
-        # If sequential: 5 * 0.05 = 0.25s, if concurrent: ~0.05s
-        assert elapsed < 0.2  # Much less than sequential time
+        # Should complete concurrently: all five waited together (a sequential
+        # run would never have more than one waiting).
+        assert peak == 5
 
         # Invoker should have been called 5 times
         assert invoker.invoke_call_count == 5
@@ -629,27 +644,24 @@ class TestPerformanceAndEdgeCases:
         assert generator_values == [0, 1, 2, 3, 4]
 
     @pytest.mark.asyncio
-    async def test_invoker_performance_tracking(self):
-        """Test that invoker properly tracks execution time."""
+    async def test_invoker_performance_tracking(self, monkeypatch):
+        """The reported execution time is the time the function took."""
+        now = 1000.0
+        monkeypatch.setattr(
+            "traigent.invokers.local.time",
+            SimpleNamespace(time=lambda: now, monotonic=time.monotonic),
+        )
 
-        async def timed_function(delay: float):
-            await asyncio.sleep(delay)
+        async def timed_function():
+            nonlocal now
+            now += 7.5  # only the controlled clock moves
             return "completed"
 
-        invoker = MockInvoker()
-
-        # Test with known delay
-        delay = 0.1
-        start_time = time.time()
-        result = await invoker.invoke(timed_function, delay)
-        actual_duration = time.time() - start_time
+        result = await LocalInvoker().invoke(timed_function, {}, {})
 
         assert result.is_successful is True
-        assert result.result == "completed"
-        # Execution time should be at least the delay
-        assert result.execution_time >= delay
-        # Should be close to actual measured duration
-        assert abs(result.execution_time - actual_duration) < 0.05
+        assert result.output == "completed"
+        assert result.execution_time == 7.5
 
     @pytest.mark.asyncio
     async def test_invoker_memory_efficiency(self):
