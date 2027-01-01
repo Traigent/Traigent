@@ -97,9 +97,37 @@ def test_tuple_list_array_and_odd_dict_values_are_kept_apart() -> None:
         odd,
         {(1, 3): "a"},
     )
+    nested = discrete_values_for_config_param(
+        [[(1, 2)], [[1, 2]], {1: "a"}, {"1": "a"}]
+    )
+    assert nested is not None and len(nested) == 4
+    shapes = [np.array([1]), np.array([[1]]), np.array([1.0]), np.array([1])]
+    assert discrete_cardinality_for_config_param(shapes) == 3
     arrays = [np.zeros(2000), np.r_[np.zeros(1000), 1.0, np.zeros(999)]]
     assert str(arrays[0]) == str(arrays[1])
     assert discrete_cardinality_for_config_param(arrays) == 2
+
+
+class _BadEq:
+    def __eq__(self, other: object) -> bool:
+        raise AttributeError("no comparison")
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __str__(self) -> str:
+        return "bad"
+
+
+def test_a_value_whose_comparison_fails_is_kept() -> None:
+    assert discrete_cardinality_for_config_param([_BadEq(), _BadEq()]) == 2
+
+
+def test_equal_floats_of_two_types_are_one_configuration() -> None:
+    """Random search must try every value it counts."""
+    space = {"a": [1.0, np.float64(1.0), 2.0]}
+    opt = RandomSearchOptimizer(space, ["accuracy"], max_trials=10)
+    assert opt.config_space_cardinality == 2
+    assert sorted(opt.suggest_next_trial([])["a"] for _ in range(2)) == [1.0, 2.0]
 
 
 def _run(

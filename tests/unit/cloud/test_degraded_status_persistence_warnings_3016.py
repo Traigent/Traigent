@@ -20,6 +20,7 @@ from traigent.cloud.trial_operations import TrialOperations
 @pytest.mark.asyncio
 async def test_status_update_failure_warns_and_marks_metadata(caplog):
     client = Mock()
+    client.project_id = "project_1"
     client._update_config_run_status = AsyncMock(return_value=False)
     client._update_config_run_measures = AsyncMock(return_value=True)
     ops = TrialOperations(client)
@@ -42,6 +43,34 @@ async def test_status_update_failure_warns_and_marks_metadata(caplog):
     assert result_data["metadata"]["status_update_degraded"] is True
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert any(getattr(r, "trial_id", None) == "trial_1" for r in warnings)
+
+
+@pytest.mark.asyncio
+async def test_status_update_without_project_warns_once(caplog, monkeypatch):
+    """Without a project nothing is sent, so it must not read as a failure."""
+    monkeypatch.delenv("TRAIGENT_PROJECT_ID", raising=False)
+    client = Mock()
+    client.project_id = None
+    client._update_config_run_status = AsyncMock(return_value=False)
+    ops = TrialOperations(client)
+    response = AsyncMock()
+    response.json = AsyncMock(return_value={"continue_optimization": True})
+
+    with caplog.at_level(logging.WARNING, logger="traigent.cloud.trial_operations"):
+        for trial_id in ("trial_1", "trial_2", "trial_3"):
+            assert await ops._handle_trial_success_response(
+                response=response,
+                session_id="session_1",
+                trial_id=trial_id,
+                backend_status="COMPLETED",
+                result_data={"metadata": {}},
+                clean_metrics={"accuracy": 0.9},
+            )
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 1
+    assert "no project is configured" in messages[0]
+    assert "failed" not in messages[0]
 
 
 @pytest.mark.asyncio

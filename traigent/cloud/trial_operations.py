@@ -368,6 +368,7 @@ class TrialOperations:
         """
         self.client = client
         self._auth_error_logged: bool = False
+        self._status_update_skip_logged: bool = False
 
     def _describe_backend(self) -> str:
         """Return sanitized backend connection context for logging."""
@@ -1075,12 +1076,22 @@ class TrialOperations:
             # PUT leaves the portal run at its previous status and must not
             # look like a clean submission (#3016).
             result_data.setdefault("metadata", {})["status_update_degraded"] = True
-            logger.warning(
-                "⚠️ Config run status update failed after the trial result was "
-                "submitted; the backend may still show the previous status "
-                "(degraded, not a full submission failure).",
-                extra={"trial_id": trial_id},
-            )
+            if build_config_run_url(self.client, "", trial_id, "status") is None:
+                # Nothing was sent: the same for every trial, so say it once.
+                if not self._status_update_skip_logged:
+                    self._status_update_skip_logged = True
+                    logger.warning(
+                        "Config run status updates are skipped because no project "
+                        "is configured (TRAIGENT_PROJECT_ID). Trial results are "
+                        "still submitted; the backend may show an earlier status."
+                    )
+            else:
+                logger.warning(
+                    "⚠️ Config run status update failed after the trial result was "
+                    "submitted; the backend may still show the previous status "
+                    "(degraded, not a full submission failure).",
+                    extra={"trial_id": trial_id},
+                )
 
         return True
 

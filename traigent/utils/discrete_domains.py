@@ -45,39 +45,34 @@ def value_identity(value: Any) -> str:
 
 
 def _is_repeat(value: Any, earlier: Any) -> bool:
-    """True when ``value`` is ``earlier`` or has its type and equals it."""
+    """True when two values with the same text are also equal."""
     if value is earlier:
         return True
-    if type(value) is not type(earlier):
-        return False
     try:
         return bool(value == earlier)
-    except (TypeError, ValueError):  # no single truth value, e.g. an array
+    except Exception:  # a value's own ``==`` may raise anything; keep both then
         return False
 
 
 def distinct_values(values: Iterable[Any]) -> tuple[Any, ...]:
     """Return ``values`` without repeats, keeping the first occurrence (#2954).
 
-    Repeats have the same type, so the type handed to the user function never
-    changes. A value JSON cannot encode is a repeat only when it equals an
-    earlier one: two different objects may share their text.
+    A repeat has the same :func:`value_identity` as an earlier value and equals
+    it. Text alone is not enough: two different objects may print the same, and
+    JSON writes ``(1, 2)`` and ``[1, 2]`` alike.
     """
 
-    seen: set[tuple[type, str]] = set()
-    opaque: list[Any] = []
+    seen: dict[str, list[Any]] = {}
     result: list[Any] = []
     for value in values:
         try:
-            key = (type(value), json.dumps(value, sort_keys=True))
-        except (TypeError, ValueError):
-            if any(_is_repeat(value, earlier) for earlier in opaque):
-                continue
-            opaque.append(value)
-        else:
-            if key in seen:
-                continue
-            seen.add(key)
+            key = value_identity(value)
+        except TypeError:  # a dict whose keys JSON cannot encode or sort
+            key = str(value)
+        earlier = seen.setdefault(key, [])
+        if any(_is_repeat(value, other) for other in earlier):
+            continue
+        earlier.append(value)
         result.append(value)
     return tuple(result)
 
