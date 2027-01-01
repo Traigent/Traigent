@@ -398,9 +398,9 @@ elsewhere to snapshots you did not copy stop working, and so do saved
 first, then the manifest, then the run records, and reads all of it back, so run
 it again after an interruption. It exits 0 when everything asked for was copied
 and read back, 3 when only part of it was, 1 when nothing was and 2 on wrong
-usage. Damaged run records, and records that disagree, make it exit 3. A
-snapshot that no run record names is copied alone, and the command says so. In
-Python:
+usage. Run records that are damaged or disagree, and that could belong to what you
+copy, keep it from exiting 0. When you name a snapshot that no run record names,
+it is copied alone, and the command says so. In Python:
 `copy_snapshots(targets, to=new_store, store=old_store)`; go on only if
 `result.complete`.
 
