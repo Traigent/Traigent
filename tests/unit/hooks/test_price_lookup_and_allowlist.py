@@ -91,7 +91,14 @@ def test_other_generations_get_their_own_price(name: str, sibling: str) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["claude-sonnet-9", "claude-haiku-5-5x", "gpt-5.6-lun", "no-such-model-xyz"],
+    [
+        "claude-sonnet-9",
+        "claude-haiku-5-5x",
+        "gpt-5.6-lun",
+        "no-such-model-xyz",
+        "made-up-host/gpt-5",  # never priced as the bare model
+        "made-up:gpt-5",
+    ],
 )
 def test_unknown_and_near_miss_names_are_unpriced(name: str) -> None:
     assert AgentValidator._lookup_cost_per_1k(name) is None
@@ -102,3 +109,10 @@ def test_a_zero_price_is_reported_as_unpriced(monkeypatch: pytest.MonkeyPatch) -
         "traigent.hooks.validator.cost_from_tokens", lambda *a, **k: (0.0, 0.0)
     )
     assert AgentValidator._lookup_cost_per_1k("some-free-model") is None
+
+
+def test_unreadable_custom_pricing_is_reported_as_unpriced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TRAIGENT_CUSTOM_MODEL_PRICING_JSON", "{not json")
+    assert AgentValidator._lookup_cost_per_1k("my-own-model") is None

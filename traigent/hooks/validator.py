@@ -384,12 +384,18 @@ class AgentValidator:
         if best is not None:
             return MODEL_COST_PER_1K[best]
 
+        # The resolver drops a "host/" or "host:" prefix, so it would price an
+        # unknown host's model as the bare one. Such a name stays unpriced here.
+        if "/" in name or ":" in name:
+            return None
+
         # The static table lags current-generation models. Fall back to the
         # resolver the pre-run cost check uses; a zero price stays unpriced.
+        # ValueError: the custom pricing file or JSON cannot be read.
         try:
             input_per_1k, _ = cost_from_tokens(1000, 0, model, strict=True)
             _, output_per_1k = cost_from_tokens(0, 1000, model, strict=True)
-        except (ImportError, RuntimeError, UnknownModelError):
+        except (ImportError, RuntimeError, UnknownModelError, ValueError):
             return None
         if input_per_1k + output_per_1k <= 0:
             return None
