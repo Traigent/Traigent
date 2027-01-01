@@ -501,11 +501,6 @@ exclude_lines = [
     "TYPE_CHECKING",
 ]
 
-# Which Python checks the pre-push gate runs: the same two as the PR gate
-# (ruff check and ruff format). isort above is for `make format` and quality.yml.
-[tool.traigent.safe-push]
-python-policy = "ruff-format"
-
 [tool.ruff]
 target-version = "py312"
 line-length = 88
