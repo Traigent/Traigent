@@ -35,6 +35,7 @@ def _patched(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("traigent.cloud.client.TraigentCloudClient", _FakeClient)
     monkeypatch.setenv("TRAIGENT_BACKEND_URL", "https://one.example")
     monkeypatch.setenv("TRAIGENT_API_KEY", "key-one")
+    monkeypatch.delenv("TRAIGENT_JWT_TOKEN", raising=False)
     yield
     mod._RECOMMENDATIONS_CACHE.clear()
 

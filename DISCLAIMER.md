@@ -164,7 +164,7 @@ price for the model and override Traigent's built-in fallback; a model listed in
 - `TRAIGENT_CUSTOM_MODEL_PRICING_JSON`: the same JSON inline
 
 ```json
-{"my-custom-model": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}}
+{"my-example-model": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}}
 ```
 
 Each entry needs non-negative, finite `input_cost_per_token` and `output_cost_per_token` values.

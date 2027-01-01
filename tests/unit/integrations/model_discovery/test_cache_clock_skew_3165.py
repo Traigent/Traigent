@@ -48,7 +48,8 @@ def _write_entry_with(tmp_path: Path, **overrides: object) -> ModelCache:
 
 
 def test_nan_ttl_in_file_is_expired(tmp_path: Path) -> None:
-    fresh = _write_entry_with(tmp_path, ttl_seconds=float("nan"))
+    # A current timestamp, so only the NaN lifetime can expire the entry.
+    fresh = _write_entry_with(tmp_path, ttl_seconds=float("nan"), timestamp=time.time())
     assert fresh.get("k") is None
 
 

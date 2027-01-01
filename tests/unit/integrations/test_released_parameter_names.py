@@ -67,14 +67,14 @@ def _sent(class_name: str, method: str, config: dict) -> dict:
 
     wrapped = manager._create_override_method(original, class_name, method)
     manager._override_active.enabled = True
-    config_token = config_context.set(config)
-    space_token = config_space_context.set({name: [v] for name, v in config.items()})
+    config_reset = config_context.set(config)
+    space_reset = config_space_context.set({name: [v] for name, v in config.items()})
     try:
         wrapped(object())
         return received
     finally:
-        config_context.reset(config_token)
-        config_space_context.reset(space_token)
+        config_context.reset(config_reset)
+        config_space_context.reset(space_reset)
         manager._override_active.enabled = False
 
 
@@ -130,8 +130,14 @@ def cohere_calls(monkeypatch):
 
     # Like the real constructors: explicit keywords only, no sampling arguments.
     class Client:
-        def __init__(self, api_key=None, *, base_url=None, timeout=None):
-            self.api_key = api_key
+        def __init__(
+            self,
+            api_key=None,  # pragma: allowlist secret
+            *,
+            base_url=None,
+            timeout=None,
+        ):
+            self.api_key = api_key  # pragma: allowlist secret
 
         def chat(self, **kwargs):
             calls.append(kwargs)
@@ -142,8 +148,14 @@ def cohere_calls(monkeypatch):
             return "x"
 
     class AsyncClient:
-        def __init__(self, api_key=None, *, base_url=None, timeout=None):
-            self.api_key = api_key
+        def __init__(
+            self,
+            api_key=None,  # pragma: allowlist secret
+            *,
+            base_url=None,
+            timeout=None,
+        ):
+            self.api_key = api_key  # pragma: allowlist secret
 
         async def chat(self, **kwargs):
             calls.append(kwargs)

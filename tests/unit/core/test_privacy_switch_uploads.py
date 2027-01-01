@@ -250,7 +250,8 @@ def test_clearing_the_switch_during_preparation_does_not_publish_the_run(
 
     async def run() -> Any:
         task = asyncio.create_task(function.optimize(progress_bar=False))
-        while not service.log:  # the run now waits for the external service
+        # The run now waits for the external service, or has already failed.
+        while not service.log and not task.done():
             await asyncio.sleep(0)
         function.privacy_enabled = False
         return await task
