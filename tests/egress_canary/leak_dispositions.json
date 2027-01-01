@@ -31,7 +31,7 @@
    "field_path": "$.outputs_sample[0]",
    "kind": "model_output",
    "reason": "outputs_sample removed from the SDK (issue #2239, owner card security-policy-2026-10-21-sdk-2239-outputs-sample answered A): model outputs are customer content and the trial-result serializer no longer has the field.",
-   "reference": "traigent/cloud/client.py:2449"
+   "reference": "traigent/cloud/client.py:2466"
   },
   {
    "route": "POST /api/v1/sessions/{id}/results",
@@ -71,7 +71,7 @@
    "field_path": "$.error_message",
    "kind": "exception_message",
    "reason": "Removed: error text crosses only as a closed error code (commit b5f1a95fe); the key remains, the free text does not.",
-   "reference": "traigent/cloud/trial_operations.py:1361"
+   "reference": "traigent/cloud/trial_operations.py:1376"
   },
   {
    "route": "PUT /api/v1/configuration-runs/{id}/status",
@@ -96,7 +96,7 @@
    "field_path": "$.submissions[0].metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_key",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -104,7 +104,7 @@
    "field_path": "$.submissions[0].metrics.cnryMetric_Gx9B_4aWz7Pl3",
    "kind": "metric_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -112,7 +112,7 @@
    "field_path": "$.submissions[1].metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_key",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -120,7 +120,7 @@
    "field_path": "$.submissions[1].metrics.cnryMetric_Gx9B_4aWz7Pl3",
    "kind": "metric_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -128,7 +128,7 @@
    "field_path": "$.submissions[0].metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_value",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/optimizer/{id}/batch",
@@ -136,7 +136,7 @@
    "field_path": "$.submissions[1].metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_value",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -144,7 +144,7 @@
    "field_path": "$.metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_key",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -152,7 +152,7 @@
    "field_path": "$.search_space.cnryKnob_Dh7S-2bVn4Xe9",
    "kind": "knob_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -160,7 +160,7 @@
    "field_path": "$.metadata.cnryMetaKey_Nb2J-7rKs5Yf4",
    "kind": "metadata_value",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -168,7 +168,7 @@
    "field_path": "$.metadata.title",
    "kind": "run_title",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -176,7 +176,7 @@
    "field_path": "$.optimization_config.objectives[0]",
    "kind": "metric_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -184,7 +184,7 @@
    "field_path": "$.problem_statement",
    "kind": "agent_name",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -192,7 +192,7 @@
    "field_path": "$.search_space.cnryKnob_Dh7S-2bVn4Xe9[0]",
    "kind": "choice_value",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   },
   {
    "route": "POST /api/v1/hybrid/sessions",
@@ -200,7 +200,7 @@
    "field_path": "$.search_space.cnryKnob_Dh7S-2bVn4Xe9[1]",
    "kind": "prompt_template",
    "reason": "Removed: the hybrid session create and optimizer metric calls no longer exist in the SDK, so nothing is sent to this route.",
-   "reference": "CHANGELOG.md:185"
+   "reference": "CHANGELOG.md:237"
   }
  ]
 }
