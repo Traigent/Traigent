@@ -1,0 +1,874 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/optimization/release_acceptance_schema.json",
+  "title": "ReleaseAcceptance",
+  "definitions": {
+    "AcceptanceId": {
+      "x-content-class": "key_material",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "GateResultDigest": {
+      "anyOf": [
+        {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+        },
+        {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "const": "no_gate_run"
+        }
+      ]
+    },
+    "AgentCodeVersion": {
+      "x-content-class": "digest",
+      "type": "string",
+      "pattern": "^(?:(?:src|tag):[0-9a-f]{64}|[0-9a-f]{64}|[0-9a-f]{40})(?![\\s\\S])",
+      "minLength": 40,
+      "maxLength": 68
+    },
+    "ErasableUserRef": {
+      "anyOf": [
+        {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/UserRef"
+        },
+        {
+          "x-content-class": "key_material",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128,
+          "allOf": [
+            {
+              "pattern": "^deleted_user_[0-9a-f]{24}(?![\\s\\S])"
+            }
+          ]
+        }
+      ]
+    },
+    "AcceptanceState": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "accepted",
+        "consumed",
+        "revoked"
+      ]
+    },
+    "ActorKind": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "user",
+        "service_principal"
+      ]
+    },
+    "CreateReleaseAcceptanceRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "environment",
+        "best_config_id",
+        "best_config_version",
+        "candidate_fingerprint",
+        "gate_result_digest",
+        "configuration_space_digest",
+        "agent_code_version",
+        "expected_head_generation"
+      ],
+      "properties": {
+        "environment": {
+          "$ref": "./session_capabilities_schema.json#/definitions/SessionEnvironment"
+        },
+        "best_config_id": {
+          "x-content-class": "key_material",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "best_config_version": {
+          "x-content-class": "number",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "candidate_fingerprint": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+        },
+        "gate_result_digest": {
+          "$ref": "./release_acceptance_schema.json#/definitions/GateResultDigest"
+        },
+        "configuration_space_digest": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+        },
+        "agent_code_version": {
+          "$ref": "./release_acceptance_schema.json#/definitions/AgentCodeVersion"
+        },
+        "expected_head_generation": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Generation"
+        }
+      }
+    },
+    "ReleaseAcceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "agent_id",
+        "environment",
+        "best_config_id",
+        "best_config_version",
+        "candidate_fingerprint",
+        "gate_result_digest",
+        "configuration_space_digest",
+        "agent_code_version",
+        "expected_head_generation",
+        "decided_by_user_id",
+        "decided_at",
+        "expires_at",
+        "state",
+        "consumed_at",
+        "consumed_generation",
+        "revoked_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "./release_acceptance_schema.json#/definitions/AcceptanceId"
+        },
+        "agent_id": {
+          "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+        },
+        "environment": {
+          "$ref": "./session_capabilities_schema.json#/definitions/SessionEnvironment"
+        },
+        "best_config_id": {
+          "x-content-class": "key_material",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "best_config_version": {
+          "x-content-class": "number",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "candidate_fingerprint": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+        },
+        "gate_result_digest": {
+          "$ref": "./release_acceptance_schema.json#/definitions/GateResultDigest"
+        },
+        "configuration_space_digest": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+        },
+        "agent_code_version": {
+          "$ref": "./release_acceptance_schema.json#/definitions/AgentCodeVersion"
+        },
+        "expected_head_generation": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Generation"
+        },
+        "decided_by_user_id": {
+          "$ref": "./release_acceptance_schema.json#/definitions/ErasableUserRef"
+        },
+        "decided_at": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Timestamp"
+        },
+        "expires_at": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Timestamp"
+        },
+        "state": {
+          "$ref": "./release_acceptance_schema.json#/definitions/AcceptanceState"
+        },
+        "consumed_at": {
+          "x-content-class": "timestamp",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "maxLength": 40
+        },
+        "consumed_generation": {
+          "x-content-class": "number",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "revoked_at": {
+          "x-content-class": "timestamp",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "maxLength": 40
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "x-content-class": "closed_enum",
+              "const": "accepted"
+            },
+            "consumed_at": {
+              "x-content-class": "timestamp",
+              "type": "null"
+            },
+            "consumed_generation": {
+              "x-content-class": "number",
+              "type": "null"
+            },
+            "revoked_at": {
+              "x-content-class": "timestamp",
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "state": {
+              "x-content-class": "closed_enum",
+              "const": "consumed"
+            },
+            "consumed_at": {
+              "x-content-class": "timestamp",
+              "type": "string",
+              "format": "date-time"
+            },
+            "consumed_generation": {
+              "x-content-class": "number",
+              "type": "integer"
+            },
+            "revoked_at": {
+              "x-content-class": "timestamp",
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "state": {
+              "x-content-class": "closed_enum",
+              "const": "revoked"
+            },
+            "consumed_at": {
+              "x-content-class": "timestamp",
+              "type": "null"
+            },
+            "consumed_generation": {
+              "x-content-class": "number",
+              "type": "null"
+            },
+            "revoked_at": {
+              "x-content-class": "timestamp",
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        }
+      ]
+    },
+    "ReleaseAcceptanceResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "data"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": true
+        },
+        "message": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "Release acceptance recorded"
+          ]
+        },
+        "data": {
+          "$ref": "./release_acceptance_schema.json#/definitions/ReleaseAcceptance"
+        }
+      }
+    },
+    "ReleaseAcceptanceListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "data"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "./release_acceptance_schema.json#/definitions/ReleaseAcceptance"
+          }
+        }
+      }
+    },
+    "ReleaseRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "acceptance_id",
+        "expected_head_generation",
+        "agent_code_version",
+        "configuration_space_digest",
+        "gate_result_digest"
+      ],
+      "properties": {
+        "acceptance_id": {
+          "$ref": "./release_acceptance_schema.json#/definitions/AcceptanceId"
+        },
+        "expected_head_generation": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Generation"
+        },
+        "agent_code_version": {
+          "$ref": "./release_acceptance_schema.json#/definitions/AgentCodeVersion"
+        },
+        "configuration_space_digest": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+        },
+        "gate_result_digest": {
+          "$ref": "./release_acceptance_schema.json#/definitions/GateResultDigest"
+        }
+      }
+    },
+    "ReleaseReceiptData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent_id",
+        "environment",
+        "generation",
+        "best_config_id",
+        "best_config_version",
+        "acceptance_id"
+      ],
+      "properties": {
+        "agent_id": {
+          "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+        },
+        "environment": {
+          "$ref": "./session_capabilities_schema.json#/definitions/SessionEnvironment"
+        },
+        "generation": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Generation"
+        },
+        "best_config_id": {
+          "x-content-class": "key_material",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "best_config_version": {
+          "x-content-class": "number",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "acceptance_id": {
+          "$ref": "./release_acceptance_schema.json#/definitions/AcceptanceId"
+        }
+      }
+    },
+    "ReleaseReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "data"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": true
+        },
+        "message": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "Release recorded"
+          ]
+        },
+        "data": {
+          "$ref": "./release_acceptance_schema.json#/definitions/ReleaseReceiptData"
+        }
+      }
+    },
+    "HeadRollbackRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "environment",
+        "target_generation",
+        "expected_head_generation"
+      ],
+      "properties": {
+        "environment": {
+          "$ref": "./session_capabilities_schema.json#/definitions/SessionEnvironment"
+        },
+        "target_generation": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Generation"
+        },
+        "expected_head_generation": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Generation"
+        },
+        "acceptance_id": {
+          "x-content-class": "key_material",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "HeadRollbackReceiptData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent_id",
+        "environment",
+        "generation",
+        "best_config_id",
+        "best_config_version",
+        "rolled_back_to_generation",
+        "acceptance_id"
+      ],
+      "properties": {
+        "agent_id": {
+          "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+        },
+        "environment": {
+          "$ref": "./session_capabilities_schema.json#/definitions/SessionEnvironment"
+        },
+        "generation": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Generation"
+        },
+        "best_config_id": {
+          "x-content-class": "key_material",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "best_config_version": {
+          "x-content-class": "number",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "rolled_back_to_generation": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Generation"
+        },
+        "acceptance_id": {
+          "x-content-class": "key_material",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "HeadRollbackReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "data"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": true
+        },
+        "message": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "Head rolled back"
+          ]
+        },
+        "data": {
+          "$ref": "./release_acceptance_schema.json#/definitions/HeadRollbackReceiptData"
+        }
+      }
+    },
+    "HeadHistoryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent_id",
+        "environment",
+        "generation",
+        "best_config_id",
+        "best_config_version",
+        "actor_id",
+        "actor_kind",
+        "acceptance_id",
+        "valid_from"
+      ],
+      "properties": {
+        "agent_id": {
+          "$ref": "../labels/label_common_schema.json#/definitions/AgentRef"
+        },
+        "environment": {
+          "$ref": "./session_capabilities_schema.json#/definitions/SessionEnvironment"
+        },
+        "generation": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Generation"
+        },
+        "best_config_id": {
+          "x-content-class": "key_material",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "best_config_version": {
+          "x-content-class": "number",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "actor_id": {
+          "x-content-class": "key_material",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "actor_kind": {
+          "x-content-class": "closed_enum",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "user",
+            "service_principal",
+            null
+          ]
+        },
+        "acceptance_id": {
+          "x-content-class": "key_material",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "valid_from": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Timestamp"
+        }
+      }
+    },
+    "HeadHistoryResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "data"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "./release_acceptance_schema.json#/definitions/HeadHistoryEntry"
+          }
+        }
+      }
+    },
+    "ReleaseRefusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "error",
+        "error_code",
+        "message"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": false
+        },
+        "error": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "invalid_request",
+            "unauthenticated",
+            "forbidden",
+            "reference_not_found",
+            "release_precondition_refused",
+            "internal_error"
+          ]
+        },
+        "error_code": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "invalid_request",
+            "unauthenticated",
+            "forbidden",
+            "reference_not_found",
+            "acceptance_required",
+            "acceptance_expired",
+            "acceptance_consumed",
+            "acceptance_revoked",
+            "acceptance_binding_mismatch",
+            "head_generation_stale",
+            "rollback_target_not_accepted",
+            "internal_error"
+          ]
+        },
+        "message": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "Request is invalid.",
+            "Authentication required.",
+            "Forbidden.",
+            "Reference not found.",
+            "A release acceptance is required.",
+            "The release acceptance has expired.",
+            "The release acceptance was already used.",
+            "The release acceptance was revoked.",
+            "The release does not match the acceptance.",
+            "Agent head moved since the acceptance.",
+            "The rollback target was not accepted.",
+            "Internal error."
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "invalid_request"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "invalid_request"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "Request is invalid."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "unauthenticated"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "unauthenticated"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "Authentication required."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "forbidden"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "forbidden"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "Forbidden."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "reference_not_found"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "reference_not_found"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "Reference not found."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "release_precondition_refused"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "acceptance_required"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "A release acceptance is required."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "release_precondition_refused"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "acceptance_expired"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "The release acceptance has expired."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "release_precondition_refused"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "acceptance_consumed"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "The release acceptance was already used."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "release_precondition_refused"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "acceptance_revoked"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "The release acceptance was revoked."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "release_precondition_refused"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "acceptance_binding_mismatch"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "The release does not match the acceptance."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "release_precondition_refused"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "head_generation_stale"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "Agent head moved since the acceptance."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "release_precondition_refused"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "rollback_target_not_accepted"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "The rollback target was not accepted."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "const": "internal_error"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "internal_error"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "const": "Internal error."
+            }
+          }
+        }
+      ]
+    }
+  }
+}

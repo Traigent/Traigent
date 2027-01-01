@@ -68,6 +68,7 @@ nav:
           - Execution Modes: guides/execution-modes.md
           - Evaluation: guides/evaluation.md
           - Locked Final Test (Holdout): guides/holdout.md
+          - Report the Final-Test Decision: guides/report-decision.md
           - Local Guards (Block Destructive Tool Calls): guides/local-guards.md
           - Continuous Tuning: guides/continuous-tuning.md
           - JS Bridge: guides/js-bridge.md
