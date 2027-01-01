@@ -16,6 +16,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -55,6 +56,19 @@ _WEAK_CREDENTIAL_PATTERNS = (
     "placeholder",
     "example",
 )
+# The patterns short enough to turn up in random tokens by chance, as separate
+# words (demo-..., ...-xxxxx-...). The longer ones practically never do.
+_CHANCE_PATTERNS = ("demo", "xxx")
+_SEPARATE_CHANCE_WORD = re.compile(
+    "(?:^|[-_.])(?:demo|x{3,})(?:[-_.]|$)", re.IGNORECASE
+)
+# Shape of a generated token: URL-safe base64, prefixed API keys and JWTs.
+_GENERATED_TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_.-]{32,}")
+_GENERATED_TOKEN_MIN_DISTINCT = 20
+_GENERATED_TOKEN_MIN_CLASS_CHANGES = 0.3
+_GENERATED_TOKEN_MAX_WORD_SHARE = 0.7
+_REPEATED_CHARACTER_RUN = re.compile(r"(.)\1{5}")
+_WORD_LIKE_RUN = re.compile(r"[A-Z][a-z]{2,}|[a-z]{3,}")
 _SECRET_FIELD_NAMES = {
     "access_token",
     "api_key",
@@ -155,10 +169,59 @@ def _is_test_credential_value(value: str) -> bool:
     )
 
 
+def _is_mostly_words(value: str) -> bool:
+    """True for typed text such as ``MyDemoAccountKey``: most letters sit in words."""
+    letters = sum(char.isalpha() for char in value)
+    in_words = sum(len(word) for word in _WORD_LIKE_RUN.findall(value))
+    return in_words >= _GENERATED_TOKEN_MAX_WORD_SHARE * letters
+
+
+def _looks_generated(value: str) -> bool:
+    """True when a value is long and mixed enough to be a random token.
+
+    Random letters and digits switch between lower case, upper case and digit
+    at most steps (about 6 in 10) and seldom form words; typed placeholders,
+    including CamelCase ones, are mostly words.
+    """
+    if not _GENERATED_TOKEN_SHAPE.fullmatch(value):
+        return False
+    if len(set(value)) < _GENERATED_TOKEN_MIN_DISTINCT:
+        return False
+    if value in (value.lower(), value.upper()):
+        return False
+    # Masked or padded text ("...xxxxxxxx") is not random however it starts.
+    if _REPEATED_CHARACTER_RUN.search(value.lower()):
+        return False
+    if _is_mostly_words(value):
+        return False
+
+    pairs = [
+        (left, right)
+        for left, right in zip(value, value[1:], strict=False)
+        if left.isalnum() and right.isalnum()
+    ]
+    changes = sum(
+        (left.isdigit(), left.isupper()) != (right.isdigit(), right.isupper())
+        for left, right in pairs
+    )
+    min_changes = _GENERATED_TOKEN_MIN_CLASS_CHANGES * len(pairs)
+    return len(pairs) >= len(value) // 2 and changes >= min_changes
+
+
+def _is_weak_candidate(value: str) -> bool:
+    lower_value = value.lower()
+    found = {p for p in _WEAK_CREDENTIAL_PATTERNS if p in lower_value}
+    if not found.issubset(_CHANCE_PATTERNS):
+        return True
+    # In a random token a short pattern counts only as a separate word.
+    return bool(found) and (
+        not _looks_generated(value) or _SEPARATE_CHANCE_WORD.search(value) is not None
+    )
+
+
 def _weak_credential_field(value: str) -> str | None:
     for field, candidate in _values_for_weak_credential_check(value):
-        lower_candidate = candidate.lower()
-        if any(pattern in lower_candidate for pattern in _WEAK_CREDENTIAL_PATTERNS):
+        if _is_weak_candidate(candidate):
             return field
     return None
 
