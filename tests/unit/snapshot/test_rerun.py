@@ -325,6 +325,8 @@ def test_inputs_say_that_carried_values_are_not_applied(tmp_path: Path) -> None:
     assert scorers[0].startswith("evaluator/")
     assert "the snapshot holds values" in agent[0]
     assert "the snapshot holds values" in scorers[0]
+    assert "are not applied" in agent[0]
+    assert "are not applied" in scorers[0]
     assert "CANARY" not in "".join(missing)
 
 

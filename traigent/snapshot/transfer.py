@@ -262,8 +262,10 @@ def _job_of_run(copy: _Copy, name: str, run: _Run) -> _Job:
 
 
 def _first(names: Sequence[str]) -> str:
-    more = len(names) - _NAMED
-    return ", ".join(names[:_NAMED]) + (f" and {more} more" if more > 0 else "")
+    """The first names, each once; the count of the rest keeps the repeats."""
+    shown = list(dict.fromkeys(names))[:_NAMED]
+    more = len(names) - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
 def _check_whole(
@@ -286,7 +288,7 @@ def _check_whole(
     explained = {
         i
         for run in folder.runs
-        if {r.phase for r in run.records} == set(_PHASES)
+        if not run.conflicting and {r.phase for r in run.records} == set(_PHASES)
         for i in run.snapshots()
     }
     readable = sorted(
@@ -294,19 +296,18 @@ def _check_whole(
         for i, manifest in folder.manifests.items()
         if i not in explained and i not in copy.copied and phases - {manifest.phase}
     )
+    # One label for each entry: all stray ones share it.
     unreadable = sorted(
-        {
-            label
-            for label in (*folder.damaged, *folder.empty)
-            if label.split("/")[0] == "snapshots"
-            and f"sha256:{label.removeprefix('snapshots/')}" not in copy.copied
-        }
+        label
+        for label in (*folder.damaged, *folder.empty)
+        if label.split("/")[0] == "snapshots"
+        and f"sha256:{label.removeprefix('snapshots/')}" not in copy.copied
     )
     if not readable and not unreadable:
         return
     said = (
         "not known to be whole; these may belong to the same run and were not "
-        f"copied: {_first([*unreadable, *readable])}."
+        f"copied: {_first([*readable, *unreadable])}."
     )
     if readable and not all_runs:
         said += " Name the snapshots among them too, or use --all."

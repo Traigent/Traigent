@@ -314,17 +314,18 @@ from, newest first. This works with every built-in store. A run started in a
 folder that `traigent checkout` restored records that folder's snapshot as its
 parent, also offline: the manifest's optional `lineage` member holds
 `parent_snapshot_id` and, when known, `parent_run_ref`. The
-`traigent-checkout.json` in the current directory is read once, before the start
-snapshot. Delete the file if a run should not record a parent. The parent is not
-an input: it changes no completeness, no difference and no exit code.
+`traigent-checkout.json` in the current directory is read once, before the
+start snapshot. Delete the file if a run should not record a parent. The parent
+is not an input: it changes no completeness, no difference and no exit code.
 
 The last line says why the history ends: the run started without a parent, the
 snapshot does not record one (made by an older version or outside a run, or
 `traigent-checkout.json` could not be used), or the parent is not in this store
 or could not be read. The run reference shown for a parent is the one the run
-started from it recorded or, when it recorded none, the one named by the run
-records that name the snapshot shown, if they all name one. A note says when the
-references in those records and the recorded one are not all the same.
+started from it recorded or, when it recorded none and the store is a local
+folder, the one named by the run records that name the snapshot shown, if they
+all name one. A note says when the references in those records and the recorded
+one are not all the same.
 
 Neither form asks Traigent or changes anything. To tell completeness, history
 reads the settings, Git and trials parts, up to 32 MiB in all; above that it
@@ -356,7 +357,8 @@ traigent snapshot-copy <run id or sha256:...> --to /data/snapshots-kept
 
 1. Stop every run that writes to the old folder. A run that is still going
    would split its snapshots between the two, or lose them.
-2. Copy. A run ID copies both of its snapshots and its run records. A snapshot
+2. Copy. A run ID copies its run records and the snapshots they name: both, or
+   only one when only one phase was recorded, which the command says. A snapshot
    ID copies its whole run too when the old store is a local folder and run
    records link its two snapshots; in other stores it copies that snapshot only,
    so give the run ID there.
@@ -406,14 +408,15 @@ it is copied alone, and the command says so. In Python:
 
 From a local folder, exit 3 also means that part of a run **may** be left
 behind. What was copied is known to be whole when its run has records for both
-its start and end snapshot. When it is not, everything in the old folder's
-`snapshots/` that no whole run explains could be the other half: a snapshot that
-was not copied, a damaged or unfinished one (an interrupted write can leave one),
-or a stray entry. Only a readable snapshot of the same phase is ruled out. The
-command names the first five and how many more. It cannot tell for certain: an
+its start and end snapshot (records that disagree do not count). When it is
+not, everything in the old folder's `snapshots/` that no whole run explains
+could be the other half: a snapshot that was not copied, a damaged or
+unfinished one (an interrupted write can leave one), or a stray entry. Only a
+readable snapshot of the same phase is ruled out. The command names up to five,
+readable ones first, and how many more. It cannot tell for certain: an
 unrelated snapshot can cause it. Name the readable ones too, or use `--all`.
-Copying cannot settle the damaged, unfinished or stray ones: keep the old folder
-until you have checked them.
+Copying cannot settle the damaged, unfinished or stray ones: keep the old
+folder until you have checked them.
 
 **Do not use lifecycle or expiry rules on a bucket that holds snapshots.** Equal
 content is stored once and shared between snapshots, so an old object can belong
@@ -961,8 +964,10 @@ the ones you changed. `inputs` also holds `best_config`, `declared_assets` (for
 
 `agent_state` and `evaluator_state` are the values your agent and scorers carried
 besides their source: closure cells, partial arguments, defaults and attributes.
-The two calls do not apply them and do not check for a mismatch. When a snapshot holds any, `inputs.missing` says so (for a scorer, which
-one): compare them with your own.
+The two calls do not apply them and do not check for a mismatch. When the
+restored files, as they are now, hold any, `inputs.missing` says so (for a
+scorer, which one): compare them with your own. It says nothing about a file you
+have emptied.
 
 When `inputs.gaps` is not empty (for example the scorer was not captured, so it
 is stored only under a positional name such as `evaluator_1`, or the dataset is

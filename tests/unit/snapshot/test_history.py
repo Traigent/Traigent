@@ -789,6 +789,31 @@ def test_a_snapshot_without_records_may_be_the_half_of_a_recorded_run(
         assert both.complete, both.problems
 
 
+def test_a_run_whose_records_disagree_explains_no_other_half(
+    tmp_path: Path, store: LocalDirStore
+) -> None:
+    loose = _publish(store, end=False, text="loose")
+    start, end = _publish(store, end=False), _publish(store)
+    for phase, snapshot_id, server in (
+        ("start", start, _SERVER),
+        ("end", end, _OTHER_SERVER),
+    ):
+        record_run_snapshot(
+            store,
+            "one",
+            phase,
+            snapshot_id=snapshot_id,
+            status="complete",
+            reasons=(),
+            server_run_id=server,
+            deadline=_FAR,
+        )
+
+    result = copy_snapshots([loose], to=tmp_path / "new", store=store)
+
+    _left(result, end)
+
+
 def test_a_long_list_of_possible_halves_is_cut_at_five(
     tmp_path: Path, store: LocalDirStore
 ) -> None:
@@ -803,6 +828,23 @@ def test_a_long_list_of_possible_halves_is_cut_at_five(
     assert "and 2 more" in done.output and others[5] not in done.output
     assert "or use --all" in done.output
     assert "cannot settle" not in done.output
+
+
+def test_the_list_names_readable_ones_first_and_counts_every_stray_entry(
+    tmp_path: Path, store: LocalDirStore
+) -> None:
+    _half(store, "start")
+    other = _publish(store, text="other")
+    for n in range(7):
+        (_root(store) / "snapshots" / f"stray{n}").mkdir()
+
+    result = copy_snapshots(["one"], to=tmp_path / "new", store=store)
+
+    _left(result, other)
+    said = result.problems[0].split("not copied: ")[1]
+    assert said.startswith(
+        f"{other}, snapshots/entry that is not a folder of an ID and 6 more."
+    ), said
 
 
 def test_all_does_not_advise_itself(tmp_path: Path, store: LocalDirStore) -> None:
@@ -978,7 +1020,13 @@ def test_log_says_an_unusable_checkout_file_leaves_no_parent(
     (tmp_path / CHECKOUT_FILE).write_bytes(b"damaged")
     lineage = read_checkout_parent(tmp_path)
     assert lineage is None
-    only = _publish(store, old=True)
+    snapshot = build_execution_snapshot(  # as a run's capture passes it on
+        dataset=[{"input": {"q": _CANARY}, "expected": "b"}],
+        trials=[],
+        capture_git_metadata=False,
+        lineage=lineage,
+    )
+    only = publish_snapshot(store, snapshot, deadline=_FAR).manifest_digest
 
     shown = _cli("snapshot-log", only, "--store", store.locator())
 
