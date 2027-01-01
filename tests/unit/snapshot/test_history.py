@@ -1115,3 +1115,44 @@ def test_a_stray_entry_among_the_run_records_fails_no_copy(
 
     assert result.complete, result.problems
     assert list_runs(store).damaged
+
+
+@pytest.mark.parametrize("to", ["itself", "folder", "file", "nowhere"])
+def test_a_hidden_link_is_stray_and_is_not_followed(
+    tmp_path: Path, store: LocalDirStore, to: str
+) -> None:
+    _run(store, "one")
+    link = _root(store) / "snapshots" / ".link"
+    target = link if to == "itself" else tmp_path / "elsewhere"
+    if to == "folder":
+        target.mkdir()
+    elif to == "file":
+        target.write_bytes(b"x")
+    link.symlink_to(target)
+
+    result = copy_snapshots(to=tmp_path / "new", store=store, all_runs=True)
+
+    assert len(result.snapshot_ids) == 2
+    assert result.problems == (
+        "snapshots/entry that is not a folder of an ID: damaged, not copied",
+    )
+
+
+def test_all_of_a_store_that_holds_nothing_says_so(
+    tmp_path: Path, store: LocalDirStore
+) -> None:
+    _root(store).mkdir(parents=True, exist_ok=True)
+
+    result = copy_snapshots(to=tmp_path / "a", store=store, all_runs=True)
+    done = _cli(
+        "snapshot-copy",
+        "--all",
+        "--store",
+        str(_root(store)),
+        "--to",
+        str(tmp_path / "b"),
+    )
+
+    assert not result.complete
+    assert done.exit_code == 1, done.output
+    assert "there was nothing to copy" in done.output

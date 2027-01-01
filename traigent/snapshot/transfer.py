@@ -68,6 +68,7 @@ _BY_SERVER_ID_ONLY = (
     "A run was found in the new store by its server run ID and snapshot IDs only; "
     "copying by the local run ID (or from a local folder) copies both."
 )
+_NOTHING = "the old store holds no run and no snapshot: there was nothing to copy"
 
 _PHASES = ("start", "end")
 _MAX_RECORD_BYTES = 4096
@@ -533,6 +534,8 @@ def copy_snapshots(
         _check_whole(copy, folder, done, all_runs)
     if server_only - both:
         copy.problems.append(_BY_SERVER_ID_ONLY)
+    if not copy.copied and not copy.problems:
+        copy.problems.append(_NOTHING)
     return CopyResult(
         tuple(copy.copied),
         len(copy.records),
