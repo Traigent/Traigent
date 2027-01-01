@@ -101,6 +101,10 @@ class _StreamState:
     last one with ``usage``. The last chunk of both can carry
     ``amazon-bedrock-invocationMetrics``. Text pieces are passed through
     verbatim: stripping a piece would drop the whitespace that separates words.
+
+    ``usage`` is reported only when both final counts are known. The output
+    count in ``message_start`` is a placeholder, so a stream that ends before
+    its final usage event has unknown usage, not a nearly free call.
     """
 
     def __init__(self, model_id: str | None) -> None:
@@ -118,7 +122,8 @@ class _StreamState:
         elif event_type == "message_start":
             message = data.get("message")
             usage = message.get("usage") if isinstance(message, Mapping) else None
-            self._merge_usage(usage)
+            if isinstance(usage, Mapping):
+                self._merge_usage({**usage, "output_tokens": None})
         elif event_type == "message_delta":
             self._merge_usage(data.get("usage"))
         metrics = data.get("amazon-bedrock-invocationMetrics")
@@ -155,7 +160,8 @@ class _StreamState:
 
     @property
     def usage(self) -> dict[str, int] | None:
-        return dict(self._usage) if self._usage else None
+        complete = {"input_tokens", "output_tokens"} <= self._usage.keys()
+        return dict(self._usage) if complete else None
 
 
 def _decode_stream_event(event: Any) -> Any | None:

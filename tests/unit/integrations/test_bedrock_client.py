@@ -1425,4 +1425,71 @@ def test_invalid_final_stream_usage_drops_the_earlier_partial_count() -> None:
     )
     state.feed({"type": "message_delta", "usage": {"output_tokens": -3}})
 
-    assert state.usage == {"input_tokens": 12}
+    assert state.usage is None
+
+
+_CUT_STREAMS = {
+    "before-the-final-usage-event": lambda events: events[:-2],
+    "right-after-the-start-event": lambda events: events[:1],
+    "final-event-without-usage": lambda events: [
+        *events[:-2],
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+    ],
+}
+
+
+def _run_stream(events: list[dict]):
+    """Stream ``events`` through ``invoke_stream``; return the final response."""
+    gen = BedrockChatClient(client=_mock_stream_client(*events)).invoke_stream(
+        model_id="anthropic.claude-3-haiku-20240307-v1:0", messages="hi"
+    )
+    try:
+        while True:
+            next(gen)
+    except StopIteration as stop:
+        return stop.value
+
+
+@pytest.mark.parametrize("cut", _CUT_STREAMS.values(), ids=_CUT_STREAMS)
+def test_stream_without_its_final_usage_event_has_unknown_usage(cut) -> None:
+    final = _run_stream(cut(_anthropic_stream_events()))
+
+    assert final.usage is None
+    assert get_captured_response().usage is None
+
+
+def _optimize_over_stream(events: list[dict], tmp_path, monkeypatch):
+    """Three trials under a $0.01 limit, one streamed call each."""
+    import traigent
+
+    monkeypatch.setenv("TRAIGENT_MOCK_LLM", "false")
+    monkeypatch.setenv("TRAIGENT_COST_APPROVED", "true")
+    monkeypatch.setenv("TRAIGENT_RESULTS_FOLDER", str(tmp_path))
+    calls: list[int] = []
+
+    @traigent.optimize(
+        eval_dataset=[{"input": {"q": "1"}, "expected_output": "x"}],
+        objectives=["accuracy"],
+        configuration_space={"v": [1, 2, 3]},
+        algorithm="grid",
+        max_trials=3,
+        offline=True,
+        cost_limit=0.01,
+    )
+    def agent(q: str) -> str:
+        calls.append(1)
+        return _run_stream(events).text
+
+    return agent, calls
+
+
+def test_cut_stream_does_not_pass_a_cost_limit(tmp_path, monkeypatch) -> None:
+    """Every trial would look almost free if the placeholder count were priced."""
+    from traigent.utils.exceptions import OptimizationError
+
+    events = _CUT_STREAMS["before-the-final-usage-event"](_anthropic_stream_events())
+    agent, calls = _optimize_over_stream(events, tmp_path, monkeypatch)
+
+    with pytest.raises(OptimizationError, match="Cost limit"):
+        agent.optimize_sync(progress_bar=False)
+    assert len(calls) == 1
