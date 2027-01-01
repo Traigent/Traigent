@@ -130,6 +130,7 @@ from traigent.tvl.options import TVLOptions
 from traigent.tvl.spec_loader import load_tvl_spec
 from traigent.utils.artifact_fingerprints import (
     build_artifact_fingerprints,
+    config_space_digest,
     effective_evaluator_code_identity,
 )
 from traigent.utils.cost_calculator import (
@@ -1427,6 +1428,8 @@ class OptimizedFunction[**P, R]:
         # is scored) and the results whose rows are all among them.
         self._searched_rows: dict[int, EvaluationExample] = {}
         self._searched_result_ids: set[str] = set()
+        # optimization_id -> digest of the space that run searched (report_decision).
+        self._searched_space_digests: dict[str, str | None] = {}
 
         # Handle ObjectiveSchema creation
         resolved_schema = normalize_objectives(objectives)
@@ -5370,6 +5373,9 @@ Remediation:
             **upload_argument,
         )
         if cloud_result is not None:
+            getattr(self, "_searched_space_digests", {})[
+                cloud_result.optimization_id
+            ] = config_space_digest(effective_config_space)
             return cloud_result
 
         algorithm = OptimizedFunction._local_algorithm(
@@ -5449,6 +5455,9 @@ Remediation:
         if resume_source is None:
             known: set[str] = getattr(self, "_searched_result_ids", set())
             known.add(result.optimization_id)
+        getattr(self, "_searched_space_digests", {})[result.optimization_id] = (
+            config_space_digest(effective_config_space)
+        )
         return result
 
     @staticmethod

@@ -351,6 +351,8 @@ class HoldoutScore:
     gate: HoldoutGate | None
     #: 1 for the first opening of this holdout content, 2 for the next, and so on.
     opening_number: int
+    #: Id of the run whose winner was scored; not in ``to_dict()``.
+    optimization_id: str | None = None
 
     @property
     def reopened(self) -> bool:
@@ -359,7 +361,7 @@ class HoldoutScore:
     def to_dict(self) -> dict[str, Any]:
         """JSON-ready aggregate fields (no configuration values, rows or names)."""
         payload = asdict(self)
-        del payload["baseline_name"]
+        del payload["baseline_name"], payload["optimization_id"]
         payload["reopened"] = self.reopened
         return payload
 
@@ -631,4 +633,5 @@ def score_holdout(
         paired=paired,
         gate=decision,
         opening_number=opening[0],
+        optimization_id=getattr(result, "optimization_id", None) or None,
     )

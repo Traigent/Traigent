@@ -1,0 +1,301 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/optimization/release_candidate_schema.json",
+  "title": "ReleaseCandidate",
+  "definitions": {
+    "ReleaseCandidateRef": {
+      "x-content-class": "opaque_ref",
+      "type": "string",
+      "pattern": "^release_candidate_[0-9a-f]{32}$",
+      "maxLength": 50
+    },
+    "ReleaseCandidateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "environment",
+        "best_config_id",
+        "best_config_version",
+        "candidate_fingerprint",
+        "gate_result_digest",
+        "configuration_space_digest",
+        "agent_code_version",
+        "gate_verdict"
+      ],
+      "properties": {
+        "environment": {
+          "$ref": "./session_capabilities_schema.json#/definitions/SessionEnvironment"
+        },
+        "best_config_id": {
+          "$ref": "./release_acceptance_schema.json#/definitions/CreateReleaseAcceptanceRequest/properties/best_config_id"
+        },
+        "best_config_version": {
+          "$ref": "./release_acceptance_schema.json#/definitions/CreateReleaseAcceptanceRequest/properties/best_config_version"
+        },
+        "candidate_fingerprint": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+        },
+        "gate_result_digest": {
+          "$ref": "./release_acceptance_schema.json#/definitions/GateResultDigest"
+        },
+        "configuration_space_digest": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+        },
+        "agent_code_version": {
+          "$ref": "./release_acceptance_schema.json#/definitions/AgentCodeVersion"
+        },
+        "gate_verdict": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "promote",
+            "reject",
+            "no_decision"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "gate_verdict": {
+            "enum": [
+              "promote",
+              "reject"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gate_result_digest": {
+            "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+          }
+        }
+      }
+    },
+    "ReleaseCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_ref",
+        "environment",
+        "best_config_id",
+        "best_config_version",
+        "candidate_fingerprint",
+        "gate_result_digest",
+        "configuration_space_digest",
+        "agent_code_version",
+        "gate_verdict",
+        "recorded_at",
+        "recorded_by_kind",
+        "state"
+      ],
+      "properties": {
+        "candidate_ref": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidateRef"
+        },
+        "environment": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidateRequest/properties/environment"
+        },
+        "best_config_id": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidateRequest/properties/best_config_id"
+        },
+        "best_config_version": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidateRequest/properties/best_config_version"
+        },
+        "candidate_fingerprint": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidateRequest/properties/candidate_fingerprint"
+        },
+        "gate_result_digest": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidateRequest/properties/gate_result_digest"
+        },
+        "configuration_space_digest": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidateRequest/properties/configuration_space_digest"
+        },
+        "agent_code_version": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidateRequest/properties/agent_code_version"
+        },
+        "gate_verdict": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidateRequest/properties/gate_verdict"
+        },
+        "recorded_at": {
+          "$ref": "./tvl_reactive_common_schema.json#/definitions/Timestamp"
+        },
+        "recorded_by_kind": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "person",
+            "api_key",
+            "service"
+          ]
+        },
+        "state": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "open",
+            "accepted",
+            "released",
+            "superseded"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "gate_verdict": {
+            "enum": [
+              "promote",
+              "reject"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gate_result_digest": {
+            "$ref": "./tvl_reactive_common_schema.json#/definitions/Digest"
+          }
+        }
+      }
+    },
+    "ReleaseCandidateResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "data"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": true
+        },
+        "data": {
+          "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidate"
+        }
+      }
+    },
+    "ReleaseCandidateListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "data"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "./release_candidate_schema.json#/definitions/ReleaseCandidate"
+          }
+        }
+      }
+    },
+    "ReleaseCandidateNotFound": {
+      "allOf": [
+        {
+          "$ref": "./release_acceptance_schema.json#/definitions/ReleaseRefusal"
+        },
+        {
+          "properties": {
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "const": "reference_not_found"
+            }
+          }
+        }
+      ]
+    },
+    "ReleaseCandidateRateLimited": {
+      "allOf": [
+        {
+          "$ref": "../rate_limit_info_schema.json"
+        }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "success": {},
+        "error_code": {},
+        "message": {
+          "x-content-class": "closed_enum",
+          "const": "Rate limit exceeded"
+        },
+        "error": {
+          "$ref": "../fleet_observe/fleet_observe_responses_schema.json#/definitions/RateLimitedBody/properties/error"
+        },
+        "details": {
+          "allOf": [
+            {
+              "$ref": "../rate_limit_info_schema.json#/allOf/1/properties/details"
+            }
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "x-content-class": "closed_enum",
+              "enum": [
+                "global",
+                "api",
+                "tenant"
+              ]
+            },
+            "retry_after": {},
+            "limit": {},
+            "reset_time": {}
+          },
+          "if": {
+            "required": [
+              "limit"
+            ]
+          },
+          "then": {
+            "properties": {
+              "limit": {
+                "pattern": "^[0-9]{1,20} per [0-9]{1,20} (?:second|minute|hour|day|month|year)s?(?![\\s\\S])"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ReleaseCandidateConflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "error",
+        "error_code",
+        "message"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": false
+        },
+        "error": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "const": "release_precondition_refused"
+        },
+        "error_code": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "const": "candidate_conflict"
+        },
+        "message": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "const": "A different release candidate already exists for this best-config version."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,715 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://schemas.traigent.ai/optimization/tvl_reactive_common_schema.json",
+  "title": "TvlReactiveCommon",
+  "definitions": {
+    "SchemaVersion": {
+      "x-content-class": "closed_enum",
+      "type": "integer",
+      "const": 1
+    },
+    "HostedToken": {
+      "x-content-class": "key_material",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "minLength": 17,
+      "maxLength": 17,
+      "allOf": [
+        {
+          "pattern": "^t[A-Za-z0-9_-]{16}$"
+        }
+      ]
+    },
+    "Digest": {
+      "x-content-class": "digest",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "maxLength": 64
+    },
+    "IdempotencyKey": {
+      "x-content-class": "key_material",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "minLength": 32,
+      "maxLength": 32,
+      "allOf": [
+        {
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      ]
+    },
+    "Hours": {
+      "x-content-class": "number",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000000
+    },
+    "Occurrence": {
+      "x-content-class": "number",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "Generation": {
+      "x-content-class": "number",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "Timestamp": {
+      "x-content-class": "timestamp",
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 40
+    },
+    "UserRef": {
+      "x-content-class": "opaque_ref",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "maxLength": 36
+    },
+    "PolicyRevisionRef": {
+      "x-content-class": "opaque_ref",
+      "type": "string",
+      "pattern": "^policyrevisionref_[0-9a-f]{32}$",
+      "maxLength": 50
+    },
+    "AttemptRef": {
+      "x-content-class": "opaque_ref",
+      "type": "string",
+      "pattern": "^attemptref_[0-9a-f]{32}$",
+      "maxLength": 43
+    },
+    "GrantRef": {
+      "x-content-class": "opaque_ref",
+      "type": "string",
+      "pattern": "^grantref_[0-9a-f]{32}$",
+      "maxLength": 41
+    },
+    "ReservationRef": {
+      "x-content-class": "opaque_ref",
+      "type": "string",
+      "pattern": "^reservationref_[0-9a-f]{32}$",
+      "maxLength": 47
+    },
+    "NotificationRef": {
+      "x-content-class": "opaque_ref",
+      "type": "string",
+      "pattern": "^notificationref_[0-9a-f]{32}$",
+      "maxLength": 48
+    },
+    "MonitorVerdict": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "MET",
+        "BREACHED",
+        "UNKNOWN"
+      ]
+    },
+    "UnknownReason": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "inconclusive",
+        "insufficient",
+        "unresolved",
+        "unplaceable",
+        "late_evaluation",
+        "revision_gap"
+      ]
+    },
+    "CandidateMonitorVerdict": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "MET",
+        "BREACHED",
+        "UNKNOWN",
+        "UNKNOWN(inconclusive)",
+        "UNKNOWN(insufficient)",
+        "UNKNOWN(unresolved)",
+        "UNKNOWN(unplaceable)",
+        "UNKNOWN(late_evaluation)",
+        "UNKNOWN(revision_gap)"
+      ]
+    },
+    "LegacyDecision": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "Promote",
+        "Reject",
+        "NoDecision"
+      ]
+    },
+    "Effect": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "optimize",
+        "deploy"
+      ]
+    },
+    "AttemptState": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "open_pending",
+        "approved",
+        "reserved",
+        "started",
+        "lapsed",
+        "finished",
+        "closed"
+      ]
+    },
+    "Refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "success",
+        "error",
+        "error_code",
+        "message"
+      ],
+      "properties": {
+        "success": {
+          "x-content-class": "closed_enum",
+          "type": "boolean",
+          "const": false
+        },
+        "error": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "invalid_request",
+            "unauthenticated",
+            "forbidden",
+            "fact_source_not_permitted",
+            "reference_not_found",
+            "payload_too_large",
+            "batch_out_of_order",
+            "instant_not_increasing",
+            "evaluation_inputs_frozen",
+            "instant_sealed",
+            "fact_contradicts_record",
+            "idempotency_conflict",
+            "grant_not_valid",
+            "reservation_conflict",
+            "reservation_generation_stale",
+            "start_refused",
+            "attempt_not_open",
+            "head_generation_stale",
+            "publication_cancelled",
+            "rate_limited",
+            "internal_error",
+            "service_unavailable"
+          ]
+        },
+        "error_code": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "invalid_request",
+            "unauthenticated",
+            "forbidden",
+            "fact_source_not_permitted",
+            "reference_not_found",
+            "payload_too_large",
+            "batch_out_of_order",
+            "instant_not_increasing",
+            "evaluation_inputs_frozen",
+            "instant_sealed",
+            "fact_contradicts_record",
+            "idempotency_conflict",
+            "grant_not_valid",
+            "reservation_conflict",
+            "reservation_generation_stale",
+            "start_refused",
+            "attempt_not_open",
+            "head_generation_stale",
+            "publication_cancelled",
+            "rate_limited",
+            "internal_error",
+            "service_unavailable"
+          ]
+        },
+        "message": {
+          "x-content-class": "closed_enum",
+          "type": "string",
+          "enum": [
+            "Request is invalid.",
+            "Authentication is required.",
+            "Not permitted.",
+            "Fact source is not permitted.",
+            "Reference not found.",
+            "Request is too large.",
+            "Batch is out of order.",
+            "Instant does not increase.",
+            "Evaluation inputs are frozen.",
+            "Instant is sealed.",
+            "Fact contradicts the stored record.",
+            "Key was used with a different request.",
+            "Grant is not valid.",
+            "Attempt is already reserved.",
+            "Reservation generation is stale.",
+            "Start is not authorized.",
+            "Attempt is not open.",
+            "Agent head moved since approval.",
+            "Publication was cancelled.",
+            "Too many requests.",
+            "Internal error.",
+            "Service is temporarily unavailable."
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "invalid_request"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "invalid_request"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Request is invalid."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "unauthenticated"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "unauthenticated"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Authentication is required."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "forbidden"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "forbidden"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Not permitted."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "fact_source_not_permitted"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "fact_source_not_permitted"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Fact source is not permitted."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "reference_not_found"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "reference_not_found"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Reference not found."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "payload_too_large"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "payload_too_large"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Request is too large."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "batch_out_of_order"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "batch_out_of_order"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Batch is out of order."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "instant_not_increasing"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "instant_not_increasing"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Instant does not increase."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "evaluation_inputs_frozen"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "evaluation_inputs_frozen"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Evaluation inputs are frozen."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "instant_sealed"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "instant_sealed"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Instant is sealed."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "fact_contradicts_record"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "fact_contradicts_record"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Fact contradicts the stored record."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "idempotency_conflict"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "idempotency_conflict"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Key was used with a different request."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "grant_not_valid"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "grant_not_valid"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Grant is not valid."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "reservation_conflict"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "reservation_conflict"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Attempt is already reserved."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "reservation_generation_stale"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "reservation_generation_stale"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Reservation generation is stale."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "start_refused"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "start_refused"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Start is not authorized."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "attempt_not_open"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "attempt_not_open"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Attempt is not open."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "head_generation_stale"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "head_generation_stale"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Agent head moved since approval."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "publication_cancelled"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "publication_cancelled"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Publication was cancelled."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "rate_limited"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "rate_limited"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Too many requests."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "internal_error"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "internal_error"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Internal error."
+            }
+          }
+        },
+        {
+          "properties": {
+            "error": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "service_unavailable"
+            },
+            "error_code": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "service_unavailable"
+            },
+            "message": {
+              "x-content-class": "closed_enum",
+              "type": "string",
+              "const": "Service is temporarily unavailable."
+            }
+          }
+        }
+      ]
+    },
+    "MonitorRole": {
+      "x-content-class": "closed_enum",
+      "type": "string",
+      "enum": [
+        "native",
+        "customer",
+        "liveness",
+        "promotion"
+      ]
+    },
+    "MonitorRoleEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "monitor",
+        "role"
+      ],
+      "properties": {
+        "monitor": {
+          "$ref": "#/definitions/HostedToken"
+        },
+        "role": {
+          "$ref": "#/definitions/MonitorRole"
+        }
+      }
+    }
+  }
+}

@@ -90,6 +90,7 @@ from traigent.cloud.trial_operations import (
 )
 from traigent.cloud.url_security import (
     CloudUrlUnreachableError,
+    _is_loopback_ip_literal,
     is_plain_http_origin_parts,
     open_no_redirect,
     path_has_traversal,
@@ -1358,6 +1359,15 @@ def _post_example_feature_chunks(
         accepted += len(chunk)
 
     return True
+
+
+def _is_https_or_loopback(url: str) -> bool:
+    """https, or a host that is ``localhost``, in 127.0.0.0/8 or ``::1``."""
+    parsed = urlparse(url)
+    host = parsed.hostname
+    return (
+        parsed.scheme == "https" or host == "localhost" or _is_loopback_ip_literal(host)
+    )
 
 
 class BackendIntegratedClient:
@@ -2886,7 +2896,9 @@ class BackendIntegratedClient:
             environment=environment,
         )
 
-    def _build_agent_head_url(self, agent_ref: str) -> str | None:
+    def _build_agent_head_url(
+        self, agent_ref: str, resource: str = "best-config-head"
+    ) -> str | None:
         """Sanitized project-level head URL of one agent, or None if it cannot be built.
 
         ``<api base>/projects/{project_id}/agents/{agent_ref}/best-config-head``. The
@@ -2910,7 +2922,7 @@ class BackendIntegratedClient:
             return None
         path = (
             f"{parsed.path.rstrip('/')}/projects/{quote(project, safe='')}"
-            f"/agents/{quote(agent_ref, safe='/')}/best-config-head"
+            f"/agents/{quote(agent_ref, safe='/')}/{resource}"
         )
         return cast(
             str,
@@ -3050,7 +3062,13 @@ class BackendIntegratedClient:
         )
 
     def _protected_request(
-        self, method: str, url: str, *, operation: str, **kwargs: Any
+        self,
+        method: str,
+        url: str,
+        *,
+        operation: str,
+        use_env_proxy: bool = True,
+        **kwargs: Any,
     ) -> Any:
         """One request of the content-less protected path, on a strict gated session.
 
@@ -3069,6 +3087,9 @@ class BackendIntegratedClient:
             raise CloudServiceError(REQUESTS_IS_UNAVAILABLE) from exc
 
         session = gate_session(requests.Session(), origins=[url], strict=True)
+        if not use_env_proxy:
+            # ``proxies=`` would leave ALL_PROXY in force.
+            session.trust_env = False
         try:
             self._raise_if_backend_egress_disabled(operation)
             response = session.request(
@@ -3171,6 +3192,53 @@ class BackendIntegratedClient:
         ):
             raise CloudServiceError("Agent-head response did not match its contract")
         return generation
+
+    def report_release_candidate_sync(
+        self, agent_ref: str, body: dict[str, Any]
+    ) -> tuple[int, Any]:
+        """POST one release candidate; ``(status, parsed body or None)``.
+
+        One attempt, on the strict gated session (no redirects). Refused before
+        any request when egress is disabled, when the URL is neither https nor a
+        loopback address, when there is no credential, or for an
+        ``optimization_only`` workspace.
+        """
+        operation = "report release candidate"
+        self._raise_if_backend_egress_disabled(operation)
+        url = self._build_agent_head_url(agent_ref, "release-candidates")
+        if not url:
+            raise CloudServiceError(
+                "Cannot build the release-candidate URL: a valid backend URL and a "
+                "project (project_id or TRAIGENT_PROJECT_ID) are required"
+            )
+        # Before any credential is read.
+        if not _is_https_or_loopback(url):
+            raise CloudServiceError(
+                "The release candidate is sent only over https, or to a loopback "
+                "address"
+            )
+        headers = self._get_sync_auth_headers(target="backend")
+        if not {"x-api-key", "authorization"} & {name.lower() for name in headers}:
+            raise CloudServiceError(
+                "No Traigent API key: set TRAIGENT_API_KEY or sign in first"
+            )
+        oo_egress.refuse_if_active(
+            operation, explicit=oo_egress.policy_of(self, headers, url)
+        )
+        response = self._protected_request(
+            "POST",
+            url,
+            operation=operation,
+            json=body,
+            headers=headers,
+            # Plain http is loopback only here, so no environment proxy may see it.
+            use_env_proxy=url.startswith("https:"),
+        )
+        try:
+            payload = json_from_response(response)
+        except Exception:  # noqa: BLE001  # silent-ok: the status alone classifies it
+            payload = None
+        return response.status_code, payload
 
     def _build_token_refs_url(self) -> str | None:
         """Sanitized ``<api base>/optimization/token-refs`` URL, or None if the base is unusable."""
