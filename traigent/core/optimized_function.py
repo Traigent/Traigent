@@ -1550,18 +1550,22 @@ class OptimizedFunction[**P, R]:
         )
         kwargs["callbacks"] = list(normalized_callbacks)
 
-    def _config_privacy_enabled(self) -> bool | None:
+    def _config_privacy_enabled(self, run_is_private: bool = False) -> bool | None:
         """Privacy value to forward to TraigentConfig, or None when unset.
 
         The SDK's internal default is not a user-supplied setting, so it is
         withheld; forwarding it would surface a deprecation the user never
-        triggered (#2966).
+        triggered (#2966). Privacy switched on after construction
+        (``fn.privacy_enabled = True``) is the user's setting and is forwarded.
+        ``run_is_private`` keeps a run that started private from becoming
+        public when the setting is cleared while the run is being prepared.
         """
-        if not getattr(self, "_privacy_enabled_supplied", False):
+        enabled = (
+            run_is_private or bool(getattr(self, "privacy_enabled", False))
+        ) and not bool(getattr(self, "_privacy_alias_enabled", False))
+        if not enabled and not getattr(self, "_privacy_enabled_supplied", False):
             return None
-        return bool(getattr(self, "privacy_enabled", False)) and not bool(
-            getattr(self, "_privacy_alias_enabled", False)
-        )
+        return enabled
 
     def _store_optional_param(
         self,
@@ -5229,7 +5233,7 @@ Remediation:
             execution_mode=self.execution_mode,
             local_storage_path=self.local_storage_path,
             minimal_logging=self.minimal_logging,
-            privacy_enabled=self._config_privacy_enabled(),
+            privacy_enabled=self._config_privacy_enabled(effective_privacy_enabled),
             execution_policy=execution_policy,
             no_egress=no_egress,
             result_source=result_source,
@@ -5398,15 +5402,6 @@ Remediation:
         optimizer = get_optimizer(
             algorithm, effective_config_space, self.objectives, **optimizer_kwargs
         )
-
-        # Update TraigentConfig with final privacy setting. Only a user-supplied
-        # value is assigned: assigning the internal default would trip the
-        # privacy_enabled deprecation on a run that never set it (#2966). An
-        # unsupplied setting resolves to False, which TraigentConfig already holds.
-        if getattr(self, "_privacy_enabled_supplied", False):
-            traigent_config.privacy_enabled = effective_privacy_enabled and not bool(
-                getattr(self, "_privacy_alias_enabled", False)
-            )
 
         # Phase 8: Build orchestrator
         orchestrator = self._build_optimization_orchestrator(
