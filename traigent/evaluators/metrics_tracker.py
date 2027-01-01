@@ -896,18 +896,17 @@ class MetricsTracker:
         try:
             mean_val = statistics.mean(clean_values)
             median_val = statistics.median(clean_values)
-            std_val = (
-                round(statistics.stdev(clean_values), 6)
-                if len(clean_values) > 1
-                else None
-            )
+            std_val = statistics.stdev(clean_values) if len(clean_values) > 1 else None
         except Exception as e:
             logger.exception(f"Error calculating statistics: {e}")
             return {"mean": 0.0, "median": 0.0, "std": None}
 
+        # Unrounded: these feed objectives such as cost_per_example_mean,
+        # where 6-decimal rounding zeroed cheap per-call costs (#3220).
+        # Rounding is a display concern.
         return {
-            "mean": round(mean_val, 6),
-            "median": round(median_val, 6),
+            "mean": float(mean_val),
+            "median": float(median_val),
             "std": std_val,
         }
 
@@ -2337,7 +2336,8 @@ class LangChainResponseHandler(ResponseHandler):
         # Check llm_output for token usage (older format)
         if hasattr(response, "llm_output") and isinstance(response.llm_output, dict):
             llm_output = response.llm_output
-            if "token_usage" in llm_output:
+            # A null or non-mapping ``token_usage`` is unmeasured, not an error (#3148).
+            if isinstance(llm_output.get("token_usage"), dict):
                 tokens = self._tokens_from_usage(
                     llm_output["token_usage"],
                     ("prompt_tokens",),

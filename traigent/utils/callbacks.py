@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..security.redaction import redact_mapping_for_log
+from ..utils.discrete_domains import distinct_values
 from ..utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -387,7 +388,7 @@ class ProgressBarCallback(OptimizationCallback):
         bar = "█" * filled_width + "░" * (self.width - filled_width)
 
         # Format time
-        elapsed = time.strftime("%M:%S", time.gmtime(progress.elapsed_time))
+        elapsed = _format_elapsed(progress.elapsed_time)
 
         # Format best score - handle None case properly
         best_score_str = (
@@ -448,7 +449,7 @@ class ProgressBarCallback(OptimizationCallback):
         never claims trials that did not run (Traigent#3207).
         """
         bar = "█" * self.width
-        elapsed = time.strftime("%M:%S", time.gmtime(progress.elapsed_time))
+        elapsed = _format_elapsed(progress.elapsed_time)
         best_score_str = (
             f"{progress.best_score:.3f}" if progress.best_score is not None else "N/A"
         )
@@ -683,6 +684,17 @@ class ManagedProgressCallback(OptimizationCallback):
         )
 
 
+_LOGGING_CALLBACK_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+# stdlib aliases that logging has always accepted (Logger.warn / Logger.fatal).
+_LOGGING_CALLBACK_ALIASES = {"WARN": "WARNING", "FATAL": "CRITICAL"}
+
+
+def _canonical_logging_level(name: str) -> str:
+    """Upper-case level name with stdlib aliases resolved (WARN -> WARNING)."""
+    upper = name.upper()
+    return _LOGGING_CALLBACK_ALIASES.get(upper, upper)
+
+
 class LoggingCallback(OptimizationCallback):
     """Callback that logs optimization progress."""
 
@@ -693,23 +705,34 @@ class LoggingCallback(OptimizationCallback):
             logger: Logger instance (uses print if None)
             log_level: Logging level
         """
+        if (
+            not isinstance(log_level, str)
+            or _canonical_logging_level(log_level) not in _LOGGING_CALLBACK_LEVELS
+        ):
+            raise ValueError(
+                "log_level must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL "
+                "(case-insensitive)"
+            )
         self.logger = logger
         self.log_level = log_level
 
     def _log(self, message: str) -> None:
         """Log message."""
         if self.logger:
-            getattr(self.logger, self.log_level.lower())(message)
+            getattr(self.logger, _canonical_logging_level(self.log_level).lower())(
+                message
+            )
         else:
             # Fallback to module logger if no logger provided
-            getattr(logger, self.log_level.lower())(message)
+            getattr(logger, _canonical_logging_level(self.log_level).lower())(message)
 
     def on_optimization_start(
         self, config_space: dict[str, Any], objectives: list[str], algorithm: str
     ) -> None:
         """Called when optimization starts."""
         self._log(
-            f"Starting optimization: algorithm={algorithm}, objectives={objectives}"
+            f"Starting optimization: algorithm={_sanitize_user_label(algorithm)}, "
+            f"objectives={objectives}"
         )
 
     def on_trial_start(self, trial_number: int, config: dict[str, Any]) -> None:
@@ -1007,7 +1030,7 @@ class SimpleProgressCallback(OptimizationCallback):
             total_configs = 1
             for _, values in config_space.items():
                 if isinstance(values, list):
-                    total_configs *= len(values)
+                    total_configs *= len(distinct_values(values))
             self.total_trials = total_configs
 
         self._output(
@@ -1041,9 +1064,12 @@ class SimpleProgressCallback(OptimizationCallback):
             score = _declared_objective_score(trial, self._primary_objective)
 
             if score is not None:
+                best_str = (
+                    f"{self.best_score:.1%}" if self.best_score is not None else "n/a"
+                )
                 self._output(
                     f"[{trial_number}/{self.total_trials}] "
-                    f"Completed. Score: {score:.1%} | Best so far: {self.best_score:.1%}"
+                    f"Completed. Score: {score:.1%} | Best so far: {best_str}"
                 )
             elif self.best_score is not None:
                 self._output(
@@ -1132,7 +1158,10 @@ class CallbackManager:
         if max_callback_threads <= 0:
             raise ValueError("max_callback_threads must be greater than 0")
 
-        self.callbacks = callbacks or []
+        self.callbacks = []
+        for callback in callbacks or []:
+            self._validate_callback(callback)
+            self.callbacks.append(callback)
         self.timeout = timeout if timeout is not None else self.DEFAULT_TIMEOUT
         self.max_callback_threads = max_callback_threads
         self.callback_failures: list[CallbackFailure] = []
@@ -1388,8 +1417,34 @@ class CallbackManager:
             ],
         }
 
+    _LIFECYCLE_HOOKS = (
+        "on_optimization_start",
+        "on_trial_start",
+        "on_trial_complete",
+        "on_optimization_complete",
+    )
+
+    @classmethod
+    def _validate_callback(cls, callback: Any) -> None:
+        """Reject an entry that is not a callback at all, at registration.
+
+        A mistyped entry (``None``, a bare function) has none of the lifecycle
+        hooks and could only be skipped on every event of the run. A partial
+        callback stays allowed: ``_optional_hook`` warns once per missing hook.
+        """
+        if not any(
+            callable(getattr(callback, hook, None)) for hook in cls._LIFECYCLE_HOOKS
+        ):
+            error = TypeError(
+                "callbacks must be OptimizationCallback instances; "
+                "an entry has no lifecycle hook"
+            )
+            error.add_note(f"Received type: {type(callback).__name__}")
+            raise error
+
     def add_callback(self, callback: OptimizationCallback) -> None:
         """Add a callback."""
+        self._validate_callback(callback)
         self.callbacks.append(callback)
 
     def remove_callback(self, callback: OptimizationCallback) -> None:
@@ -1526,7 +1581,7 @@ class DetailedProgressCallback(OptimizationCallback):
         total = 1
         for _param, values in config_space.items():
             if isinstance(values, list):
-                total *= len(values)
+                total *= len(distinct_values(values))
         if total <= 0:
             logger.warning(
                 "Calculated configuration combinations is zero; detailed progress "

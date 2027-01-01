@@ -224,6 +224,7 @@ def regression_add(
     example), and nothing is uploaded: everything stays local. Review the file
     before you commit it to your own repository.
 
+    \b
     Example:
         traigent regression add my_run --dataset eval.jsonl
     """
@@ -572,6 +573,7 @@ def regression_confirm(
     3 regression file missing, corrupt or edited by hand (nothing written);
     4 stopped early by --max-cost (finished repeats were written).
 
+    \b
     Example:
         traigent regression confirm --module agent.py:answer --config c.json
     """
@@ -925,6 +927,7 @@ def regression_check(
     is listed with reason "tie"; function or config unusable);
     3 regression file missing, corrupt or edited by hand.
 
+    \b
     Example:
         traigent regression check --module agent.py:answer --config c.json
     """

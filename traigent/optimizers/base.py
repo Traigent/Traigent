@@ -10,7 +10,10 @@ from typing import Any
 from traigent.api.types import TrialResult
 from traigent.config.types import TraigentConfig
 from traigent.core.objective_directions import resolve_objective_orientation
-from traigent.utils.discrete_domains import discrete_cardinality_for_config_param
+from traigent.utils.discrete_domains import (
+    discrete_cardinality_for_config_param,
+    value_identity,
+)
 from traigent.utils.logging import get_logger
 from traigent.utils.objectives import (
     coerce_finite_objective_score,
@@ -365,7 +368,9 @@ class BaseOptimizer(ABC):
             Cardinality count, 0 for empty, or None for continuous types.
         """
         if isinstance(definition, list):
-            return len(definition) if definition else 0
+            # Distinct values only: a repeated list entry is the same
+            # configuration, not another one to try (#2954).
+            return discrete_cardinality_for_config_param(definition)
 
         if isinstance(definition, tuple) and len(definition) == 2:
             return None  # Continuous range
@@ -405,11 +410,8 @@ class BaseOptimizer(ABC):
         Returns:
             A string hash of the configuration
         """
-        import json
-
         # Sort keys for deterministic ordering
-        sorted_items = sorted(config.items())
-        return json.dumps(sorted_items, sort_keys=True, default=str)
+        return value_identity(sorted(config.items()))
 
     def register_tried_config(self, config: dict[str, Any]) -> bool:
         """Register a configuration as tried and check if it's new.

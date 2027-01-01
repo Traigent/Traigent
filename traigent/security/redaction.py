@@ -14,8 +14,11 @@ from typing import Any, overload
 
 from traigent.utils.api_key_formats import API_KEY_LENGTHS
 
+# The lookbehind keeps matching linear. It also stops a match from starting right
+# after another one, so one match takes every address joined to the first.
 _EMAIL_PATTERN = re.compile(
     r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,}\b"
+    r"(?:[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,}\b)*"
 )
 _SSN_PATTERN = re.compile(r"\b\d{3}[- ]?\d{2}[- ]?\d{4}\b")
 _CREDIT_CARD_CANDIDATE = re.compile(r"\b(?:\d[ -]?){13,19}\b")

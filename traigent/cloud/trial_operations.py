@@ -29,6 +29,7 @@ from traigent.cloud.dtos import MeasuresDict
 from traigent.cloud.session_budgets import (
     ensure_cost_metric_for_budgeted_completed_submission,
 )
+from traigent.cloud.session_operations import _run_on_private_loop
 from traigent.cloud.validators import validate_configuration_run_submission
 from traigent.config.backend_config import BackendConfig
 from traigent.core.session_types import (
@@ -367,6 +368,7 @@ class TrialOperations:
         """
         self.client = client
         self._auth_error_logged: bool = False
+        self._status_update_skip_logged: bool = False
 
     def _describe_backend(self) -> str:
         """Return sanitized backend connection context for logging."""
@@ -743,8 +745,9 @@ class TrialOperations:
 
                 return run_in_thread_with_timeout(_run_in_new_loop, 60)
 
-            # No running loop, safe to use asyncio.run()
-            return asyncio.run(_register_async())
+            # No running loop: use a private loop. asyncio.run would clear a
+            # loop the caller had set on this thread (#3143).
+            return _run_on_private_loop(_register_async())
         except Exception:
             logger.exception(
                 "Failed to register trial start synchronously for session %s trial %s (%s)",
@@ -1067,6 +1070,28 @@ class TrialOperations:
                         "(degraded, not a full submission failure).",
                         trial_id,
                     )
+        else:
+            # Same reasoning as the measures branch above (#1724): the trial
+            # result POST succeeded, so this stays True, but a failed status
+            # PUT leaves the portal run at its previous status and must not
+            # look like a clean submission (#3016).
+            result_data.setdefault("metadata", {})["status_update_degraded"] = True
+            if build_config_run_url(self.client, "", trial_id, "status") is None:
+                # Nothing was sent: the same for every trial, so say it once.
+                if not self._status_update_skip_logged:
+                    self._status_update_skip_logged = True
+                    logger.warning(
+                        "Config run status updates are skipped because no project "
+                        "is configured (TRAIGENT_PROJECT_ID). Trial results are "
+                        "still submitted; the backend may show an earlier status."
+                    )
+            else:
+                logger.warning(
+                    "⚠️ Config run status update failed after the trial result was "
+                    "submitted; the backend may still show the previous status "
+                    "(degraded, not a full submission failure).",
+                    extra={"trial_id": trial_id},
+                )
 
         return True
 

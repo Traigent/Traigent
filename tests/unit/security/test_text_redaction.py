@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from traigent.security.redaction import (
@@ -561,3 +563,29 @@ class TestGluedPropertyValue:
     )
     def test_property_glued_to_value_masks_whole_run(self, fn, text: str) -> None:
         assert "Zq7xSECRET" not in fn(text)
+
+
+class TestJoinedEmailAddresses:
+    @pytest.mark.parametrize("joiner", ["%2C", "+", "-", ".", "%", "%3B", ",", " "])
+    def test_every_joined_address_is_masked(self, joiner: str) -> None:
+        text = joiner.join(
+            ["alice@example.com", "bob@example.org", "carol@example.net"]
+        )
+        redacted = redact_sensitive_text(f"to={text} end")
+        for name in ("alice", "bob", "carol"):
+            assert name not in redacted
+        assert "example" not in redacted
+        assert redacted.endswith(" end")
+
+    def test_text_around_one_address_is_kept(self) -> None:
+        assert (
+            redact_sensitive_text("mail alice@example.com, then wait")
+            == "mail [REDACTED:email], then wait"
+        )
+
+    def test_long_joined_text_stays_linear(self) -> None:
+        # Quadratic matching would need minutes here; the limit is only a backstop.
+        started = time.perf_counter()
+        for unit in ("a@b.co", "a@b.co%", "a.", "a@", "a@b."):
+            redact_sensitive_text(unit * 20_000)
+        assert time.perf_counter() - started < 30

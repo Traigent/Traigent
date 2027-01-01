@@ -103,7 +103,7 @@ def _declaration_faults() -> Iterator[None]:
 MAX_INFLIGHT_REQUESTS = 512
 MAX_SESSIONS = 10_000
 
-_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*\Z")
+_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_]\w*\Z", re.ASCII)
 _ESTIMATED_INPUT_TOKENS_ENV = "TRAIGENT_ESTIMATED_INPUT_TOKENS_PER_EXAMPLE"
 _ESTIMATED_OUTPUT_TOKENS_ENV = "TRAIGENT_ESTIMATED_OUTPUT_TOKENS_PER_EXAMPLE"
 
@@ -534,7 +534,7 @@ class TraigentService:
                 "evaluation_kwargs entries must be dicts or EvaluationKwargDefinition instances"
             )
 
-        if not _IDENTIFIER_RE.match(definition.name):
+        if not _IDENTIFIER_RE.fullmatch(definition.name):
             raise ValueError(
                 f"Invalid evaluation kwarg name '{definition.name}': "
                 "must be a valid Python identifier"

@@ -35,6 +35,7 @@ from traigent.utils.outcome_signals import (
     build_example_signals,
 )
 from traigent.utils.response_timing import reported_response_time_ms
+from traigent.utils.validation import MEASURE_KEY_PATTERN
 from traigent.utils.wire_text import (
     filter_summary_stats_metadata,
     filter_surrogate_evaluator,
@@ -170,11 +171,13 @@ def _validate_metrics_field(measure: dict[str, Any], example_index: int) -> dict
 
 def _validate_metric_entry(key: str, value: Any, example_index: int) -> None:
     """Validate a single metric key-value pair."""
-    if not key.isidentifier():
-        raise ValueError(
-            f"Example {example_index}: Invalid metric key '{key}', "
-            f"must be Python identifier (^[a-zA-Z_][a-zA-Z0-9_]*$)"
+    if not MEASURE_KEY_PATTERN.fullmatch(key):
+        error = ValueError(
+            "Invalid metric key: metric names may contain only ASCII letters, digits "
+            "and underscores and may not start with a digit, for example exact_match"
         )
+        error.add_note(f"Example {example_index}")
+        raise error
     if value is not None and not isinstance(value, (int, float)):
         raise ValueError(
             f"Example {example_index}: Metric '{key}' has invalid type "

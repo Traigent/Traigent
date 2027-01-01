@@ -15,7 +15,9 @@ from traigent.tvl.models import RegistryResolver
 class TVLOptions(BaseModel):
     """Structured options for supplying TVL specification data."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="forbid", hide_input_in_errors=True
+    )
 
     spec_path: str
     validate_constraints: bool = True

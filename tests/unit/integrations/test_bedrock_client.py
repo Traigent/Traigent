@@ -26,7 +26,9 @@ from traigent.integrations.bedrock_client import (
     _require_boto3,
 )
 from traigent.utils.langchain_interceptor import (
+    capture_scope,
     clear_captured_responses,
+    get_all_captured_responses,
     get_captured_response,
 )
 
@@ -40,6 +42,15 @@ def _disable_llm_mock_for_bedrock_client_tests(
     clear_captured_responses()
     yield
     clear_captured_responses()
+
+
+def _text_delta(text: str) -> dict:
+    """One Anthropic messages ``content_block_delta`` streaming event."""
+    return {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {"type": "text_delta", "text": text},
+    }
 
 
 class _ShortReadAsyncBody:
@@ -524,9 +535,7 @@ class TestBedrockChatClientCaptureAndMock:
         assert metrics.response.response_time_ms > 0
 
     def test_invoke_stream_captures_final_response_latency(self) -> None:
-        mock_client = _mock_stream_client(
-            {"content": [{"type": "text", "text": "streamed"}]}
-        )
+        mock_client = _mock_stream_client(_text_delta("streamed"))
         client = BedrockChatClient(client=mock_client)
 
         chunks = list(
@@ -780,8 +789,7 @@ class TestBedrockChatClientInvokeStream:
         """Test BEDROCK_MOCK does not fabricate streaming chunks."""
         monkeypatch.setenv("BEDROCK_MOCK", "true")
         mock_client = _mock_stream_client(
-            {"content": [{"type": "text", "text": "Stream"}]},
-            {"content": [{"type": "text", "text": " response"}]},
+            _text_delta("Stream"), _text_delta(" response")
         )
         client = BedrockChatClient(client=mock_client)
 
@@ -793,7 +801,7 @@ class TestBedrockChatClientInvokeStream:
 
         chunks = list(gen)
 
-        assert chunks == ["Stream", "response"]
+        assert chunks == ["Stream", " response"]
         assert not any("[MOCK:" in c for c in chunks)
         mock_client.invoke_model_with_response_stream.assert_called_once()
 
@@ -828,11 +836,7 @@ class TestBedrockChatClientInvokeStream:
         mock_client = MagicMock()
 
         # Create mock stream events
-        chunk_data = [
-            {"content": [{"type": "text", "text": "First"}]},
-            {"content": [{"type": "text", "text": "second"}]},
-            {"content": [{"type": "text", "text": "third"}]},
-        ]
+        chunk_data = [_text_delta("First"), _text_delta("second"), _text_delta("third")]
         mock_events = [
             {"chunk": {"bytes": json.dumps(data).encode()}} for data in chunk_data
         ]
@@ -870,13 +874,7 @@ class TestBedrockChatClientInvokeStream:
 
         # Mix of valid and invalid chunks
         mock_events = [
-            {
-                "chunk": {
-                    "bytes": json.dumps(
-                        {"content": [{"type": "text", "text": "Valid"}]}
-                    ).encode()
-                }
-            },
+            {"chunk": {"bytes": json.dumps(_text_delta("Valid")).encode()}},
             {"chunk": {"bytes": b"invalid json"}},  # Will be skipped
             {"no_chunk": "data"},  # Will be skipped
         ]
@@ -1052,10 +1050,7 @@ class TestBedrockChatClientAsyncInvokeStream:
 
         # Create async generator for stream events
         async def mock_stream():
-            chunks_data = [
-                {"content": [{"type": "text", "text": "First"}]},
-                {"content": [{"type": "text", "text": "second"}]},
-            ]
+            chunks_data = [_text_delta("First"), _text_delta("second")]
             for data in chunks_data:
                 yield {"chunk": {"bytes": json.dumps(data).encode()}}
 
@@ -1149,3 +1144,436 @@ class TestAinvokeStreamMockWithAioboto3Installed:
         self._fake_aioboto3(monkeypatch)
         with patch.object(client, "_ainvoke_stream_aioboto3", side_effect=native):
             assert await self._collect(client) == ["native-chunk"]
+
+
+class TestModelAliasAcrossEntryPoints:
+    """#2941: model= is an alias of model_id= on every entry point."""
+
+    TEXT = {"content": [{"type": "text", "text": "ok"}]}
+
+    @staticmethod
+    def _no_aioboto3(monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setitem(__import__("sys").modules, "aioboto3", None)
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({"model": "alias-model"}, "alias-model"),
+            ({"model_id": "id-model"}, "id-model"),
+            ({"model": "alias-model", "model_id": "id-model"}, "id-model"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_ainvoke_accepts_alias(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        kwargs: dict[str, str],
+        expected: str,
+    ) -> None:
+        self._no_aioboto3(monkeypatch)
+        mock_client = _mock_invoke_client(self.TEXT)
+        client = BedrockChatClient(client=mock_client)
+
+        response = await client.ainvoke(messages="hi", **kwargs)
+
+        assert response.model == expected
+        assert mock_client.invoke_model.call_args.kwargs["modelId"] == expected
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({"model": "alias-model"}, "alias-model"),
+            ({"model_id": "id-model"}, "id-model"),
+            ({"model": "alias-model", "model_id": "id-model"}, "id-model"),
+        ],
+    )
+    def test_invoke_stream_accepts_alias(
+        self, kwargs: dict[str, str], expected: str
+    ) -> None:
+        mock_client = _mock_stream_client()
+        client = BedrockChatClient(client=mock_client)
+
+        assert list(client.invoke_stream(messages="hi", **kwargs)) == []
+
+        call = mock_client.invoke_model_with_response_stream.call_args
+        assert call.kwargs["modelId"] == expected
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({"model": "alias-model"}, "alias-model"),
+            ({"model_id": "id-model"}, "id-model"),
+            ({"model": "alias-model", "model_id": "id-model"}, "id-model"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_ainvoke_stream_accepts_alias(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        kwargs: dict[str, str],
+        expected: str,
+    ) -> None:
+        self._no_aioboto3(monkeypatch)
+        mock_client = _mock_stream_client()
+        client = BedrockChatClient(client=mock_client)
+
+        chunks = [c async for c in client.ainvoke_stream(messages="hi", **kwargs)]
+
+        assert chunks == []
+        call = mock_client.invoke_model_with_response_stream.call_args
+        assert call.kwargs["modelId"] == expected
+
+    @pytest.mark.asyncio
+    async def test_ainvoke_aioboto3_path_accepts_alias(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mock_aioboto3 = MagicMock()
+        mock_client = AsyncMock()
+        mock_client.invoke_model = AsyncMock(
+            return_value={"body": json.dumps(self.TEXT).encode()}
+        )
+        context = AsyncMock()
+        context.__aenter__ = AsyncMock(return_value=mock_client)
+        context.__aexit__ = AsyncMock(return_value=None)
+        mock_aioboto3.Session.return_value.client.return_value = context
+        monkeypatch.setitem(__import__("sys").modules, "aioboto3", mock_aioboto3)
+
+        response = await BedrockChatClient().ainvoke(model="alias-model", messages="hi")
+
+        assert response.model == "alias-model"
+        assert mock_client.invoke_model.call_args.kwargs["modelId"] == "alias-model"
+
+    @pytest.mark.parametrize("method", ["invoke", "invoke_stream"])
+    def test_missing_model_raises_type_error(self, method: str) -> None:
+        client = BedrockChatClient(client=MagicMock())
+
+        with pytest.raises(TypeError, match="model_id/model"):
+            result = getattr(client, method)(messages="hi")
+            list(result) if method == "invoke_stream" else None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["ainvoke", "ainvoke_stream"])
+    async def test_async_missing_model_raises_type_error(self, method: str) -> None:
+        client = BedrockChatClient(client=MagicMock())
+
+        with pytest.raises(TypeError, match="model_id/model"):
+            if method == "ainvoke":
+                await client.ainvoke(messages="hi")
+            else:
+                _ = [c async for c in client.ainvoke_stream(messages="hi")]
+
+
+def _anthropic_stream_events() -> list[dict]:
+    """Anthropic messages streaming events as Bedrock delivers them."""
+    return [
+        {
+            "type": "message_start",
+            "message": {
+                "role": "assistant",
+                "content": [],
+                "usage": {"input_tokens": 12, "output_tokens": 1},
+            },
+        },
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "Hello"},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": " world"},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {"output_tokens": 7},
+        },
+        {
+            "type": "message_stop",
+            "amazon-bedrock-invocationMetrics": {
+                "inputTokenCount": 12,
+                "outputTokenCount": 7,
+            },
+        },
+    ]
+
+
+class TestStreamingParsesAnthropicEvents:
+    """#3043: stream parsing follows the real event schema, keeps spaces, has usage."""
+
+    MODEL = "anthropic.claude-3-haiku-20240307-v1:0"
+
+    def test_invoke_stream_yields_delta_text_unstripped(self) -> None:
+        client = BedrockChatClient(
+            client=_mock_stream_client(*_anthropic_stream_events())
+        )
+
+        chunks = list(client.invoke_stream(model_id=self.MODEL, messages="hi"))
+
+        assert chunks == ["Hello", " world"]
+        assert "".join(chunks) == "Hello world"
+
+    def test_invoke_stream_final_response_has_text_and_usage(self) -> None:
+        client = BedrockChatClient(
+            client=_mock_stream_client(*_anthropic_stream_events())
+        )
+        gen = client.invoke_stream(model_id=self.MODEL, messages="hi")
+        try:
+            while True:
+                next(gen)
+        except StopIteration as stop:
+            final = stop.value
+
+        assert final.text == "Hello world"
+        assert final.usage == {"input_tokens": 12, "output_tokens": 7}
+        captured = get_captured_response()
+        assert captured.text == "Hello world"
+        assert captured.usage == {"input_tokens": 12, "output_tokens": 7}
+
+    def test_invoke_stream_usage_none_when_stream_reports_none(self) -> None:
+        events = [e for e in _anthropic_stream_events() if "delta" in e]
+        events = [e for e in events if e["type"] == "content_block_delta"]
+        client = BedrockChatClient(client=_mock_stream_client(*events))
+        gen = client.invoke_stream(model_id=self.MODEL, messages="hi")
+        try:
+            while True:
+                next(gen)
+        except StopIteration as stop:
+            final = stop.value
+
+        assert final.text == "Hello world"
+        assert final.usage is None
+
+    def test_invoke_stream_ignores_non_text_deltas(self) -> None:
+        events = [
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "input_json_delta", "partial_json": "{"},
+            },
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "x"},
+            },
+        ]
+        client = BedrockChatClient(client=_mock_stream_client(*events))
+
+        assert list(client.invoke_stream(model_id=self.MODEL, messages="hi")) == ["x"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stop_early", [False, True])
+    async def test_ainvoke_stream_fallback_records_usage_for_the_trial(
+        self, monkeypatch: pytest.MonkeyPatch, stop_early: bool
+    ) -> None:
+        """Without aioboto3 the worker thread must not lose the trial's usage."""
+        monkeypatch.setitem(__import__("sys").modules, "aioboto3", None)
+        client = BedrockChatClient(
+            client=_mock_stream_client(*_anthropic_stream_events())
+        )
+
+        with capture_scope():
+            stream = client.ainvoke_stream(model_id=self.MODEL, messages="hi")
+            if stop_early:
+                assert await anext(stream) == "Hello"
+                await stream.aclose()
+            else:
+                assert [c async for c in stream] == ["Hello", " world"]
+            captured = get_all_captured_responses()
+
+        assert [r.usage for r in captured] == [{"input_tokens": 12, "output_tokens": 7}]
+
+    @pytest.mark.asyncio
+    async def test_ainvoke_stream_native_path_matches_sync(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def mock_stream():
+            for event in _anthropic_stream_events():
+                yield {"chunk": {"bytes": json.dumps(event).encode()}}
+
+        mock_aioboto3 = MagicMock()
+        mock_client = AsyncMock()
+        mock_client.invoke_model_with_response_stream = AsyncMock(
+            return_value={"body": mock_stream()}
+        )
+        context = AsyncMock()
+        context.__aenter__ = AsyncMock(return_value=mock_client)
+        context.__aexit__ = AsyncMock(return_value=None)
+        mock_aioboto3.Session.return_value.client.return_value = context
+        monkeypatch.setitem(__import__("sys").modules, "aioboto3", mock_aioboto3)
+
+        chunks = [
+            c
+            async for c in BedrockChatClient().ainvoke_stream(
+                model_id=self.MODEL, messages="hi"
+            )
+        ]
+
+        assert chunks == ["Hello", " world"]
+        captured = get_captured_response()
+        assert captured.text == "Hello world"
+        assert captured.usage == {"input_tokens": 12, "output_tokens": 7}
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_stream_usage_is_unmeasured_not_a_crash(literal: str) -> None:
+    """json.loads accepts NaN/Infinity; such a count must not abort the stream."""
+    from traigent.integrations.bedrock_client import _StreamState
+
+    state = _StreamState("anthropic.claude-3-5-sonnet-20240620-v1:0")
+    event = json.loads(
+        '{"type": "message_delta", "usage": {"output_tokens": ' + literal + "}}"
+    )
+
+    assert state.feed(event) == ""
+    assert state.usage is None
+
+
+def test_invalid_final_stream_usage_drops_the_earlier_partial_count() -> None:
+    """The one output token of ``message_start`` must not stand in for the total."""
+    from traigent.integrations.bedrock_client import _StreamState
+
+    state = _StreamState("anthropic.claude-3-5-sonnet-20240620-v1:0")
+    state.feed(
+        {
+            "type": "message_start",
+            "message": {"usage": {"input_tokens": 12, "output_tokens": 1}},
+        }
+    )
+    state.feed({"type": "message_delta", "usage": {"output_tokens": -3}})
+
+    assert state.usage is None
+
+
+_CUT_STREAMS = {
+    "before-the-final-usage-event": lambda events: events[:-2],
+    "right-after-the-start-event": lambda events: events[:1],
+    "final-event-without-usage": lambda events: [
+        *events[:-2],
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+    ],
+}
+
+
+def _run_stream(events: list[dict]):
+    """Stream ``events`` through ``invoke_stream``; return the final response."""
+    gen = BedrockChatClient(client=_mock_stream_client(*events)).invoke_stream(
+        model_id="anthropic.claude-3-haiku-20240307-v1:0", messages="hi"
+    )
+    try:
+        while True:
+            next(gen)
+    except StopIteration as stop:
+        return stop.value
+
+
+@pytest.mark.parametrize("cut", _CUT_STREAMS.values(), ids=_CUT_STREAMS)
+def test_stream_without_its_final_usage_event_has_unknown_usage(cut) -> None:
+    final = _run_stream(cut(_anthropic_stream_events()))
+
+    assert final.usage is None
+    assert get_captured_response().usage is None
+
+
+def _optimize_over_stream(events: list[dict], tmp_path, monkeypatch):
+    """Three trials under a $0.01 limit, one streamed call each."""
+    import traigent
+
+    monkeypatch.setenv("TRAIGENT_MOCK_LLM", "false")
+    monkeypatch.setenv("TRAIGENT_COST_APPROVED", "true")
+    monkeypatch.setenv("TRAIGENT_RESULTS_FOLDER", str(tmp_path))
+    calls: list[int] = []
+
+    @traigent.optimize(
+        eval_dataset=[{"input": {"q": "1"}, "expected_output": "x"}],
+        objectives=["accuracy"],
+        configuration_space={"v": [1, 2, 3]},
+        algorithm="grid",
+        max_trials=3,
+        offline=True,
+        cost_limit=0.01,
+    )
+    def agent(q: str) -> str:
+        calls.append(1)
+        return _run_stream(events).text
+
+    return agent, calls
+
+
+def test_cut_stream_does_not_pass_a_cost_limit(tmp_path, monkeypatch) -> None:
+    """Every trial would look almost free if the placeholder count were priced."""
+    from traigent.utils.exceptions import OptimizationError
+
+    events = _CUT_STREAMS["before-the-final-usage-event"](_anthropic_stream_events())
+    agent, calls = _optimize_over_stream(events, tmp_path, monkeypatch)
+
+    with pytest.raises(OptimizationError, match="Cost limit"):
+        agent.optimize_sync(progress_bar=False)
+    assert len(calls) == 1
+
+
+def _stream_with_cached_tokens(place: str, counts: dict) -> list[dict]:
+    """A complete stream that reports ``counts`` in one of its usage blocks."""
+    events = _anthropic_stream_events()
+    block = {
+        "start": events[0]["message"]["usage"],
+        "final-usage": events[-2]["usage"],
+        "metrics": events[-1]["amazon-bedrock-invocationMetrics"],
+    }[place]
+    block.update(counts)
+    return events
+
+
+@pytest.mark.parametrize(
+    ("place", "counts"),
+    [
+        ("start", {"cache_read_input_tokens": 200_000}),
+        ("start", {"cache_creation_input_tokens": 200_000}),
+        ("start", {"cache_creation": {"ephemeral_1h_input_tokens": 200_000}}),
+        ("start", {"cache_read_input_tokens": float("nan")}),
+        ("final-usage", {"cache_read_input_tokens": 200_000}),
+        ("final-usage", {"cache_creation_input_tokens": 200_000}),
+        ("metrics", {"cacheReadInputTokenCount": 200_000}),
+        ("metrics", {"cacheWriteInputTokenCount": 200_000}),
+    ],
+)
+def test_stream_with_cached_tokens_has_unknown_usage(place: str, counts: dict) -> None:
+    """Cached tokens are billed but are not part of the reported input count."""
+    final = _run_stream(_stream_with_cached_tokens(place, counts))
+
+    assert final.text == "Hello world"
+    assert final.usage is None
+    assert get_captured_response().usage is None
+
+
+def test_stream_with_zero_cached_tokens_keeps_its_usage() -> None:
+    events = _stream_with_cached_tokens(
+        "start",
+        {
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 0},
+        },
+    )
+
+    assert _run_stream(events).usage == {"input_tokens": 12, "output_tokens": 7}
+
+
+def test_stream_with_cached_tokens_does_not_pass_a_cost_limit(
+    tmp_path, monkeypatch
+) -> None:
+    from traigent.utils.exceptions import OptimizationError
+
+    events = _stream_with_cached_tokens("start", {"cache_read_input_tokens": 200_000})
+    agent, calls = _optimize_over_stream(events, tmp_path, monkeypatch)
+
+    with pytest.raises(OptimizationError, match="Cost limit"):
+        agent.optimize_sync(progress_bar=False)
+    assert len(calls) == 1

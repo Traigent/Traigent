@@ -62,7 +62,7 @@ def _leaking(calls: list[tuple[str, Any]]) -> list[str]:
 
 
 def test_wandb_sinks_never_receive_the_credential(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     import traigent.integrations.observability.wandb as wm
 
@@ -71,6 +71,7 @@ def test_wandb_sinks_never_receive_the_credential(
     class Run:
         id = "r"
         name = "r"
+        dir = str(tmp_path)
 
     class FakeWandb:
         def init(self, **kwargs: Any) -> Run:
@@ -80,7 +81,7 @@ def test_wandb_sinks_never_receive_the_credential(
         def log(self, data: Any, step: int | None = None) -> None:
             calls.append(("log", data))
 
-        def save(self, path: str) -> None:
+        def save(self, path: str, **_kwargs: Any) -> None:
             calls.append(("save", Path(path).read_text()))
 
         def __getattr__(self, name: str) -> Any:

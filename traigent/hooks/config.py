@@ -8,6 +8,8 @@ agent validation constraints.
 
 from __future__ import annotations
 
+import math
+import numbers
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -94,6 +96,18 @@ def _first_set(*values: Any) -> Any:
     return None
 
 
+def _is_unset_or_finite(value: Any) -> bool:
+    """True for ``None`` or a finite real number that is not a bool."""
+    if value is None:
+        return True
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer too large for a float
+        return False
+
+
 @dataclass
 class CostConstraints:
     """Cost-related constraints for agent configurations."""
@@ -101,6 +115,20 @@ class CostConstraints:
     max_cost_per_query: float | None = None  # Maximum $ per query
     max_monthly_budget: float | None = None  # Maximum $/month
     warn_threshold_pct: float = 0.8  # Warn at this % of budget
+
+    def __post_init__(self) -> None:
+        if not _is_unset_or_finite(self.max_cost_per_query):
+            raise ValueError(
+                "constraints.cost.max_cost_per_query must be a finite number"
+            )
+        if not _is_unset_or_finite(self.max_monthly_budget):
+            raise ValueError(
+                "constraints.cost.max_monthly_budget must be a finite number"
+            )
+        if not _is_unset_or_finite(self.warn_threshold_pct):
+            raise ValueError(
+                "constraints.cost.warn_threshold_pct must be a finite number"
+            )
 
 
 @dataclass

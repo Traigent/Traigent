@@ -41,6 +41,7 @@ def test_results_list_shows_status_column(tmp_path):
                 ]
             ),
             base_dir=tmp_path,
+            last_skipped_results=0,
         )
         result = CliRunner().invoke(
             cli, ["results", "list", "-d", str(tmp_path / "empty")]
@@ -55,9 +56,9 @@ def test_list_results_reads_status_from_saved_result(tmp_path):
     """A saved cancelled result lists as cancelled; stripped metadata as no status."""
     import json
 
+    from tests.unit.utils.test_persistence import _sentinel_result
     from traigent.api.types import OptimizationStatus
     from traigent.utils.persistence import PersistenceManager
-    from tests.unit.utils.test_persistence import _sentinel_result
 
     pm = PersistenceManager(base_dir=tmp_path)
     result = _sentinel_result()

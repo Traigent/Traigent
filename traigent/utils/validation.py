@@ -20,7 +20,7 @@ import math
 import numbers
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -32,6 +32,40 @@ from traigent.utils.logging import get_logger
 from traigent.utils.secure_path import safe_open
 
 logger = get_logger(__name__)
+
+# Measure/metric key contract (TraigentSchema MeasuresDict). ``re.ASCII`` pins
+# ``\w`` to ASCII so Unicode word characters are rejected. Lives in this
+# cloud-free module so core can import it without loading traigent.cloud.
+MEASURE_KEY_PATTERN = re.compile(r"^[a-zA-Z_]\w*\Z", re.ASCII)
+
+
+def validate_metric_names(
+    objectives: Iterable[Any], metric_functions: Mapping[Any, Any] | None
+) -> None:
+    """Refuse declared metric and objective names that no run can record.
+
+    Called before the first trial, on local, connected, hybrid and resumed runs
+    alike. A connected run cannot submit such a name and ``traigent sync`` leaves
+    it out, so an offline run follows the same rule (#2965).
+
+    Raises:
+        ConfigurationError: A note gives the list and the position, never the name.
+    """
+    for kind, names in (
+        ("metric_functions key", list(metric_functions or ())),
+        ("objective name", list(objectives)),
+    ):
+        for position, name in enumerate(names, start=1):
+            if not isinstance(name, str) or not MEASURE_KEY_PATTERN.fullmatch(name):
+                error = ConfigurationError(
+                    "A metric_functions key or an objective name cannot be "
+                    "recorded: these names may contain only ASCII letters, digits "
+                    "and underscores and may not start with a digit, for example "
+                    "exact_match. Rename it; no trial was started."
+                )
+                error.add_note(f"It is {kind} #{position} of {len(names)}.")
+                raise error
+
 
 # Dataset content validation inspects EVERY row (issue #2022): a sample must
 # never be mistakable for a guarantee. Only the number of individually
@@ -195,6 +229,63 @@ def ensure_finite_config_space(config_space: Any) -> None:
             )
 
 
+def _short_repr(value: Any) -> str:
+    """``repr(value)`` for an error message, bounded in length.
+
+    ``repr`` of an int past Python's digit limit (4300) raises ValueError, so
+    a huge int is described by its digit count instead.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        try:
+            text = repr(value)
+        except ValueError:
+            return f"<int with about {int(value.bit_length() * 0.30103)} digits>"
+    else:
+        text = repr(value)
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def validate_max_trials_value(value: Any) -> int | None:
+    """Return ``max_trials`` as a plain ``int`` or ``None``, or refuse it.
+
+    An integer scalar such as ``numpy.int64`` is converted here, once, so that
+    everything behind the entry points sees an ``int``.
+
+    Raises:
+        ValueError: For a number that is not a positive integer (``5.0``, NaN, 0).
+        TypeError: For ``bool`` (``True`` would be a 1-trial run) and non-numbers.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError("max_trials must be a positive integer")
+    if not isinstance(value, numbers.Integral) or value <= 0:
+        raise ValueError("max_trials must be a positive integer")
+    return int(value)
+
+
+def validate_timeout_value(value: Any) -> None:
+    """Reject a ``timeout`` that is not ``None`` or a finite number >= 0.
+
+    NaN would silently disable the wall-clock cap and bool would become a
+    1-second limit, so both are rejected with a message naming ``timeout``.
+    ``0`` stays valid (it cancels the run before the first trial).
+    """
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError("timeout must be a non-negative number of seconds")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        finite = False
+    if not finite or value < 0:
+        raise ValueError(
+            "timeout must be non-negative and finite (seconds); "
+            "for no time limit, use timeout=None"
+        )
+
+
 class Validators:
     """Core validation functions with consistent interface."""
 
@@ -301,7 +392,9 @@ class Validators:
         """Validate numeric value with optional range."""
         result = ValidationResult()
 
-        if not isinstance(value, (int, float)):
+        # bool is an int subclass (True would pass as 1) and NaN fails every
+        # comparison below, so both must be rejected explicitly.
+        if isinstance(value, bool) or not isinstance(value, numbers.Real):
             result.add_error(
                 field_name,
                 f"Expected number, got {type(value).__name__}",
@@ -309,7 +402,21 @@ class Validators:
             )
             return result
 
-        if min_value is not None and value < min_value:
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:  # an int too large for a float
+            finite = False
+        if not finite:
+            result.add_error(
+                field_name,
+                f"Expected a finite number, got {_short_repr(value)}",
+                error_code="RANGE_ERROR",
+                suggestions=["Use a finite number (not NaN or infinity)"],
+            )
+            return result
+
+        number = float(value)  # numpy scalars and Fraction compare as floats
+        if min_value is not None and number < min_value:
             result.add_error(
                 field_name,
                 f"Value {value} is below minimum {min_value}",
@@ -317,7 +424,7 @@ class Validators:
                 suggestions=[f"Use a value >= {min_value}"],
             )
 
-        if max_value is not None and value > max_value:
+        if max_value is not None and number > max_value:
             result.add_error(
                 field_name,
                 f"Value {value} exceeds maximum {max_value}",

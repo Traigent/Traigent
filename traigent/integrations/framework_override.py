@@ -24,7 +24,7 @@ import ast
 import functools
 import importlib
 import inspect
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Container, Generator, Iterable
 from contextlib import AbstractContextManager, contextmanager
 from types import SimpleNamespace
 from typing import Any, cast, get_type_hints
@@ -38,7 +38,12 @@ from ..utils.logging import get_logger
 from .base import BaseOverrideManager
 
 # Import static mappings from dedicated module
-from .mappings import METHOD_MAPPINGS, METHOD_PARAMETER_TRANSLATIONS, PARAMETER_MAPPINGS
+from .mappings import (
+    EXCLUSIVE_PARAMETER_NAMES,
+    METHOD_MAPPINGS,
+    METHOD_PARAMETER_TRANSLATIONS,
+    PARAMETER_MAPPINGS,
+)
 
 _OPENAI_ASYNC_CLIENT_PATH = "openai.AsyncOpenAI"
 
@@ -128,6 +133,27 @@ _USAGE_PROVIDER_BY_TARGET: dict[str, str] = {
     **dict.fromkeys(_OPENAI_USAGE_TARGETS, "openai"),
     **dict.fromkeys(_ANTHROPIC_USAGE_TARGETS, "anthropic"),
 }
+
+
+def refuse_exclusive_parameter_names(
+    framework_targets: Iterable[str], names: Container[str]
+) -> None:
+    """Refuse two tuned names that set the same provider argument.
+
+    Raises:
+        ConfigurationError: If ``names`` holds both names of a pair in
+            ``EXCLUSIVE_PARAMETER_NAMES`` for one of the targets. Only one value
+            can be sent, so the other would be reported as tuned and never used.
+    """
+    for target in framework_targets:
+        for own, canonical in EXCLUSIVE_PARAMETER_NAMES.get(target, ()):
+            if own in names and canonical in names:
+                raise ConfigurationError(
+                    "Two tuned names set the same provider argument, so only one "
+                    "of them can be sent. For Cohere, 'p' and 'top_p' are the same "
+                    "argument, and so are 'k' and 'top_k'. Keep one name of each "
+                    "pair in the configuration."
+                )
 
 
 def _unwrap_raw_openai_response(response: Any) -> Any:
@@ -555,7 +581,9 @@ class FrameworkOverrideManager(BaseOverrideManager):
             )
 
         def call_kwargs_for(kwargs: dict[str, Any]) -> dict[str, Any]:
-            return self._method_call_kwargs(kwargs, supported_params, effective_mapping)
+            return self._method_call_kwargs(
+                kwargs, supported_params, effective_mapping, class_name
+            )
 
         @functools.wraps(original_method)
         def override_method(instance, *args, **kwargs):
@@ -602,6 +630,7 @@ class FrameworkOverrideManager(BaseOverrideManager):
         kwargs: dict[str, Any],
         supported_params: list[str],
         effective_mapping: dict[str, str],
+        class_name: str = "",
     ) -> dict[str, Any]:
         """Return the kwargs a wrapped method should be called with.
 
@@ -629,13 +658,15 @@ class FrameworkOverrideManager(BaseOverrideManager):
         # method-accepted generation params even when they are absent from the
         # class-level PARAMETER_MAPPINGS (e.g. temperature for HF InferenceClient).
         overridden_kwargs = kwargs.copy()
-        for traigent_param in supported_params:
-            if traigent_param not in config_dict:
-                continue
-            # Only override if parameter is in configuration space (being optimized)
-            # or if no configuration space is set (not in optimization)
-            if config_space is not None and traigent_param not in config_space:
-                continue
+        # Only override if parameter is in configuration space (being optimized)
+        # or if no configuration space is set (not in optimization)
+        applied = [
+            name
+            for name in supported_params
+            if name in config_dict and (config_space is None or name in config_space)
+        ]
+        refuse_exclusive_parameter_names((class_name,), applied)
+        for traigent_param in applied:
             framework_param = effective_mapping.get(traigent_param, traigent_param)
             overridden_kwargs[framework_param] = config_dict[traigent_param]
         return overridden_kwargs

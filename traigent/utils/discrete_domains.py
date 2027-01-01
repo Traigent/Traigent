@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import math
 import numbers
 import sys
+from collections.abc import Iterable
 from typing import Any
 
 FLOAT_GRID_ROUND_DIGITS = 6
@@ -23,6 +25,56 @@ def float_step_divides_span(low: float, high: float, step: float) -> bool:
     nearest = round(intervals)
     tolerance = _FLOAT_STEP_TOLERANCE * max(1.0, abs(intervals))
     return abs(intervals - nearest) <= tolerance
+
+
+def _typed_text(value: Any) -> dict[str, str]:
+    """A value JSON cannot encode, as its type and text."""
+
+    return {f"{type(value).__module__}.{type(value).__qualname__}": str(value)}
+
+
+def value_identity(value: Any) -> str:
+    """Identity of a domain value or a whole configuration.
+
+    ``BaseOptimizer._hash_config`` uses it for tried configurations. ``True``,
+    ``1`` and ``1.0`` stay distinct, and so do a scalar and its text
+    (``numpy.int64(1)`` and ``"1"``).
+    """
+
+    return json.dumps(value, sort_keys=True, default=_typed_text)
+
+
+def _is_repeat(value: Any, earlier: Any) -> bool:
+    """True when two values with the same text are also equal."""
+    if value is earlier:
+        return True
+    try:
+        return bool(value == earlier)
+    except Exception:  # a value's own ``==`` may raise anything; keep both then
+        return False
+
+
+def distinct_values(values: Iterable[Any]) -> tuple[Any, ...]:
+    """Return ``values`` without repeats, keeping the first occurrence (#2954).
+
+    A repeat has the same :func:`value_identity` as an earlier value and equals
+    it. Text alone is not enough: two different objects may print the same, and
+    JSON writes ``(1, 2)`` and ``[1, 2]`` alike.
+    """
+
+    seen: dict[str, list[Any]] = {}
+    result: list[Any] = []
+    for value in values:
+        try:
+            key = value_identity(value)
+        except (TypeError, ValueError):  # odd dict keys, or it contains itself
+            key = str(value)
+        earlier = seen.setdefault(key, [])
+        if any(_is_repeat(value, other) for other in earlier):
+            continue
+        earlier.append(value)
+        result.append(value)
+    return tuple(result)
 
 
 def _finite_grid(low: float, high: float, step: float) -> bool:
@@ -192,16 +244,71 @@ def sample_stepped_int(rng: Any, low: int, high: int, step: int) -> int:
     return low + index * step if index < regular else high
 
 
-def uniform_within(rng: Any, low: float, high: float, digits: int = 6) -> float:
-    """Uniform draw rounded to ``digits``, never leaving ``[low, high]``.
+def _bounded_sample(value: float, low: float, high: float) -> float:
+    """``value`` at 12 or more significant digits, clamped into ``[low, high]``.
 
-    The raw draw is kept when rounding would push it outside the bounds
-    (e.g. a range narrower than the rounding precision).
+    The digits are significant, not decimal places: rounding to 6 decimals
+    collapsed bounds below 1e-6 onto a coarse lattice (#3216). A span that is
+    narrow next to its bounds needs more digits to leave a million steps in it;
+    from 17 digits on, the draw is kept as it is.
+    """
+
+    digits = 12
+    span = high - low
+    if span > 0:
+        magnitude = max(abs(low), abs(high))
+        digits = max(digits, math.ceil(math.log10(magnitude / span)) + 6)
+    if digits < 17:
+        value = float(f"{value:.{digits}g}")
+    return min(max(value, low), high)
+
+
+# Six decimals leave at least 10,000 distinct values on a span of 0.01. The margin
+# keeps a range written as 0.1 to 0.11 ordinary: its float span is just below 0.01.
+_SIX_DECIMALS_MIN_SPAN = 1e-2 * (1 - 1e-6)
+
+
+def uniform_within(rng: Any, low: float, high: float, digits: int = 6) -> float:
+    """Uniform draw rounded for readability, never leaving ``[low, high]``.
+
+    An ordinary span is rounded to ``digits`` decimals; the raw draw is kept
+    when rounding would push it outside the bounds. A narrow span keeps
+    significant digits instead, so that its samples stay distinct (#3216).
     """
 
     raw = rng.uniform(low, high)
+    if high - low < _SIX_DECIMALS_MIN_SPAN:
+        return _bounded_sample(raw, low, high)
     rounded = round(raw, digits)
     return float(rounded if low <= rounded <= high else raw)
+
+
+# Over a span this small next to its bounds, a log scale is a linear one: the
+# density at the two ends differs by less than one part in a million.
+_LOG_IS_LINEAR_BELOW = 1e-6
+
+
+def log_uniform_within(rng: Any, low: float, high: float) -> float:
+    """Log-uniform draw in ``[low, high]``: every decade is equally likely (#3214).
+
+    Raises:
+        ValueError: if a bound is not positive.
+    """
+
+    if low <= 0 or high <= 0:
+        raise ValueError("log-scale range requires positive bounds")
+    if high - low < low * _LOG_IS_LINEAR_BELOW:
+        # The exponents of so narrow a span are too close to tell apart.
+        return _bounded_sample(rng.uniform(low, high), low, high)
+    exponent = rng.uniform(math.log10(low), math.log10(high))
+    return _bounded_sample(10.0**exponent, low, high)
+
+
+def log_uniform_int(rng: Any, low: int, high: int) -> int:
+    """Log-uniform integer draw in ``[low, high]``, rounded half up."""
+
+    sampled = log_uniform_within(rng, float(low), float(high))
+    return min(max(math.floor(sampled + 0.5), low), high)
 
 
 def sample_range_dict(rng: Any, definition: dict[Any, Any]) -> int | float:
@@ -209,11 +316,16 @@ def sample_range_dict(rng: Any, definition: dict[Any, Any]) -> int | float:
 
     low, high = definition["low"], definition["high"]
     step = definition.get("step")
+    log_scale = bool(definition.get("log")) and step is None
     if str(definition.get("type", "")).lower() in _INT_TYPES:
+        if log_scale:
+            return log_uniform_int(rng, int(low), int(high))
         return sample_stepped_int(rng, int(low), int(high), int(step or 1))
     low_f, high_f = float(low), float(high)
     if step is not None:
         return sample_stepped_float(rng, low_f, high_f, float(step))
+    if log_scale:
+        return log_uniform_within(rng, low_f, high_f)
     return uniform_within(rng, low_f, high_f)
 
 
@@ -339,7 +451,7 @@ def _dict_cardinality(definition: dict[Any, Any]) -> int | None:
     if _is_categorical_shape(param_type, has_range, has_categorical_values):
         choices = _categorical_choices(definition)
         try:
-            return len(choices)
+            return len(distinct_values(choices))
         except TypeError:
             return None
 
@@ -357,7 +469,7 @@ def _dict_values(definition: dict[Any, Any]) -> tuple[Any, ...] | None:
 
     if _is_categorical_shape(param_type, has_range, has_categorical_values):
         choices = _categorical_choices(definition)
-        return tuple(choices)
+        return distinct_values(choices)
 
     if param_type in _FIXED_TYPES:
         return _fixed_values(definition)
@@ -398,7 +510,7 @@ def discrete_cardinality_for_config_param(definition: Any) -> int | None:
     """Return finite cardinality for a config-space parameter, or None if continuous."""
 
     if isinstance(definition, list):
-        return len(definition)
+        return len(distinct_values(definition))
 
     if isinstance(definition, tuple) and len(definition) == 2:
         return None
@@ -413,7 +525,7 @@ def discrete_values_for_config_param(definition: Any) -> tuple[Any, ...] | None:
     """Return finite values for a config-space parameter, or None if continuous."""
 
     if isinstance(definition, list):
-        return tuple(definition)
+        return distinct_values(definition)
 
     if isinstance(definition, tuple) and len(definition) == 2:
         return None

@@ -126,6 +126,7 @@ from traigent.utils.exceptions import (
 )
 from traigent.utils.logging import get_logger
 from traigent.utils.numeric_validation import validate_positive_int
+from traigent.utils.validation import validate_max_trials_value
 
 _OFFLINE_MUST_BE_BOOL = "offline must be a bool"
 
@@ -146,7 +147,9 @@ __all__ = [
 class EvaluationOptions(BaseModel):
     """Grouped evaluation settings used by the optimize decorator."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="forbid", hide_input_in_errors=True
+    )
 
     eval_dataset: (
         str | list[str | dict[str, Any] | EvaluationExample] | Dataset | None
@@ -248,7 +251,9 @@ class InjectionOptions(BaseModel):
             - "seamless": Zero code change, AST transformation
         config_param: Parameter name for injection_mode="parameter".
         auto_override_frameworks: Whether to auto-override framework calls.
-        framework_targets: List of framework names to target.
+        framework_targets: Explicit list of framework classes as dotted
+            ``module.ClassName`` paths (for example ``"openai.OpenAI"``). Bare
+            names such as ``"OpenAI"`` raise ``ConfigurationError``.
         effectuation: Opt-in executable TVAR effectuation. Defaults to False,
             preserving existing trial-call behavior.
 
@@ -257,7 +262,9 @@ class InjectionOptions(BaseModel):
         Use "context" (recommended) or "seamless" instead.
     """
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="forbid", hide_input_in_errors=True
+    )
 
     injection_mode: str | InjectionMode = InjectionMode.CONTEXT
     config_param: str | None = None
@@ -294,7 +301,9 @@ class InjectionOptions(BaseModel):
 class HybridAPIOptions(BaseModel):
     """Deprecated compatibility bundle for external-service evaluators."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="forbid", hide_input_in_errors=True
+    )
 
     endpoint: str | None = None
     tunable_id: str | None = None
@@ -303,16 +312,33 @@ class HybridAPIOptions(BaseModel):
     batch_size: int = Field(default=1, ge=1)
     batch_parallelism: int = Field(default=1, ge=1)
     keep_alive: bool = True
-    heartbeat_interval: float = Field(default=30.0, gt=0)
-    timeout: float | None = None
+    heartbeat_interval: float = Field(default=30.0, gt=0, allow_inf_nan=False)
+    timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     auth_header: str | None = Field(default=None, repr=False)
     auto_discover_tvars: bool = False
+
+    @field_validator(
+        "batch_size",
+        "batch_parallelism",
+        "heartbeat_interval",
+        "timeout",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_numeric(cls, v: Any) -> Any:
+        # Pydantic lax mode accepts True as 1 and '5' as 5; both are typos here.
+        if isinstance(v, (bool, str)):
+            # Pydantic puts the field name in front of this text.
+            raise ValueError("must be a number, not a bool or a string")
+        return v
 
 
 class ExternalServiceEvaluator(BaseModel):
     """Evaluator bundle for external services used by optimization."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="forbid", hide_input_in_errors=True
+    )
 
     kind: Literal["hybrid_api"] = "hybrid_api"
     hybrid_api: HybridAPIOptions = Field(default_factory=HybridAPIOptions)
@@ -442,6 +468,7 @@ class ExecutionOptions(BaseModel):
     model_config = ConfigDict(
         arbitrary_types_allowed=True,
         extra="forbid",
+        hide_input_in_errors=True,
         validate_assignment=True,
     )
 
@@ -3188,8 +3215,7 @@ def _resolve_agent_identity(combined_settings: dict[str, Any]) -> Any:
 
 
 def _validate_max_trials(max_trials_value: Any) -> None:
-    if max_trials_value is not None and max_trials_value <= 0:
-        raise ValueError("max_trials must be a positive integer")
+    validate_max_trials_value(max_trials_value)
 
 
 def _content_less_from_settings(combined_settings: dict[str, Any]) -> Any:
@@ -3288,7 +3314,7 @@ def _snapshot_kwargs(
     snapshot_certificate: bool | None,
     snapshot_g1_deadline_days: Any,
     snapshot_uncommitted_files: bool | None,
-) -> dict:
+) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
     if snapshot_store is not None:
         kwargs["snapshot_store"] = snapshot_store
@@ -3580,9 +3606,13 @@ def optimize(  # NOSONAR(S107)
                 "parameter" adds explicit config param, "seamless" uses AST
                 transformation for zero code changes.
             config_param: Parameter name used when ``injection_mode="parameter"``.
-            auto_override_frameworks: Toggle to auto-detect supported frameworks
-                (LangChain, OpenAI, Anthropic, etc.) and override their parameters.
-            framework_targets: Explicit list of framework classes to override.
+            auto_override_frameworks: Enables the framework override. It does not
+                auto-detect classes: it only takes effect together with
+                ``framework_targets``, and with no targets it overrides nothing
+                (a warning is emitted).
+            framework_targets: Explicit list of framework classes as dotted
+                ``module.ClassName`` paths (for example ``"openai.OpenAI"``). Bare
+                names such as ``"OpenAI"`` raise ``ConfigurationError``.
             effectuation: Opt-in executable TVAR effectuation. Defaults to False.
 
         Execution options:
@@ -3703,9 +3733,12 @@ def optimize(  # NOSONAR(S107)
             - reset(): Reset to default configuration
 
     Raises:
-        ConfigurationError: If configuration is invalid or incompatible
-        DatasetError: If evaluation dataset cannot be loaded
-        FrameworkError: If framework override fails
+        ConfigurationError: If configuration is invalid or incompatible, or a
+            framework override target is invalid.
+        ValidationError: If the evaluation dataset path cannot be loaded (for
+            example, the file does not exist). Raised at decoration time.
+            ``ValidationError`` is not a subclass of ``ConfigurationError``;
+            import it from ``traigent.utils.exceptions``.
 
     Examples:
         Basic usage with automatic framework override:

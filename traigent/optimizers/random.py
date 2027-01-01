@@ -13,6 +13,8 @@ from traigent.optimizers.base import BaseOptimizer
 from traigent.security.redaction import redact_mapping_for_log
 from traigent.utils.discrete_domains import (
     discrete_values_for_config_param,
+    log_uniform_int,
+    log_uniform_within,
     sample_stepped_float,
     sample_stepped_int,
     uniform_within,
@@ -264,6 +266,16 @@ class RandomSearchOptimizer(BaseOptimizer):
                 f"low ({low_i}) must be <= high ({high_i})"
             )
 
+        if param_def.get("log") and param_def.get("step") is None:
+            # Log-uniform, rounded and clamped, as the JS SDK samples
+            # log-scaled integers (#3214).
+            try:
+                return log_uniform_int(self._random, low_i, high_i)
+            except ValueError as exc:
+                raise OptimizationError(
+                    "Log-scale parameters require positive bounds"
+                ) from exc
+
         # Pick a grid index arithmetically instead of materializing the grid, so
         # a wide step-less IntRange costs O(1) per sample. The grid is low,
         # low+step, ... plus the inclusive high endpoint when it is off-grid.
@@ -300,6 +312,15 @@ class RandomSearchOptimizer(BaseOptimizer):
             except ValueError as exc:
                 raise OptimizationError(
                     f"Invalid float range for parameter '{param_name}': {exc}"
+                ) from exc
+        if param_def.get("log"):
+            # LogRange / Range(log=True): log-uniform, not uniform in linear
+            # space (#3214).
+            try:
+                return log_uniform_within(self._random, low_f, high_f)
+            except ValueError as exc:
+                raise OptimizationError(
+                    "Log-scale parameters require positive bounds"
                 ) from exc
         return uniform_within(self._random, low_f, high_f)
 

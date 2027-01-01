@@ -76,7 +76,11 @@ from traigent.cloud.session_budgets import (
     is_cost_budget_armed_session,
     remember_cost_budget_armed_session,
 )
-from traigent.cloud.session_operations import OptimizationOutcome, SessionOperations
+from traigent.cloud.session_operations import (
+    OptimizationOutcome,
+    SessionOperations,
+    _run_on_private_loop,
+)
 from traigent.cloud.session_types import SessionCreationResult
 from traigent.cloud.subset_selection import SmartSubsetSelector
 from traigent.cloud.trial_operations import (
@@ -2676,7 +2680,9 @@ class BackendIntegratedClient:
                     run = partial(_telemetry_key_validation_context().run, run)
                 headers = run_in_thread_with_timeout(run, min(self.timeout, 30.0))
             else:
-                headers = asyncio.run(_get_headers_async())
+                # Private loop: asyncio.run would clear a loop the caller had set
+                # on this thread (#3143).
+                headers = _run_on_private_loop(_get_headers_async())
         except (AuthenticationError, _TelemetryAuthSuppressed):
             # Re-raise: a backend-rejected key must NEVER be downgraded to a
             # silent unauthenticated POST. Callers (e.g.

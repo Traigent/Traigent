@@ -116,8 +116,8 @@ The SDK source can launch these [S]:
 |---|---|---|---|
 | `traigent/identity/agent_build.py:316` | `git -C <dir> rev-parse` / `status --porcelain` | Record the code revision of the optimized function for content identity | Connected run whose backend issued a content-identity grant (`traigent/core/orchestrator.py:3317`); no shell, fixed argv, timeout |
 | `traigent/identity/agent_build.py` (git runner) | `git -C <dir> rev-parse` / `status` / `ls-files` / `cat-file` / `diff` | Record the commit and changed files in an execution snapshot | Every `optimize()` run while snapshots are on (the default); turn off with `TRAIGENT_SNAPSHOTS=off`. No shell, fixed argv, timeout |
-| `traigent/cli/onboard_commands.py:125` | `traigent mcp register --help` | Check the MCP registration subcommand exists before offering it | `traigent onboard` CLI only |
-| `traigent/cli/onboard_commands.py:138` | `traigent mcp register --agent <name>` | Register the MCP server with a coding agent (offered only when the probe above succeeds) | `traigent onboard` CLI, after the user confirms |
+| `traigent/cli/onboard_commands.py:125` | `traigent mcp register --help` | Check the MCP registration subcommand exists before offering it. The current CLI ships `mcp serve` only, so the check fails and registration is skipped | `traigent onboard` CLI only |
+| `traigent/cli/onboard_commands.py:138` | `traigent mcp register --agent <name>` | Register the MCP server with a coding agent (offered only when the probe above succeeds, which it does not in the current CLI) | `traigent onboard` CLI, after the user confirms |
 | `traigent/examples/providers/_bootstrap.py:98` | `python -m pip install <pkg>` | Install a missing example dependency | Packaged provider examples only, after an interactive `[y/N]` prompt |
 
 Audit hooks do not see inside child processes; each launch above would need its

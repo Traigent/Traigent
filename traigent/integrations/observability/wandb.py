@@ -54,6 +54,34 @@ logger = get_logger(__name__)
 _DEFAULT_RUN_LABEL = "traigent"
 
 
+def _write_run_artifact(
+    run: Any, filename: str, payload: Any
+) -> tuple[str, str] | None:
+    """Write ``payload`` as JSON into the run's own directory.
+
+    The file goes to ``run.dir`` (wandb's per-run directory, never the user's
+    CWD or a temp directory that is deleted). Returns ``(path, base_path)`` for
+    ``wandb.save(path, base_path=base_path, policy="now")``: with that base the
+    file is published under ``filename`` and stays in place for the run (#3042).
+
+    Returns ``None`` for a disabled run (``WANDB_MODE=disabled``): it reports a
+    ``run.dir`` that is never created and uploads nothing, so there is nothing
+    to write. Any other missing run dir is an error (``OSError``).
+    """
+    if getattr(run, "disabled", False) is True:
+        logger.debug(
+            "W&B run is disabled; skipping an artifact", extra={"artifact": filename}
+        )
+        return None
+    run_dir = str(Path(run.dir))
+    path = str(Path(run_dir) / filename)
+    # Serialize first: a value JSON cannot encode must not leave a cut file.
+    text = json.dumps(payload, indent=2)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path, run_dir
+
+
 class TraigentWandBTracker:
     """Weights & Biases experiment tracker for Traigent optimizations."""
 
@@ -143,22 +171,25 @@ class TraigentWandBTracker:
             reinit=True,
         )
 
-        # Log configuration space as artifact
-        config_file = "configuration_space.json"
-        with open(config_file, "w") as f:
-            json.dump(redact_mapping_for_log(configuration_space), f, indent=2)
+        run = self.current_run
+        if run is None:
+            raise RuntimeError("W&B run initialization failed")
 
+        # Log configuration space as artifact, inside the run's own directory.
         try:
-            wandb.save(config_file)
+            written = _write_run_artifact(
+                run,
+                "configuration_space.json",
+                redact_mapping_for_log(configuration_space),
+            )
+            if written is not None:
+                path, base = written
+                wandb.save(path, base_path=base, policy="now")
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Failed to save configuration space artifact: %s", exc, exc_info=False
             )
-        Path(config_file).unlink(missing_ok=True)
 
-        run = self.current_run
-        if run is None:
-            raise RuntimeError("W&B run initialization failed")
         logger.info(f"Started W&B run: {run.id}")
         return cast(str, run.id)
 
@@ -247,10 +278,15 @@ class TraigentWandBTracker:
         # path as I/O / serialisation errors instead of crashing log_trial().
         artifact_written = False
         trial_file: str | None = None
+        run_dir: str | None = None
         try:
-            trial_file = f"trial_{int(trial_number)}.json"
-            with open(trial_file, "w", encoding="utf-8") as f:
-                json.dump(trial_artifact_data, f, indent=2)
+            written = _write_run_artifact(
+                self.current_run,
+                f"trial_{int(trial_number)}.json",
+                trial_artifact_data,
+            )
+            if written is not None:
+                trial_file, run_dir = written
                 artifact_written = True
         except (OSError, TypeError, ValueError) as exc:  # noqa: BLE001
             logger.warning(
@@ -260,15 +296,13 @@ class TraigentWandBTracker:
                 exc_info=False,
             )
 
-        if artifact_written and trial_file is not None:
+        if artifact_written and trial_file is not None and run_dir is not None:
             try:
-                wandb.save(trial_file)
+                wandb.save(trial_file, base_path=run_dir, policy="now")
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "Failed to save trial artifact to W&B: %s", exc, exc_info=False
                 )
-        if trial_file is not None:
-            Path(trial_file).unlink(missing_ok=True)
 
     @staticmethod
     def _mapping_or_warn(
@@ -403,12 +437,18 @@ class TraigentWandBTracker:
             ],
         }
 
-        result_file = "optimization_result.json"
-        with open(result_file, "w") as f:
-            json.dump(result_data, f, indent=2)
-
-        wandb.save(result_file)
-        Path(result_file).unlink(missing_ok=True)
+        try:
+            written = _write_run_artifact(
+                self.current_run, "optimization_result.json", result_data
+            )
+            if written is not None:
+                path, base = written
+                wandb.save(path, base_path=base, policy="now")
+        except (OSError, TypeError, ValueError) as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to write the optimization result artifact",
+                extra={"error": type(exc).__name__},
+            )
 
         # Log dataset if provided
         if dataset_path and Path(dataset_path).exists():

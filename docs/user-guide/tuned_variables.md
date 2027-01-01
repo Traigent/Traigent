@@ -240,7 +240,7 @@ detector = TunedVariableDetector(strategies=[
 detector = TunedVariableDetector(strategies=[
     ASTDetectionStrategy(),
     DataFlowDetectionStrategy(),
-    LLMDetectionStrategy(model="gpt-5.4-mini"),
+    LLMDetectionStrategy(llm_callable=my_llm),  # my_llm: Callable[[str], str], e.g. a gpt-5.4-mini wrapper
 ])
 ```
 

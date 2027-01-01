@@ -86,6 +86,7 @@ class TestResultsList:
         ):
             mock_persistence = Mock()
             mock_persistence_class.return_value = mock_persistence
+            mock_persistence.last_skipped_results = 0
             # Return list of result metadata dictionaries
             mock_persistence.list_results.return_value = [
                 {

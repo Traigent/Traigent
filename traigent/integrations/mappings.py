@@ -193,6 +193,15 @@ PARAMETER_MAPPINGS: dict[str, dict[str, str]] = {
     },
 }
 
+# Pairs of tuned names that set the same provider argument and may not be used
+# together. Neither may win silently: up to 0.37.2 Cohere's own name was applied and
+# the canonical one ignored, while elsewhere in these tables the canonical name wins.
+_COHERE_EXCLUSIVE_NAMES = (("p", "top_p"), ("k", "top_k"))
+EXCLUSIVE_PARAMETER_NAMES: dict[str, tuple[tuple[str, str], ...]] = {
+    "cohere.Client": _COHERE_EXCLUSIVE_NAMES,
+    "cohere.AsyncClient": _COHERE_EXCLUSIVE_NAMES,
+}
+
 # NOTE: "stop" is canonical and must be listed AFTER its alias "stop_sequences" so it
 # wins when both are configured (the injection loop applies params in list order).
 # Method mappings: Maps class names to methods and which parameters each method accepts.
@@ -216,7 +225,6 @@ METHOD_MAPPINGS: dict[str, dict[str, list[str]]] = {
             "stop_sequences",
             "stop",
             "stream",
-            "tools",
         ],
         _METHOD_CHAT_COMPLETIONS_CREATE: [
             "model",
@@ -249,7 +257,6 @@ METHOD_MAPPINGS: dict[str, dict[str, list[str]]] = {
             "stop_sequences",
             "stop",
             "stream",
-            "tools",
         ],
         _METHOD_CHAT_COMPLETIONS_CREATE: [
             "model",
@@ -327,7 +334,6 @@ METHOD_MAPPINGS: dict[str, dict[str, list[str]]] = {
             "seed",
             "stop_sequences",
             "stop",
-            "streaming",
         ],
         "stream": [
             "model",
@@ -348,7 +354,6 @@ METHOD_MAPPINGS: dict[str, dict[str, list[str]]] = {
             "seed",
             "stop_sequences",
             "stop",
-            "streaming",
         ],
         "astream": [
             "model",
@@ -362,17 +367,30 @@ METHOD_MAPPINGS: dict[str, dict[str, list[str]]] = {
         ],
     },
     "langchain_anthropic.ChatAnthropic": {
-        "invoke": ["model", "temperature", "max_tokens", "streaming"],
+        "invoke": ["model", "temperature", "max_tokens"],
         "stream": ["model", "temperature", "max_tokens"],
         "astream": ["model", "temperature", "max_tokens"],
     },
-    # Cohere methods
+    # Cohere methods. Both spellings are accepted: the canonical "top_p"/"top_k" and
+    # Cohere's own "p"/"k", the only ones that worked up to 0.37.2. Setting both
+    # spellings of one argument is refused, see EXCLUSIVE_PARAMETER_NAMES.
     "cohere.Client": {
-        "generate": ["model", "temperature", "max_tokens", "p", "k", "stream"],
+        "generate": [
+            "model",
+            "temperature",
+            "max_tokens",
+            "top_p",
+            "top_k",
+            "p",
+            "k",
+            "stream",
+        ],
         "chat": [
             "model",
             "temperature",
             "max_tokens",
+            "top_p",
+            "top_k",
             "p",
             "k",
             "stream",
@@ -380,11 +398,22 @@ METHOD_MAPPINGS: dict[str, dict[str, list[str]]] = {
         ],
     },
     "cohere.AsyncClient": {
-        "generate": ["model", "temperature", "max_tokens", "p", "k", "stream"],
+        "generate": [
+            "model",
+            "temperature",
+            "max_tokens",
+            "top_p",
+            "top_k",
+            "p",
+            "k",
+            "stream",
+        ],
         "chat": [
             "model",
             "temperature",
             "max_tokens",
+            "top_p",
+            "top_k",
             "p",
             "k",
             "stream",
@@ -443,14 +472,12 @@ METHOD_MAPPINGS: dict[str, dict[str, list[str]]] = {
             "stream",
         ],
     },
-    # PydanticAI methods — params are injected via model_settings dict
-    # (see PydanticAIPlugin.apply_overrides for actual nesting logic)
-    "pydantic_ai.Agent": {
-        "run": ["temperature", "max_tokens", "top_p"],
-        "run_sync": ["temperature", "max_tokens", "top_p"],
-        "run_stream": ["temperature", "max_tokens", "top_p"],
-        "run_stream_sync": ["temperature", "max_tokens", "top_p"],
-    },
+    # PydanticAI is intentionally absent: Agent.run*/run_stream* take sampling
+    # params inside ``model_settings``, not as keyword arguments, and this table
+    # only injects top-level kwargs. Tuned values are NOT injected for
+    # pydantic_ai.Agent through framework_targets (OptimizedFunction warns about
+    # this, #2924). PydanticAIPlugin.apply_overrides does the nesting but this
+    # path never calls it; read the trial values with traigent.get_trial_config().
 }
 
 # Method-level parameter name translations.

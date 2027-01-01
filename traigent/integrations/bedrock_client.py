@@ -15,6 +15,7 @@ Notes
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import time
 from collections.abc import AsyncGenerator, Generator, Iterable, Mapping
@@ -28,6 +29,7 @@ from traigent.utils.bounded_read import (
     max_response_bytes,
     read_response_bytes,
 )
+from traigent.utils.numeric_validation import validate_token_count
 
 _JSON_CONTENT_TYPE = "application/json"
 
@@ -81,6 +83,125 @@ def _extract_text_from_messages_response(body: Mapping[str, Any]) -> str:
             if text:
                 pieces.append(text)
     return "".join(pieces).strip()
+
+
+def _resolve_model_id(model_id: str | None, model: str | None) -> str:
+    """Resolve ``model_id``/``model`` (alias); ``model_id`` wins when both given."""
+    resolved = model_id if model_id is not None else model
+    if resolved is None:
+        raise TypeError("BedrockChatClient call is missing required model_id/model")
+    return resolved
+
+
+# Cached prompt tokens, as named in Anthropic usage and in Bedrock's metrics block.
+_CACHED_TOKEN_KEYS = (
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "cacheReadInputTokenCount",
+    "cacheWriteInputTokenCount",
+)
+
+
+def _reports_cached_tokens(usage: Mapping[str, Any]) -> bool:
+    """True when ``usage`` has a cached-token count that is not zero.
+
+    An invalid count is not known to be zero, so it counts as reported.
+    """
+    counts = [usage.get(key) for key in _CACHED_TOKEN_KEYS]
+    by_lifetime = usage.get("cache_creation")
+    if isinstance(by_lifetime, Mapping):
+        counts.extend(by_lifetime.values())
+    return any(raw is not None and validate_token_count(raw) != 0 for raw in counts)
+
+
+class _StreamState:
+    """Accumulate text and token usage from one model's stream events.
+
+    Bedrock delivers one JSON event per chunk. Anthropic: ``message_start``,
+    ``content_block_delta`` with ``delta.text``, ``message_delta`` with
+    cumulative ``usage.output_tokens``. AI21 Jamba: chat-completions chunks, the
+    last one with ``usage``. The last chunk of both can carry
+    ``amazon-bedrock-invocationMetrics``. Text pieces are passed through
+    verbatim: stripping a piece would drop the whitespace that separates words.
+
+    ``usage`` is reported only when both final counts are known. The output
+    count in ``message_start`` is a placeholder, so a stream that ends before
+    its final usage event has unknown usage, not a nearly free call. The same
+    holds for a stream with cached prompt tokens: they are billed but are not
+    part of the input count, and this state does not price them.
+    """
+
+    def __init__(self, model_id: str | None) -> None:
+        self._model_id = model_id
+        self.text_parts: list[str] = []
+        self._usage: dict[str, int] = {}
+        self._has_cached_tokens = False
+
+    def feed(self, data: Any) -> str:
+        """Consume one decoded event; return the text piece it carries ('' if none)."""
+        if not isinstance(data, Mapping):
+            return ""
+        event_type = data.get("type")
+        if _is_ai21(self._model_id):
+            self._merge_usage(data.get("usage"), "prompt_tokens", "completion_tokens")
+        elif event_type == "message_start":
+            message = data.get("message")
+            usage = message.get("usage") if isinstance(message, Mapping) else None
+            if isinstance(usage, Mapping):
+                self._merge_usage({**usage, "output_tokens": None})
+        elif event_type == "message_delta":
+            self._merge_usage(data.get("usage"))
+        metrics = data.get("amazon-bedrock-invocationMetrics")
+        if isinstance(metrics, Mapping):
+            self._merge_usage(metrics, "inputTokenCount", "outputTokenCount")
+        text = _extract_stream_text(self._model_id, data)
+        if text:
+            self.text_parts.append(text)
+        return text
+
+    def _merge_usage(
+        self,
+        usage: Any,
+        input_key: str = "input_tokens",
+        output_key: str = "output_tokens",
+    ) -> None:
+        if not isinstance(usage, Mapping):
+            return
+        if _reports_cached_tokens(usage):
+            self._has_cached_tokens = True
+        for key, source in (("input_tokens", input_key), ("output_tokens", output_key)):
+            raw = usage.get(source)
+            if raw is None:
+                continue
+            value = validate_token_count(raw)
+            if value is None:
+                # An invalid count (json.loads accepts NaN/Infinity) is unknown;
+                # an earlier, partial count must not stand in for it (#3252).
+                self._usage.pop(key, None)
+            else:
+                self._usage[key] = value
+
+    @property
+    def text(self) -> str:
+        return "".join(self.text_parts)
+
+    @property
+    def usage(self) -> dict[str, int] | None:
+        complete = {"input_tokens", "output_tokens"} <= self._usage.keys()
+        if not complete or self._has_cached_tokens:
+            return None
+        return dict(self._usage)
+
+
+def _decode_stream_event(event: Any) -> Any | None:
+    """Decode a Bedrock stream event's JSON chunk; None when absent/undecodable."""
+    chunk = event.get("chunk") if isinstance(event, Mapping) else None
+    if not chunk:
+        return None
+    try:
+        return json.loads(chunk.get("bytes").decode("utf-8"))
+    except Exception:  # noqa: BLE001 - defensive
+        return None
 
 
 def _ai21_request_messages(
@@ -258,7 +379,13 @@ def _extract_stream_text(model_id: str | None, data: Any) -> str:
             if content:
                 pieces.append(str(content))
         return "".join(pieces)
-    return _extract_text_from_messages_response(data)
+    if not isinstance(data, Mapping) or data.get("type") != "content_block_delta":
+        return ""
+    delta = data.get("delta")
+    if not isinstance(delta, Mapping) or delta.get("type") != "text_delta":
+        return ""
+    text = delta.get("text")
+    return text if isinstance(text, str) else ""
 
 
 class BedrockChatClient:
@@ -356,12 +483,7 @@ class BedrockChatClient:
         `model_id` is used.
         Returns normalized `BedrockChatResponse` with text and raw payload.
         """
-        resolved_model_id = model_id if model_id is not None else model
-        if resolved_model_id is None:
-            raise TypeError(
-                "BedrockChatClient.invoke() missing required model_id/model"
-            )
-        model_id = resolved_model_id
+        model_id = _resolve_model_id(model_id, model)
 
         if self._is_mock_enabled():
             return self._mock_response(model_id)
@@ -440,14 +562,19 @@ class BedrockChatClient:
     def invoke_stream(
         self,
         *,
-        model_id: str,
+        model_id: str | None = None,
+        model: str | None = None,
         messages: list[Mapping[str, Any]] | str | Iterable[str],
         max_tokens: int = 512,
         temperature: float = 0.5,
         top_p: float | None = None,
         extra_params: Mapping[str, Any] | None = None,
     ) -> Generator[str, None, BedrockChatResponse]:  # pragma: no cover - streaming path
-        """Stream chat invocation; yields text chunks and returns final response."""
+        """Stream chat invocation; yields text chunks and returns final response.
+
+        `model` is accepted as an alias for `model_id` (see `invoke`).
+        """
+        model_id = _resolve_model_id(model_id, model)
         if self._is_mock_enabled():
             response = self._mock_response(model_id)
             if response.text:
@@ -461,7 +588,7 @@ class BedrockChatClient:
             model_id, messages, max_tokens, temperature, top_p, extra_params
         )
 
-        final_text_parts: list[str] = []
+        state = _StreamState(model_id)
         resp = client.invoke_model_with_response_stream(
             modelId=model_id,
             accept=_JSON_CONTENT_TYPE,
@@ -471,25 +598,15 @@ class BedrockChatClient:
 
         stream = resp.get("body")
         for event in stream if stream is not None else ():
-            chunk = event.get("chunk") if isinstance(event, Mapping) else None
-            if not chunk:
-                continue
-            try:
-                data = json.loads(chunk.get("bytes").decode("utf-8"))
-            except Exception:  # noqa: BLE001 - defensive
-                continue
-            # Extract incremental text if present
-            text_piece = _extract_stream_text(model_id, data)
+            text_piece = state.feed(_decode_stream_event(event))
             if text_piece:
-                final_text_parts.append(text_piece)
                 yield text_piece
 
-        final = "".join(final_text_parts)
         return self._capture_response(
             BedrockChatResponse(
-                text=final,
+                text=state.text,
                 raw={"streamed": True},
-                usage=None,
+                usage=state.usage,
                 model=model_id,
             ),
             model_id=model_id,
@@ -499,7 +616,8 @@ class BedrockChatClient:
     async def ainvoke(
         self,
         *,
-        model_id: str,
+        model_id: str | None = None,
+        model: str | None = None,
         messages: list[Mapping[str, Any]] | str | Iterable[str],
         max_tokens: int = 512,
         temperature: float = 0.5,
@@ -509,8 +627,10 @@ class BedrockChatClient:
         """Perform an async non-streaming chat invocation.
 
         Uses aioboto3 for true async or falls back to an isolated sync worker.
+        `model` is accepted as an alias for `model_id` (see `invoke`).
         Returns normalized `BedrockChatResponse` with text and raw payload.
         """
+        model_id = _resolve_model_id(model_id, model)
         if self._is_mock_enabled():
             from traigent.integrations.utils.mock_adapter import MockAdapter
 
@@ -605,7 +725,8 @@ class BedrockChatClient:
     async def ainvoke_stream(
         self,
         *,
-        model_id: str,
+        model_id: str | None = None,
+        model: str | None = None,
         messages: list[Mapping[str, Any]] | str | Iterable[str],
         max_tokens: int = 512,
         temperature: float = 0.5,
@@ -618,7 +739,9 @@ class BedrockChatClient:
         wrapped in an executor. In mock mode the native path is never selected,
         so the stream is the same deterministic mock ``invoke_stream`` yields
         whether or not the optional ``aioboto3`` package is installed (#2810).
+        `model` is accepted as an alias for `model_id` (see `invoke`).
         """
+        model_id = _resolve_model_id(model_id, model)
         # Try aioboto3 for true async streaming, unless mock mode is on: the
         # native path would open a provider client instead of returning mock
         # output, and which one runs would depend on an optional install.
@@ -628,6 +751,8 @@ class BedrockChatClient:
                 raise ImportError("mock mode uses the synchronous mock stream")
             import aioboto3  # noqa: F401 - used for availability check and async stream
 
+            start_time = time.perf_counter()
+            state = _StreamState(model_id)
             async for chunk in self._ainvoke_stream_aioboto3(
                 model_id=model_id,
                 messages=messages,
@@ -635,8 +760,19 @@ class BedrockChatClient:
                 temperature=temperature,
                 top_p=top_p,
                 extra_params=extra_params,
+                state=state,
             ):
                 yield chunk
+            self._capture_response(
+                BedrockChatResponse(
+                    text=state.text,
+                    raw={"streamed": True},
+                    usage=state.usage,
+                    model=model_id,
+                ),
+                model_id=model_id,
+                start_time=start_time,
+            )
         except ImportError:
             loop = asyncio.get_running_loop()
 
@@ -652,7 +788,10 @@ class BedrockChatClient:
                     )
                 )
 
-            chunks = await loop.run_in_executor(None, _collect_chunks)
+            # Run in this call's context: the worker thread must see the trial's
+            # capture scope, or its tokens and cost are lost.
+            context = contextvars.copy_context()
+            chunks = await loop.run_in_executor(None, context.run, _collect_chunks)
             for chunk in chunks:
                 yield chunk
 
@@ -665,8 +804,10 @@ class BedrockChatClient:
         temperature: float,
         top_p: float | None,
         extra_params: Mapping[str, Any] | None,
+        state: _StreamState | None = None,
     ) -> AsyncGenerator[str, None]:
         """Internal async streaming implementation using aioboto3."""
+        state = state if state is not None else _StreamState(model_id)
         import aioboto3
 
         payload = _build_request_payload(
@@ -691,13 +832,6 @@ class BedrockChatClient:
             if stream is None:
                 return
             async for event in stream:
-                chunk = event.get("chunk") if isinstance(event, Mapping) else None
-                if not chunk:
-                    continue
-                try:
-                    data = json.loads(chunk.get("bytes").decode("utf-8"))
-                except Exception:  # noqa: BLE001 - defensive
-                    continue
-                text_piece = _extract_stream_text(model_id, data)
+                text_piece = state.feed(_decode_stream_event(event))
                 if text_piece:
                     yield text_piece

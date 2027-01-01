@@ -155,6 +155,7 @@ from traigent.utils.exceptions import (
     CostLimitExceeded,
     OptimizationError,
     OverlappingOptimizationError,
+    TraigentWarning,
     TVLValidationError,
     ValidationError,
 )
@@ -171,11 +172,18 @@ from traigent.utils.static_read import static_attr
 from traigent.utils.validation import (
     validate_config_space,
     validate_dataset_path,
+    validate_max_trials_value,
+    validate_metric_names,
     validate_objectives,
+    validate_timeout_value,
 )
 
 _NAME_WITH_DETAIL_FMT = "%s (%s)"
 
+
+#: The installed traigent package directory, for warnings that should name the
+#: caller's frame rather than an SDK frame.
+_SDK_PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 logger = get_logger(__name__)
 
 # Guards every wrapper's exclusive slot (check-and-set of ``_exclusive_slot``
@@ -1188,7 +1196,9 @@ def _finite_grid_size(config_space: Any) -> int | None:
     size = 1
     for definition in config_space.values():
         if isinstance(definition, list):
-            size = min(size * max(len(definition), 1), _GRID_SIZE_COUNT_CAP)
+            # Repeated list values are enumerated once by the grid (#2954).
+            count = discrete_cardinality_for_config_param(definition)
+            size = min(size * max(count or 0, 1), _GRID_SIZE_COUNT_CAP)
         elif isinstance(definition, dict):
             # Arithmetic count: never materializes the domain (a huge IntRange
             # must not allocate before the grid optimizer's size guard runs).
@@ -1434,6 +1444,36 @@ class OptimizedFunction[**P, R]:
         self.config_param = config_param
         self.auto_override_frameworks = auto_override_frameworks
         self.framework_targets = framework_targets or []
+        # Every route (flat kwarg, InjectionOptions, injection dict, direct
+        # construction) reaches here, so a bare name fails at construction
+        # with ConfigurationError, not at run time (#2927). Imported here:
+        # api.decorators imports this module at load time.
+        from traigent.api.decorators import _validate_framework_targets
+
+        _validate_framework_targets(self.framework_targets)
+        if self.auto_override_frameworks and not self.framework_targets:
+            warnings.warn(
+                "auto_override_frameworks=True has no effect without "
+                "framework_targets: the override only runs when both are set, "
+                "so no framework calls will receive the tuned values. Pass "
+                "framework_targets=['module.ClassName', ...] "
+                "(e.g. ['openai.OpenAI']).",
+                TraigentWarning,
+                # Attribute it to the first frame outside the SDK: the user's
+                # @traigent.optimize line or their OptimizedFunction(...) call.
+                skip_file_prefixes=(_SDK_PACKAGE_DIR,),
+            )
+        if "pydantic_ai.Agent" in self.framework_targets:
+            warnings.warn(
+                "Tuned parameters are not injected through framework_targets "
+                "for PydanticAI (pydantic_ai.Agent): Agent.run() takes them "
+                "inside model_settings, which this path does not build, so the "
+                "model never receives the tuned values. Read the trial values "
+                "with traigent.get_trial_config() and pass model_settings=... "
+                "to agent.run() yourself.",
+                TraigentWarning,
+                skip_file_prefixes=(_SDK_PACKAGE_DIR,),
+            )
 
         # Execution mode configuration
         if self.execution_policy is None:
@@ -1513,6 +1553,23 @@ class OptimizedFunction[**P, R]:
         )
         kwargs["callbacks"] = list(normalized_callbacks)
 
+    def _config_privacy_enabled(self, run_is_private: bool = False) -> bool | None:
+        """Privacy value to forward to TraigentConfig, or None when unset.
+
+        The SDK's internal default is not a user-supplied setting, so it is
+        withheld; forwarding it would surface a deprecation the user never
+        triggered (#2966). Privacy switched on after construction
+        (``fn.privacy_enabled = True``) is the user's setting and is forwarded.
+        ``run_is_private`` keeps a run that started private from becoming
+        public when the setting is cleared while the run is being prepared.
+        """
+        enabled = (
+            run_is_private or bool(getattr(self, "privacy_enabled", False))
+        ) and not bool(getattr(self, "_privacy_alias_enabled", False))
+        if not enabled and not getattr(self, "_privacy_enabled_supplied", False):
+            return None
+        return enabled
+
     def _store_optional_param(
         self,
         kwargs: dict[str, Any],
@@ -1552,7 +1609,9 @@ class OptimizedFunction[**P, R]:
         self.algorithm = kwargs.pop("algorithm", "random")
         kwargs["algorithm"] = self.algorithm
 
-        self.max_trials = kwargs.pop("max_trials", DEFAULT_MAX_TRIALS)
+        self.max_trials = validate_max_trials_value(
+            kwargs.pop("max_trials", DEFAULT_MAX_TRIALS)
+        )
         kwargs["max_trials"] = self.max_trials
 
         # Experiment display name: decorator param > TRAIGENT_EXPERIMENT_NAME > self-describing default > func.__name__
@@ -1625,6 +1684,26 @@ class OptimizedFunction[**P, R]:
         self.hybrid_api_auto_discover_tvars = bool(
             kwargs.pop("hybrid_api_auto_discover_tvars", False)
         )
+        # Validate the flat values with the same rules as the decorator route
+        # (sibling of #2900); a direct constructor call must not bypass them.
+        _flat_hybrid_values = {
+            option_key: value
+            for option_key, value in (
+                ("endpoint", self.hybrid_api_endpoint),
+                ("tunable_id", self.hybrid_api_tunable_id),
+                ("transport_type", self.hybrid_api_transport_type),
+                ("batch_size", self.hybrid_api_batch_size),
+                ("batch_parallelism", self.hybrid_api_batch_parallelism),
+                ("heartbeat_interval", self.hybrid_api_heartbeat_interval),
+                ("timeout", self.hybrid_api_timeout),
+                ("auth_header", self.hybrid_api_auth_header),
+            )
+            if value is not None
+        }
+        # Imported here: api.decorators imports this module at load time.
+        from traigent.api.decorators import HybridAPIOptions
+
+        HybridAPIOptions.model_validate(_flat_hybrid_values)
 
         # Execution knobs
         provided_parallel = coerce_parallel_config(kwargs.pop("parallel_config", None))
@@ -1634,6 +1713,7 @@ class OptimizedFunction[**P, R]:
         self.parallel_config = combined_parallel
         kwargs["parallel_config"] = combined_parallel
 
+        self._privacy_enabled_supplied = "privacy_enabled" in kwargs
         self.privacy_enabled = self._store_optional_param(
             kwargs, sentinel, "privacy_enabled", False, as_bool=True
         )
@@ -1930,11 +2010,7 @@ class OptimizedFunction[**P, R]:
         if not callable(self.func):
             raise TypeError("func must be callable") from None
 
-        if self.max_trials is not None and self.max_trials <= 0:
-            raise ValueError("max_trials must be a positive integer")
-
-        if self.timeout is not None and self.timeout < 0:
-            raise ValueError("timeout must be non-negative")
+        validate_timeout_value(self.timeout)
 
     def _validate_configuration(self) -> None:
         """Validate optimization configuration."""
@@ -2548,15 +2624,27 @@ class OptimizedFunction[**P, R]:
         strategy_params: Mapping[str, Any] | None,
         algorithm: str | None,
     ) -> str | None:
-        """Refuse the retired ``strategy_params``; ``algorithm`` passes through.
+        """Refuse the retired ``strategy_params`` and normalise ``algorithm``.
 
+        ``algorithm`` gets the decorator's normalisation (case and spacing; an
+        empty name becomes ``"auto"``) unless it is a name registered verbatim.
         ``strategy`` is no longer a parameter; see ``_REMOVED_ALIAS_MESSAGES``.
         """
         if strategy_params is not None:
             raise TypeError(
                 "strategy_params is no longer supported; use algorithm or objectives."
             )
-        return algorithm
+        if algorithm is None:
+            return None
+        # Same strip/lower normalisation as the decorator path, so 'RANDOM' and
+        # ' random ' resolve identically at decoration and at call time. A name
+        # a user registered verbatim is kept as-is; unknown names still reach the
+        # registry, which lists the available optimizers.
+        from traigent.optimizers.registry import list_optimizers
+
+        if algorithm in list_optimizers():
+            return algorithm
+        return str(normalize_algorithm_name(algorithm))
 
     async def optimize(
         self,
@@ -2730,6 +2818,18 @@ class OptimizedFunction[**P, R]:
             if sample_config:
                 self._provider.assert_injectable(self.func, sample_config)
 
+    def _refuse_exclusive_framework_names(self, configuration_space: Any) -> None:
+        """Refuse tuned names that overwrite each other, before the first trial."""
+        if not (self.auto_override_frameworks and self.framework_targets):
+            return
+        from traigent.integrations.framework_override import (
+            refuse_exclusive_parameter_names,
+        )
+
+        refuse_exclusive_parameter_names(
+            self.framework_targets, configuration_space or {}
+        )
+
     def _snapshot_run_options(self, **resolved: Any) -> dict[str, Any]:
         """The options this run uses, ``None`` where unused. Stored locally only."""
         mode = getattr(self.injection_mode, "value", self.injection_mode)
@@ -2839,6 +2939,10 @@ class OptimizedFunction[**P, R]:
             save_to if save_to is not None else getattr(self, "save_to", None)
         )
         logger.info(f"Starting optimization of {self.func.__name__}")
+        # Per-call overrides: fail at the call with the field named, before cost
+        # estimation can turn a NaN into an unrelated cost error.
+        max_trials = validate_max_trials_value(max_trials)
+        validate_timeout_value(timeout)
         _emit_cost_warning_once()
         # Per-call dataset (#2541): resolved before any run state changes, so a bad
         # dataset fails the same way it does at decoration time.
@@ -2886,6 +2990,11 @@ class OptimizedFunction[**P, R]:
         # function that is only ever called directly is unaffected; the
         # per-call checks in providers.py remain as defence in depth.
         self._assert_seamless_injectable(configuration_space)
+        self._refuse_exclusive_framework_names(
+            self.configuration_space
+            if configuration_space is None
+            else configuration_space
+        )
 
         original_schema = self.objective_schema
         runtime_objective_input = (
@@ -2913,6 +3022,7 @@ class OptimizedFunction[**P, R]:
         snapshot_run = self._new_snapshot_run()
         try:
             validate_objectives(self.objectives)
+            validate_metric_names(self.objectives, self.metric_functions)
             # When cost is an objective, a model with no price must not be
             # recorded as free: the optimizer would rank it cheapest. Make
             # runtime cost accounting strict for this run unless the user set
@@ -3238,6 +3348,8 @@ class OptimizedFunction[**P, R]:
 
         primary_metric, orientation, band = self._comparison_primary_objective()
         validate_objectives(self.objectives)
+        validate_metric_names(self.objectives, self.metric_functions)
+        self._refuse_exclusive_framework_names(space)
 
         # ONE acquisition of the wrapper's exclusive slot for the whole
         # comparison: nothing else may advance or promote this wrapper while
@@ -3271,10 +3383,7 @@ class OptimizedFunction[**P, R]:
                 execution_mode=self.execution_mode,
                 local_storage_path=self.local_storage_path,
                 minimal_logging=self.minimal_logging,
-                privacy_enabled=(
-                    bool(getattr(self, "privacy_enabled", False))
-                    and not bool(getattr(self, "_privacy_alias_enabled", False))
-                ),
+                privacy_enabled=self._config_privacy_enabled(),
                 execution_policy=execution_policy,
                 # compare() never opens a backend session or client: no backend
                 # construction, hostname resolution or Redis ping. Provider calls
@@ -5127,10 +5236,7 @@ Remediation:
             execution_mode=self.execution_mode,
             local_storage_path=self.local_storage_path,
             minimal_logging=self.minimal_logging,
-            privacy_enabled=(
-                bool(getattr(self, "privacy_enabled", False))
-                and not bool(getattr(self, "_privacy_alias_enabled", False))
-            ),
+            privacy_enabled=self._config_privacy_enabled(effective_privacy_enabled),
             execution_policy=execution_policy,
             no_egress=no_egress,
             result_source=result_source,
@@ -5301,11 +5407,6 @@ Remediation:
 
         optimizer = get_optimizer(
             algorithm, effective_config_space, self.objectives, **optimizer_kwargs
-        )
-
-        # Update TraigentConfig with final privacy setting
-        traigent_config.privacy_enabled = effective_privacy_enabled and not bool(
-            getattr(self, "_privacy_alias_enabled", False)
         )
 
         # Phase 8: Build orchestrator
@@ -6133,8 +6234,21 @@ Remediation:
                 "eval_dataset list must contain only dataset paths or inline examples"
             )
 
+        elif source is None:
+            raise ConfigurationError(
+                "Invalid dataset type: eval_dataset was not provided (None). "
+                'Pass eval_dataset="data.jsonl" to @traigent.optimize, or '
+                "EvaluationOptions(eval_dataset=...). Each JSONL line looks like "
+                '{"input": {"question": "..."}, "expected_output": "..."}.'
+            )
+
         else:
-            raise ConfigurationError(f"Invalid dataset type: {type(source)}")
+            error = ConfigurationError(
+                "Invalid dataset type: eval_dataset must be a Dataset, a JSONL "
+                "file path, a list of JSONL paths, or a list of inline example dicts."
+            )
+            error.add_note(f"Received type: {type(source).__name__}")
+            raise error
 
     def _build_empty_result(self, algorithm: str) -> OptimizationResult:
         """Create a result representing a skipped optimization run."""

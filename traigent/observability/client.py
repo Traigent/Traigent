@@ -7,6 +7,8 @@ import copy
 import hashlib
 import io
 import json
+import math
+import numbers
 import os
 import re
 import sys
@@ -2419,8 +2421,14 @@ class ObservabilityClient:
         self._disable_egress_if_credential_missing()
         self._ask_project_at_start()
 
+        # The registration holds a strong reference on purpose: an open client
+        # the caller dropped without close() must survive until exit so the
+        # documented best-effort exit flush still delivers its traces. It is
+        # released once close() completes (#3145).
+        self._atexit_registered = False
         if self.config.enable_atexit_flush:
             atexit.register(self._atexit_close)
+            self._atexit_registered = True
 
     def _reset_after_fork(self) -> None:
         """Start over in a forked child, which must not send the parent's traces."""
@@ -3554,6 +3562,12 @@ class ObservabilityClient:
         self._closing = False
         self._close_pending = not transport_close_completed
         self._closed = transport_close_completed
+        if transport_close_completed and self._atexit_registered:
+            # Nothing is left to flush at exit; drop the hook so a closed
+            # client can be garbage collected (#3145). A close that did not
+            # complete keeps it, so exit still retries.
+            atexit.unregister(self._atexit_close)
+            self._atexit_registered = False
         self._close_complete.set()
 
     def _finalize_close_when_client_lock_releases(
@@ -4818,7 +4832,18 @@ class ObservabilityClient:
     def _flush_deadline(self, timeout: float | None) -> float | None:
         if timeout is None:
             return None
-        return time.monotonic() + max(0.0, timeout)
+        # numbers.Real accepts numpy scalars and Fraction; bool is excluded.
+        if isinstance(timeout, bool) or not isinstance(timeout, numbers.Real):
+            raise ValueError("timeout must be a number of seconds or None")
+        if isinstance(timeout, numbers.Integral) and timeout > threading.TIMEOUT_MAX:
+            timeout = threading.TIMEOUT_MAX  # huge ints overflow float()
+        timeout = float(timeout)
+        if math.isnan(timeout) or timeout < 0:
+            raise ValueError("timeout must be a non-negative number of seconds")
+        if math.isinf(timeout):
+            return None  # "wait forever" is the unbounded path
+        # Keep within what threading.Lock.acquire(timeout=...) accepts.
+        return time.monotonic() + min(float(timeout), threading.TIMEOUT_MAX / 2)
 
     def _acquire_client_lock_until(self, deadline: float | None) -> bool:
         """Acquire client state without allowing a bounded call to exceed its budget."""

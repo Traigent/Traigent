@@ -692,6 +692,8 @@ class OptimizationOrchestrator:
             max_total_examples,
             timeout,
         )
+        # Validated above; an integer scalar such as numpy.int64 becomes an int.
+        max_trials = None if max_trials is None else int(max_trials)
 
         self.optimizer = optimizer
         self.evaluator = evaluator

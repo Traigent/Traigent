@@ -53,6 +53,17 @@ from ..utils.secure_path import (
 
 logger = logging.getLogger(__name__)
 
+
+def result_created_at(result_info: dict[str, Any]) -> str:
+    """A listing entry's ``created_at`` when it is a string, else "" (sort and display).
+
+    A missing, null or numeric ``created_at`` sorts as oldest instead of making
+    the sort raise and hide every other result (#3131).
+    """
+    value = result_info.get("created_at")
+    return value if isinstance(value, str) else ""
+
+
 # File name constants
 _INTEGRITY_FILES = ("metadata.json", "trials.json.gz")
 METADATA_FILE = "metadata.json"
@@ -504,6 +515,9 @@ class PersistenceManager:
         """
         self.base_dir = Path(base_dir).expanduser().resolve()
         mkdir_private(self.base_dir, parents=False)
+        # Entries the last ``list_results()`` call could not read (#3026).
+        self.last_skipped_results = 0
+        self.last_skipped_result_names: list[str] = []
 
     def _resolve_path(self, path: Path, must_exist: bool = False) -> Path:
         return cast(Path, validate_path(path, self.base_dir, must_exist=must_exist))
@@ -1031,15 +1045,20 @@ class PersistenceManager:
         )
 
     def _read_listing_metadata(self, result_dir: Path) -> dict[str, Any] | None:
-        """Curated listing entry for one result directory, or None to skip it."""
+        """Curated listing entry for one result directory, None without metadata.
+
+        Raises:
+            ValueError: if the metadata is not a readable JSON object.
+            OSError: if the metadata file cannot be read.
+        """
         metadata_file = self._resolve_path(result_dir / METADATA_FILE)
         if not metadata_file.exists():
             return None
-        try:
-            with safe_open(metadata_file, self.base_dir, mode="r") as f:
-                metadata: dict[str, Any] = json.load(f)
-        except (json.JSONDecodeError, FileNotFoundError):
-            return None
+        with safe_open(metadata_file, self.base_dir, mode="r") as f:
+            metadata: Any = json.load(f)
+        # #3131: valid JSON of the wrong type is as unreadable as invalid JSON.
+        if not isinstance(metadata, dict):
+            raise ValueError("metadata is not a JSON object")
         # #2666: surface the run outcome for the CLI list
         # from the full field set; absent on legacy results
         # (never guessed), so renderers show "unknown".
@@ -1063,18 +1082,39 @@ class PersistenceManager:
             are dropped — they are for ``load_result``, and a listing must not
             carry a second copy of every result's metadata, metrics and
             best_config).
+
+        A result whose metadata cannot be read is skipped with a WARNING, counted
+        in ``last_skipped_results`` and named (its directory, never its contents)
+        in ``last_skipped_result_names``.
         """
         self._recover_displaced()
         results = []
+        skipped: list[str] = []
 
         for result_dir in self.base_dir.iterdir():
             if result_dir.is_dir() and not result_dir.name.startswith(_STAGING_PREFIX):
-                metadata = self._read_listing_metadata(result_dir)
+                # ValueError covers JSONDecodeError, UnicodeDecodeError and
+                # metadata that is not an object; OSError covers a vanished or
+                # unreadable file (#3131). PathTraversalError stays loud.
+                try:
+                    metadata = self._read_listing_metadata(result_dir)
+                except (ValueError, OSError) as exc:
+                    skipped.append(result_dir.name)
+                    logger.warning(
+                        "Skipping an unreadable optimization result",
+                        extra={
+                            "result_name": result_dir.name,
+                            "error": type(exc).__name__,
+                        },
+                    )
+                    continue
                 if metadata is not None:
                     results.append(metadata)
 
+        self.last_skipped_results = len(skipped)
+        self.last_skipped_result_names = sorted(skipped)
         # Sort by creation time, newest first
-        results.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+        results.sort(key=result_created_at, reverse=True)
         return results
 
     def delete_result(self, name: str) -> bool:
