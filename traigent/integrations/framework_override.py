@@ -33,6 +33,7 @@ from ..config.context import get_config
 from ..config.types import TraigentConfig
 from ..utils.exceptions import ConfigurationError
 from ..utils.logging import get_logger
+from ..utils.openai_params import adapt_openai_params
 
 # Import BaseOverrideManager from the canonical location
 from .base import BaseOverrideManager
@@ -52,6 +53,8 @@ logger = get_logger(__name__)
 LegacyBaseOverrideManager = BaseOverrideManager
 
 # Names handled internally as built-in mock classes (never resolved via import).
+_LANGCHAIN_CHAT_OPENAI_PATH = "langchain_openai.ChatOpenAI"
+
 _BUILTIN_MOCK_TARGETS = frozenset({"MockOpenAI", "MockLangChainOpenAI"})
 
 
@@ -501,6 +504,20 @@ class FrameworkOverrideManager(BaseOverrideManager):
                 overrides_applied,
             )
 
+            if class_name == _LANGCHAIN_CHAT_OPENAI_PATH:
+                overridden_kwargs = adapt_openai_params(
+                    overridden_kwargs,
+                    overridden_kwargs.get("model")
+                    or overridden_kwargs.get("model_name"),
+                    [
+                        name
+                        for traigent_param, name in parameter_mapping.items()
+                        if traigent_param in config_dict
+                        and (config_space is None or traigent_param in config_space)
+                    ],
+                    tuned_effort=config_dict.get("reasoning_effort"),
+                )
+
             # Record what overrides were applied
             # (logging handled separately if needed)
 
@@ -554,8 +571,19 @@ class FrameworkOverrideManager(BaseOverrideManager):
                 response, call_kwargs, usage_provider, stream_manager_method
             )
 
-        def call_kwargs_for(kwargs: dict[str, Any]) -> dict[str, Any]:
-            return self._method_call_kwargs(kwargs, supported_params, effective_mapping)
+        # The legacy completions endpoint takes no reasoning setting.
+        openai_chat_call = method_name != "completions.create" and (
+            usage_provider == "openai" or class_name == _LANGCHAIN_CHAT_OPENAI_PATH
+        )
+
+        def call_kwargs_for(instance: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+            return self._method_call_kwargs(
+                kwargs,
+                supported_params,
+                effective_mapping,
+                instance=instance,
+                openai_chat_call=openai_chat_call,
+            )
 
         @functools.wraps(original_method)
         def override_method(instance, *args, **kwargs):
@@ -563,7 +591,7 @@ class FrameworkOverrideManager(BaseOverrideManager):
             if not getattr(override_active, "enabled", False):
                 return original_method(instance, *args, **kwargs)
 
-            call_kwargs = call_kwargs_for(kwargs)
+            call_kwargs = call_kwargs_for(instance, kwargs)
             return finish(original_method(instance, *args, **call_kwargs), call_kwargs)
 
         @functools.wraps(original_method)
@@ -572,7 +600,7 @@ class FrameworkOverrideManager(BaseOverrideManager):
             if not getattr(override_active, "enabled", False):
                 return await original_method(instance, *args, **kwargs)
 
-            call_kwargs = call_kwargs_for(kwargs)
+            call_kwargs = call_kwargs_for(instance, kwargs)
             return finish(
                 await original_method(instance, *args, **call_kwargs), call_kwargs
             )
@@ -602,6 +630,9 @@ class FrameworkOverrideManager(BaseOverrideManager):
         kwargs: dict[str, Any],
         supported_params: list[str],
         effective_mapping: dict[str, str],
+        *,
+        instance: Any = None,
+        openai_chat_call: bool = False,
     ) -> dict[str, Any]:
         """Return the kwargs a wrapped method should be called with.
 
@@ -629,6 +660,7 @@ class FrameworkOverrideManager(BaseOverrideManager):
         # method-accepted generation params even when they are absent from the
         # class-level PARAMETER_MAPPINGS (e.g. temperature for HF InferenceClient).
         overridden_kwargs = kwargs.copy()
+        applied: list[str] = []
         for traigent_param in supported_params:
             if traigent_param not in config_dict:
                 continue
@@ -638,7 +670,16 @@ class FrameworkOverrideManager(BaseOverrideManager):
                 continue
             framework_param = effective_mapping.get(traigent_param, traigent_param)
             overridden_kwargs[framework_param] = config_dict[traigent_param]
-        return overridden_kwargs
+            applied.append(framework_param)
+        if not openai_chat_call:
+            return overridden_kwargs
+        return adapt_openai_params(
+            overridden_kwargs,
+            overridden_kwargs.get("model") or getattr(instance, "model_name", None),
+            applied,
+            client=instance,
+            tuned_effort=config_dict.get("reasoning_effort"),
+        )
 
     def _apply_method_override(
         self, target_class: type, class_name: str, method_path: str
@@ -1278,7 +1319,15 @@ class FrameworkOverrideManager(BaseOverrideManager):
             if param_name not in overridden_kwargs:
                 overridden_kwargs[param_name] = param_value
 
-        return overridden_kwargs
+        return adapt_openai_params(
+            overridden_kwargs,
+            overridden_kwargs.get("model") or overridden_kwargs.get("model_name"),
+            [
+                name
+                for name in overridden_kwargs
+                if name not in kwargs or overridden_kwargs[name] != kwargs[name]
+            ],
+        )
 
     def _extract_config_dict(
         self, config: TraigentConfig | dict[str, Any]

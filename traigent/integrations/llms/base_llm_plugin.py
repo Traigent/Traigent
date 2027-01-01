@@ -15,11 +15,17 @@ from typing import TYPE_CHECKING, Any
 
 from traigent.integrations.base_plugin import IntegrationPlugin, ValidationRule
 from traigent.integrations.utils import Framework, get_normalizer
+from traigent.utils.openai_params import adapt_openai_params
 
 if TYPE_CHECKING:
     from traigent.config.types import TraigentConfig
 
 logger = logging.getLogger(__name__)
+
+# Providers whose calls can reach an OpenAI model.
+_OPENAI_MODEL_FRAMEWORKS = frozenset(
+    {Framework.OPENAI, Framework.AZURE_OPENAI, Framework.LITELLM, Framework.LANGCHAIN}
+)
 
 
 class LLMPlugin(IntegrationPlugin):
@@ -205,4 +211,11 @@ class LLMPlugin(IntegrationPlugin):
             Modified kwargs with overrides applied
         """
         # Apply base overrides (handles standard mapping)
-        return super().apply_overrides(kwargs, config)
+        overridden: dict[str, Any] = super().apply_overrides(kwargs, config)
+        if self.FRAMEWORK not in _OPENAI_MODEL_FRAMEWORKS:
+            return overridden
+        return adapt_openai_params(
+            overridden,
+            overridden.get("model") or overridden.get("model_name"),
+            overridden.keys() - kwargs.keys(),
+        )

@@ -819,3 +819,42 @@ def test_openai_generation_params_fit_the_model() -> None:
         "temperature": 0.7,
         "max_tokens": 100,
     }
+
+
+@pytest.mark.parametrize(
+    "model, expected",
+    [
+        (
+            "gpt-5.6-luna",
+            {
+                "temperature": 0.7,
+                "max_completion_tokens": 100,
+                "reasoning_effort": "none",
+                "top_p": 0.5,
+            },
+        ),
+        (
+            "gpt-4o-mini",
+            {
+                "temperature": 0.7,
+                "max_tokens": 100,
+                "top_p": 0.5,
+                "presence_penalty": 0.4,
+            },
+        ),
+    ],
+)
+def test_openai_generation_params_with_extra_settings(model, expected) -> None:
+    from traigent.agents.platforms import _openai_generation_params
+    from traigent.utils.exceptions import ConfigurationError
+
+    extra = {"top_p": 0.5}
+    if "presence_penalty" in expected:
+        extra["presence_penalty"] = 0.4
+    else:
+        with pytest.raises(ConfigurationError):
+            _openai_generation_params(model, 0.7, 100, {"presence_penalty": 0.4})
+        with pytest.raises(ConfigurationError):
+            _openai_generation_params(model, 0.7, 100, tuned_effort="high")
+
+    assert _openai_generation_params(model, 0.7, 100, extra) == expected

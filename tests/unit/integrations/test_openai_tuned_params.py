@@ -1,0 +1,256 @@
+"""The exact request sent when tuned settings reach an OpenAI model.
+
+The real ``openai`` and ``langchain_openai`` clients run against an
+``httpx.MockTransport``: no network, no spend.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+openai = pytest.importorskip("openai")
+
+from traigent.config.context import (  # noqa: E402
+    ConfigurationContext,
+    ConfigurationSpaceContext,
+)
+from traigent.config.types import TraigentConfig  # noqa: E402
+from traigent.integrations.framework_override import (  # noqa: E402
+    FrameworkOverrideManager,
+)
+from traigent.integrations.llms.litellm_plugin import LiteLLMPlugin  # noqa: E402
+from traigent.integrations.llms.openai_plugin import OpenAIPlugin  # noqa: E402
+from traigent.utils.exceptions import ConfigurationError  # noqa: E402
+
+NEW = "gpt-5.6-luna"
+OLD = "gpt-4o-mini"
+# Not a provider host, so a test that left mock mode on cannot block the request.
+BASE_URL = "http://llm.test/v1"
+MESSAGES = [{"role": "user", "content": "hi"}]
+TUNED = {"temperature": 0.2, "top_p": 0.5, "max_tokens": 64}
+
+# (model, caller's arguments, tuned values, settings expected on the wire)
+REQUESTS = [
+    pytest.param(
+        NEW,
+        {"max_tokens": 9},
+        TUNED,
+        {
+            "temperature": 0.2,
+            "top_p": 0.5,
+            "max_completion_tokens": 64,
+            "reasoning_effort": "none",
+        },
+        id="new-model",
+    ),
+    pytest.param(
+        f"openai/{NEW}",
+        {"max_completion_tokens": 9},
+        {"max_tokens": 64},
+        {"max_completion_tokens": 64},
+        id="token-limit-only-leaves-reasoning-alone",
+    ),
+    pytest.param(
+        NEW,
+        {"reasoning_effort": "none"},
+        {"temperature": 0.2},
+        {"temperature": 0.2, "reasoning_effort": "none"},
+        id="caller-turned-reasoning-off",
+    ),
+    pytest.param(
+        NEW,
+        {"reasoning_effort": "high"},
+        {"temperature": 1.0, "top_p": 1.0, "max_tokens": 64},
+        {"temperature": 1.0, "max_completion_tokens": 64, "reasoning_effort": "high"},
+        id="api-defaults-while-reasoning",
+    ),
+    pytest.param(
+        NEW,
+        {},
+        {"frequency_penalty": 0.0, "presence_penalty": 0.0},
+        {},
+        id="zero-penalties",
+    ),
+    pytest.param(
+        OLD,
+        {},
+        {**TUNED, "frequency_penalty": 0.3},
+        {**TUNED, "frequency_penalty": 0.3},
+        id="older-model-unchanged",
+    ),
+]
+
+# (caller's arguments, tuned values) that cannot be sent as tuned
+REFUSED = [
+    pytest.param({"reasoning_effort": "high"}, {"temperature": 0.2}, id="temperature"),
+    pytest.param({"reasoning_effort": "low"}, {"top_p": 0.5}, id="top-p"),
+    pytest.param(
+        {"extra_body": {"reasoning_effort": "high"}},
+        {"temperature": 0.2},
+        id="extra-body",
+    ),
+    pytest.param({}, {"frequency_penalty": 0.5}, id="frequency-penalty"),
+    pytest.param({}, {"presence_penalty": 0.5}, id="presence-penalty"),
+    pytest.param(
+        {}, {"temperature": 0.2, "reasoning_effort": "high"}, id="trial-effort"
+    ),
+]
+
+
+def _transport(sent: list[dict[str, Any]]) -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": sent[-1]["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def _settings(body: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in body.items() if k not in ("model", "messages", "stream")}
+
+
+def _trial(values: dict[str, Any]):
+    return (
+        ConfigurationContext(TraigentConfig.from_dict(values)),
+        ConfigurationSpaceContext({key: [value] for key, value in values.items()}),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _real_clients(monkeypatch):
+    """Other tests can leave mock mode on, which answers before the request."""
+    monkeypatch.delenv("TRAIGENT_MOCK_LLM", raising=False)
+    monkeypatch.delenv("MOCK_MODE", raising=False)
+
+
+@pytest.fixture
+def override():
+    manager = FrameworkOverrideManager()
+    yield manager
+    manager.deactivate_overrides()
+
+
+def _sdk_call(
+    override: FrameworkOverrideManager,
+    model: str,
+    caller: dict[str, Any],
+    tuned: dict[str, Any],
+) -> list[dict[str, Any]]:
+    sent: list[dict[str, Any]] = []
+    client = openai.OpenAI(api_key="k", base_url=BASE_URL, http_client=_transport(sent))
+    config, space = _trial(tuned)
+    with override.override_context(["openai.OpenAI"]), config, space:
+        client.chat.completions.create(model=model, messages=MESSAGES, **caller)
+    return sent
+
+
+@pytest.mark.parametrize("model, caller, tuned, expected", REQUESTS)
+def test_openai_sdk_request(override, model, caller, tuned, expected) -> None:
+    sent = _sdk_call(override, model, caller, tuned)
+
+    assert [_settings(body) for body in sent] == [expected]
+
+
+@pytest.mark.parametrize("caller, tuned", REFUSED)
+def test_openai_sdk_refuses_what_it_cannot_send(override, caller, tuned) -> None:
+    with pytest.raises(ConfigurationError):
+        _sdk_call(override, NEW, caller, tuned)
+
+
+@pytest.mark.parametrize(
+    "model, expected",
+    [
+        pytest.param(
+            NEW,
+            {
+                "temperature": 0.2,
+                "max_completion_tokens": 64,
+                "reasoning_effort": "none",
+            },
+            id="new-model",
+        ),
+        pytest.param(
+            OLD, {"temperature": 0.2, "max_completion_tokens": 64}, id="older-model"
+        ),
+    ],
+)
+@pytest.mark.parametrize("built_in_trial", [True, False], ids=["built", "invoked"])
+def test_langchain_request(override, model, expected, built_in_trial) -> None:
+    chat_openai = pytest.importorskip("langchain_openai").ChatOpenAI
+    sent: list[dict[str, Any]] = []
+    http_client = _transport(sent)
+    config, space = _trial({"temperature": 0.2, "max_tokens": 64})
+
+    def build():
+        return chat_openai(
+            model=model, api_key="k", base_url=BASE_URL, http_client=http_client
+        )
+
+    llm = None if built_in_trial else build()
+    with override.override_context(["langchain_openai.ChatOpenAI"]), config, space:
+        (llm or build()).invoke("hi")
+
+    assert [_settings(body) for body in sent] == [expected]
+
+
+def test_langchain_caller_reasoning_is_not_overridden(override) -> None:
+    chat_openai = pytest.importorskip("langchain_openai").ChatOpenAI
+    sent: list[dict[str, Any]] = []
+    llm = chat_openai(
+        model=NEW,
+        api_key="k",
+        base_url=BASE_URL,
+        reasoning_effort="high",
+        http_client=_transport(sent),
+    )
+    config, space = _trial({"temperature": 0.2})
+
+    with override.override_context(["langchain_openai.ChatOpenAI"]), config, space:
+        with pytest.raises(ConfigurationError):
+            llm.invoke("hi")
+
+    assert sent == []
+
+
+@pytest.mark.parametrize("plugin", [OpenAIPlugin, LiteLLMPlugin])
+@pytest.mark.parametrize(
+    "model, expected",
+    [
+        pytest.param(
+            NEW,
+            {
+                "temperature": 0.2,
+                "max_completion_tokens": 64,
+                "reasoning_effort": "none",
+            },
+            id="new-model",
+        ),
+        pytest.param(OLD, {"temperature": 0.2, "max_tokens": 64}, id="older-model"),
+    ],
+)
+def test_plugin_overrides(plugin, model, expected) -> None:
+    result = plugin().apply_overrides(
+        {"messages": MESSAGES},
+        {"model": model, "temperature": 0.2, "max_tokens": 64},
+    )
+
+    assert result == {"messages": MESSAGES, "model": model, **expected}

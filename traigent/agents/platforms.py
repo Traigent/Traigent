@@ -21,6 +21,7 @@ from traigent.core.constants import DEFAULT_MODEL
 from traigent.utils.env_config import is_strict_cost_accounting
 from traigent.utils.exceptions import AgentExecutionError
 from traigent.utils.logging import get_logger
+from traigent.utils.openai_params import adapt_openai_params
 from traigent.utils.validation import CoreValidators, validate_or_raise
 
 # Cloud auth imports - required at runtime for credential management
@@ -67,20 +68,15 @@ logger = get_logger(__name__)
 
 
 def _openai_generation_params(
-    model: str, temperature: float, max_tokens: int
+    model: str,
+    temperature: float,
+    max_tokens: int,
+    extra: dict[str, Any] | None = None,
+    tuned_effort: Any = None,
 ) -> dict[str, Any]:
-    """Generation settings in the form the model's API accepts.
-
-    gpt-5.6 models refuse ``max_tokens``, and refuse a custom ``temperature``
-    unless reasoning is off.
-    """
-    if model.removeprefix("openai/").startswith("gpt-5.6"):
-        return {
-            "temperature": temperature,
-            "max_completion_tokens": max_tokens,
-            "reasoning_effort": "none",
-        }
-    return {"temperature": temperature, "max_tokens": max_tokens}
+    """Generation settings in the form the model's API accepts."""
+    params = {"temperature": temperature, "max_tokens": max_tokens, **(extra or {})}
+    return adapt_openai_params(params, model, params.keys(), tuned_effort=tuned_effort)
 
 
 # Common model alias fixes
@@ -159,13 +155,18 @@ class LangChainAgentExecutor(AgentExecutor):
         model_name = config.get("model", DEFAULT_MODEL)
         temperature = config.get("temperature", 0.7)
         max_tokens = int(config.get("max_tokens", 1000))
-        params = _openai_generation_params(str(model_name), temperature, max_tokens)
+        params = _openai_generation_params(
+            str(model_name),
+            temperature,
+            max_tokens,
+            self._extract_llm_kwargs(config),
+            config.get("reasoning_effort"),
+        )
         if "max_tokens" in params:
             params["model_kwargs"] = {"max_tokens": params.pop("max_tokens")}
         llm_kwargs = {
             ("model" if modern_lc else "model_name"): model_name,
             **params,
-            **self._extract_llm_kwargs(config),
         }
         llm = chat_openai_cls(**llm_kwargs)
         return llm, model_name
@@ -547,8 +548,13 @@ class OpenAIAgentExecutor(AgentExecutor):
         # Prepare messages based on agent configuration
         messages = self._prepare_messages(agent_spec, prompt, input_data)
 
-        api_params = _openai_generation_params(model, temperature, max_tokens)
-        api_params.update(self._extract_api_kwargs(config))
+        api_params = _openai_generation_params(
+            model,
+            temperature,
+            max_tokens,
+            self._extract_api_kwargs(config),
+            config.get("reasoning_effort"),
+        )
 
         try:
             # Make API call (prefer v1 client)
