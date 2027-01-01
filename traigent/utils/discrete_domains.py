@@ -36,26 +36,48 @@ def _typed_text(value: Any) -> dict[str, str]:
 def value_identity(value: Any) -> str:
     """Identity of a domain value or a whole configuration.
 
-    ``BaseOptimizer._hash_config`` uses it for tried configurations, so two list
-    entries are "the same value" exactly when they would produce the same tried
-    configuration. ``True``, ``1`` and ``1.0`` stay distinct, and so do a scalar
-    and its text (``numpy.int64(1)`` and ``"1"``), so the type handed to the user
-    function is never changed by deduplication.
+    ``BaseOptimizer._hash_config`` uses it for tried configurations. ``True``,
+    ``1`` and ``1.0`` stay distinct, and so do a scalar and its text
+    (``numpy.int64(1)`` and ``"1"``).
     """
 
     return json.dumps(value, sort_keys=True, default=_typed_text)
 
 
-def distinct_values(values: Iterable[Any]) -> tuple[Any, ...]:
-    """Return ``values`` without repeats, keeping the first occurrence (#2954)."""
+def _is_repeat(value: Any, earlier: Any) -> bool:
+    """True when ``value`` is ``earlier`` or has its type and equals it."""
+    if value is earlier:
+        return True
+    if type(value) is not type(earlier):
+        return False
+    try:
+        return bool(value == earlier)
+    except (TypeError, ValueError):  # no single truth value, e.g. an array
+        return False
 
-    seen: set[str] = set()
+
+def distinct_values(values: Iterable[Any]) -> tuple[Any, ...]:
+    """Return ``values`` without repeats, keeping the first occurrence (#2954).
+
+    Repeats have the same type, so the type handed to the user function never
+    changes. A value JSON cannot encode is a repeat only when it equals an
+    earlier one: two different objects may share their text.
+    """
+
+    seen: set[tuple[type, str]] = set()
+    opaque: list[Any] = []
     result: list[Any] = []
     for value in values:
-        key = value_identity(value)
-        if key in seen:
-            continue
-        seen.add(key)
+        try:
+            key = (type(value), json.dumps(value, sort_keys=True))
+        except (TypeError, ValueError):
+            if any(_is_repeat(value, earlier) for earlier in opaque):
+                continue
+            opaque.append(value)
+        else:
+            if key in seen:
+                continue
+            seen.add(key)
         result.append(value)
     return tuple(result)
 

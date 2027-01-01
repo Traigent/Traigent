@@ -10,6 +10,7 @@ kept), so both algorithms see the same space and the same cardinality.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +71,35 @@ def test_a_scalar_and_its_text_are_different_values() -> None:
     """``numpy.int64(1)`` prints as ``1`` but is not the string ``"1"``."""
     values = discrete_values_for_config_param([np.int64(1), "1", np.int64(1)])
     assert [type(v) for v in values] == [np.int64, str]
+
+
+@dataclass
+class _Prompt:
+    name: str
+    version: int = field(default=0, repr=False)
+
+
+def test_different_values_with_the_same_text_are_all_kept() -> None:
+    """``str()`` may hide what differs: only an equal value is a repeat."""
+    first, second = _Prompt("p", 1), _Prompt("p", 2)
+    assert str(first) == str(second)
+    grid = GridSearchOptimizer({"p": [first, second, _Prompt("p", 1)]}, ["accuracy"])
+    assert [c["p"] for c in grid.get_remaining_combinations()] == [first, second]
+
+
+def test_tuple_list_array_and_odd_dict_values_are_kept_apart() -> None:
+    assert discrete_values_for_config_param([(1, 2), [1, 2], (1, 2)]) == (
+        (1, 2),
+        [1, 2],
+    )
+    odd = {(1, 2): "a"}
+    assert discrete_values_for_config_param([odd, {(1, 2): "a"}, {(1, 3): "a"}]) == (
+        odd,
+        {(1, 3): "a"},
+    )
+    arrays = [np.zeros(2000), np.r_[np.zeros(1000), 1.0, np.zeros(999)]]
+    assert str(arrays[0]) == str(arrays[1])
+    assert discrete_cardinality_for_config_param(arrays) == 2
 
 
 def _run(
