@@ -707,7 +707,7 @@ def override_config(
         # Override to focus on cost efficiency
         cost_config = traigent.override_config(
             objectives=["cost", "accuracy"],
-            configuration_space={"model": ["gpt-4o-mini"]},
+            configuration_space={"model": ["gpt-5.6-luna"]},
             max_trials=20
         )
         results = my_agent.optimize(config_override=cost_config)

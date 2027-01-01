@@ -935,11 +935,11 @@ class Choices[T](CategoricalConstraintBuilderMixin, ParameterRange):
 
         # Fallback defaults
         fallbacks: dict[tuple[str | None, str], list[str]] = {
-            ("openai", "fast"): ["gpt-4o-mini"],
-            ("openai", "balanced"): ["gpt-4o-mini", "gpt-4o"],
+            ("openai", "fast"): ["gpt-5.6-luna"],
+            ("openai", "balanced"): ["gpt-5.6-luna", "gpt-5.6-terra"],
             # o1-preview is retired and 404s on every real call; use the
             # current OpenAI flagship quality model instead (see #1932).
-            ("openai", "quality"): ["gpt-4o", "gpt-5.2"],
+            ("openai", "quality"): ["gpt-5.6-terra", "gpt-5.2"],
             ("anthropic", "fast"): ["claude-haiku-4-5-20251001"],
             ("anthropic", "balanced"): ["claude-sonnet-4-6"],
             ("anthropic", "quality"): ["claude-opus-4-8"],
@@ -947,9 +947,9 @@ class Choices[T](CategoricalConstraintBuilderMixin, ParameterRange):
             ("gemini", "fast"): ["gemini-3.5-flash-lite"],
             ("gemini", "balanced"): ["gemini-3.8-flash"],
             ("gemini", "quality"): ["gemini-3.8-flash"],
-            (None, "fast"): ["gpt-4o-mini", "claude-haiku-4-5-20251001"],
-            (None, "balanced"): ["gpt-4o-mini", "gpt-4o", "claude-sonnet-4-6"],
-            (None, "quality"): ["gpt-4o", "claude-opus-4-8"],
+            (None, "fast"): ["gpt-5.6-luna", "claude-haiku-4-5-20251001"],
+            (None, "balanced"): ["gpt-5.6-luna", "gpt-5.6-terra", "claude-sonnet-4-6"],
+            (None, "quality"): ["gpt-5.6-terra", "claude-opus-4-8"],
         }
 
         # Never substitute an OpenAI model for an unknown provider or tier

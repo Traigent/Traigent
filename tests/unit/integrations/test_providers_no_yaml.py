@@ -14,10 +14,9 @@ from __future__ import annotations
 
 import os
 import sys
-from contextlib import contextmanager
 from collections.abc import Generator
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -86,7 +85,9 @@ class TestGetModelsForTierNoYaml:
             patch.dict(os.environ, {}, clear=True),
             _yaml_unavailable(),
         ):
-            from traigent.integrations.providers import get_models_for_tier  # noqa: PLC0415
+            from traigent.integrations.providers import (  # noqa: PLC0415
+                get_models_for_tier,
+            )
 
             models = get_models_for_tier(provider="huggingface", tier="balanced")
 
@@ -111,7 +112,9 @@ class TestGetModelsForTierNoYaml:
             patch.dict(os.environ, {}, clear=True),
             _yaml_unavailable(),
         ):
-            from traigent.integrations.providers import get_models_for_tier  # noqa: PLC0415
+            from traigent.integrations.providers import (  # noqa: PLC0415
+                get_models_for_tier,
+            )
 
             models = get_models_for_tier(provider="huggingface", tier="fast")
 
@@ -126,7 +129,9 @@ class TestGetModelsForTierNoYaml:
             patch.dict(os.environ, {}, clear=True),
             _yaml_unavailable(),
         ):
-            from traigent.integrations.providers import get_models_for_tier  # noqa: PLC0415
+            from traigent.integrations.providers import (  # noqa: PLC0415
+                get_models_for_tier,
+            )
 
             models = get_models_for_tier(provider="huggingface", tier="quality")
 
@@ -142,11 +147,13 @@ class TestGetModelsForTierNoYaml:
             patch.dict(os.environ, {}, clear=True),
             _yaml_unavailable(),
         ):
-            from traigent.integrations.providers import get_models_for_tier  # noqa: PLC0415
+            from traigent.integrations.providers import (  # noqa: PLC0415
+                get_models_for_tier,
+            )
 
             models = get_models_for_tier(provider="openai", tier="quality")
 
-        assert "gpt-4o" in models
+        assert "gpt-5.6-terra" in models
 
     def test_get_model_discovery_lazy_wrapper_returns_none_on_import_error(
         self,
@@ -212,7 +219,9 @@ class TestGetModelsForTierWithDiscovery:
             ]
             mock_get_discovery.return_value = mock_disc
 
-            from traigent.integrations.providers import get_models_for_tier  # noqa: PLC0415
+            from traigent.integrations.providers import (  # noqa: PLC0415
+                get_models_for_tier,
+            )
 
             models = get_models_for_tier(provider="huggingface", tier="balanced")
 
@@ -232,10 +241,12 @@ class TestGetModelsForTierWithDiscovery:
                 "traigent.integrations.providers.get_model_discovery", return_value=None
             ),
         ):
-            from traigent.integrations.providers import get_models_for_tier  # noqa: PLC0415
+            from traigent.integrations.providers import (  # noqa: PLC0415
+                get_models_for_tier,
+            )
 
             models = get_models_for_tier(provider="openai", tier="balanced")
 
-        assert "gpt-4o-mini" in models, (
+        assert "gpt-5.6-luna" in models, (
             "Patching get_model_discovery to None should fall back to static list"
         )

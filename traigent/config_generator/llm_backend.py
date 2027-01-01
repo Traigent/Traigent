@@ -78,14 +78,14 @@ class NoOpLLMBackend:
 class LiteLLMBackend:
     """LiteLLM-based backend with budget tracking.
 
-    Uses the cheapest capable model by default (gpt-4o-mini).  Tracks
+    Uses the low-cost model by default (gpt-5.6-luna).  Tracks
     cumulative spend and raises ``BudgetExhausted`` when the budget is
     exceeded.
 
     Parameters
     ----------
     model:
-        LiteLLM model identifier (e.g. ``"gpt-4o-mini"``).
+        LiteLLM model identifier (e.g. ``"gpt-5.6-luna"``).
     budget_usd:
         Maximum total spend for this backend instance (finite, > 0).
 
@@ -100,7 +100,7 @@ class LiteLLMBackend:
 
     def __init__(
         self,
-        model: str = "gpt-4o-mini",
+        model: str = "gpt-5.6-luna",
         budget_usd: float = 0.10,
     ) -> None:
         self._model = model
@@ -171,6 +171,13 @@ class LiteLLMBackend:
                     f"up to {format_usd(worst_case)})"
                 )
 
+            # Reasoning models refuse temperature=0 unless reasoning is off.
+            # Turning it off also keeps hidden reasoning out of max_tokens.
+            extra: dict[str, str] = {}
+            model_info = litellm.model_cost.get(self._model.removeprefix("openai/"))
+            if model_info and model_info.get("supports_none_reasoning_effort"):
+                extra["reasoning_effort"] = "none"
+
             try:
                 response = litellm.completion(
                     model=self._model,
@@ -178,6 +185,7 @@ class LiteLLMBackend:
                     max_tokens=max_tokens,
                     temperature=0.0,  # Deterministic for config generation
                     num_retries=0,  # hidden retries would be unbudgeted spend
+                    **extra,
                 )
             except BaseException:
                 # The request may have been billed even though it failed on our

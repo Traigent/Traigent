@@ -61,8 +61,11 @@ _PRE_IMPORTED_PROBE = (
 import litellm
 stub_native()
 # References captured BEFORE mock mode is enabled.
-from litellm import (moderation, get_assistants, create_thread, cancel_batch,
-                     list_fine_tuning_jobs)
+from litellm import moderation, cancel_batch, list_fine_tuning_jobs
+try:
+    from litellm import get_assistants, create_thread
+except ImportError:  # litellm 1.116 removed the Assistants API
+    pass
 from traigent import testing
 from traigent.utils import litellm_interceptor as li
 testing.enable_mock_mode_for_quickstart()
@@ -77,6 +80,8 @@ calls = {
 }
 out = {}
 for name, call in calls.items():
+    if name not in globals() and not hasattr(litellm, name):
+        continue
     try:
         # Looked up by module-global name at call time, as ordinary code does.
         call(globals()[name]); out[name] = "RETURNED"
@@ -132,7 +137,9 @@ def test_references_imported_before_mock_mode_to_unwrapped_calls_are_blocked() -
     """``from litellm import moderation`` before mock mode must not reach a host."""
     result = _run(_PRE_IMPORTED_PROBE)
     assert result["reached"] == []
-    assert set(result["out"].values()) == {"BLOCKED"}, result["out"]  # type: ignore[union-attr]
+    out = result["out"]
+    assert {"moderation", "cancel_batch", "list_fine_tuning_jobs"} <= set(out)  # type: ignore[call-overload]
+    assert set(out.values()) == {"BLOCKED"}, out  # type: ignore[union-attr,attr-defined]
 
 
 def test_completion_imported_before_mock_mode_is_mocked_when_client_wrapped() -> None:
