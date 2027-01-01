@@ -22,7 +22,6 @@ class _Clock:
     def __init__(self):
         self.events = []
         self.now_args = []
-        self.iso_inputs = []
         clock = self
 
         class FakeDatetime(real_datetime.datetime):
@@ -31,11 +30,6 @@ class _Clock:
                 clock.events.append("now")
                 clock.now_args.append(tz)
                 return NOW
-
-            @classmethod
-            def fromisoformat(cls, value):
-                clock.iso_inputs.append(value)
-                return super().fromisoformat(value)
 
         self.datetime_cls = FakeDatetime
 
@@ -215,37 +209,31 @@ def test_attribute_reads_per_session():
     assert new.reads == ["created_at"]
 
 
-def test_iso_parse_called_once_per_session_in_order():
+def test_created_at_read_once_per_session():
     sessions = [
         _Session("a", "2025-01-01T00:00:00"),
         _Session("b", "2025-06-14T00:00:00+00:00"),
     ]
-    _, _, _, clock = _run(["--days", "10", "--dry-run"], sessions)
-    assert clock.iso_inputs == ["2025-01-01T00:00:00", "2025-06-14T00:00:00+00:00"]
+    _run(["--days", "10", "--dry-run"], sessions)
+    assert [session.reads.count("created_at") for session in sessions] == [1, 1]
 
 
-def test_malformed_created_at_halts_without_inspecting_later_rows():
-    first = _Session("a", "2025-01-01T00:00:00")
-    bad = _Session("b", "not-a-date")
-    later = _Session("c", "2025-01-01T00:00:00")
-    result, storage, _, clock = _run(["--days", "10", "--dry-run"], [first, bad, later])
-    assert result.exit_code == 1
-    assert result.output == (
-        "Error cleaning up sessions: Invalid isoformat string: 'not-a-date'\n"
-    )
-    assert clock.iso_inputs == ["2025-01-01T00:00:00", "not-a-date"]
-    assert later.reads == []
-    assert first.reads == ["created_at"]
-    assert bad.reads == ["created_at"]
+@pytest.mark.parametrize("bad_created_at", ["not-a-date", None])
+def test_unreadable_created_at_is_skipped_and_later_rows_are_listed(bad_created_at):
+    """One bad record must not stop the preview; the real cleanup skips it too (#3046)."""
+    sessions = [
+        _Session("a", "2025-01-01T00:00:00", "f_a"),
+        _Session("b", bad_created_at, "f_b"),
+        _Session("c", "2025-01-01T00:00:00", "f_c"),
+    ]
+    result, storage, *_ = _run(["--days", "10", "--dry-run"], sessions)
+    assert result.exit_code == 0
+    assert _lines(result) == [
+        "Would delete 2 sessions older than 10 days:",
+        "  - a (f_a)",
+        "  - c (f_c)",
+    ]
     storage.cleanup_old_sessions.assert_not_called()
-
-
-def test_non_string_created_at_reports_type_error():
-    result, *_ = _run(["--days", "10", "--dry-run"], [_Session("a", None)])
-    assert result.exit_code == 1
-    assert result.output == (
-        "Error cleaning up sessions: fromisoformat: argument must be str\n"
-    )
 
 
 def test_list_sessions_error_reported_and_exits():
