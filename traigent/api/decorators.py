@@ -147,7 +147,9 @@ __all__ = [
 class EvaluationOptions(BaseModel):
     """Grouped evaluation settings used by the optimize decorator."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="forbid", hide_input_in_errors=True
+    )
 
     eval_dataset: (
         str | list[str | dict[str, Any] | EvaluationExample] | Dataset | None
@@ -260,7 +262,9 @@ class InjectionOptions(BaseModel):
         Use "context" (recommended) or "seamless" instead.
     """
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="forbid", hide_input_in_errors=True
+    )
 
     injection_mode: str | InjectionMode = InjectionMode.CONTEXT
     config_param: str | None = None
@@ -297,7 +301,9 @@ class InjectionOptions(BaseModel):
 class HybridAPIOptions(BaseModel):
     """Deprecated compatibility bundle for external-service evaluators."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="forbid", hide_input_in_errors=True
+    )
 
     endpoint: str | None = None
     tunable_id: str | None = None
@@ -330,7 +336,9 @@ class HybridAPIOptions(BaseModel):
 class ExternalServiceEvaluator(BaseModel):
     """Evaluator bundle for external services used by optimization."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, extra="forbid", hide_input_in_errors=True
+    )
 
     kind: Literal["hybrid_api"] = "hybrid_api"
     hybrid_api: HybridAPIOptions = Field(default_factory=HybridAPIOptions)
@@ -460,6 +468,7 @@ class ExecutionOptions(BaseModel):
     model_config = ConfigDict(
         arbitrary_types_allowed=True,
         extra="forbid",
+        hide_input_in_errors=True,
         validate_assignment=True,
     )
 
