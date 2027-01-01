@@ -49,7 +49,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - An `IntRange` step that does not divide the span emits a `UserWarning` (a `-W error` run fails on it), and the small-argument presets are legal (#2890, #2891).
   - `optimize(algorithm=...)` at call time normalises case and spacing like the decorator (`""` means `"auto"`) (#2918).
   - A plateau stop tolerance of 0 is treated as 1e-6 (#3025).
-  - `CircuitBreaker.call` and the async retry path reject a call with the new `CircuitBreakerOpenError` (a `ServiceUnavailableError`) when the breaker is OPEN, and the call is not retried (the sync `RetryHandler.execute` still returns `None` for every failed call); a failed half-open probe re-opens the breaker at once (#3033, #3082).
+  - `CircuitBreaker.call` rejects a call with the new `CircuitBreakerOpenError` (a `ServiceUnavailableError`) when the breaker is OPEN, and the retry helpers do not retry it; a failed half-open probe re-opens the breaker at once (#3033, #3082).
   - `generate_optimization_report(save_plots=False)` writes no files; plot methods take an `output_dir` (#3108).
   - `SLAMonitor.stop_monitoring()` returns promptly and a restart never runs two monitor loops (#3147).
   - Scoped `setup_logging` no longer changes the host's httpx/urllib3 log levels (#3017).

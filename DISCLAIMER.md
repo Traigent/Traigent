@@ -168,8 +168,10 @@ price for the model and override Traigent's built-in fallback; a model listed in
 ```
 
 Each entry needs non-negative, finite `input_cost_per_token` and `output_cost_per_token` values.
-A model with no known price never reports `$0.00`. If it is in the configuration space, the run
-raises an error with these remediation steps before it starts. Otherwise its cost is reported as unknown.
+Before a run, Traigent checks that it knows the price of each model in the `model` setting. If it does
+not, it asks for confirmation. When it cannot ask, or strict cost accounting is on, it stops with these
+remediation steps. If you approve the run anyway, that model's cost is unknown and a reported total is a
+lower bound, not the real spend.
 Monitor actual costs via your infrastructure billing for any model you price yourself.
 
 ### Updating Pricing Data
