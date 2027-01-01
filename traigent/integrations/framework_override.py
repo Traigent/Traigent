@@ -578,8 +578,13 @@ class FrameworkOverrideManager(BaseOverrideManager):
             )
 
         # The legacy completions endpoint takes no reasoning setting.
-        openai_chat_call = method_name != "completions.create" and (
-            usage_provider == "openai" or class_name == _LANGCHAIN_CHAT_OPENAI_PATH
+        # Methods without supported params are wrapped for usage capture only.
+        openai_chat_call = (
+            bool(supported_params)
+            and method_name != "completions.create"
+            and (
+                usage_provider == "openai" or class_name == _LANGCHAIN_CHAT_OPENAI_PATH
+            )
         )
 
         def call_kwargs_for(instance: Any, kwargs: dict[str, Any]) -> dict[str, Any]:

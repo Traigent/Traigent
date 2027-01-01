@@ -22,13 +22,17 @@ def is_gpt_5_6(model: Any) -> bool:
     return _GPT_5_6.fullmatch(name) is not None
 
 
+def _is_written(value: Any) -> bool:
+    """False for None and the OpenAI SDK's omitted-argument markers."""
+    return value is not None and type(value).__name__ not in ("NotGiven", "Omit")
+
+
 def _written_efforts(settings: Mapping[str, Any]) -> list[Any]:
     """Reasoning efforts the caller wrote in ``settings``, in any accepted shape."""
     efforts: list[Any] = []
     for key in ("reasoning_effort", "reasoning"):
         value = settings.get(key)
-        # None and the OpenAI SDK's omitted-argument markers mean "not written".
-        if value is None or type(value).__name__ in ("NotGiven", "Omit"):
+        if not _is_written(value):
             continue
         efforts.append(value.get("effort") if isinstance(value, Mapping) else value)
     for key in ("extra_body", "model_kwargs"):
@@ -80,9 +84,9 @@ def adapt_openai_params(
     client_sampling = False
     if applied.intersection(_MODEL_PARAMS):
         fitted = {*_PENALTY_PARAMS, *_SAMPLING_PARAMS}
-        if "max_completion_tokens" not in adapted:
+        if not _is_written(adapted.get("max_completion_tokens")):
             fitted.add("max_tokens")
-        applied |= {key for key in fitted if adapted.get(key) is not None}
+        applied |= {key for key in fitted if _is_written(adapted.get(key))}
         client_sampling = any(
             isinstance(getattr(client, key, None), (int, float))
             for key in _SAMPLING_PARAMS
@@ -143,7 +147,7 @@ def adapt_openai_params(
     if (
         (turned_off or (not written and tuned_effort is not None))
         and "max_tokens" in adapted
-        and "max_completion_tokens" not in adapted
+        and not _is_written(adapted.get("max_completion_tokens"))
     ):
         adapted["max_completion_tokens"] = adapted.pop("max_tokens")
     return adapted

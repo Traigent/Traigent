@@ -359,6 +359,36 @@ def test_callers_settings_fit_a_model_traigent_chose(
     assert _settings(sent[0]) == expected
 
 
+@pytest.mark.parametrize("marker", ["NOT_GIVEN", "omit"])
+def test_omitted_argument_markers_are_not_written_settings(override, marker) -> None:
+    omitted = getattr(openai, marker, None)
+    if omitted is None:
+        pytest.skip(f"this openai version has no {marker}")
+    caller = {
+        "temperature": omitted,
+        "max_completion_tokens": omitted,
+        "max_tokens": 9,
+    }
+
+    sent = _sdk_call(override, OLD, caller, {"model": NEW})
+
+    assert sent[0]["model"] == NEW
+    assert _settings(sent[0]) == {"max_completion_tokens": 9}
+
+
+def test_a_method_without_trial_settings_is_sent_unchanged(override) -> None:
+    sent: list[dict[str, Any]] = []
+    client = openai.OpenAI(api_key="k", base_url=BASE_URL, http_client=_transport(sent))
+    if not hasattr(client, "responses"):
+        pytest.skip("this openai version has no responses API")
+    config, space = _trial({"reasoning_effort": "low", "temperature": 0.2})
+
+    with override.override_context(["openai.OpenAI"]), config, space:
+        client.responses.create(model=NEW, input="hi")
+
+    assert sent == [{"model": NEW, "input": "hi"}]
+
+
 def test_callers_settings_are_kept_when_traigent_chose_an_older_model(override) -> None:
     caller = {"temperature": 0, "max_tokens": 9, "presence_penalty": 0.5}
 
