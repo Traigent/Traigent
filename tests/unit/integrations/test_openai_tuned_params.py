@@ -254,3 +254,125 @@ def test_plugin_overrides(plugin, model, expected) -> None:
     )
 
     assert result == {"messages": MESSAGES, "model": model, **expected}
+
+
+@pytest.mark.parametrize(
+    "model, adapted",
+    [
+        ("gpt-4o", False),
+        ("gpt-5.2", False),
+        ("o3", False),
+        ("claude-sonnet-4-6", False),
+        ("gpt-5.60", False),
+        ("gpt-5.6custom", False),
+        ("gpt-5.6", True),
+        ("gpt-5.6-luna-2026-09-01", True),
+        ("gpt-5.6:tag", True),
+        ("openai/gpt-5.6-luna", True),
+        ("gateway/openai/gpt-5.6-luna", True),
+        ("bedrock/openai.gpt-5.6-terra", True),
+        ("openai.gpt-5.6-terra", True),
+    ],
+)
+def test_only_the_gpt_5_6_family_is_adapted(override, model, adapted) -> None:
+    tuned = {"temperature": 0.2, "max_tokens": 64}
+
+    sent = _sdk_call(override, model, {}, tuned)
+
+    assert _settings(sent[0]) == (
+        {"temperature": 0.2, "max_completion_tokens": 64, "reasoning_effort": "none"}
+        if adapted
+        else tuned
+    )
+
+
+@pytest.mark.parametrize(
+    "caller, tuned, expected",
+    [
+        pytest.param(
+            {"max_tokens": 9},
+            {"temperature": 0.2},
+            {
+                "temperature": 0.2,
+                "max_completion_tokens": 9,
+                "reasoning_effort": "none",
+            },
+            id="caller-limit-converted-when-reasoning-is-turned-off",
+        ),
+        pytest.param(
+            {"max_tokens": 9, "max_completion_tokens": 8},
+            {"temperature": 0.2},
+            {
+                "temperature": 0.2,
+                "max_tokens": 9,
+                "max_completion_tokens": 8,
+                "reasoning_effort": "none",
+            },
+            id="both-caller-limits-left-alone",
+        ),
+        pytest.param(
+            {},
+            {"temperature": 1.0, "reasoning_effort": "high"},
+            {"temperature": 1.0, "reasoning_effort": "high"},
+            id="trial-effort-is-sent",
+        ),
+        pytest.param(
+            {},
+            {"reasoning_effort": "low"},
+            {"reasoning_effort": "low"},
+            id="trial-effort-alone-is-sent",
+        ),
+    ],
+)
+def test_gpt_5_6_request_details(override, caller, tuned, expected) -> None:
+    sent = _sdk_call(override, NEW, caller, tuned)
+
+    assert _settings(sent[0]) == expected
+
+
+@pytest.mark.parametrize("caller_value", [0.2, 0.9], ids=["equal", "different"])
+def test_resilient_override_marks_every_value_it_sets(override, caller_value) -> None:
+    override._override_active.enabled = True
+    mapping = {"temperature": "temperature", "max_tokens": "max_tokens"}
+    config, space = _trial({"temperature": 0.2, "max_tokens": 64})
+
+    with config, space:
+        result = override._resilient_kwargs(
+            override._override_active,
+            {"model": NEW, "temperature": caller_value, "max_tokens": 64},
+            mapping,
+        )
+
+    assert result == {
+        "model": NEW,
+        "temperature": 0.2,
+        "max_completion_tokens": 64,
+        "reasoning_effort": "none",
+    }
+
+
+@pytest.mark.parametrize("plugin", [OpenAIPlugin, LiteLLMPlugin])
+@pytest.mark.parametrize("caller_value", [0.2, 0.9], ids=["equal", "different"])
+def test_plugin_keeps_the_callers_value(plugin, caller_value) -> None:
+    # A plugin never replaces an argument the caller supplied, so Traigent set
+    # neither of these and the call is left as written.
+    kwargs = {"model": NEW, "temperature": caller_value, "max_tokens": 9}
+
+    result = plugin().apply_overrides(
+        kwargs, {"model": NEW, "temperature": 0.2, "max_tokens": 64}
+    )
+
+    assert result == kwargs
+
+
+def test_plugin_converts_the_callers_limit_when_reasoning_is_turned_off() -> None:
+    result = OpenAIPlugin().apply_overrides(
+        {"max_tokens": 9}, {"model": NEW, "temperature": 0.2}
+    )
+
+    assert result == {
+        "model": NEW,
+        "temperature": 0.2,
+        "max_completion_tokens": 9,
+        "reasoning_effort": "none",
+    }

@@ -345,6 +345,7 @@ def _apply_constructor_mapping(
     config_space: Any,
     overridden_kwargs: dict[str, Any],
     overrides_applied: list[str],
+    applied: list[str],
 ) -> None:
     for traigent_param, framework_param in parameter_mapping.items():
         if accepted is not None and framework_param not in accepted:
@@ -359,9 +360,17 @@ def _apply_constructor_mapping(
                 override_value = config_dict[traigent_param]
                 original_value = overridden_kwargs.get(framework_param, "not_set")
                 overridden_kwargs[framework_param] = override_value
+                applied.append(framework_param)
                 overrides_applied.append(
                     f"{framework_param}: {original_value} -> {override_value}"
                 )
+
+
+def _tuned_effort(config_dict: dict[str, Any], config_space: Any) -> Any:
+    """The trial's reasoning effort, under the same rule as other tuned values."""
+    if config_space is not None and "reasoning_effort" not in config_space:
+        return None
+    return config_dict.get("reasoning_effort")
 
 
 class FrameworkOverrideManager(BaseOverrideManager):
@@ -493,7 +502,8 @@ class FrameworkOverrideManager(BaseOverrideManager):
 
             # Override parameters based on mapping
             overridden_kwargs = kwargs.copy()
-            overrides_applied = []
+            overrides_applied: list[str] = []
+            applied: list[str] = []
 
             _apply_constructor_mapping(
                 parameter_mapping,
@@ -502,6 +512,7 @@ class FrameworkOverrideManager(BaseOverrideManager):
                 config_space,
                 overridden_kwargs,
                 overrides_applied,
+                applied,
             )
 
             if class_name == _LANGCHAIN_CHAT_OPENAI_PATH:
@@ -509,13 +520,8 @@ class FrameworkOverrideManager(BaseOverrideManager):
                     overridden_kwargs,
                     overridden_kwargs.get("model")
                     or overridden_kwargs.get("model_name"),
-                    [
-                        name
-                        for traigent_param, name in parameter_mapping.items()
-                        if traigent_param in config_dict
-                        and (config_space is None or traigent_param in config_space)
-                    ],
-                    tuned_effort=config_dict.get("reasoning_effort"),
+                    applied,
+                    tuned_effort=_tuned_effort(config_dict, config_space),
                 )
 
             # Record what overrides were applied
@@ -678,7 +684,7 @@ class FrameworkOverrideManager(BaseOverrideManager):
             overridden_kwargs.get("model") or getattr(instance, "model_name", None),
             applied,
             client=instance,
-            tuned_effort=config_dict.get("reasoning_effort"),
+            tuned_effort=_tuned_effort(config_dict, config_space),
         )
 
     def _apply_method_override(
@@ -1310,23 +1316,22 @@ class FrameworkOverrideManager(BaseOverrideManager):
         overridden_kwargs = kwargs.copy()
 
         # Strategy 1: Direct mapping
+        applied: set[str] = set()
         for traigent_param, framework_param in parameter_mapping.items():
             if traigent_param in config_dict:
                 overridden_kwargs[framework_param] = config_dict[traigent_param]
+                applied.add(framework_param)
 
         # Strategy 2: Try exact parameter names if not already mapped
         for param_name, param_value in config_dict.items():
             if param_name not in overridden_kwargs:
                 overridden_kwargs[param_name] = param_value
+                applied.add(param_name)
 
         return adapt_openai_params(
             overridden_kwargs,
             overridden_kwargs.get("model") or overridden_kwargs.get("model_name"),
-            [
-                name
-                for name in overridden_kwargs
-                if name not in kwargs or overridden_kwargs[name] != kwargs[name]
-            ],
+            applied,
         )
 
     def _extract_config_dict(

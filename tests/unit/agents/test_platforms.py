@@ -858,3 +858,33 @@ def test_openai_generation_params_with_extra_settings(model, expected) -> None:
             _openai_generation_params(model, 0.7, 100, tuned_effort="high")
 
     assert _openai_generation_params(model, 0.7, 100, extra) == expected
+
+
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        pytest.param(
+            {"reasoning_effort": "high"},
+            {"reasoning_effort": "high", "max_completion_tokens": 1000},
+            id="effort-without-temperature",
+        ),
+        pytest.param(
+            {"reasoning_effort": "high", "temperature": 1},
+            {
+                "reasoning_effort": "high",
+                "temperature": 1,
+                "max_completion_tokens": 1000,
+            },
+            id="effort-with-default-temperature-value",
+        ),
+    ],
+)
+def test_langchain_executor_sends_the_configured_effort(config, expected) -> None:
+    sent: dict = {}
+    executor = LangChainAgentExecutor(platform_config={})
+
+    executor._build_langchain_llm(
+        lambda **kwargs: sent.update(kwargs), True, {"model": "gpt-5.6-luna", **config}
+    )
+
+    assert sent == {"model": "gpt-5.6-luna", **expected}

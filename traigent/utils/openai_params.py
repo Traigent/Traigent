@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Mapping
 from typing import Any
 
@@ -11,6 +12,13 @@ from traigent.utils.exceptions import ConfigurationError
 
 _SAMPLING_PARAMS = ("temperature", "top_p")
 _PENALTY_PARAMS = ("frequency_penalty", "presence_penalty")
+_GPT_5_6 = re.compile(r"gpt-5\.6([-:].*)?")
+
+
+def is_gpt_5_6(model: Any) -> bool:
+    """Whether ``model`` names the gpt-5.6 family, under any provider prefix."""
+    name = str(model or "").rsplit("/", 1)[-1].removeprefix("openai.")
+    return _GPT_5_6.fullmatch(name) is not None
 
 
 def _written_efforts(settings: Mapping[str, Any]) -> list[Any]:
@@ -43,13 +51,17 @@ def adapt_openai_params(
     custom ``temperature`` or ``top_p`` unless reasoning is off. Other models
     are returned unchanged.
 
+    A zero penalty, and ``top_p=1`` while reasoning, are left out: each is the
+    API default, so the call behaves as if it had been sent.
+
     Args:
         params: Arguments about to be sent.
         model: Model the call is for.
-        tuned: Names in ``params`` whose values Traigent applied.
+        tuned: Names in ``params`` whose final value Traigent set.
         client: Object that may carry the caller's own reasoning setting
             (for example a LangChain chat model).
-        tuned_effort: Reasoning effort named by the trial configuration.
+        tuned_effort: Reasoning effort named by the trial configuration. It is
+            sent unless the caller wrote a reasoning setting.
 
     Raises:
         ConfigurationError: A tuned value cannot be sent as it is. It is never
@@ -57,9 +69,8 @@ def adapt_openai_params(
             replaced.
     """
     adapted = dict(params)
-    name = str(model or "").removeprefix("openai/").removeprefix("azure/")
     applied = set(tuned) & adapted.keys()
-    if not name.startswith("gpt-5.6") or not applied:
+    if not is_gpt_5_6(model) or not (applied or tuned_effort is not None):
         return adapted
 
     for key in _PENALTY_PARAMS:
@@ -70,15 +81,6 @@ def adapt_openai_params(
                     "the penalties from the configuration space for these models."
                 )
             del adapted[key]  # zero is the API default
-
-    if "max_tokens" in applied:
-        adapted["max_completion_tokens"] = adapted.pop("max_tokens")
-    elif "max_completion_tokens" in applied:
-        adapted.pop("max_tokens", None)
-
-    sampling = [key for key in _SAMPLING_PARAMS if key in applied]
-    if not sampling:
-        return adapted
 
     written = _written_efforts(adapted)
     if not written and client is not None:
@@ -93,21 +95,39 @@ def adapt_openai_params(
                 )
             }
         )
+    if not written and tuned_effort is not None:
+        adapted["reasoning_effort"] = tuned_effort
     effective = written or ([] if tuned_effort is None else [tuned_effort])
-    if all(effort == "none" for effort in effective):
-        if not written:
-            adapted["reasoning_effort"] = "none"
+    reasoning = any(effort != "none" for effort in effective)
+
+    if "max_tokens" in applied:
+        adapted["max_completion_tokens"] = adapted.pop("max_tokens")
+    elif "max_completion_tokens" in applied:
+        adapted.pop("max_tokens", None)
+
+    sampling = [key for key in _SAMPLING_PARAMS if key in applied]
+    if reasoning:
+        for key in sampling:
+            if adapted[key] != 1:
+                raise ConfigurationError(
+                    "gpt-5.6 models accept a tuned temperature or top_p only with "
+                    "reasoning_effort='none', and another reasoning setting is in "
+                    "place. Set it to 'none' or remove temperature and top_p from "
+                    "the configuration space."
+                )
+        if "top_p" in sampling:
+            del adapted["top_p"]  # 1 is the API default, refused while reasoning
         return adapted
 
-    for key in sampling:
-        if adapted[key] == 1:
-            continue
-        raise ConfigurationError(
-            "gpt-5.6 models accept a tuned temperature or top_p only with "
-            "reasoning_effort='none', and another reasoning setting is in place. "
-            "Set it to 'none' or remove temperature and top_p from the "
-            "configuration space."
-        )
-    if "top_p" in sampling:
-        del adapted["top_p"]  # 1 is the API default, refused while reasoning
+    turned_off = bool(sampling) and not written
+    if turned_off:
+        adapted["reasoning_effort"] = "none"
+    # The caller's own limit would fail the call Traigent just made reasoning-free.
+    # A caller who wrote both token fields keeps both.
+    if (
+        (turned_off or (not written and tuned_effort is not None))
+        and "max_tokens" in adapted
+        and "max_completion_tokens" not in adapted
+    ):
+        adapted["max_completion_tokens"] = adapted.pop("max_tokens")
     return adapted

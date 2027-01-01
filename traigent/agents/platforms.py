@@ -21,7 +21,7 @@ from traigent.core.constants import DEFAULT_MODEL
 from traigent.utils.env_config import is_strict_cost_accounting
 from traigent.utils.exceptions import AgentExecutionError
 from traigent.utils.logging import get_logger
-from traigent.utils.openai_params import adapt_openai_params
+from traigent.utils.openai_params import adapt_openai_params, is_gpt_5_6
 from traigent.utils.validation import CoreValidators, validate_or_raise
 
 # Cloud auth imports - required at runtime for credential management
@@ -73,9 +73,14 @@ def _openai_generation_params(
     max_tokens: int,
     extra: dict[str, Any] | None = None,
     tuned_effort: Any = None,
+    default_temperature: bool = False,
 ) -> dict[str, Any]:
     """Generation settings in the form the model's API accepts."""
     params = {"temperature": temperature, "max_tokens": max_tokens, **(extra or {})}
+    # Our own fallback temperature must not stand in the way of a configured effort.
+    if default_temperature and tuned_effort not in (None, "none"):
+        if is_gpt_5_6(model):
+            del params["temperature"]
     return adapt_openai_params(params, model, params.keys(), tuned_effort=tuned_effort)
 
 
@@ -161,6 +166,7 @@ class LangChainAgentExecutor(AgentExecutor):
             max_tokens,
             self._extract_llm_kwargs(config),
             config.get("reasoning_effort"),
+            "temperature" not in config,
         )
         if "max_tokens" in params:
             params["model_kwargs"] = {"max_tokens": params.pop("max_tokens")}
@@ -554,6 +560,7 @@ class OpenAIAgentExecutor(AgentExecutor):
             max_tokens,
             self._extract_api_kwargs(config),
             config.get("reasoning_effort"),
+            "temperature" not in config,
         )
 
         try:
