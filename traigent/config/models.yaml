@@ -27,7 +27,10 @@
 openai:
   support_level: validated
   known_models:
-    # GPT-4o family (latest)
+    - gpt-5.6-luna
+    - gpt-5.6-terra
+    - gpt-5.6-sol
+    # GPT-4o family
     - gpt-4o
     - gpt-4o-mini
     - gpt-4o-2024-11-20

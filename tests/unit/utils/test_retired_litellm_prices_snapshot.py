@@ -17,9 +17,11 @@ the id again.
 import json
 import tomllib
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 litellm = pytest.importorskip("litellm")
 
@@ -111,10 +113,19 @@ def test_fixture_covers_all_736_removed_ids():
 
 def test_every_restored_id_prices_as_under_litellm_1_103_4(_snapshot_only_cost_map):
     cc.ensure_bundled_provider_prices()
+    litellm_says_zero = Version(version("litellm")) >= Version("1.116")
+    snapshot = {**cc._load_sdk_retired_snapshot(), **cc._load_sdk_openrouter_snapshot()}
     mismatches = {}
     for model, expected in _FIXTURE["prices"].items():
         got = list(cc.cost_from_tokens(100, 10, model, strict=True))
-        if got != expected:
+        # github_copilot entries carry no rate of their own, so litellm decides:
+        # before 1.116 it used the base model's rate, since then it says zero.
+        rate_is_litellms = (
+            litellm_says_zero
+            and model.startswith("github_copilot/")
+            and not any("cost" in key for key in snapshot[model])
+        )
+        if got != expected and not (rate_is_litellms and got == [0.0, 0.0]):
             mismatches[model] = (got, expected)
     assert not mismatches, list(mismatches.items())[:5]
 

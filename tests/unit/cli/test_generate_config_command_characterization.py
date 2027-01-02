@@ -74,7 +74,7 @@ def test_only_is_parsed_into_frozenset_and_passed(src):
     assert kwargs["subsystems"] == frozenset({"tvars", "objectives"})
     assert kwargs["function_name"] == "my_agent"
     assert kwargs["enrich"] is False
-    assert kwargs["model"] == "gpt-4o-mini"
+    assert kwargs["model"] == "gpt-5.6-luna"
     assert kwargs["budget_usd"] == 0.10
     assert gen.call_args.args == (src,)
 

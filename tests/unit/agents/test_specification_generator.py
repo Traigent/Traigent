@@ -853,7 +853,7 @@ class TestInferenceEdgeCases:
         params = spec_generator._extract_model_parameters({})
 
         # Should return defaults
-        assert params["model"] == "gpt-4o-mini"
+        assert params["model"] == "gpt-5.6-luna"
         assert params["temperature"] == 0.7
         assert params["max_tokens"] == 150
 

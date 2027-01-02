@@ -35,6 +35,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `traigent hooks init` now writes a file that allows `gpt-5.6-luna`, the default model, and `gpt-5.6-terra`. It listed `gpt-4o-mini` and `gpt-4o`, which OpenAI shuts down on 14 January 2027, so validation rejected the default model. The hooks' cost check now also uses the SDK's own price lookup, so it accepts current models that it reported as having no known price. A model without a price is still rejected. A `traigent.yml` you already have is not changed.
 - A successful OIDC or SAML login no longer writes the username to the log.
 - A SAML login that is refused logs a fixed text. An error during a SAML login is logged and raised with the name of the exception class, not the SAML library's error text.
 - `traigent snapshot-copy` from a local folder is now incomplete (exit 3) when what it copied has no run records for both its start and end snapshot and the old folder's `snapshots/` holds something that could be the other one: a snapshot that was not copied, or a damaged, unfinished or stray entry. It names them. This is uncertainty: an unrelated snapshot can cause it. Copying the readable ones too (or `--all`) settles those; the others have to be checked by hand.
@@ -62,6 +63,33 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Functions and classes defined in a notebook or interactive session, beside the agent and its scorers, are reported as not stored.
 - A stalled folder, a slow server or a store that ignores its deadline no longer holds a capture or a read past its time limit.
 - A project file whose name cannot be written on every platform (for example `CON.py`) is left out and reported, instead of making the whole snapshot impossible to restore.
+
+## [0.37.4] - 2027-01-01
+
+This is the published build of 0.37.3. Version 0.37.3 was tagged but never published to PyPI, because four of its tests did not support `litellm` 1.116. The library code is the same; read the 0.37.3 notes below before upgrading.
+
+### Fixed
+
+- The tests now run with `litellm` 1.116, which removed its Assistants API, as well as with the older supported versions.
+
+### Known limits
+
+- With `litellm` 1.116, the cost is zero for `github_copilot/gpt-5`, `gpt-5.1`, `gpt-5.1-codex-max` and `gpt-5.2`; the other `github_copilot` GPT-5 models that `litellm` lists have a price. With `litellm` 1.114.1, these four had the base model's price when `litellm` had no GitHub Copilot sign-in, and zero in a test that simulated one. Traigent shows the cost that `litellm` reports.
+
+## [0.37.3] - 2027-01-01
+
+### Changed
+
+- Default and preset OpenAI models are now `gpt-5.6-luna` (low cost) and `gpt-5.6-terra` (higher tier), because OpenAI shuts down `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini` in its API on 14 January 2027. This changes the default of `generate_config` / `traigent generate-config --model`, the agent executors, the model presets and the `traigent` example templates. **If your own code or configuration names one of these four models, change it before that date; Traigent does not replace it.**
+- `gpt-5.6` models refuse `max_tokens` and non-zero frequency and presence penalties, and refuse a custom `temperature` or `top_p` unless `reasoning_effort="none"`. Traigent fits settings to these models only in calls it changes itself: with `auto_override_frameworks=True` (off by default), in the agent executors and in the config generator. A call you make yourself is sent as you wrote it, so use `max_completion_tokens`, and `reasoning_effort="none"` next to a custom `temperature` or `top_p`.
+  - A tuned token limit is sent as `max_completion_tokens`. With a tuned `temperature` or `top_p`, `reasoning_effort="none"` is set, which turns reasoning off.
+  - When a trial selects a `gpt-5.6` model, the token limit, `temperature`, `top_p` and penalties already written in your call are fitted in the same way. This also applies to a `ChatOpenAI` object built inside a trial, and the fitted settings stay on that object: build it again in each trial.
+  - A reasoning effort in the trial configuration is sent unless your call already has a reasoning setting; yours is kept.
+  - If your own reasoning setting, or a non-zero penalty in the call, makes a tuned value impossible, the call raises `ConfigurationError`. A zero penalty, and `top_p=1` while reasoning, are left out because they are the API defaults.
+
+### Known limits
+
+- Settings are not fitted to `gpt-6` models, and a penalty set on a `ChatOpenAI` object before the trial is sent unchanged.
 
 ## [0.37.2] - 2026-12-28
 
