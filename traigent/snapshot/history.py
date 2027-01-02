@@ -185,6 +185,8 @@ class _Folder:
     damaged: list[str]
     #: The record folders (hashed run IDs) with a damaged record.
     damaged_folders: set[str]
+    #: The folders in ``snapshots/`` with no manifest, labelled as ``damaged``.
+    empty: list[str] = field(default_factory=list)
 
     def run_of(self, snapshot_id: str) -> _Run | None:
         for run in self.runs:
@@ -215,7 +217,12 @@ def _read_file(root: Path, key: str, most: int) -> bytes | None:
 
 
 def _entries(folder: Path, damaged: list[str]) -> list[str]:
-    """The hex-named folders in ``folder``; anything else there is damaged."""
+    """The hex-named folders in ``folder``; anything else there is damaged.
+
+    A name that starts with a dot is left alone, except that in ``snapshots/``
+    only a regular file is: the store writes only hidden files, so a hidden
+    folder or link there is stray. No link is followed.
+    """
     try:
         if folder.is_symlink():
             damaged.append(folder.name)
@@ -234,12 +241,16 @@ def _entries(folder: Path, damaged: list[str]) -> list[str]:
                 good.append(entry.name)
             else:
                 damaged.append(f"{folder.name}/{entry.name}")
-        elif not entry.name.startswith("."):
+        elif not entry.name.startswith(".") or (
+            folder.name == "snapshots" and not entry.is_file(follow_symlinks=False)
+        ):
             damaged.append(f"{folder.name}/{_STRAY}")
     return good
 
 
-def _scan_manifests(root: Path, damaged: list[str]) -> dict[str, _Manifest]:
+def _scan_manifests(
+    root: Path, damaged: list[str], empty: list[str]
+) -> dict[str, _Manifest]:
     found = {}
     for name in _entries(root / "snapshots", damaged):
         snapshot_id = f"sha256:{name}"
@@ -248,6 +259,7 @@ def _scan_manifests(root: Path, damaged: list[str]) -> dict[str, _Manifest]:
                 root, f"snapshots/{name}/manifest.json", MAX_MANIFEST_BYTES
             )
             if data is None:  # a manifest is written last: nothing is stored yet
+                empty.append(f"snapshots/{name}")
                 continue
             if digest_of(data) != snapshot_id:
                 raise ValueError("digest")
@@ -368,9 +380,10 @@ def scan_folder(root: Path) -> _Folder:
     """Read the manifests and run records below ``root``; no part is read."""
     root = root.resolve()
     damaged: list[str] = []
-    manifests = _scan_manifests(root, damaged)
+    empty: list[str] = []
+    manifests = _scan_manifests(root, damaged, empty)
     records, bad = _scan_records(root, manifests, damaged)
-    return _Folder(manifests, _group(records, bad), damaged, bad)
+    return _Folder(manifests, _group(records, bad), damaged, bad, empty)
 
 
 def local_folder(store: SnapshotStore | str | None) -> Path | None:
@@ -570,12 +583,15 @@ def snapshot_history(
     def read(key: str, max_bytes: int) -> bytes | None:
         return store_read(opened, key, max_bytes=max_bytes, deadline=until)
 
-    #: What run records say of a snapshot: its gaps and its server run ID.
-    known: dict[str, tuple[set[str], str | None]] = {}
+    #: What run records say of a snapshot: its gaps and its server run IDs.
+    known: dict[str, tuple[set[str], set[str]]] = {}
 
     def note(snapshot_id: str, reasons: tuple[str, ...], server: str | None) -> None:
-        gaps, held = known.get(snapshot_id, (set(), None))
-        known[snapshot_id] = (gaps | set(reasons), held or server)
+        gaps, servers = known.get(snapshot_id, (set(), set()))
+        known[snapshot_id] = (
+            gaps | set(reasons),
+            servers | ({server} if server else set()),
+        )
 
     root = local_folder(store)
     if root is not None:
@@ -636,7 +652,19 @@ def snapshot_history(
                 )  # no-echo-ok: closed code and fixed part name
             return end("missing", snapshot_id)
         seen.add(snapshot_id)
-        gaps, server = known.get(snapshot_id, (set(), None))
+        gaps, servers = known.get(snapshot_id, (set(), set()))
+        # What the child recorded stands; two local records are not chosen from.
+        run_ref = claimed or (min(servers) if len(servers) == 1 else None)
+        if len(servers | ({claimed} if claimed else set())) > 1:
+            notes.append(
+                "the run references recorded for snapshot "
+                f"{snapshot_id} disagree; "
+                + (
+                    "the one recorded by the run started from it is shown"
+                    if claimed
+                    else "none is shown"
+                )
+            )
         try:
             found = parts.reasons(manifest)
         except _UNREADABLE:
@@ -673,7 +701,7 @@ def snapshot_history(
                 manifest["created_at"],
                 manifest_phase(manifest),
                 completeness,
-                server or claimed,
+                run_ref,
             )
         )
         lineage = manifest.get("lineage")

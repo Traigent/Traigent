@@ -85,8 +85,8 @@ def _show_listing(found: RunListing) -> None:
 _ENDINGS = {
     "no_parent": "started without a parent",
     "not_recorded": (
-        "this snapshot does not record a parent (made by an older version, or "
-        "outside a run)"
+        "this snapshot does not record a parent (made by an older version or "
+        "outside a run, or `traigent-checkout.json` could not be used)"
     ),
     "missing": "parent {parent} is not in this store",
     "unreadable": "parent {parent} could not be read",
@@ -184,7 +184,8 @@ def snapshot_log(target: str | None, store: str | None, limit: int | None) -> No
     "--all",
     "all_runs",
     is_flag=True,
-    help="Copy every readable run of a local folder.",
+    help="Copy every readable run of a local folder, and the snapshots no run "
+    "record names.",
 )
 def snapshot_copy(
     targets: tuple[str, ...],
@@ -206,6 +207,9 @@ def snapshot_copy(
     \b
     Exit code 0 means everything asked for was copied and read back from the
     new storage. 3: only part of it. 1: nothing. 2: wrong usage.
+    From a local folder, 3 can also mean only that part of a run may be left
+    behind: what was copied has no run records for both of its snapshots, and
+    the old folder holds something that could be the other one.
     """
     try:
         result = copy_snapshots(
@@ -235,6 +239,6 @@ def snapshot_copy(
         return
     click.echo("Not everything was copied:", err=True)
     for problem in result.problems:
-        click.echo(f"  {escape_text(problem)}", err=True)
+        click.echo(f"  {escape_text(problem, limit=2000)}", err=True)
     code = EXIT_CANNOT_TELL if result.snapshot_ids else 1
     raise click.exceptions.Exit(code)  # no-echo-ok: a constant exit code

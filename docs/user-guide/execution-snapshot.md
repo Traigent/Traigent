@@ -314,13 +314,18 @@ from, newest first. This works with every built-in store. A run started in a
 folder that `traigent checkout` restored records that folder's snapshot as its
 parent, also offline: the manifest's optional `lineage` member holds
 `parent_snapshot_id` and, when known, `parent_run_ref`. The
-`traigent-checkout.json` in the current directory is read once, before the start
-snapshot. Delete the file if a run should not record a parent. The parent is not
-an input: it changes no completeness, no difference and no exit code.
+`traigent-checkout.json` in the current directory is read once, before the
+start snapshot. Delete the file if a run should not record a parent. The parent
+is not an input: it changes no completeness, no difference and no exit code.
 
 The last line says why the history ends: the run started without a parent, the
-snapshot does not record one (made by an older version, or outside a run), or
-the parent is not in this store or could not be read.
+snapshot does not record one (made by an older version or outside a run, or
+`traigent-checkout.json` could not be used), or the parent is not in this store
+or could not be read. The run reference shown for a parent is the one the run
+started from it recorded or, when it recorded none and the store is a local
+folder, the one named by the run records that name the snapshot shown, if they
+all name one. A note says when the references in those records and the recorded
+one are not all the same.
 
 Neither form asks Traigent or changes anything. To tell completeness, history
 reads the settings, Git and trials parts, up to 32 MiB in all; above that it
@@ -352,12 +357,14 @@ traigent snapshot-copy <run id or sha256:...> --to /data/snapshots-kept
 
 1. Stop every run that writes to the old folder. A run that is still going
    would split its snapshots between the two, or lose them.
-2. Copy. A run ID copies both of its snapshots and its run records. A snapshot
-   ID copies its whole run too when the old store is a local folder; in other
-   stores it copies that snapshot only, so give the run ID there.
+2. Copy. A run ID copies its run records and the snapshots they name: both, or
+   only one when only one phase was recorded, which the command says. A snapshot
+   ID copies its whole run too when the old store is a local folder and run
+   records link its two snapshots; in other stores it copies that snapshot only,
+   so give the run ID there.
    `--with-parents` adds the parent snapshots, `--all` takes every readable run
-   of a local folder, and `--store` names the old store when it is not the
-   default folder.
+   of a local folder and the snapshots no run record names, and `--store` names
+   the old store when it is not the default folder.
 3. Go on **only if the command exited 0**: what you named is then in the new
    folder and was read back. Anything the command did not copy is lost when you
    delete the old folder, so read the list the command printed and its notes first. As
@@ -370,7 +377,8 @@ so it can show a run whose content is missing.
 
 When you select runs by ID, other runs are not copied, and neither are
 snapshots that no run record names, unless you name them. `--with-parents` also
-copies the parent snapshots, and from a local folder each parent's whole run.
+copies the parent snapshots, and from a local folder each parent's whole run
+when run records link it.
 What the command did not copy is lost when you delete the old folder.
 
 Copying by a server run ID from a store that cannot be listed (a bucket, for
@@ -392,10 +400,23 @@ elsewhere to snapshots you did not copy stop working, and so do saved
 first, then the manifest, then the run records, and reads all of it back, so run
 it again after an interruption. It exits 0 when everything asked for was copied
 and read back, 3 when only part of it was, 1 when nothing was and 2 on wrong
-usage. Damaged run records, and records that disagree, make it exit 3. A
-snapshot that no run record names is copied alone, and the command says so. In
-Python: `copy_snapshots(targets, to=new_store, store=old_store)`; go on only if
+usage. Run records that are damaged or disagree, and that could belong to what you
+copy, keep it from exiting 0. When you name a snapshot that no run record names,
+it is copied alone, and the command says so. In Python:
+`copy_snapshots(targets, to=new_store, store=old_store)`; go on only if
 `result.complete`.
+
+From a local folder, exit 3 also means that part of a run **may** be left
+behind. What was copied is known to be whole when its run has records for both
+its start and end snapshot (records that disagree do not count). When it is
+not, everything in the old folder's `snapshots/` that no whole run explains
+could be the other half: a snapshot that was not copied, a damaged or
+unfinished one (an interrupted write can leave one), or a stray entry. Only a
+readable snapshot of the same phase is ruled out. The command names up to five,
+readable ones first, and how many more. It cannot tell for certain: an
+unrelated snapshot can cause it. Name the readable ones too, or use `--all`.
+Copying cannot settle the damaged, unfinished or stray ones: keep the old
+folder until you have checked them.
 
 **Do not use lifecycle or expiry rules on a bucket that holds snapshots.** Equal
 content is stored once and shared between snapshots, so an old object can belong
@@ -927,7 +948,8 @@ you edited.
 `dataset/examples.jsonl` is in Traigent's own format. Do not rename it over your
 original data file. It keeps Python types: a tuple, for example, is stored as
 `{"__tuple__": [...]}`, and only `load_inputs` turns it back. Your script can
-read the file directly only when your rows are plain JSON.
+read the file directly only when your rows are plain JSON with no dictionary
+whose only key is `__tuple__` or `__dict__`.
 
 The dataset's name is not stored. The restored dataset is named `restored`. If
 your rows carry their own `example_id` and you match examples across runs, set
@@ -939,6 +961,13 @@ against `traigent-manifest.json`, which must match the snapshot ID in
 `traigent-checkout.json`. You may edit the restored files; `inputs.edited` names
 the ones you changed. `inputs` also holds `best_config`, `declared_assets` (for
 `declare_agent_assets`), `agent_state`, `evaluator_state` and `settings`.
+
+`agent_state` and `evaluator_state` are the values your agent and scorers carried
+besides their source: closure cells, partial arguments, defaults and attributes.
+The two calls do not apply them and do not check for a mismatch. When the
+restored files, as they are now, hold any, `inputs.missing` says so (for a
+scorer, which one): compare them with your own. It says nothing about a file you
+have emptied.
 
 When `inputs.gaps` is not empty (for example the scorer was not captured, so it
 is stored only under a positional name such as `evaluator_1`, or the dataset is
@@ -989,8 +1018,9 @@ cp dataset/examples.jsonl ../rerun/restored-dataset/
 
 The dataset is then in `../rerun/restored-dataset/`, which git ignores because
 it is data of the run and not code: load it from the restored folder with
-`load_inputs`, or point your script at it when your rows are plain JSON. Leave
-out those three lines when the snapshot has no dataset.
+`load_inputs`, or point your script at it when your rows are plain JSON with no
+dictionary whose only key is `__tuple__` or `__dict__`. Leave out those three
+lines when the snapshot has no dataset.
 
 The lines are one chain: if `../rerun` already exists, or a step fails, nothing
 after it runs. Leave out a line whose folder the snapshot does not have; the restored

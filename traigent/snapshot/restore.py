@@ -517,7 +517,8 @@ def _no_repository_step(snapshot: ExecutionSnapshot) -> list[str]:
             "\nThe dataset is then in `../rerun/restored-dataset/`, which git "
             "ignores. It is in Traigent's own format, so do not rename it over "
             "your original data file. Load it from this folder with `load_inputs`; "
-            "point your script at it only when your rows are plain JSON.\n"
+            "point your script at it only when your rows are plain JSON with no "
+            "dictionary whose only key is `__tuple__` or `__dict__`.\n"
             if capture.DATASET_PATH in snapshot.parts
             else ""
         )
